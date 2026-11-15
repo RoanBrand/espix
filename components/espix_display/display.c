@@ -126,6 +126,7 @@ struct espix_canvas {
     espix_rect_t     photo;       /* where the owner says a picture is, or empty */
     espix_canvas_photo_jpeg_fn photo_fn;
     void            *photo_ctx;
+    espix_rect_t     cursor;      /* where the pointer's sprite is drawn, or empty */
 };
 
 /*
@@ -640,6 +641,13 @@ void espix_canvas_set_photo(espix_canvas_t *c, espix_rect_t r,
 }
 
 espix_rect_t espix_canvas_photo(const espix_canvas_t *c) { return c->photo; }
+
+void espix_canvas_set_cursor(espix_canvas_t *c, espix_rect_t r)
+{
+    c->cursor = rect_clip(c, r);
+}
+
+espix_rect_t espix_canvas_cursor(const espix_canvas_t *c) { return c->cursor; }
 
 size_t espix_canvas_photo_jpeg(const espix_canvas_t *c, uint8_t *out, size_t cap)
 {
@@ -1800,8 +1808,8 @@ void espix_surface_text(espix_surface_t *s, int x, int y, const char *str,
 enum { BENCH_FILL, BENCH_BLIT, BENCH_REPAINT, BENCH_WINDOW };
 
 /*
- * A window's content, which is what window_paint() does and what a drag
- * actually pays for: the frame, the title, the outline, and a grid of text.
+ * A window's content as font8x8 draws it: the frame, the title, the outline,
+ * and a grid of text.
  *
  * Only the fills have an accelerated path. The glyphs are drawn pixel by pixel
  * by the CPU and nothing here touches them, so this row is where the two columns
@@ -2511,6 +2519,11 @@ void espix_display_release(const espix_screen_t *screen)
 const char *espix_display_owner(void)
 {
     return s_owner != NULL ? s_owner->name : "";
+}
+
+bool espix_display_lossless(void)
+{
+    return s_owner != NULL && s_owner->lossless;
 }
 
 bool espix_display_owns(const espix_screen_t *screen)

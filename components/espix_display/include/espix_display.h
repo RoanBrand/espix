@@ -153,6 +153,14 @@ void         espix_canvas_set_photo(espix_canvas_t *c, espix_rect_t r,
 espix_rect_t espix_canvas_photo(const espix_canvas_t *c);
 size_t       espix_canvas_photo_jpeg(const espix_canvas_t *c, uint8_t *out, size_t cap);
 
+/*
+ * Where the owner drew the pointer's sprite (empty: nowhere), under the canvas lock. A backend
+ * that tells a viewer to copy pixels uses it: the viewer's copy carries the sprite along, and
+ * where it was and where it is must be sent as pixels.
+ */
+void         espix_canvas_set_cursor(espix_canvas_t *c, espix_rect_t r);
+espix_rect_t espix_canvas_cursor(const espix_canvas_t *c);
+
 void   espix_display_set_damage_hook(espix_display_damage_hook_t fn);
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max);
 void   espix_canvas_damage_clear(espix_canvas_t *c);
@@ -476,12 +484,20 @@ typedef struct {
      * is refused and logged, and the canvas stays as it was.
      */
     int full_w, full_h;
+    /*
+     * Drawn, not photographed: a viewer gets these pixels exactly, never as a lossy JPEG
+     * guessed from their colours. Where the owner names a picture (espix_canvas_set_photo),
+     * that picture may still go as its own JPEG.
+     */
+    bool lossless;
     void *ctx;
 } espix_screen_t;
 
 esp_err_t   espix_display_claim(const espix_screen_t *screen);
 void        espix_display_release(const espix_screen_t *screen);
 const char *espix_display_owner(void);   /* "" when the default content is up */
+/* Whether the screen's owner asked for its pixels exactly; see espix_screen_t. */
+bool        espix_display_lossless(void);
 
 /*
  * Is this screen the one being rendered?

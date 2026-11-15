@@ -33,12 +33,14 @@ red.
 import socket
 import struct
 import time
+import zlib
 
 # RFB encoding numbers, and the pixel format asked for at handshake.
 ENC_RAW = 0
 ENC_COPYRECT = 1
 ENC_HEXTILE = 5
 ENC_TIGHT = 7
+ENC_ZRLE = 16
 
 # Tight's ten quality levels, as pseudo-encodings: -32 is level 0 (lossless) and
 # -23 is level 9. Sending them is a client saying it will take a lossy update,
@@ -126,7 +128,7 @@ class Reader:
 
 class Rfb:
     def __init__(self, host, port=5900, password=DEFAULT_PASSWORD, timeout=30.0,
-                 raw_only=False, copyrect=True, eds=False, tight=False):
+                 raw_only=False, copyrect=True, eds=False, tight=False, zrle=False):
         self.host = host
         self.port = port
         self.password = password
@@ -139,6 +141,9 @@ class Rfb:
         # rectangle landed -- which is fine for the question this mode exists to
         # answer, which is what Tight costs the *server* in bytes and updates.
         self.tight = tight
+        # ZRLE: palettes and runs through one zlib stream, as TigerVNC and macOS ask for it.
+        self.zrle = zrle
+        self._zlib = None
         # Write each Tight JPEG out where a real decoder can be pointed at it.
         # The server's bytes are the one thing a client that skips payloads
         # cannot judge, and a JPEG a viewer cannot decode is a frozen screen.
@@ -217,6 +222,8 @@ class Rfb:
             encodings = [ENC_HEXTILE, ENC_COPYRECT, ENC_RAW]
         else:
             encodings = [ENC_HEXTILE, ENC_RAW]
+        if self.zrle and not self.raw_only:
+            encodings.insert(0, ENC_ZRLE)
         if self.eds:
             encodings.append(ENC_EXTENDED_DESKTOP_SIZE)
         self.sock.sendall(bytes([2, 0]) + struct.pack(">H", len(encodings)) +
@@ -321,6 +328,8 @@ class Rfb:
                         self._hextile(fb, x, y, w, h, r)
                     elif enc == ENC_COPYRECT:
                         self._copyrect(fb, x, y, w, h, r)
+                    elif enc == ENC_ZRLE:
+                        self._zrle(fb, x, y, w, h, r)
                     elif enc == ENC_TIGHT:
                         self._tight(r, w, h)
                     elif enc == ENC_EXTENDED_DESKTOP_SIZE:
@@ -419,6 +428,70 @@ class Rfb:
             if b & 0x80:
                 n |= r.byte() << 14
         return n
+
+    def _zrle(self, fb, x, y, w, h, r):
+        """RFC 6143 7.7.6: a length, then zlib data that continues one stream per connection.
+        Pixels are 3-byte CPIXELs for this 32bpp, depth-24 format."""
+        n = r.u32()
+        if self._zlib is None:
+            self._zlib = zlib.decompressobj()
+        data = self._zlib.decompress(r.take(n))
+        p = 0
+
+        def cpix():
+            nonlocal p
+            v = data[p:p + 3] + b"\x00"
+            p += 3
+            return v
+
+        def run():
+            nonlocal p
+            total = 1
+            while True:
+                b = data[p]
+                p += 1
+                total += b
+                if b != 255:
+                    return total
+
+        for ty in range(0, h, 64):
+            th = min(64, h - ty)
+            for tx in range(0, w, 64):
+                tw = min(64, w - tx)
+                sub = data[p]
+                p += 1
+                tile = []
+                if sub == 0:
+                    tile = [cpix() for _ in range(tw * th)]
+                elif sub == 1:
+                    tile = [cpix()] * (tw * th)
+                elif 2 <= sub <= 16:
+                    pal = [cpix() for _ in range(sub)]
+                    bits = 1 if sub == 2 else 2 if sub <= 4 else 4
+                    for _ in range(th):
+                        acc, nb, row = 0, 0, []
+                        while len(row) < tw:
+                            if nb == 0:
+                                acc, nb = data[p], 8
+                                p += 1
+                            nb -= bits
+                            row.append(pal[(acc >> nb) & ((1 << bits) - 1)])
+                        tile += row
+                elif sub == 128:
+                    while len(tile) < tw * th:
+                        c = cpix()
+                        tile += [c] * run()
+                elif sub >= 130:
+                    pal = [cpix() for _ in range(sub - 128)]
+                    while len(tile) < tw * th:
+                        i = data[p]
+                        p += 1
+                        tile += [pal[i & 0x7F]] * (run() if i & 0x80 else 1)
+                else:
+                    raise RfbError("ZRLE subencoding %d" % sub)
+                for row in range(th):
+                    o = ((y + ty + row) * self.width + x + tx) * 4
+                    fb[o:o + tw * 4] = b"".join(tile[row * tw:(row + 1) * tw])
 
     def _raw(self, fb, x, y, w, h, r):
         data = r.take(w * h * 4)
