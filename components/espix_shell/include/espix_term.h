@@ -66,6 +66,8 @@ typedef struct {
      * the canvas and has nothing to coalesce.
      */
     void (*flush)(void *ctx);
+    /* The raw output, for a renderer with an emulator of its own: the grid and parser are then unused. */
+    void (*write)(void *ctx, const char *data, size_t len);
 } espix_term_view_t;
 
 typedef struct espix_term espix_term_t;
@@ -106,6 +108,9 @@ bool espix_term_stopping(const espix_term_t *t);
  * source of keys.
  */
 void espix_term_key(espix_term_t *t, uint32_t keysym, bool down);
+
+/* Bytes as if typed: what a renderer's own emulator encodes a key or a reply as. */
+void espix_term_input(espix_term_t *t, const char *data, size_t len);
 
 /* The grid and the cursor, for anything that needs to draw them again. */
 void espix_term_repaint(espix_term_t *t);

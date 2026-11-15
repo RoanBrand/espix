@@ -750,6 +750,12 @@ bool espix_term_resize(espix_term_t *t, int cols, int rows)
     if (cols == t->cols && rows == t->rows) {
         return true;
     }
+    if (t->view.write != NULL) {
+        t->cols = cols;
+        t->rows = rows;
+        espix_tty_set_winsize(t->tty, cols, rows);
+        return true;
+    }
 
     const size_t cells = (size_t)cols * (size_t)rows;
 
@@ -877,7 +883,11 @@ void espix_term_key(espix_term_t *t, uint32_t keysym, bool down)
             { 0xFF55, "\x1b[5~",  NULL },       /* Page Up */
             { 0xFF56, "\x1b[6~",  NULL },       /* Page Down */
             { 0xFF63, "\x1b[2~",  NULL },       /* Insert */
-            { 0xFF9F, "\x1b[3~",  NULL },       /* Delete */
+            { 0xFF9F, "\x1b[3~",  NULL },       /* KP_Delete */
+            { 0xFFFF, "\x1b[3~",  NULL },       /* Delete */
+            { 0xFF09, "\t",       NULL },       /* Tab */
+            { 0xFE20, "\x1b[Z",   NULL },       /* Shift+Tab */
+            { 0xFF1B, "\x1b",     NULL },       /* Escape */
             { 0xFFBE, "\x1bOP",   NULL },       /* F1-F12, as xterm sends them */
             { 0xFFBF, "\x1bOQ",   NULL },
             { 0xFFC0, "\x1bOR",   NULL },
@@ -920,9 +930,27 @@ void espix_term_key(espix_term_t *t, uint32_t keysym, bool down)
     (void)espix_tty_input(t->tty, &ch, 1);
 }
 
+void espix_term_input(espix_term_t *t, const char *data, size_t len)
+{
+    if (t != NULL && len > 0) {
+        (void)espix_tty_input(t->tty, data, len);
+    }
+}
+
 void espix_term_write(espix_term_t *t, const char *data, size_t len)
 {
     if (t == NULL) {
+        return;
+    }
+    if (t->view.write != NULL) {
+        /* The editor's probe, answered here: it blocks reading the answer, before the view can give one. */
+        if (t->editor_out && len >= 4 && memcmp(data, "\x1b[5n", 4) == 0) {
+            memcpy(t->reply, "\x1b[0n", 4);
+            t->reply_len = 4;
+            t->reply_pos = 0;
+            return;
+        }
+        t->view.write(t->view.ctx, data, len);
         return;
     }
     (void)xSemaphoreTakeRecursive(t->lock, portMAX_DELAY);
@@ -1001,7 +1029,14 @@ static void term_term_size(espix_session_t *s, int *cols, int *rows)
 
 static int term_write(espix_session_t *s, const char *data, size_t len)
 {
-    espix_term_write(term_of(s), data, len);
+    espix_term_t *t = term_of(s);
+
+    /* An emulator of the view's own gets output as a pty's reader does: through the tty's processing. */
+    if (t->view.write != NULL) {
+        (void)espix_tty_write(t->tty, data, len);
+        return (int)len;
+    }
+    espix_term_write(t, data, len);
     return (int)len;
 }
 
@@ -1087,7 +1122,11 @@ static ssize_t term_edit_write(int fd, const void *buf, size_t count)
     }
     (void)xSemaphoreTakeRecursive(t->lock, portMAX_DELAY);
     t->editor_out = true;
-    espix_term_write(t, buf, count);
+    if (t->view.write != NULL) {
+        (void)espix_tty_write(t->tty, buf, count);
+    } else {
+        espix_term_write(t, buf, count);
+    }
     t->editor_out = false;
     (void)xSemaphoreGiveRecursive(t->lock);
     return (ssize_t)count;
@@ -1230,6 +1269,7 @@ void espix_term_run(espix_term_t *t)
         /* Cleared before reuse, or the next session_run() would return
          * immediately and spin. */
         s->want_exit = false;
+        espix_env_set_login_defaults(s);
 
         /* The same greeting the serial console and an SSH login print, by
          * construction: both go through the same command. */
