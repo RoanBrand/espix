@@ -1,0 +1,22 @@
+# LVGL on espix: surfaces as displays, input as events, and espix's fonts.
+file(GLOB font_srcs "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.c")
+
+idf_component_register(
+    SRCS
+        "lvgl_port.c"
+        ${font_srcs}
+    INCLUDE_DIRS
+        "include"
+        "fonts"
+    REQUIRES
+        espix_display
+        lvgl
+    PRIV_REQUIRES
+        esp_timer
+        heap
+)
+
+# LVGL's default font is espix's UI font: everything that includes lvgl.h sees it through this header.
+idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
+target_include_directories(${lvgl_lib} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(${lvgl_lib} PUBLIC ${COMPONENT_LIB})
