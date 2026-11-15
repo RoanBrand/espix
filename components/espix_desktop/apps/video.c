@@ -26,11 +26,13 @@
 
 #include "espix_audio.h"
 #include "espix_audio_sink.h"
-#include "espix_desktop.h"
 #include "espix_display.h"
 #include "espix_kernel.h"
 #include "espix_task.h"
-#include "espix_widgets.h"
+#include "espix_fonts.h"
+#include "espix_icons.h"
+
+#include "desk.h"
 
 #define TAG "video"
 
@@ -41,18 +43,9 @@
 #define VIDEO_READ_STEP (64 * 1024)
 #define VIDEO_MAX_BYTES  (512u << 20)
 
-/* The desktop's frame and taskbar heights, repeated rather than shared. */
-#define VIDEO_TITLE_H   18
-#define VIDEO_TASKBAR_H 26
-
 /* The control band, over the bottom of the picture while it is shown. */
-#define BAND_H  40
-#define BTN_W   72
-#define BTN_H   24
-#define BTN_GAP 6
-
-#define CTL_HIDE_US   (2 * 1000 * 1000)
-#define DBLCLICK_US   (400 * 1000)
+#define BAND_H      44
+#define CTL_HIDE_MS 2000
 #define AV_STEP_US    (20 * 1000)
 #define AV_A2DP_US    (250 * 1000)      /* Bluetooth sinks buffer far more than a codec */
 #define AV_LOCAL_US   (40 * 1000)
@@ -108,7 +101,7 @@ typedef struct vctx {
     TaskHandle_t     task;
 } vctx_t;
 
-static espix_window_t   *s_win;
+static desk_win_t       *s_win;
 static char              s_path[ESPIX_PATH_MAX];
 static vctx_t           *s_ctx;
 static SemaphoreHandle_t s_vlock;
@@ -127,10 +120,10 @@ static uint32_t          s_dropped, s_done;
 static int64_t           s_stat_at;
 
 /* The controls. */
-static bool               s_ctl_on;
-static bool               s_ptr_in;     /* the pointer is over the window */
-static esp_timer_handle_t s_ctl_timer;
-static int64_t            s_click_us;
+static bool        s_ctl_on;
+static bool        s_ptr_in;            /* the pointer is over the window */
+static lv_timer_t *s_ctl_timer;
+static lv_obj_t   *s_band, *s_play_btn, *s_play_icon, *s_stats, *s_msg;
 
 static void vlock(void)
 {
@@ -756,63 +749,42 @@ static int64_t clock_us(vctx_t *v)
 }
 
 /* ------------------------------------------------------------------ */
-/* Geometry and drawing                                                */
+/* The picture                                                         */
 /* ------------------------------------------------------------------ */
 
 static espix_surface_t *video_src(const vctx_t *v)
 {
-    if (v == NULL) {
-        return NULL;
-    }
-    return (v->fit != NULL) ? v->fit : v->front;
+    return (v == NULL) ? NULL : (v->fit != NULL) ? v->fit : v->front;
 }
 
-/* The picture's place in the window, centred in the content. Under s_vlock. */
-static espix_rect_t video_pic(const espix_window_t *w, const vctx_t *v)
+/* The picture's place, centred in the content, in content coordinates. Under s_vlock. */
+static espix_rect_t video_pic(const vctx_t *v)
 {
     espix_surface_t   *src = video_src(v);
-    const espix_rect_t c   = espix_window_content(w);
+    const espix_rect_t c   = desk_win_content_rect(s_win);
 
     if (src == NULL) {
         return (espix_rect_t){ 0, 0, 0, 0 };
     }
     const int sw = espix_surface_width(src);
     const int sh = espix_surface_height(src);
-
-    return (espix_rect_t){ c.x + (c.w - sw) / 2, c.y + (c.h - sh) / 2, sw, sh };
+    return (espix_rect_t){ (c.w - sw) / 2, (c.h - sh) / 2, sw, sh };
 }
 
-/* The controls: the bottom of the content. */
-static espix_rect_t band_rect(const espix_window_t *w)
-{
-    const espix_rect_t c = espix_window_content(w);
-    return (espix_rect_t){ c.x, c.y + c.h - BAND_H, c.w, BAND_H };
-}
-
-/* 0 Play/Pause, 1 Restart, from the left. */
-static espix_rect_t video_btn(const espix_window_t *w, int i)
-{
-    const espix_rect_t b = band_rect(w);
-    return (espix_rect_t){ b.x + 8 + i * (BTN_W + BTN_GAP), b.y + (BAND_H - BTN_H) / 2,
-                           BTN_W, BTN_H };
-}
-
-/* Fit the picture into the content, down only; under s_vlock. */
-static void video_fit_locked(vctx_t *v, espix_window_t *w)
+/* Smaller when it does not fit the content, never bigger. Under s_vlock. */
+static void video_fit_locked(vctx_t *v)
 {
     espix_surface_free(v->fit);
     v->fit = NULL;
-
-    if (v->front == NULL || w == NULL) {
+    if (v->front == NULL || s_win == NULL) {
         return;
     }
-    const espix_rect_t c = espix_window_content(w);
+    const espix_rect_t c = desk_win_content_rect(s_win);
     if (v->fw <= c.w && v->fh <= c.h) {
         return;
     }
     int fw = c.w;
     int fh = (int)((int64_t)v->fh * c.w / v->fw);
-
     if (fh > c.h) {
         fh = c.h;
         fw = (int)((int64_t)v->fw * c.h / v->fh);
@@ -824,34 +796,28 @@ static void video_fit_locked(vctx_t *v, espix_window_t *w)
 }
 
 /* The compositor's call, under the canvas lock: the front frame, straight in. */
-static void video_overlay(espix_window_t *w, espix_canvas_t *c, int x, int y,
-                          espix_rect_t clip, void *ctx)
+static void video_overlay(void *ctx, espix_canvas_t *c, int x, int y, espix_rect_t clip)
 {
-    (void)w;
     (void)ctx;
-
     vlock();
     espix_surface_t *src = video_src(s_ctx);
     if (src != NULL) {
-        espix_canvas_blit_surface_rect(c, x, y, src,
-                                       (espix_rect_t){ clip.x - x, clip.y - y, clip.w, clip.h });
+        espix_canvas_blit_surface_rect(c, x, y, src, (espix_rect_t){ clip.x - x, clip.y - y, clip.w, clip.h });
     }
     vunlock();
 }
 
 /* The front frame's own JPEG, when it is shown unscaled; under the canvas lock. */
-static size_t video_overlay_jpeg(espix_window_t *w, void *ctx, uint8_t *out, size_t cap)
+static size_t video_overlay_jpeg(void *ctx, uint8_t *out, size_t cap)
 {
-    (void)w;
     (void)ctx;
-
     size_t n = 0;
 
     vlock();
     const vctx_t *v = s_ctx;
     if (v != NULL && v->fit == NULL && v->front_len > 0) {
         if (out == NULL) {
-            n = v->front_len;           /* the size only */
+            n = v->front_len;
         } else if (v->front_len <= cap) {
             memcpy(out, v->front_jpg, v->front_len);
             n = v->front_len;
@@ -861,118 +827,64 @@ static size_t video_overlay_jpeg(espix_window_t *w, void *ctx, uint8_t *out, siz
     return n;
 }
 
-/* Where the controls cover the picture, while they are shown. */
-static espix_rect_t ctl_over(espix_window_t *w)
+/* Where the band covers the picture while it is shown, content coordinates. */
+static espix_rect_t ctl_over(void)
 {
     if (!s_ctl_on) {
         return (espix_rect_t){ 0, 0, 0, 0 };
     }
     vlock();
-    const espix_rect_t pic = video_pic(w, s_ctx);
+    const espix_rect_t pic = video_pic(s_ctx);
     vunlock();
-
-    const espix_rect_t b  = band_rect(w);
-    const int          y0 = b.y > pic.y ? b.y : pic.y;
-    const int          y1 = (b.y + b.h) < (pic.y + pic.h) ? (b.y + b.h) : (pic.y + pic.h);
-    const int          x0 = b.x > pic.x ? b.x : pic.x;
-    const int          x1 = (b.x + b.w) < (pic.x + pic.w) ? (b.x + b.w) : (pic.x + pic.w);
-
-    if (x1 <= x0 || y1 <= y0) {
-        return (espix_rect_t){ 0, 0, 0, 0 };   /* the band is in the letterbox */
-    }
-    return (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 };
+    const espix_rect_t c = desk_win_content_rect(s_win);
+    return desk_rect_meet(pic, (espix_rect_t){ 0, c.h - BAND_H, c.w, BAND_H });
 }
 
-/* Tell the compositor where the picture and the controls are. Desktop lock held. */
-static void video_place(espix_window_t *w)
+/* Tell the compositor where the picture and the band are. */
+static void video_place(void)
 {
     vlock();
-    const espix_rect_t pic = video_pic(w, s_ctx);
+    const espix_rect_t pic = video_pic(s_ctx);
     vunlock();
-
-    espix_window_set_overlay(w, pic, pic.w > 0 ? video_overlay : NULL);
-    espix_window_set_overlay_jpeg(w, video_overlay_jpeg);
-    espix_window_set_overlay_over(w, ctl_over(w));
-}
-
-static void video_draw(espix_window_t *w, espix_surface_t *s, espix_rect_t r, void *ctx)
-{
-    (void)ctx;
-    (void)r;
-
-    const espix_rect_t c = espix_window_content(w);
-
-    vlock();
-    const bool have = video_src(s_ctx) != NULL;
-    const int  cur  = (s_ctx == NULL) ? 0 : s_ctx->cur;
-    const bool aud  = (s_ctx != NULL) && s_ctx->has_audio;
-    const bool live = (s_ctx != NULL) && s_ctx->a_live;
-    vunlock();
-
-    espix_surface_fill(s, c, 0x0000);
-    if (!have) {
-        espix_surface_text(s, c.x, c.y, s_err[0] != '\0' ? s_err : "no video", WGT_FG, WGT_BG);
-        return;
-    }
-    if (!s_ctl_on) {
-        return;
-    }
-
-    const espix_rect_t b = band_rect(w);
-    char               line[96];
-
-    espix_surface_fill(s, b, WGT_PANE);
-    espix_wgt_button(s, video_btn(w, 0), s_playing ? "Pause" : "Play", true, false);
-    espix_wgt_button(s, video_btn(w, 1), "Restart", true, false);
-
-    if (aud) {
-        snprintf(line, sizeof(line), "%d fps  %d dropped  frame %d  A/V %+d ms%s",
-                 s_fps, s_drops_shown, cur, (int)(s_av_off / 1000),
-                 live ? "" : "  (no audio)");
-    } else {
-        snprintf(line, sizeof(line), "%d fps  %d dropped  frame %d", s_fps, s_drops_shown, cur);
-    }
-    const int tx = video_btn(w, 1).x + BTN_W + 12;
-    espix_wgt_label(s, (espix_rect_t){ tx, b.y + (BAND_H - WGT_ROW_H) / 2,
-                                       b.x + b.w - tx - 8, WGT_ROW_H }, line, true);
+    desk_win_set_overlay(s_win, pic, pic.w > 0 ? video_overlay : NULL, video_overlay_jpeg, NULL);
+    desk_win_set_overlay_over(s_win, ctl_over());
 }
 
 /* ------------------------------------------------------------------ */
 /* The controls                                                        */
 /* ------------------------------------------------------------------ */
 
-static void ctl_hide_desk(void *arg);
-
-static void ctl_timer_fire(void *arg)
+static void ctl_text(void)
 {
-    (void)arg;
-    (void)espix_desktop_post(ctl_hide_desk, NULL);
-}
+    char line[112];
 
-static void ctl_arm(void)
-{
-    if (s_ctl_timer == NULL) {
-        const esp_timer_create_args_t a = { .callback = ctl_timer_fire, .name = "video-ctl" };
-        if (esp_timer_create(&a, &s_ctl_timer) != ESP_OK) {
-            s_ctl_timer = NULL;
-            return;
-        }
+    vlock();
+    const int  cur  = (s_ctx == NULL) ? 0 : s_ctx->cur;
+    const bool aud  = (s_ctx != NULL) && s_ctx->has_audio;
+    const bool live = (s_ctx != NULL) && s_ctx->a_live;
+    vunlock();
+    if (aud) {
+        snprintf(line, sizeof(line), "%d fps   %d dropped   frame %d   A/V %+d ms%s", s_fps, s_drops_shown,
+                 cur, (int)(s_av_off / 1000), live ? "" : "   (no audio)");
+    } else {
+        snprintf(line, sizeof(line), "%d fps   %d dropped   frame %d", s_fps, s_drops_shown, cur);
     }
-    (void)esp_timer_stop(s_ctl_timer);
-    (void)esp_timer_start_once(s_ctl_timer, CTL_HIDE_US);
+    lv_label_set_text(s_stats, line);
+    lv_label_set_text_static(s_play_icon, s_playing ? ESPIX_ICON_PAUSE : ESPIX_ICON_PLAY);
 }
 
-/* Show the controls (and restart their timeout). Desktop task. */
 static void ctl_show(void)
 {
     if (s_win == NULL) {
         return;
     }
-    ctl_arm();
+    lv_timer_reset(s_ctl_timer);
+    lv_timer_resume(s_ctl_timer);
     if (!s_ctl_on) {
         s_ctl_on = true;
-        espix_window_set_overlay_over(s_win, ctl_over(s_win));
-        espix_window_damage(s_win, band_rect(s_win));
+        ctl_text();
+        lv_obj_set_hidden(s_band, false);
+        desk_win_set_overlay_over(s_win, ctl_over());
     }
 }
 
@@ -981,34 +893,32 @@ static void ctl_hide(bool conceal)
     if (s_win == NULL) {
         return;
     }
+    lv_timer_pause(s_ctl_timer);
     if (s_ctl_on) {
         s_ctl_on = false;
-        espix_window_set_overlay_over(s_win, (espix_rect_t){ 0, 0, 0, 0 });
-        espix_window_damage(s_win, band_rect(s_win));
+        lv_obj_set_hidden(s_band, true);
+        desk_win_set_overlay_over(s_win, (espix_rect_t){ 0, 0, 0, 0 });
     }
     if (conceal) {
-        espix_desktop_cursor_conceal();     /* a still cursor would block pass-through */
+        comp_cursor_conceal();      /* a still cursor over the picture blocks its pass-through */
     }
 }
 
-static void ctl_hide_desk(void *arg)
+static void ctl_timer_cb(lv_timer_t *t)
 {
-    (void)arg;
+    (void)t;
     ctl_hide(s_ptr_in);
 }
 
-static void video_hover(espix_window_t *w, int x, int y, void *ctx)
+static void video_hover(desk_win_t *w, int x, int y, void *ctx)
 {
     (void)w;
+    (void)y;
     (void)ctx;
-
     s_ptr_in = (x >= 0);
     if (s_ptr_in) {
         ctl_show();
     } else {
-        if (s_ctl_timer != NULL) {
-            (void)esp_timer_stop(s_ctl_timer);
-        }
         ctl_hide(false);
     }
 }
@@ -1034,77 +944,61 @@ static void video_restart(void)
     video_kick();
 }
 
-static void video_pointer(espix_window_t *w, int x, int y, uint8_t buttons, void *ctx)
+static void play_clicked(lv_event_t *e)
 {
-    (void)ctx;
-
-    if (buttons == 0) {
-        return;
-    }
-    ctl_show();
-    if (espix_wgt_hit(video_btn(w, 0), x, y)) {
-        s_playing = !s_playing;
-    } else if (espix_wgt_hit(video_btn(w, 1), x, y)) {
-        video_restart();
-    } else {
-        const int64_t now = esp_timer_get_time();
-        if (now - s_click_us < DBLCLICK_US) {
-            espix_window_set_fullscreen(w, !espix_window_fullscreen(w));
-            s_click_us = 0;
-        } else {
-            s_click_us = now;
-        }
-        return;
-    }
+    (void)e;
+    s_playing = !s_playing;
     video_kick();
-    espix_window_damage(w, band_rect(w));
+    ctl_show();
+    ctl_text();
 }
 
-static void video_key(espix_window_t *w, uint32_t keysym, bool down, void *ctx)
+static void restart_clicked(lv_event_t *e)
+{
+    (void)e;
+    video_restart();
+    ctl_show();
+    ctl_text();
+}
+
+static void picture_event(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_DOUBLE_CLICKED) {
+        desk_win_set_fullscreen(s_win, !desk_win_fullscreen(s_win));
+    }
+    ctl_show();
+}
+
+static bool video_key(desk_win_t *w, uint32_t keysym, bool down, void *ctx)
 {
     (void)ctx;
-
     if (!down) {
-        return;
+        return true;
     }
     switch (keysym) {
-    case 0x20:                          /* space */
-        s_playing = !s_playing;
-        video_kick();
-        break;
-    case 'r':
-        video_restart();
-        break;
-    case 'f':
-        espix_window_set_fullscreen(w, !espix_window_fullscreen(w));
-        break;
-    case 0xFF1B:                        /* Escape */
-        espix_window_set_fullscreen(w, false);
-        break;
-    case '[':
-        s_av_off -= AV_STEP_US;
-        break;
-    case ']':
-        s_av_off += AV_STEP_US;
-        break;
-    default:
-        return;
+    case ' ':    s_playing = !s_playing; video_kick(); break;
+    case 'r':    video_restart(); break;
+    case 'f':    desk_win_set_fullscreen(w, !desk_win_fullscreen(w)); break;
+    case 0xFF1B: desk_win_set_fullscreen(w, false); break;
+    case '[':    s_av_off -= AV_STEP_US; break;
+    case ']':    s_av_off += AV_STEP_US; break;
+    default:     return false;
     }
     ctl_show();
-    espix_window_damage(w, band_rect(w));
+    ctl_text();
+    return true;
 }
 
-static void video_resize(espix_window_t *w, espix_rect_t content, void *ctx)
+static void video_resized(desk_win_t *w, void *ctx)
 {
-    (void)content;
+    (void)w;
     (void)ctx;
-
     vlock();
     if (s_ctx != NULL) {
-        video_fit_locked(s_ctx, w);
+        video_fit_locked(s_ctx);
     }
     vunlock();
-    video_place(w);
+    video_place();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1115,7 +1009,7 @@ static void video_band_desk(void *arg)
 {
     (void)arg;
     if (s_win != NULL && s_ctl_on) {
-        espix_window_damage(s_win, band_rect(s_win));
+        ctl_text();
     }
 }
 
@@ -1136,14 +1030,12 @@ static void video_stat(int cur)
     s_fps         = (int)((int64_t)s_done * 1000000 / elapsed);
     s_drops_shown = (int)s_dropped;
     if (s_av_ms != INT32_MIN) {
-        espix_klog(ESPIX_KLOG_INFO, TAG,
-                   "frame %d at %d fps, %u dropped: decode %d ms, audio %+d ms from video",
+        espix_klog(ESPIX_KLOG_INFO, TAG, "frame %d at %d fps, %u dropped: decode %d ms, audio %+d ms from video",
                    cur, s_fps, (unsigned)s_dropped, (int)(s_decode_us / n / 1000), s_av_ms);
     } else {
         espix_klog(ESPIX_KLOG_INFO, TAG, "frame %d at %d fps, %u dropped: decode %d ms",
                    cur, s_fps, (unsigned)s_dropped, (int)(s_decode_us / n / 1000));
     }
-
     s_dropped   = 0;
     s_decode_us = 0;
     s_done      = 0;
@@ -1151,22 +1043,20 @@ static void video_stat(int cur)
     (void)espix_desktop_post(video_band_desk, NULL);
 }
 
-/* A new frame: the picture only. The window may be gone by the time it runs. */
+/* A new frame: the picture only. The window may be gone by the time this runs. */
 static void video_repaint_desk(void *arg)
 {
     (void)arg;
-
     if (s_win == NULL) {
         return;
     }
     vlock();
-    const espix_rect_t pic = video_pic(s_win, s_ctx);
+    const espix_rect_t pic = video_pic(s_ctx);
     vunlock();
-
     if (pic.w > 0) {
-        espix_window_damage(s_win, pic);
+        desk_win_damage(s_win, pic);
     } else {
-        espix_window_repaint(s_win);
+        video_place();
     }
 }
 
@@ -1376,24 +1266,72 @@ static bool video_start(const char *path)
     return true;
 }
 
-espix_window_t *espix_video_open(const char *path)
+static void video_close(desk_win_t *w, void *ctx)
 {
+    (void)w;
+    (void)ctx;
+    if (s_ctl_timer != NULL) {
+        lv_timer_delete(s_ctl_timer);
+        s_ctl_timer = NULL;
+    }
+    s_win     = NULL;
+    s_playing = false;
+    s_ctl_on  = false;
+    s_ptr_in  = false;
+    s_path[0] = '\0';
+    video_retire();
+}
+
+static const desk_win_ops_t s_ops = {
+    .key     = video_key,
+    .close   = video_close,
+    .resized = video_resized,
+    .hover   = video_hover,
+};
+
+static lv_obj_t *band_button(lv_obj_t *parent, const char *icon, lv_event_cb_t cb, lv_obj_t **label)
+{
+    lv_obj_t *b = lv_button_create(parent);
+
+    lv_obj_set_size(b, 40, 32);
+    lv_obj_set_style_bg_color(b, desk_pal.hover, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = theme_icon(b, icon, 16);
+    lv_obj_center(l);
+    if (label != NULL) {
+        *label = l;
+    }
+    return b;
+}
+
+static const char *base_name(const char *path)
+{
+    const char *b = strrchr(path, '/');
+    return (b != NULL) ? b + 1 : path;
+}
+
+void video_open(const char *path)
+{
+    if (path == NULL) {
+        files_open("/home/esp");
+        return;
+    }
     if (s_win != NULL) {
-        if (path != NULL && path[0] != '\0' && strcmp(path, s_path) != 0) {
+        if (strcmp(path, s_path) != 0) {
             video_retire();
             if (video_start(path)) {
                 vlock();
                 if (s_ctx != NULL) {
-                    video_fit_locked(s_ctx, s_win);
+                    video_fit_locked(s_ctx);
                 }
                 vunlock();
             }
-            video_place(s_win);
+            desk_win_set_title(s_win, base_name(path));
+            video_place();
         }
-        espix_window_repaint(s_win);
-        return s_win;
+        desk_win_present(s_win);
+        return;
     }
-
     (void)video_start(path);
 
     vlock();
@@ -1401,58 +1339,52 @@ espix_window_t *espix_video_open(const char *path)
     const int ph = (s_ctx != NULL) ? s_ctx->fh : 120;
     vunlock();
 
-    espix_canvas_t *c  = espix_display_canvas();
-    const int       cw = (c != NULL) ? espix_canvas_width(c) : pw;
-    const int       ch = (c != NULL) ? espix_canvas_height(c) : ph;
-
-    int  ww = pw + 2 * 4;
-    int  wh = ph + VIDEO_TITLE_H + 2 * 4;
     /* Too big for a window but not for the screen: fullscreen, so it is not scaled. */
-    const bool fs = (ww > cw || wh > ch - VIDEO_TASKBAR_H) && pw <= cw && ph <= ch;
+    const int  cw = desk_canvas_w(), ch = desk_canvas_h();
+    const bool fs = (pw + 2 > cw || ph + DESK_TITLE_H + 2 > shell_work_h()) && pw <= cw && ph <= ch;
 
-    if (ww > cw) { ww = cw; }
-    if (wh > ch - VIDEO_TASKBAR_H) { wh = ch - VIDEO_TASKBAR_H; }
-    if (ww < 240) { ww = 240; }
-    if (wh < 140) { wh = 140; }
-
-    s_win = espix_window_new(40, 40, ww, wh, "video");
+    s_win = desk_win_new(base_name(path), LV_MAX(pw, 320), LV_MAX(ph, 140), &s_ops, NULL);
     if (s_win == NULL) {
         video_retire();
-        return NULL;
+        return;
     }
-    espix_window_set_draw(s_win, video_draw);
-    espix_window_set_pointer(s_win, video_pointer);
-    espix_window_set_key(s_win, video_key);
-    espix_window_set_resize(s_win, video_resize);
-    espix_window_set_hover(s_win, video_hover);
+    lv_obj_t *c = desk_win_content(s_win);
+    lv_obj_set_style_bg_color(c, lv_color_black(), 0);
+    lv_obj_set_clickable(c, true);
+    lv_obj_add_event_cb(c, picture_event, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(c, picture_event, LV_EVENT_DOUBLE_CLICKED, NULL);
+
+    s_msg = lv_label_create(c);
+    lv_obj_center(s_msg);
+    lv_label_set_text(s_msg, s_err[0] != '\0' ? s_err : "");
+
+    s_band = lv_obj_create(c);
+    lv_obj_remove_style_all(s_band);
+    lv_obj_set_size(s_band, LV_PCT(100), BAND_H);
+    lv_obj_align(s_band, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_opa(s_band, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(s_band, desk_pal.panel, 0);
+    lv_obj_set_style_pad_hor(s_band, 8, 0);
+    lv_obj_set_style_pad_column(s_band, 6, 0);
+    lv_obj_set_flex_flow(s_band, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_band, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_play_btn = band_button(s_band, ESPIX_ICON_PAUSE, play_clicked, &s_play_icon);
+    band_button(s_band, ESPIX_ICON_SKIP_BACK, restart_clicked, NULL);
+    s_stats = lv_label_create(s_band);
+    lv_obj_set_style_text_color(s_stats, desk_pal.text_dim, 0);
+    lv_obj_set_style_text_font(s_stats, &espix_font_ui_12, 0);
+    lv_obj_set_hidden(s_band, true);
+
+    s_ctl_timer = lv_timer_create(ctl_timer_cb, CTL_HIDE_MS, NULL);
+    lv_timer_pause(s_ctl_timer);
 
     vlock();
     if (s_ctx != NULL) {
-        video_fit_locked(s_ctx, s_win);
+        video_fit_locked(s_ctx);
     }
     vunlock();
-    video_place(s_win);
+    video_place();
     if (fs) {
-        espix_window_set_fullscreen(s_win, true);
+        desk_win_set_fullscreen(s_win, true);
     }
-    espix_window_repaint(s_win);
-    return s_win;
-}
-
-void espix_video_forget(void)
-{
-    s_win     = NULL;
-    s_playing = false;
-    s_ctl_on  = false;
-    s_ptr_in  = false;
-    s_path[0] = '\0';
-    if (s_ctl_timer != NULL) {
-        (void)esp_timer_stop(s_ctl_timer);
-    }
-    video_retire();
-}
-
-espix_window_t *espix_video_window(void)
-{
-    return s_win;
 }

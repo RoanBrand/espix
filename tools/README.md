@@ -324,6 +324,39 @@ change to the list.
 python3 tools/syscalls.py --write
 ```
 
+## gen-fonts.sh
+
+Regenerates the desktop's fonts and icons in `components/espix_lvgl/fonts/`:
+Inter for the interface, DejaVu Sans Mono and Terminus for the terminal, Lucide
+for icons, and LVGL's FontAwesome subset merged into the interface sizes so
+`LV_SYMBOL_*` keeps working. Every download is pinned by version and sha256 and
+cached in the work directory, and `lv_font_conv` is pinned too. The output is
+committed with each font's licence, so only a change of font or size needs it,
+and it needs Node (`npx`).
+
+```bash
+./tools/gen-fonts.sh             # cache in $TMPDIR/espix-gen-fonts
+```
+
+## fetch-libvterm.py
+
+Fetches libvterm's release tarball, pinned by sha256, into the gitignored
+`external/libvterm`; `components/libvterm` builds it for the desktop's terminal.
+The firmware build runs it before `project()`, and a stamp makes every later
+configure a no-op.
+
+## desktop-bench.py
+
+What the desktop costs a viewer, measured on the socket by `tests/lib/rfb.py`:
+first paint, a window drag (bytes and CopyRects per motion), a keystroke in the
+terminal (bytes and round trip), and a long listing (seconds and bytes). The
+desktop must be up with a terminal focused; coordinates come from `desktop ls`.
+ZRLE unless `--hextile`.
+
+```bash
+./tools/desktop-bench.py <host> --title 400,112 --type-at 400,300
+```
+
 ## Deploying an app
 
 Build it on the host, copy it over, run it by name:

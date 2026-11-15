@@ -1,12 +1,24 @@
 idf_component_register(
     SRCS
-        "desktop.c"
-        "widgets.c"
-        "settings.c"
-        "browser.c"
+        "desk.c"
+        "compositor.c"
+        "window.c"
+        "input.c"
+        "theme.c"
         "places.c"
-        "music.c"
-        "video.c"
+        "shell/shell.c"
+        "shell/background.c"
+        "shell/panel.c"
+        "shell/menu.c"
+        "shell/dialog.c"
+        "apps/registry.c"
+        "apps/about.c"
+        "apps/terminal.c"
+        "apps/files.c"
+        "apps/photo.c"
+        "apps/music.c"
+        "apps/video.c"
+        "apps/settings.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
@@ -14,6 +26,8 @@ idf_component_register(
     REQUIRES
         espix_display
     PRIV_REQUIRES
+        espix_lvgl
+        libvterm
         espix_fs
         espix_kernel
         espix_proc
@@ -22,4 +36,5 @@ idf_component_register(
         espix_bt
         espix_audio
         freertos
+        esp_timer
 )

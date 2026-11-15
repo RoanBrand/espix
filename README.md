@@ -50,10 +50,10 @@ together.
   - VFAT, exFAT, ext4 (via lwext4) for USB disks, LittleFS for `/` on internal flash.
   - MBR and GPT partition tables.
   - \>4GB files, and \>2TB partitions. (exFAT & ext4)
-- Simple graphical desktop:
-  - Showcase, mostly. very lacking.
-  - Simple windows, dragging, min/max/close btns. Taskbar, start btn/menu, and systray.
-  - File browser, image viewer (jpeg), audio player, video player (mjpeg/avi), terminal.
+- Graphical desktop, on LVGL:
+  - Windows with dragging, min/max/close, a taskbar, start menu and clock, on espix's own compositor.
+  - Terminal (xterm-compatible, by libvterm), files, photos (jpeg), music, video (mjpeg/avi), settings.
+  - Inter for the interface, DejaVu Sans Mono for the terminal, Lucide icons.
   - Accelerated with PPA/2D-DMA/JPEG hardware, where present (only P4/S31)
 - Remote desktop with VNC(RFB):
   - Access desktop or console, remotely.
@@ -138,7 +138,7 @@ which is also where the one build option hardware decides today is explained.
 | Audio | Choose the SBC quality | **yes** | `bluetoothctl quality 0|1|2` (mono ≤35, joint stereo ≤35, joint stereo ≤52); q2 is the default and applies to the next connect |
 | Audio | An I2S codec or the internal DAC | **yes** | the S31 coreboard's ES8311 over I2S/I2C both ways — the NS4150B amp out and the on-board mic in (`record`); the internal DAC is not wired up |
 | Audio | Resampling, volume, mixing | **yes** | a mixer sums every stream into the one sink, with per-stream and master volume and mute; a stream forwards, asks the sink to adopt its rate, or converts at its own edge with `esp_asrc`; per-stream sink selection is still the gap — [ROADMAP](docs/ROADMAP.md#audio) |
-| Display | A desktop, served over VNC | **yes** | `vnc start` puts an 800x600 RGB565 framebuffer on port 5900 and speaks RFB (RFC 6143), so any VNC client is the monitor — no panel needed; Hextile keeps a flat first frame near 10 KiB rather than 1.9 MiB; [DISPLAY.md](docs/DISPLAY.md) |
+| Display | A desktop, served over VNC | **yes** | `vnc start` puts an 800x600 RGB565 framebuffer on port 5900 and speaks RFB (RFC 6143), so any VNC client is the monitor — no panel needed; ZRLE (deflated with the ROM's own compressor) sends the desktop's anti-aliased first frame in about 16 KiB, Hextile for clients without it; [DISPLAY.md](docs/DISPLAY.md) |
 | Display | The clients people actually use | **yes** | RFB 3.3 and 3.7/3.8, plus VNC authentication for the ones that insist on a password: TigerVNC, RealVNC on Android and macOS Screen Sharing have each painted a full desktop |
 | Display | Authentication | **partial** | VNC auth (DES) with a built-in default password, public on purpose; security type None is still offered to 3.7+ clients, so it is a compatibility mechanism rather than a security boundary — [DISPLAY.md](docs/DISPLAY.md) |
 | Display | A cursor, and a keyboard round-trip | **yes** | a server-side cursor plus a window that echoes keys; input is one entry point, so a viewer and a local keyboard or mouse arrive the same way |
@@ -146,10 +146,10 @@ which is also where the one build option hardware decides today is explained.
 | Display | Dragging a window | **yes** | CopyRect, so a four-pixel motion costs 8 KB rather than 301 KB — 37x, and the difference between a drag and a slideshow |
 | Display | 2D-DMA for moves and colour conversion | **partial** | in use as the JPEG codec's own engine and colour converter, serialised with the PPA by one arbiter (`espix_dma2d.h`); rectangle moves still go to PPA SRM |
 | Display | Testing a physical display | **planned** | parallel RGB or i8080 on any of the three; MIPI DSI is the P4's |
-| Display | A window system | **yes** | surfaces, z-order, focus, title-bar drag, minimise, maximise and close, and dirty-region repaint, with a taskbar: a launcher, a button per window and a live clock |
+| Display | A window system | **yes** | each window an LVGL display drawing into its own surface, composited by espix: z-order, click to focus, title-bar drag as copies, minimise, maximise, fullscreen and close, with a taskbar, start menu and clock; `desktop ls` says what is where — [DISPLAY.md](docs/DISPLAY.md#the-desktop) |
 | Display | Fitting a picture to a window | **yes** | `espix_surface_scale` — PPA SRM with the scale factors set, and a nearest-neighbour loop where there is no PPA at all, which is the S3 |
 | Display | Playing a video | **partial** | MJPEG — raw, or inside an AVI whose 16-bit PCM plays with it; fullscreen, with controls that hide. The S31 runs 1280x720 at 23-24 fps, the S3 drops frames to keep real time, and an unobscured window goes out as the frame's own JPEG in a Tight rectangle (~26 updates/s). No inter-frame codec — [DISPLAY.md](docs/DISPLAY.md#known-limitations) |
-| Display | A terminal you can work in | **yes** | the desktop's terminal window runs a real shell session — the same `espix_term` as the on-screen console, so the motd, the prompt, history, arrows, Ctrl-C and every command work there; a close button sits in the title bar |
+| Display | A terminal you can work in | **yes** | the desktop's terminal runs a real shell session in libvterm: xterm's scroll regions, alternate screen, 256 and 24-bit colour and UTF-8, so htop and nano draw as they do over SSH; anti-aliased text, box drawing drawn exactly, scrollback by wheel, scrollbar or Shift+PgUp |
 | Services | Scheduled work: a `cron` | **partial** | units with `every <interval>` — `autoupdate` is one, every 6h; crontab syntax, per-user jobs and `at` are not there |
 
 ## Getting started

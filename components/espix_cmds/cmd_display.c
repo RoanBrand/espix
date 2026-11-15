@@ -467,11 +467,7 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
     return 1;
 }
 
-/*
- * The placeholder desktop, claimed and released. It is what the display draws
- * when nothing owns the screen, so this puts it in front of a viewer -- which
- * is the only way to see the pointer until a real desktop program exists.
- */
+/* The desktop, claimed and released; `ls` says what is on it and where. */
 static int cmd_desktop(espix_session_t *s, int argc, char **argv)
 {
     const char *sub = (argc > 1) ? argv[1] : NULL;
@@ -516,7 +512,31 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    espix_eprintf(s, "usage: desktop [start | stop | status | open <path>]\n");
+    if (strcmp(sub, "ls") == 0) {
+        char *out = malloc(4096);
+
+        if (out == NULL) {
+            return 1;
+        }
+        if (espix_desktop_describe(out, 4096) == 0) {
+            espix_eprintf(s, "desktop: not running\n");
+            free(out);
+            return 1;
+        }
+        for (char *line = out, *nl; *line != '\0'; line = nl + 1) {
+            nl = strchr(line, '\n');
+            if (nl == NULL) {
+                espix_printf(s, "%s\n", line);
+                break;
+            }
+            *nl = '\0';
+            espix_printf(s, "%s\n", line);
+        }
+        free(out);
+        return 0;
+    }
+
+    espix_eprintf(s, "usage: desktop [start | stop | status | ls | open <app | path>]\n");
     return 1;
 }
 
@@ -528,8 +548,8 @@ static espix_cmd_t s_display_cmds[] = {
       .help = "the desktop on its own: the canvas a panel or local input uses",
       .usage = "display [start | stop | status | size <w>x<h> | bench [jpeg]]" },
     { .name = "desktop", .fn = cmd_desktop,
-      .help = "the placeholder desktop, so the pointer has something to draw on",
-      .usage = "desktop [start | stop | status]" },
+      .help = "the desktop: windows, a taskbar and the apps it ships with",
+      .usage = "desktop [start | stop | status | ls | open <app | path>]" },
 };
 
 void espix_cmds_register_display(void)

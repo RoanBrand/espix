@@ -741,6 +741,21 @@ dev_stick_part() {
     return 1
 }
 
+# dev_desk_at KIND [NAME] -- the centre of what `desktop ls` lists as KIND (start, menu, icon,
+# task, window), the one named NAME when given, as "X,Y"; empty when it is not there. A window's
+# title bar is its top row, so "window" answers a point on that.
+dev_desk_at() {
+    dev_run "desktop ls" | awk -v k="$1" -v n="${2:-}" '
+        $1 != k { next }
+        {
+            name = $2; gsub(/"/, "", name)
+            if (n != "" && name != n && index($0, "\"" n "\"") == 0) next
+            for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+,[0-9]+$/) { split($i, p, ","); split($(i + 1), s, "x"); break }
+            y = (k == "window") ? p[2] + 12 : p[2] + int(s[2] / 2)
+            printf "%d,%d\n", p[1] + int(s[1] / 2), y; exit
+        }'
+}
+
 # Is the test app on the device? A read, and nothing else.
 #
 # The suites used to call dev_testapp_sync() themselves -- four of them did --

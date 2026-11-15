@@ -199,8 +199,8 @@ is the price of not taking a watchdog reset.
 
 **The desktop launches apps from an icon.** Double-clicking a desktop icon runs
 the program full-screen: it claims the screen, and the desktop reclaims it when
-the app exits or is killed. Adding a program is one row in the `s_icons` table
-in `components/espix_desktop/desktop.c` plus its ELF in `/bin`; the launcher and
-its waiter live in the same file. The desktop also resets its pointer state on
+the app exits or is killed. Adding a program is one row in the `s_launchers`
+table in `components/espix_desktop/shell/background.c` plus its ELF in `/bin`;
+the launcher and its waiter are `desk_launch()` in `desk.c`. The desktop also resets its pointer state on
 reclaim, because the click that started the app sent its *release* to the app --
 without that, the first click after every app would be swallowed.

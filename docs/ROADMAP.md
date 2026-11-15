@@ -1055,6 +1055,63 @@ the RFB encoder.
 What remains is the progress UI: it is a bar rather than a cancel, so there is
 no way to stop a first launch short of killing it.
 
+## The desktop, further
+
+The desktop is LVGL on espix's compositor, with its apps built in
+([DISPLAY.md](DISPLAY.md#the-desktop)). What would come next, roughly in the
+order of what each unlocks:
+
+- **LVGL for apps that are not built in.** A program on the filesystem cannot
+  draw with LVGL: it gets a surface through `espix_gfx` and draws pixels. The
+  shape is one LVGL instance per app (`LV_ENABLE_GLOBAL_CUSTOM` keeps LVGL's
+  globals per instance), drawing into a surface the desktop composites like any
+  window. LVGL is several hundred KB of code, so not a copy per app: a shared
+  object exported to S3 apps the way libc is, and a U-mode library image on the
+  S31. The gate is the resident size a shared copy pins, measured first.
+- **A window API, modelled on Wayland.** What an app tells the desktop: a
+  surface, a buffer attached to it, damage, a commit. What the desktop tells it:
+  a size to draw at, focus, input. That is what `desk_win_*` is inside the
+  desktop, and what `espix_gfx`, which takes the whole screen, is not. Wayland's
+  model rather than X's, because this compositor already owns every pixel and a
+  client that draws its own buffer and says what changed is how it works. A
+  Wayland compatibility layer, the wire protocol for real clients, only once a
+  real client wants one.
+- **SDL2, then raylib and TinyGL or PortableGL, on that API.** SDL2's video
+  backend is a window, a framebuffer and events; raylib and the software GL
+  rasterisers sit on SDL or on a framebuffer. Each is a port of a library, not
+  kernel work.
+- **SquareLine Studio and the LVGL Editor**: a template whose output builds as
+  an espix app, once apps can use LVGL.
+- **The music player, on LVGL's music demo.** `lv_demo_music`, which Espressif's
+  LCD examples show off, is a finished player: spectrum, track list, transport.
+  The player now is a title, a state, a volume slider and Stop. The demo's fixed
+  track list becomes the file it was opened with (or its directory), its
+  spectrum is fed from the audio pipeline, and its images and fonts cost flash
+  to be weighed against the 4.1 MB kernel gate.
+- **RGB888.** The canvas and every surface are RGB565. Desktop code takes pixel
+  sizes from the surface rather than assuming two bytes, so a second format is a
+  format field on the surface and the canvas, LVGL's RGB888 drawing turned on
+  (`CONFIG_LV_DRAW_SW_SUPPORT_RGB888`, off now for flash), and the RFB
+  conversion. Each surface costs half as much again.
+- **Resizing a window by its edges.** A resize exists -- maximise and a change
+  of resolution both do one: the surface is reallocated, its LVGL display
+  pointed at the new one, and flex layouts reflow. What is missing is the
+  handle: a press on the border, an outline while dragging, one reallocation at
+  the release.
+- **A light theme and a wallpaper.** The palette is one table in `theme.c`. A
+  wallpaper needs a background surface, 960 KB at 800x600, which the solid
+  colour avoids.
+- **A clipboard.** RFB carries cut text both ways -- the server reads a
+  viewer's `ClientCutText` and drops it -- and LVGL's text areas would take it.
+- **The cursor as a pseudo-encoding.** RFB's Cursor pseudo-encoding gives the
+  viewer the sprite once and lets it draw it: no cursor pixels per move, and no
+  fix-up after a CopyRect.
+- **Notifications**, in the popup band above windows, for a finished download
+  or a paired device.
+- **App data at install time.** The first launch of plasma or doom fetches its
+  data (see above); a package manager would fetch at install, and the desktop
+  would list what is installed rather than a fixed pair.
+
 ## Further out
 
 Not costed, not committed to, and further from the current shape of espix than
@@ -1072,18 +1129,6 @@ other way round.
   devices and identifies them ([USB-HOST.md](USB-HOST.md)), so what it needs is a
   HID class driver beside the mass-storage one, not a second stack or a second
   role.
-
-- **A minimal 2D desktop environment**: a filesystem browser, a JPEG viewer, an
-  audio player for whatever formats decode cheaply, and video -- which on this
-  hardware means MJPEG, a sequence of JPEG frames, because the JPEG codec is the
-  only video decoder any of the targets has. The P4 is not the exception it read
-  as here: its H.264 block is an *encoder*, for a camera, and cannot play a file
-  back at all, while the JPEG codec is the S31's too. An MPEG container is
-  software the whole way down. These are *apps*, not kernel work -- which is the
-  point of the ELF loader and the export table, and the best argument for
-  keeping that boundary honest. The gap between here and there is mostly a
-  graphics stack and a windowing model, neither of which espix has any business
-  inventing.
 
 - **Arduino sketches and ESP-IDF examples, as apps.** Both platforms have an
   audience espix does not, and neither needs a new execution model to serve them:
@@ -1157,45 +1202,26 @@ short and by how much, and derive the formula from that. A region would then be
 the right size the first time on every target, with the verify loop kept as an
 assertion rather than as the mechanism.
 
-## The terminal's colour, font and rendering
+## Terminals
 
-What a cell can say is one byte of text and one byte of colour, and both of the
-next steps need more than that. In rough order of what it would buy:
+The desktop's terminal is libvterm drawn by LVGL, and has what this section used
+to ask for: box drawing drawn exactly, 256 and 24-bit colour, UTF-8, and a
+scroll that moves pixels rather than repainting them
+([DISPLAY.md](DISPLAY.md#the-terminal)). Two things are left.
 
-- **Box-drawing glyphs.** The motd's antenna is heavy box-drawing, and
-  term_glyph() approximates every one of those characters to a dash, a bar or a
-  plus, so the logo draws as an ASCII sketch of itself. Real glyphs need either a
-  spare byte range (0x80 and up) with every renderer's font index widened from
-  char, or a small procedural line drawer for the box characters. The second is
-  probably right: it covers light, heavy and double variants without a font of
-  its own, and lines land on exact pixel boundaries at any cell size.
-- **256 and true colour.** SGR 38;5;N and 38;2;r;g;b are reduced to the nearest
-  of the sixteen, which is honest but lossy, and is what Linux's own console
-  does. A terminal emulator's standard is 256 colours and 24-bit colour,
-  advertised as `TERM=xterm-256color` and `COLORTERM=truecolor`, and that is the
-  goal here. The screen is RGB565, so a cell's colours stored as RGB565 (two
-  bytes each) carry both: a 256-colour index is looked up once, true colour
-  loses only what the panel cannot show. The renderers draw a row as runs of
-  one colour today, so more colours per row costs more text calls. The
-  measurement to make first is how much of a screenful a colour-heavy program
-  like ls --color actually splits into runs.
-- **Wide, combining and non-ASCII text.** Everything outside ASCII becomes a
-  space, and there is no double-width handling, so a CJK line would be four
-  columns of nothing.
-- **A scroll is a pixel move, not a repaint.** This is the one left with
-  numbers behind it. A command that scrolls the screen repeatedly -- listing a
-  500-entry directory -- settles in 3.2 seconds, and what is left is the drawing:
-  every scrolled line repaints the whole grid from the model (28 rows, 2128
-  glyphs) and re-blits it. A scroll should *move* pixels instead. The shape: a
-  scroll callback on the terminal view; the window memmoving its surface up a row;
-  the console calling espix_canvas_move, which is already wired to CopyRect on the
-  wire and is the primitive dragged windows use; and then drawing only the newly
-  exposed row. That turns 2128 glyphs and a full-grid blit per line into one row.
-  The real work is in the compositor, which has to be told that a region moved
-  rather than changed -- desktop_repair() re-blits whatever it is given today.
-  Worth trying: the win is large and the measurement is already in place.
-- **Rendering cost, otherwise.** Output is drawn per row and the canvas is
-  composited once a frame (DAMAGE_FRAME_US in desktop.c), which is what the
-  eleven-to-three seconds above bought. Beyond the scroll, the S3 has no PPA where
-  the S31 and the P4 do -- a row-at-a-time blit is exactly where an accelerator
-  pays -- and the P4's panel path is a different renderer again.
+- **libvterm's screen, as a ring.** A long listing is slower than it was on the
+  old font8x8 terminal: 500 lines take about 1.0 s on the S31 (0.44 s before)
+  and 3.1 s on the S3 (1.97 s), about 12 and 69 ms per KiB of output, and the
+  time is libvterm's rather than the drawing's. Its screen is one array of
+  cells -- 80x24 cells of 36 bytes, 69 KB in PSRAM -- and a scroll memmoves all
+  of it for every line. A row index kept as a ring makes the scroll a rotation
+  and one cleared row. The change is to libvterm's own `screen.c` (its scroll
+  callback and the cell lookup), small and upstreamable, and the measurement is
+  already in place: `tools/desktop-bench.py --listing`.
+- **The on-screen console onto libvterm.** The canvas console is still
+  `espix_term`'s own grid: a byte of text and a byte of colour per cell, sixteen
+  colours, font8x8, and box drawing approximated by dashes and bars. libvterm
+  and the desktop terminal's renderer would give it everything above. What it
+  costs is the screen buffer and the fonts' flash on a board that runs no
+  desktop, and a renderer that draws into the canvas rather than into a
+  window's LVGL display.

@@ -1,0 +1,820 @@
+/*
+ * The compositor: layers -- a surface at a place, in a band -- put on the canvas in order.
+ *
+ * Every layer keeps its pixels, so a move or a raise is a blit and never a redraw, and a
+ * viewer is told to copy what it already has (RFB CopyRect) instead of being sent it again.
+ * What draws into a layer (LVGL, an overlay) only says which of its pixels changed; the
+ * damage collects here and goes onto the canvas once per frame, in one hold of the canvas
+ * so no update sees half of it.
+ */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "esp_timer.h"
+
+#include "desk.h"
+
+#define LAYER_MAX   24
+#define DAMAGE_MAX  16
+
+/* How often a drag lets the screen catch up: motions inside one tick are one motion. */
+#define DRAG_TICK_US (16 * 1000)
+
+struct desk_layer {
+    desk_band_t      band;
+    int              x, y;
+    espix_surface_t *surf;
+    bool             hidden;
+    void            *owner;
+
+    espix_rect_t         ov;        /* layer coordinates; empty: no overlay */
+    desk_overlay_fn      ov_fn;
+    desk_overlay_jpeg_fn ov_jpeg;
+    void                *ov_ctx;
+    espix_rect_t         ov_over;
+};
+
+/* Bottom first: the array is the stacking order, bands kept in order within it. */
+static desk_layer_t *s_layers[LAYER_MAX];
+static int           s_n;
+
+static espix_rect_t s_dmg[DAMAGE_MAX];
+static int          s_ndmg;
+
+static desk_layer_t *s_drag;
+static int64_t       s_drag_at;
+static espix_rect_t  s_drag_shown;      /* where the screen last had the dragged layer */
+
+/* ------------------------------------------------------------------ */
+/* Rectangles                                                          */
+/* ------------------------------------------------------------------ */
+
+espix_rect_t desk_rect_meet(espix_rect_t a, espix_rect_t b)
+{
+    const int x0 = a.x > b.x ? a.x : b.x;
+    const int y0 = a.y > b.y ? a.y : b.y;
+    const int x1 = (a.x + a.w) < (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    const int y1 = (a.y + a.h) < (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+
+    return (x1 > x0 && y1 > y0) ? (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 }
+                                : (espix_rect_t){ 0, 0, 0, 0 };
+}
+
+espix_rect_t desk_rect_union(espix_rect_t a, espix_rect_t b)
+{
+    if (desk_rect_empty(a)) {
+        return b;
+    }
+    if (desk_rect_empty(b)) {
+        return a;
+    }
+    const int x0 = a.x < b.x ? a.x : b.x;
+    const int y0 = a.y < b.y ? a.y : b.y;
+    const int x1 = (a.x + a.w) > (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    const int y1 = (a.y + a.h) > (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+
+    return (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+bool desk_rect_empty(espix_rect_t r)
+{
+    return r.w <= 0 || r.h <= 0;
+}
+
+bool desk_rect_overlap(espix_rect_t a, espix_rect_t b)
+{
+    return !desk_rect_empty(a) && !desk_rect_empty(b)
+        && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+bool desk_rect_inside(espix_rect_t in, espix_rect_t out)
+{
+    return in.x >= out.x && in.y >= out.y
+        && in.x + in.w <= out.x + out.w && in.y + in.h <= out.y + out.h;
+}
+
+bool desk_rect_has(espix_rect_t r, int x, int y)
+{
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
+size_t desk_rect_cut(espix_rect_t r, espix_rect_t hole, espix_rect_t *out)
+{
+    if (!desk_rect_overlap(r, hole)) {
+        out[0] = r;
+        return 1;
+    }
+    size_t n = 0;
+
+    if (hole.y > r.y) {
+        out[n++] = (espix_rect_t){ r.x, r.y, r.w, hole.y - r.y };
+    }
+    if (hole.y + hole.h < r.y + r.h) {
+        out[n++] = (espix_rect_t){ r.x, hole.y + hole.h, r.w, r.y + r.h - (hole.y + hole.h) };
+    }
+    const int y0 = hole.y > r.y ? hole.y : r.y;
+    const int y1 = (hole.y + hole.h) < (r.y + r.h) ? (hole.y + hole.h) : (r.y + r.h);
+
+    if (hole.x > r.x) {
+        out[n++] = (espix_rect_t){ r.x, y0, hole.x - r.x, y1 - y0 };
+    }
+    if (hole.x + hole.w < r.x + r.w) {
+        out[n++] = (espix_rect_t){ hole.x + hole.w, y0, r.x + r.w - (hole.x + hole.w), y1 - y0 };
+    }
+    return n;
+}
+
+static int64_t rect_area(espix_rect_t r)
+{
+    return desk_rect_empty(r) ? 0 : (int64_t)r.w * r.h;
+}
+
+/* ------------------------------------------------------------------ */
+/* Layers                                                              */
+/* ------------------------------------------------------------------ */
+
+espix_rect_t comp_layer_rect(const desk_layer_t *l)
+{
+    if (l == NULL || l->surf == NULL) {
+        return (espix_rect_t){ 0, 0, 0, 0 };
+    }
+    return (espix_rect_t){ l->x, l->y, espix_surface_width(l->surf), espix_surface_height(l->surf) };
+}
+
+void            *comp_layer_owner(const desk_layer_t *l)    { return l->owner; }
+desk_band_t      comp_layer_band(const desk_layer_t *l)     { return l->band; }
+espix_surface_t *comp_layer_surface(desk_layer_t *l)        { return l->surf; }
+bool             comp_layer_hidden(const desk_layer_t *l)   { return l->hidden; }
+
+static int layer_index(const desk_layer_t *l)
+{
+    for (int i = 0; i < s_n; i++) {
+        if (s_layers[i] == l) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* Where a layer of this band goes to be the top of its band. */
+static int band_top_slot(desk_band_t band)
+{
+    int i = 0;
+
+    while (i < s_n && s_layers[i]->band <= band) {
+        i++;
+    }
+    return i;
+}
+
+desk_layer_t *comp_layer_new(desk_band_t band, int x, int y, espix_surface_t *s, void *owner)
+{
+    if (s == NULL || s_n >= LAYER_MAX) {
+        return NULL;
+    }
+    desk_layer_t *l = calloc(1, sizeof(*l));
+    if (l == NULL) {
+        return NULL;
+    }
+    l->band   = band;
+    l->x      = x;
+    l->y      = y;
+    l->surf   = s;
+    l->owner  = owner;
+    l->hidden = true;           /* shown by its owner once it has been drawn */
+
+    desk_lock();
+    const int at = band_top_slot(band);
+    memmove(&s_layers[at + 1], &s_layers[at], sizeof(s_layers[0]) * (size_t)(s_n - at));
+    s_layers[at] = l;
+    s_n++;
+    desk_unlock();
+    return l;
+}
+
+void comp_layer_free(desk_layer_t *l)
+{
+    if (l == NULL) {
+        return;
+    }
+    desk_lock();
+    const int i = layer_index(l);
+    if (i >= 0) {
+        if (!l->hidden) {
+            comp_damage(comp_layer_rect(l));
+        }
+        memmove(&s_layers[i], &s_layers[i + 1], sizeof(s_layers[0]) * (size_t)(s_n - i - 1));
+        s_layers[--s_n] = NULL;
+    }
+    if (s_drag == l) {
+        s_drag = NULL;
+    }
+    input_forget(l);
+    desk_unlock();
+    free(l);
+}
+
+void comp_layer_set_surface(desk_layer_t *l, espix_surface_t *s, int x, int y)
+{
+    if (l == NULL || s == NULL) {
+        return;
+    }
+    desk_lock();
+    const espix_rect_t was = comp_layer_rect(l);
+    l->surf = s;
+    l->x    = x;
+    l->y    = y;
+    if (!l->hidden) {
+        comp_damage(was);
+        comp_damage(comp_layer_rect(l));
+    }
+    desk_unlock();
+}
+
+void comp_layer_show(desk_layer_t *l, bool on)
+{
+    if (l == NULL || l->hidden == !on) {
+        return;
+    }
+    desk_lock();
+    l->hidden = !on;
+    comp_damage(comp_layer_rect(l));
+    desk_unlock();
+}
+
+bool comp_layer_raise(desk_layer_t *l)
+{
+    desk_lock();
+    const int i  = layer_index(l);
+    const int to = (i >= 0) ? band_top_slot(l->band) - 1 : -1;
+    const bool moved = i >= 0 && to > i;
+
+    if (moved) {
+        memmove(&s_layers[i], &s_layers[i + 1], sizeof(s_layers[0]) * (size_t)(to - i));
+        s_layers[to] = l;
+        if (!l->hidden) {
+            comp_damage(comp_layer_rect(l));
+        }
+    }
+    desk_unlock();
+    return moved;
+}
+
+desk_layer_t *comp_layer_top(desk_band_t band)
+{
+    for (int i = s_n - 1; i >= 0; i--) {
+        if (s_layers[i]->band == band && !s_layers[i]->hidden) {
+            return s_layers[i];
+        }
+    }
+    return NULL;
+}
+
+desk_layer_t *comp_layer_at(int x, int y)
+{
+    for (int i = s_n - 1; i >= 0; i--) {
+        if (!s_layers[i]->hidden && desk_rect_has(comp_layer_rect(s_layers[i]), x, y)) {
+            return s_layers[i];
+        }
+    }
+    return NULL;
+}
+
+void comp_layer_set_overlay(desk_layer_t *l, espix_rect_t r, desk_overlay_fn fn,
+                            desk_overlay_jpeg_fn jpeg, void *ctx)
+{
+    desk_lock();
+    l->ov      = (fn != NULL) ? r : (espix_rect_t){ 0, 0, 0, 0 };
+    l->ov_fn   = fn;
+    l->ov_jpeg = jpeg;
+    l->ov_ctx  = ctx;
+    comp_layer_damage(l, r);
+    desk_unlock();
+}
+
+void comp_layer_set_overlay_over(desk_layer_t *l, espix_rect_t r)
+{
+    desk_lock();
+    const espix_rect_t was = l->ov_over;
+
+    l->ov_over = desk_rect_empty(r) ? (espix_rect_t){ 0, 0, 0, 0 } : r;
+    comp_layer_damage(l, was);
+    comp_layer_damage(l, l->ov_over);
+    desk_unlock();
+}
+
+/* The overlay in canvas coordinates, or empty. */
+static espix_rect_t layer_ov(const desk_layer_t *l)
+{
+    if (l->ov_fn == NULL || desk_rect_empty(l->ov)) {
+        return (espix_rect_t){ 0, 0, 0, 0 };
+    }
+    return (espix_rect_t){ l->x + l->ov.x, l->y + l->ov.y, l->ov.w, l->ov.h };
+}
+
+/* ------------------------------------------------------------------ */
+/* Damage                                                              */
+/* ------------------------------------------------------------------ */
+
+/* Under the desktop lock. Nearby rectangles merge; a full list merges where it costs least. */
+void comp_damage(espix_rect_t r)
+{
+    const int cw = desk_canvas_w();
+    const int ch = desk_canvas_h();
+
+    r = desk_rect_meet(r, (espix_rect_t){ 0, 0, cw, ch });
+    if (desk_rect_empty(r)) {
+        return;
+    }
+    for (int i = 0; i < s_ndmg; i++) {
+        const espix_rect_t u = desk_rect_union(s_dmg[i], r);
+
+        if (rect_area(u) <= rect_area(s_dmg[i]) + rect_area(r) + 64 * 64) {
+            s_dmg[i] = u;
+            return;
+        }
+    }
+    if (s_ndmg < DAMAGE_MAX) {
+        s_dmg[s_ndmg++] = r;
+    } else {
+        int     best = 0;
+        int64_t grow = INT64_MAX;
+
+        for (int i = 0; i < s_ndmg; i++) {
+            const int64_t g = rect_area(desk_rect_union(s_dmg[i], r)) - rect_area(s_dmg[i]);
+            if (g < grow) {
+                grow = g;
+                best = i;
+            }
+        }
+        s_dmg[best] = desk_rect_union(s_dmg[best], r);
+    }
+    desk_wake();
+}
+
+void comp_layer_damage(desk_layer_t *l, espix_rect_t r)
+{
+    if (l == NULL || l->hidden || desk_rect_empty(r)) {
+        return;
+    }
+    desk_lock();
+    const espix_rect_t lr = comp_layer_rect(l);
+    comp_damage(desk_rect_meet((espix_rect_t){ l->x + r.x, l->y + r.y, r.w, r.h }, lr));
+    desk_unlock();
+}
+
+bool comp_pending(void)
+{
+    return s_ndmg > 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Cursor                                                              */
+/* ------------------------------------------------------------------ */
+
+/* The classic arrow, 12x19, in a box a pixel larger all round for its outline. */
+#define CUR_W  12
+#define CUR_H  19
+#define CUR_BW (CUR_W + 2)
+#define CUR_BH (CUR_H + 2)
+
+static const uint16_t s_arrow[CUR_H] = {
+    0x800, 0xC00, 0xA00, 0x900, 0x880, 0x840, 0x820, 0x810, 0x808, 0x804,
+    0x83E, 0x920, 0xA90, 0xC90, 0x848, 0x048, 0x024, 0x024, 0x018,
+};
+
+static uint16_t   s_fill[CUR_BH];
+static uint16_t   s_edge[CUR_BH];
+static espix_px_t s_under[CUR_BW * CUR_BH];
+static bool       s_cur_built;
+static bool       s_cur_on;
+static bool       s_cur_hidden;         /* concealed until the pointer next moves */
+static int        s_cx, s_cy;
+
+static bool arrow_bit(int bx, int by)
+{
+    const int ax = bx - 1, ay = by - 1;
+
+    return ax >= 0 && ax < CUR_W && ay >= 0 && ay < CUR_H
+        && (s_arrow[ay] & (1u << (CUR_W - 1 - ax)));
+}
+
+static void cursor_build(void)
+{
+    for (int by = 0; by < CUR_BH; by++) {
+        uint16_t f = 0, e = 0;
+
+        for (int bx = 0; bx < CUR_BW; bx++) {
+            const uint16_t bit = 1u << (CUR_BW - 1 - bx);
+
+            if (arrow_bit(bx, by)) {
+                f |= bit;
+                continue;
+            }
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    if (arrow_bit(bx + dx, by + dy)) {
+                        e |= bit;
+                    }
+                }
+            }
+        }
+        s_fill[by] = f;
+        s_edge[by] = e;
+    }
+    s_cur_built = true;
+}
+
+/* Put back what was under it. Canvas lock held. */
+static void cursor_off(espix_canvas_t *c)
+{
+    if (!s_cur_on) {
+        return;
+    }
+    const int   cw = espix_canvas_width(c);
+    const int   ch = espix_canvas_height(c);
+    espix_px_t *px = espix_canvas_pixels(c);
+
+    for (int by = 0; by < CUR_BH; by++) {
+        for (int bx = 0; bx < CUR_BW; bx++) {
+            const int x = s_cx - 1 + bx, y = s_cy - 1 + by;
+            if (x >= 0 && x < cw && y >= 0 && y < ch) {
+                px[(size_t)y * cw + x] = s_under[by * CUR_BW + bx];
+            }
+        }
+    }
+    espix_canvas_damage(c, (espix_rect_t){ s_cx - 1, s_cy - 1, CUR_BW, CUR_BH });
+    espix_canvas_set_cursor(c, (espix_rect_t){ 0, 0, 0, 0 });
+    s_cur_on = false;
+}
+
+/* Save what is under it, then draw it. Canvas lock held. */
+static void cursor_on(espix_canvas_t *c)
+{
+    if (s_cur_hidden) {
+        return;
+    }
+    if (!s_cur_built) {
+        cursor_build();
+    }
+    const int   cw = espix_canvas_width(c);
+    const int   ch = espix_canvas_height(c);
+    espix_px_t *px = espix_canvas_pixels(c);
+
+    for (int by = 0; by < CUR_BH; by++) {
+        for (int bx = 0; bx < CUR_BW; bx++) {
+            const int x = s_cx - 1 + bx, y = s_cy - 1 + by;
+            if (x < 0 || x >= cw || y < 0 || y >= ch) {
+                continue;
+            }
+            espix_px_t    *p   = &px[(size_t)y * cw + x];
+            const uint16_t bit = 1u << (CUR_BW - 1 - bx);
+
+            s_under[by * CUR_BW + bx] = *p;
+            if (s_fill[by] & bit) {
+                *p = 0xFFFF;
+            } else if (s_edge[by] & bit) {
+                *p = 0x0000;
+            }
+        }
+    }
+    espix_canvas_damage(c, (espix_rect_t){ s_cx - 1, s_cy - 1, CUR_BW, CUR_BH });
+    espix_canvas_set_cursor(c, (espix_rect_t){ s_cx - 1, s_cy - 1, CUR_BW, CUR_BH });
+    s_cur_on = true;
+}
+
+void comp_cursor_move(int x, int y)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (c == NULL) {
+        return;
+    }
+    const int cw = espix_canvas_width(c);
+    const int ch = espix_canvas_height(c);
+
+    x = (x < 0) ? 0 : (x >= cw) ? cw - 1 : x;
+    y = (y < 0) ? 0 : (y >= ch) ? ch - 1 : y;
+    if (x == s_cx && y == s_cy && s_cur_on) {
+        return;
+    }
+    espix_canvas_lock(c);
+    cursor_off(c);
+    s_cx         = x;
+    s_cy         = y;
+    s_cur_hidden = false;
+    cursor_on(c);
+    espix_canvas_unlock(c);
+}
+
+void comp_cursor_pos(int *x, int *y)
+{
+    *x = s_cx;
+    *y = s_cy;
+}
+
+void comp_cursor_conceal(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (c == NULL) {
+        return;
+    }
+    desk_lock();
+    espix_canvas_lock(c);
+    s_cur_hidden = true;
+    cursor_off(c);
+    espix_canvas_unlock(c);
+    desk_unlock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Composition                                                         */
+/* ------------------------------------------------------------------ */
+
+/* One layer's share of `r`: its pixels, its overlay over them, and what goes over that. */
+static void layer_compose(espix_canvas_t *c, desk_layer_t *l, espix_rect_t r)
+{
+    const espix_rect_t lr = desk_rect_meet(r, comp_layer_rect(l));
+
+    if (desk_rect_empty(lr)) {
+        return;
+    }
+    const espix_rect_t ov = layer_ov(l);
+    const espix_rect_t oc = desk_rect_meet(lr, ov);
+    espix_rect_t       parts[4];
+    size_t             np = 1;
+
+    parts[0] = lr;
+    if (!desk_rect_empty(oc)) {
+        np = desk_rect_cut(lr, oc, parts);
+    }
+    for (size_t i = 0; i < np; i++) {
+        espix_canvas_blit_surface_rect(c, l->x, l->y, l->surf,
+                                       (espix_rect_t){ parts[i].x - l->x, parts[i].y - l->y,
+                                                       parts[i].w, parts[i].h });
+    }
+    if (desk_rect_empty(oc)) {
+        return;
+    }
+    l->ov_fn(l->ov_ctx, c, ov.x, ov.y, oc);
+    espix_canvas_damage(c, oc);
+
+    const espix_rect_t over = desk_rect_meet(oc, (espix_rect_t){ l->x + l->ov_over.x,
+                                                                 l->y + l->ov_over.y,
+                                                                 l->ov_over.w, l->ov_over.h });
+    if (!desk_rect_empty(over)) {
+        espix_canvas_blit_surface_rect(c, l->x, l->y, l->surf,
+                                       (espix_rect_t){ over.x - l->x, over.y - l->y,
+                                                       over.w, over.h });
+    }
+}
+
+static void repair(espix_canvas_t *c, espix_rect_t r)
+{
+    int first = 0;
+
+    /* A layer that covers the region hides everything under it. */
+    for (int i = s_n - 1; i >= 0; i--) {
+        if (!s_layers[i]->hidden && desk_rect_inside(r, comp_layer_rect(s_layers[i]))) {
+            first = i;
+            break;
+        }
+    }
+    if (s_n == 0 || !desk_rect_inside(r, comp_layer_rect(s_layers[first]))) {
+        espix_canvas_fill(c, r, lv_color_to_u16(desk_pal.desktop));
+    }
+    for (int i = first; i < s_n; i++) {
+        if (!s_layers[i]->hidden) {
+            layer_compose(c, s_layers[i], r);
+        }
+    }
+}
+
+/* What a viewer may take as a JPEG instead of pixels: the top window's overlay, if clear. */
+static size_t photo_jpeg(void *ctx, uint8_t *out, size_t cap)
+{
+    desk_layer_t      *l  = ctx;
+    const espix_rect_t cb = { s_cx - 1, s_cy - 1, CUR_BW, CUR_BH };
+
+    if (l->ov_jpeg == NULL || !desk_rect_empty(l->ov_over)
+        || (s_cur_on && desk_rect_overlap(cb, layer_ov(l)))) {
+        return 0;
+    }
+    return l->ov_jpeg(l->ov_ctx, out, cap);
+}
+
+static void photo_publish(espix_canvas_t *c)
+{
+    const int    i  = layer_index(comp_layer_top(DESK_BAND_WIN));
+    espix_rect_t ov = (i >= 0) ? layer_ov(s_layers[i]) : (espix_rect_t){ 0, 0, 0, 0 };
+    bool         clear = !desk_rect_empty(ov);
+
+    for (int k = i + 1; clear && k < s_n; k++) {
+        clear = s_layers[k]->hidden || !desk_rect_overlap(comp_layer_rect(s_layers[k]), ov);
+    }
+    if (desk_rect_empty(ov)) {
+        espix_canvas_set_photo(c, ov, NULL, NULL);
+        return;
+    }
+    espix_canvas_set_photo(c, ov, clear ? photo_jpeg : NULL, s_layers[i]);
+}
+
+void comp_flush(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    desk_lock();
+    if (c == NULL || !desk_on_screen() || s_ndmg == 0) {
+        s_ndmg = 0;
+        desk_unlock();
+        return;
+    }
+    espix_rect_t dmg[DAMAGE_MAX];
+    const int    n = s_ndmg;
+
+    memcpy(dmg, s_dmg, sizeof(dmg[0]) * (size_t)n);
+    s_ndmg = 0;
+
+    espix_canvas_lock(c);
+    cursor_off(c);
+    for (int i = 0; i < n; i++) {
+        repair(c, dmg[i]);
+    }
+    photo_publish(c);
+    cursor_on(c);
+    espix_canvas_unlock(c);
+    desk_unlock();
+}
+
+void comp_repaint(void)
+{
+    desk_lock();
+    s_ndmg = 0;
+    comp_damage((espix_rect_t){ 0, 0, desk_canvas_w(), desk_canvas_h() });
+    desk_unlock();
+}
+
+void comp_resized(void)
+{
+    s_cur_on = false;
+    s_cx     = (s_cx >= desk_canvas_w()) ? desk_canvas_w() - 1 : s_cx;
+    s_cy     = (s_cy >= desk_canvas_h()) ? desk_canvas_h() - 1 : s_cy;
+    comp_repaint();
+}
+
+void comp_reset(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (c != NULL) {
+        espix_canvas_lock(c);
+        espix_canvas_set_photo(c, (espix_rect_t){ 0, 0, 0, 0 }, NULL, NULL);
+        espix_canvas_unlock(c);
+    }
+    s_n          = 0;
+    s_ndmg       = 0;
+    s_drag       = NULL;
+    s_cur_on     = false;
+    s_cur_hidden = false;
+}
+
+/*
+ * Pixels the layer's owner moved within its own surface, by dy rows, landing in `r` (layer
+ * coordinates). Where nothing covers it the canvas slides them too and a viewer is told to copy;
+ * otherwise they are damage like any other.
+ */
+void comp_layer_scrolled(desk_layer_t *l, espix_rect_t r, int dy)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    desk_lock();
+    const espix_rect_t lr  = comp_layer_rect(l);
+    const espix_rect_t dst = { lr.x + r.x, lr.y + r.y, r.w, r.h };
+    const espix_rect_t src = { dst.x, dst.y - dy, dst.w, dst.h };
+    const espix_rect_t scr = { 0, 0, desk_canvas_w(), desk_canvas_h() };
+    bool               clear = c != NULL && !l->hidden && desk_on_screen()
+                               && desk_rect_inside(dst, scr) && desk_rect_inside(src, scr)
+                               && desk_rect_empty(desk_rect_meet(desk_rect_union(dst, src), layer_ov(l)));
+
+    for (int k = layer_index(l) + 1; clear && k < s_n; k++) {
+        clear = s_layers[k]->hidden || !desk_rect_overlap(comp_layer_rect(s_layers[k]), desk_rect_union(dst, src));
+    }
+    if (!clear) {
+        comp_layer_damage(l, r);
+        desk_unlock();
+        return;
+    }
+    comp_flush();
+    espix_canvas_lock(c);
+    cursor_off(c);
+    espix_canvas_move(c, dst, src.x, src.y);
+    cursor_on(c);
+    espix_canvas_unlock(c);
+    desk_unlock();
+}
+
+/* ------------------------------------------------------------------ */
+/* Moves                                                               */
+/* ------------------------------------------------------------------ */
+
+void comp_drag_begin(desk_layer_t *l)
+{
+    s_drag       = l;
+    s_drag_at    = 0;
+    s_drag_shown = comp_layer_rect(l);
+}
+
+void comp_drag_end(void)
+{
+    desk_layer_t *l = s_drag;
+
+    s_drag = NULL;
+    if (l != NULL && (l->x != s_drag_shown.x || l->y != s_drag_shown.y)) {
+        comp_damage(desk_rect_union(s_drag_shown, comp_layer_rect(l)));
+    }
+}
+
+/*
+ * The copy a viewer is told to make: the layer where the viewer last saw it, clipped to the
+ * screen and kept clear of anything stacked above it, carried by the move. False when the
+ * layer is not on top or something above it is in the way, which sends pixels instead.
+ */
+static bool move_copy(const desk_layer_t *l, espix_rect_t from, int x, int y,
+                      espix_rect_t *src, espix_rect_t *dst)
+{
+    const int i = layer_index(l);
+    int       bottom = desk_canvas_h();
+
+    for (int k = i + 1; k < s_n; k++) {
+        const desk_layer_t *a  = s_layers[k];
+        const espix_rect_t  ar = comp_layer_rect(a);
+
+        if (a->hidden) {
+            continue;
+        }
+        if (a->band == DESK_BAND_WIN) {
+            return false;
+        }
+        /* A bar along the bottom: the copy stays above it. */
+        if (ar.x <= 0 && ar.x + ar.w >= desk_canvas_w() && ar.y + ar.h >= desk_canvas_h()) {
+            bottom = (ar.y < bottom) ? ar.y : bottom;
+        } else if (desk_rect_overlap(ar, desk_rect_union(from, comp_layer_rect(l)))) {
+            return false;
+        }
+    }
+    *src = desk_rect_meet(from, (espix_rect_t){ 0, 0, desk_canvas_w(), bottom });
+    *dst = (espix_rect_t){ src->x + (x - from.x), src->y + (y - from.y), src->w, src->h };
+    if (dst->y + dst->h > bottom) {
+        const int cut = dst->y + dst->h - bottom;
+        src->h -= cut;
+        dst->h -= cut;
+    }
+    if (dst->x < 0 || dst->x + dst->w > desk_canvas_w()) {
+        const int lcut = (dst->x < 0) ? -dst->x : 0;
+        const int rcut = (dst->x + dst->w > desk_canvas_w()) ? dst->x + dst->w - desk_canvas_w() : 0;
+        src->x += lcut;
+        dst->x += lcut;
+        src->w -= lcut + rcut;
+        dst->w -= lcut + rcut;
+    }
+    return !desk_rect_empty(*src) && !desk_rect_empty(*dst);
+}
+
+void comp_layer_move(desk_layer_t *l, int x, int y)
+{
+    if (l == NULL || (l->x == x && l->y == y)) {
+        return;
+    }
+    desk_lock();
+    const espix_rect_t was     = comp_layer_rect(l);
+    const bool         dragged = (l == s_drag);
+
+    l->x = x;
+    l->y = y;
+    if (l->hidden || (dragged && esp_timer_get_time() - s_drag_at < DRAG_TICK_US)) {
+        desk_unlock();
+        return;
+    }
+    const espix_rect_t from = dragged ? s_drag_shown : was;
+    const espix_rect_t now  = comp_layer_rect(l);
+    espix_rect_t       src, dst;
+    const bool         copy = move_copy(l, from, x, y, &src, &dst);
+
+    if (dragged) {
+        s_drag_at    = esp_timer_get_time();
+        s_drag_shown = now;
+    }
+    /* Composited now, then noted, in that order: the note must describe pixels already there. */
+    comp_damage(desk_rect_union(from, now));
+    comp_flush();
+
+    espix_canvas_t *c = espix_display_canvas();
+    if (copy && c != NULL) {
+        espix_canvas_lock(c);
+        espix_canvas_moved(c, dst, src.x, src.y);
+        espix_canvas_unlock(c);
+    }
+    desk_unlock();
+}

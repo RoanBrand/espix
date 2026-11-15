@@ -61,12 +61,11 @@ Three pieces, and the seams between them are the point:
   for a local keyboard or mouse, which is what that second input source turned
   out to be: `espix_usb` decodes boot-protocol HID reports into the same X11
   keysyms a viewer sends, so the console and the desktop cannot tell them apart,
-  and neither of them had to change. There is no input queue and no display task,
-  and a queue bought
-  nothing: it cost a copy per event, a 4 KiB task, and a priority inversion to
-  make one cursor move look synchronous. The pointer position belongs to the
-  service, because two sources feed it -- a viewer says *where* it is, a local
-  mouse says *how far* it moved.
+  and neither of them had to change. The service keeps no queue and no task of
+  its own: an owner that needs a thread keeps one, as the desktop does, because
+  LVGL runs on one task and the RFB task must not wait on a redraw. The pointer
+  position belongs to the service, because two sources feed it -- a viewer says
+  *where* it is, a local mouse says *how far* it moved.
 - **The screen has exactly one owner.** `espix_display_claim()` / `release()` /
   `owner()` name whose model is rendered, not who owns the canvas: each side
   keeps its own state and a switch is a repaint, which is what lets the console
@@ -131,6 +130,98 @@ Three preconditions when starting the editor here, each of which cost a bug:
   abandon the line -- not end of input; treating the two alike drops the
   console on Ctrl-C, which no other shell does.
 
+## The desktop
+
+`components/espix_desktop` is a screen owner like the console. LVGL 9.6
+(`components/espix_lvgl`) draws everything inside a surface; espix's own
+compositor does everything between surfaces.
+
+```
+ apps: terminal, files, photo, music, video, settings, about       apps/
+        | LVGL objects in a window's content area
+ shell: windows and chrome, taskbar, start menu, icons, dialogs    window.c input.c shell/
+        | one lv_display per surface, DIRECT into its pixels; a flush is damage
+ compositor: z-order, damage, repair, copies, overlays, cursor     compositor.c
+        | PPA blits on the S31, software on the S3
+ espix_display: canvas, owner, RFB, image and JPEG, the PPA arbiter
+```
+
+- **Every surface is an LVGL display.** A window, the taskbar, the start menu
+  and the icon column each own an RGB565 surface in PSRAM and an `lv_display` in
+  DIRECT mode whose one buffer is that surface. LVGL redraws only what was
+  invalidated, in place, and its flush becomes compositor damage for that
+  surface. A layer is shown after its first complete flush, so nothing appears
+  half drawn. A window's title bar and buttons are LVGL objects in its own
+  surface: decorations are the server's, as on a desktop with no client-side
+  ones.
+- **A move is a copy, never a redraw.** Moving, raising or restacking a layer is
+  a blit from surfaces that already hold their content, and the backend is told
+  which rectangle moved, so a viewer gets a CopyRect. Where no layer covers the
+  screen it is a fill: the background is a colour, not a surface.
+- **Overlays draw what LVGL does not.** A video frame or a photo is composited
+  from its own buffer, and if it came from a JPEG the backend sends that JPEG.
+- **The cursor is save-under**, and the canvas knows where it is
+  (`espix_canvas_set_cursor`). A viewer moves its copy of the cursor along with
+  a CopyRect, so the backend sends the boxes where the cursor was and is again
+  after any copy it did not move with.
+- **One task calls LVGL.** `espix:desktop` owns every LVGL object, and LVGL is
+  built with `LV_OS_NONE`, so nothing in it locks. Input, timers and requests
+  from other tasks arrive on the task's queue (`espix_desktop_post()`); each turn
+  drains the queue, runs LVGL's timers, and composites the damage. Pointer moves
+  are coalesced, and a long batch yields so a viewer keeps getting frames.
+  `desktop start`, `stop`, `open` and `ls` run on that task and are waited for.
+  LVGL's FreeRTOS mode would add a lock around every call to buy a second
+  software draw unit on the other core: a measurement to make, not a default.
+- **Input goes to the layer under the pointer**, and a press stays with the
+  layer that took it until the release. A press on a title bar drags; a double
+  press there maximises. Keys go to the focused window: its own key handler
+  first (the terminal, video), then LVGL's keypad and focus group. The wheel
+  scrolls whatever scrolls under the pointer, and a press within 12 pixels of a
+  scrollable object's right edge drags its scrollbar.
+- **Apps are a table** (`apps/registry.c`): a name, a label, an icon, whether
+  the start menu lists it, and the file extensions it opens. `desktop open
+  <name>` opens one, `desktop open <path>` opens a file with whatever claims its
+  extension, and Files does the same on a double click.
+- **Fonts and icons are generated.** Inter for the interface (12 to 20 px),
+  DejaVu Sans Mono for the terminal (an 8x17 cell), Lucide for icons, rendered
+  at 4 bits per pixel by `lv_font_conv` (`tools/gen-fonts.sh`) and committed
+  under `components/espix_lvgl/fonts/` with their licences, so a build needs no
+  Node. Colours, metrics and styles are in `theme.c`.
+- **`desktop ls`** prints each window (title, position, size, focused or
+  minimised), the taskbar's buttons, the start menu's rows while it is open, and
+  the icons. Tests find what to click there rather than hard-coding coordinates.
+
+### The terminal
+
+The desktop's terminal is libvterm 0.3.3 (`components/libvterm`, MIT) drawing
+into an LVGL widget. `espix_term` still runs the session -- the tty and its line
+discipline, the line editor, the shell -- and hands its raw output to the
+window, which feeds libvterm: xterm's scroll regions, the alternate screen,
+insert and delete line, UTF-8, 256 and 24-bit colour. That is what lets htop and
+nano draw as they do over SSH. On screen:
+
+- text in runs of one style, through LVGL's label drawing, anti-aliased;
+- box drawing and block elements as rectangles on exact cell boundaries, so
+  lines join;
+- colours through a 256-entry RGB565 table, with the Tango palette for the
+  first sixteen;
+- a block cursor, an outline while the window is not focused;
+- scrollback by wheel, scrollbar or Shift+PgUp/PgDn: 1000 lines with 8 MB of
+  PSRAM or more, 300 below that.
+
+Output is drained once a frame (14 ms) in chunks of up to 2 KiB, the window
+brought up to date before each. When libvterm scrolls the whole screen, the
+window moves its surface's rows and the compositor sends the move as a
+CopyRect, so a scrolling listing costs a copy and one new line per scroll.
+What is left is libvterm: it memmoves its screen buffer for every scrolled
+line, which is most of 12 ms per KiB of output on the S31 and 69 on the S3 (see
+ROADMAP).
+
+The line editor asks the terminal `ESC[5n` when a session starts. `espix_term`
+answers it before the window sees it, because the window is drawn on the very
+task that question would block. The on-screen console is still `espix_term`'s
+own grid, in font8x8.
+
 ## What the S31 gives us
 
 From `soc_caps.h` for `esp32s31`:
@@ -157,15 +248,30 @@ frame. Over WiFi that is a slideshow. So:
 
 1. **Raw** (encoding 0) -- mandatory, implemented. The fallback, and the
    reference the others are measured against.
-2. **Hextile** (encoding 5) -- implemented. A uniform 16x16 tile costs five
-   bytes instead of 512, so a flat desktop first-paints in about 10 KiB. This
-   is the *lossless* path, and it is the one that stays for text and UI edges.
-3. **JPEG via Tight** (pseudo-encoding) -- not yet. RFB supports carrying JPEG
-   inside the Tight encoding, which is exactly the standard path for
-   photographic content, and this chip has a **hardware JPEG encoder**. It is
-   lossy and blocky on sharp edges, which is why it complements Hextile rather
-   than replacing it: a hybrid encoder picks per rectangle.
-4. **PPA SRM** then does the crop, the scale to the client's size, and the
+2. **CopyRect** (encoding 1) -- implemented. A rectangle the client already
+   has, somewhere else: a dragged window, a scrolled terminal. Sixteen bytes.
+3. **Hextile** (encoding 5) -- implemented. A uniform 16x16 tile costs five
+   bytes instead of 512, and a tile that is flat plus an edge or a line of text
+   is a background and subrectangles. The lossless path for a client without
+   ZRLE.
+4. **ZRLE** (encoding 16) -- implemented, and preferred when a client offers it.
+   64x64 tiles, each a solid colour, a palette of up to 16 with packed indices,
+   a palette with runs, plain runs, or raw, then deflated by the ROM's miniz
+   with one zlib stream per connection, so the dictionary carries from one
+   update to the next. Anti-aliased text is why: a tile with a glyph edge in it
+   has a dozen shades, which costs Hextile a subrect each or the raw form. The
+   desktop's first frame is about 16 KiB, a keystroke in its terminal about 270
+   bytes.
+5. **JPEG via Tight** (encoding 7 with a quality level) -- implemented, for
+   photographic content and only for a client that allowed a lossy level. A
+   classifier picks per rectangle by colours and edges, the hardware codec
+   encodes (so only on a chip that has one), and a picture that was a JPEG to
+   begin with -- a photo or a video frame composited as an overlay -- is sent
+   as its own bytes. A screen owner that draws its own interface declares
+   itself `lossless` (`espix_screen_t`) and the classifier is skipped for
+   everything else: anti-aliased text classifies as photographic and came out
+   blurred.
+6. **PPA SRM** then does the crop, the scale to the client's size, and the
    RGB565 to RGB888/YUV conversion on the way in -- the CPU loop in
    `row_to_pf()` is precisely what it replaces. That loop already has two fast
    paths: RGB565 copies straight through when a client accepts the format
@@ -302,7 +408,7 @@ the threshold is for.
 
 `repaint` is what a window move costs, because occlusion means what was
 underneath is no longer known. `window content` is what one window costs on top
-of that, and it is `window_paint()`: the frame, the title, the outline, and a
+of that, drawn as font8x8 draws it: the frame, the title, the outline, and a
 grid of text.
 
 **The second row is the one that explained a slow drag, and it is not about the
@@ -411,45 +517,29 @@ answers "what do we actually need from these peripherals".
 
 **M3 -- a surface and compositor contract.** *Done, except the last two.*
 Surfaces, z-order, focus, a cursor layer and a window-manager API kept
-deliberately thin. Alpha via PPA BLEND and a `DesktopSize` pseudo-encoding are
-still unwritten, for the usual reason: nothing has needed them yet.
+deliberately thin. Alpha via PPA BLEND is still unwritten, for the usual reason:
+nothing has needed it yet.
 
 **M4 -- the first real app: an image viewer.** *Done.* It is the purest
 JPEG-accelerated demo and it needs no text-input model, which makes it the right
 first application -- before the file browser, the audio player, and the text
 editor.
 
-**M5 -- the shell around the apps.** *Started.* A taskbar along the bottom: a
-launcher that opens a menu, a button per window in the order the windows were
-opened, and a clock that reads the system clock the kernel already keeps. It is
-deliberately a look rather than a feature -- the tray reports the time and
-nothing else, and the menu has five items -- because it is the frame the rest of
-those apps will arrive in, and a frame is worth seeing before it is worth
-filling.
+**M5 -- the shell around the apps.** *Done.* A taskbar with a start menu, a
+button per window in the order the windows were opened, and a clock; the apps
+-- files, photos, music, video, a terminal, settings; and desktop icons that
+double-click into full-screen programs. All of it is drawn by LVGL on the
+compositor M3 built: see [The desktop](#the-desktop).
 
-M5 also grew the first thing that runs *in* that frame: a desktop icon that
-double-clicks into a full-screen app. The app claims the screen through
-`espix_gfx` (see `apps/README.md`), the desktop stops being the owner for as long
-as it runs, and a waiter reclaims it when the app exits or is killed. Two
+A full-screen program is the one thing that leaves the desktop. It claims the
+screen through `espix_gfx` (see `apps/README.md`), the desktop stops being the
+owner for as long as it runs, and a waiter reclaims it when the app exits or is killed. Two
 details are load-bearing. The canvas lock is **orphaned** rather than
 force-released if an app dies holding it, because a FreeRTOS mutex walks its
 holder's TCB on the next give and that TCB is gone. And the desktop resets its
 pointer state on reclaim, because the click that launched the app delivered its
 *release* to the app -- without that, the first click after every app is read as
 a button that never came up and is swallowed.
-
-What is not a look is the terminal window: it runs a real session, and it is the
-same `espix_term` the on-screen console runs rather than a second implementation
-of one. The terminal was lifted out of the console for it -- grid, CSI parser,
-UTF-8, editor, session -- and both are now a target and a task around a shared
-middle. The seam is three functions (a cell, a row, a blank screen), and the two
-things that want a terminal are drawn in completely different places: one into
-the canvas as the screen owner, the other into a window's surface as a client of
-the desktop.
-
-The longer list (radio status and volume in the tray, a file browser, image and
-movie viewer, audio player, text editor) is a GUI stack, and each of those is
-only worth starting once the layer under it is honest.
 
 ## Using it
 
@@ -461,7 +551,9 @@ espix> vnc nopassword         # back to no authentication
 espix> vnc stop               # stops the listener and frees the canvas
 
 espix> display start          # the canvas alone: what a panel or local input uses
-espix> desktop start          # the placeholder desktop, so there is something to draw on
+espix> desktop start          # the desktop; stop, status as you would expect
+espix> desktop open files     # an app by name, or a file by its path
+espix> desktop ls             # every window, button, menu row and icon, and where
 espix> display size 1024x768  # live resize; the viewer resizes, it does not reconnect
 ```
 
@@ -556,7 +648,7 @@ for what closing that gap would take.
 Then point any VNC client at `espix:5900` (or the address `vnc status` prints).
 Nothing is allocated at boot: `vnc start` (or `display start`) creates the
 canvas, and stopping gives all of it back. A client attaching when nothing owns
-the screen gets the console; `desktop start` is how you ask for the placeholder
+the screen gets the console; `desktop start` is how you ask for the desktop
 instead.
 
 ## Clients, and what they need
@@ -585,42 +677,37 @@ Two clients were tried first, and both taught something.
 
 ## Known limitations
 
-- **The launcher is a menu of hardcoded entries.** The desktop's icon table and
-  its start menu name their programs by absolute path; there is no app registry
-  yet. Double-click runs an external app full-screen and the desktop reclaims the
-  screen when it exits or is killed. A killed app that died holding the canvas
+- **The desktop's program icons are a fixed list.** The built-in apps come from
+  a table, but the icons for programs on the filesystem name plasma and doom;
+  nothing installs a program with a description the desktop could list.
+  Double-click runs one full-screen and the desktop reclaims the screen when it
+  exits or is killed. A killed app that died holding the canvas
   leaves the canvas lock orphaned for the rest of the boot -- correct rather than
   mutually exclusive, which is the price of not wedging the board.
-- **The file browser opens text, JPEG images, audio and MJPEG video, and
-  nothing else yet.**
-  It walks the tree, lists directories with their sizes, and navigates by mouse
-  and keyboard; a Places column holds home, the root, a few fixed directories
-  and the mounted volumes, which appear as desktop icons too -- the way a stick
-  is reached. A file whose extension the browser knows as text opens in the
-  editor, in a terminal window of its own; a .jpg or .jpeg opens in the image
-  viewer; an .mp3, .wav, .aac or .flac opens in the music player; a .mjpg or
-  .mjpeg opens in the video player, which plays it with the controls drawn over
-  the bottom of the picture and space, s, + and - on the keyboard. Anything else
-  reports "no handler yet" on the status line. Neither the browser nor the
-  desktop mounts anything itself.
-- **The video player reads raw MJPEG, and only raw MJPEG.** JPEG frames written
-  back to back with no container, because the JPEG codec is the only video
-  decoder any of the targets has: the S31 and the P4 decode each frame in it,
-  and the S3 in TJpgDec. An MPEG container is not close enough to reuse it --
-  inter-frame prediction is precisely what a JPEG decoder does not have. A frame
-  is decoded into a surface the player reuses, which on the S31 measures **5-6 ms
-  for 640x480**, and the player holds 24 fps. What does not hold is the far end:
-  a full-size window costs the RFB server ~58 ms an update at a 12 fps target
-  (canvas 16, encode 34, wire 7) and ~76 ms at 24, so a client sees about **8
-  updates a second and ~960 KB/s** either way. The encoder is the limit, and no
-  lossless encoding gets around it for photographic frames -- that is what
-  Tight+JPEG is for.
+- **Files opens text, JPEG images, audio and MJPEG video, and nothing else
+  yet.** It lists a directory with its subdirectories first and their sizes, and
+  navigates by mouse, wheel and keyboard; a places column holds home, the root,
+  a few fixed directories and the mounted volumes, which appear as desktop icons
+  too -- the way a stick is reached. Text opens in nano, in a terminal of its
+  own; .jpg and .jpeg in Photo; .mp3, .wav, .aac and .flac in Music; .avi, .mjpg
+  and .mjpeg in Video, which draws its controls over the bottom of the picture
+  and takes space, r, f, Esc, `[` and `]` from the keyboard. Neither Files nor
+  the desktop mounts anything itself.
+- **The video player reads MJPEG, raw or in an AVI with PCM audio, and nothing
+  else.** The JPEG codec is the only video decoder any of the targets has: the
+  S31 and the P4 decode each frame in it, and the S3 in TJpgDec. An MPEG
+  container is not close enough to reuse it -- inter-frame prediction is
+  precisely what a JPEG decoder does not have. On the S31 a 640x480 frame
+  decodes in **5-6 ms** and the player holds 24 fps. A viewer that accepts JPEG
+  gets each frame as the file's own JPEG; one that does not gets it through the
+  lossless encoder, which is then the limit.
 - **A JPEG has to be baseline; a progressive one shows "no image".** The decoder
   every target keeps is TJpgDec in the ROM, which is baseline only, and the
   reason a file failed is logged. Worth knowing when producing a test image:
   macOS `sips` re-encodes a JPEG as progressive if the source was progressive,
   and a round trip through PNG is the quick way to get baseline out of it.
-- **The console is sixteen colours, not 256 and not true colour.** A cell
+- **The on-screen console is sixteen colours, not 256 and not true colour**
+  (the desktop's terminal is all three). A cell
   carries an attribute byte -- foreground in the low nibble, background in the
   high -- which SGR sets, so a colouring program and the motd's logo look as they
   should. A program that asks for `38;5;N` or `38;2;r;g;b` gets the nearest of

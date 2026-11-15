@@ -1,0 +1,110 @@
+# The desktop, driven over VNC: its apps open by name, the start menu and the taskbar work, a
+# dragged window reaches a viewer as copies with nothing left behind, its UI is never sent as a
+# lossy JPEG, and stopping it gives back what it held.
+#
+# RESOURCES: exclusive -- one screen, and memory measured across it.
+#
+# With the app suites, because it starts VNC (see 63-desktop-term.sh).
+
+if [ "${ESPIX_APPS:-0}" != 1 ]; then
+    espix_skip "the desktop suites need --apps (or 'make test-apps')"
+    return 0
+fi
+
+desk_vnc_was=$(dev_run vnc)
+case $desk_vnc_was in *stopped*) dev_run "vnc start" >/dev/null ;; esac
+dev_run "desktop stop" >/dev/null
+
+VK="$ESPIX_ROOT/tests/lib/vnc_keys.py"
+PY="${ESPIX_PYTHON:-python3}"
+DESK_DIR=$(espix_mktemp_dir)
+
+desk_free() {   # <internal|psram>: free KB
+    dev_run "free" | awk -v k="$1" '$1 == k { print $4 }'
+}
+
+int_before=$(desk_free internal)
+ps_before=$(desk_free psram)
+
+dev_run "desktop start" >/dev/null
+assert_contains "the desktop shows its start button" "start " "$(dev_run 'desktop ls')"
+assert_contains "and the programs on the filesystem" 'icon "plasma"' "$(dev_run 'desktop ls')"
+
+# Every app the desktop ships, by name, and a picture by its path.
+for app in files terminal settings about; do
+    dev_run "desktop open $app" >/dev/null
+done
+"$PY" "$VK" - "jpeg:$DESK_DIR/test.jpg"
+dev_push "$DESK_DIR/test.jpg" "/home/$ESPIX_USER/desk-test.jpg" >/dev/null
+dev_run "desktop open /home/$ESPIX_USER/desk-test.jpg" >/dev/null
+sleep 2
+ls_out=$(dev_run "desktop ls")
+for title in '"/home/' '"Terminal"' '"Settings"' '"About"' '"desk-test.jpg"'; do
+    assert_contains "opens a window: $title" "$title" "$ls_out"
+done
+assert_contains "the last one opened has the keyboard" '"desk-test.jpg"' \
+    "$(printf '%s\n' "$ls_out" | grep focused)"
+
+# The taskbar: the focused window's button minimises it, and pressing it again brings it back.
+task=$(dev_desk_at task desk-test.jpg)
+"$PY" "$VK" "$ESPIX_HOST" "click:$task" >/dev/null 2>&1
+assert_contains "the taskbar minimises the window in front" "minimised" \
+    "$(dev_run 'desktop ls' | grep '"desk-test.jpg"')"
+"$PY" "$VK" "$ESPIX_HOST" "click:$task" >/dev/null 2>&1
+assert_not_contains "and brings it back" "minimised" "$(dev_run 'desktop ls' | grep '"desk-test.jpg"')"
+
+# A window dragged up past the top of the screen, the pointer still going after the drop.
+title=$(dev_desk_at window About)
+"$PY" "$VK" "$ESPIX_HOST" "click:$title" >/dev/null 2>&1
+drag=$("$PY" "$VK" "$ESPIX_HOST" "drag:$title,4,-6,16" 2>&1)
+case $drag in
+    *"stale=0 "*) espix_pass "a dragged window leaves nothing behind on a viewer ($drag)" ;;
+    *)            espix_fail "a dragged window leaves nothing behind on a viewer" "$drag" ;;
+esac
+copies=$(printf '%s\n' "$drag" | sed -n 's/.*copies=\([0-9]*\).*/\1/p')
+if [ -n "$copies" ] && [ "$copies" -ge 8 ]; then
+    espix_pass "and reaches it as copies ($copies CopyRects for 16 motions)"
+else
+    espix_fail "and reaches it as copies" "$drag"
+fi
+
+# A viewer that allows JPEG still gets the desktop's own pixels exactly.
+jpegs=$("$PY" -c '
+import sys
+sys.path.insert(0, sys.argv[2])
+from rfb import Rfb
+c = Rfb(sys.argv[1], tight=True); c.connect(); c.frame(full=True)
+c.type_text("ls /bin\n")
+for _ in range(10):
+    c.frame()
+print(c.wire["tight"]["rects"])
+c.close()' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
+assert_eq "the desktop's own pixels are never sent as JPEG" "0" "$jpegs"
+
+# The start menu brings an app forward.
+"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1
+row=$(dev_desk_at menu settings)
+"$PY" "$VK" "$ESPIX_HOST" "click:$row" "sleep:1" >/dev/null 2>&1
+assert_contains "the start menu brings an app forward" '"Settings"' \
+    "$(dev_run 'desktop ls' | grep focused)"
+
+# Stopping gives it all back: started and stopped again, then measured.
+dev_run "desktop stop" >/dev/null
+for _ in 1 2; do
+    dev_run "desktop start; desktop open terminal; desktop open files" >/dev/null
+    sleep 2
+    dev_run "desktop stop" >/dev/null
+done
+sleep 2
+int_after=$(desk_free internal)
+ps_after=$(desk_free psram)
+if [ -n "$int_after" ] && [ "$((int_before - int_after))" -le 4 ] && [ "$((ps_before - ps_after))" -le 64 ]; then
+    espix_pass "stopping gives back what it held (internal ${int_before}K then ${int_after}K, PSRAM ${ps_before}K then ${ps_after}K)"
+else
+    espix_fail "stopping gives back what it held" \
+        "internal ${int_before}K then ${int_after}K, PSRAM ${ps_before}K then ${ps_after}K"
+fi
+
+dev_run "rm /home/$ESPIX_USER/desk-test.jpg" >/dev/null 2>&1
+case $desk_vnc_was in *stopped*) dev_run "vnc stop" >/dev/null ;; esac
+rm -rf "$DESK_DIR"
