@@ -1,0 +1,14 @@
+menu "espix lvgl"
+
+    config ESPIX_LVGL
+        bool "LVGL"
+        default y
+        help
+            LVGL 9 with espix's port and fonts (components/espix_lvgl): what the
+            desktop draws with. Without the desktop nothing in the kernel calls
+            it yet and the linker drops it; it is here for LVGL apps to come.
+
+            Off, espix's port and fonts are not built, and LVGL, still compiled,
+            is called by nothing and dropped at the link.
+
+endmenu

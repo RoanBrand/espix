@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sdkconfig.h"
+
 #include "espix_cmds_priv.h"
 #include "espix_desktop.h"
 #include "espix_display.h"
@@ -467,6 +469,7 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
     return 1;
 }
 
+#if CONFIG_ESPIX_DESKTOP
 /* The desktop, claimed and released; `ls` says what is on it and where. */
 static int cmd_desktop(espix_session_t *s, int argc, char **argv)
 {
@@ -550,6 +553,7 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
     espix_eprintf(s, "usage: desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]\n");
     return 1;
 }
+#endif
 
 static espix_cmd_t s_display_cmds[] = {
     { .name = "vnc", .fn = cmd_vnc,
@@ -558,9 +562,11 @@ static espix_cmd_t s_display_cmds[] = {
     { .name = "display", .fn = cmd_display,
       .help = "the desktop on its own: the canvas a panel or local input uses",
       .usage = "display [start | stop | status | size <w>x<h> | bench [jpeg]]" },
+#if CONFIG_ESPIX_DESKTOP
     { .name = "desktop", .fn = cmd_desktop,
       .help = "the desktop: windows, a taskbar and the apps it ships with",
       .usage = "desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]" },
+#endif
 };
 
 void espix_cmds_register_display(void)

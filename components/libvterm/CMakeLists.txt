@@ -1,4 +1,5 @@
 # The ESP-IDF component for the libvterm that tools/fetch-libvterm.py puts in external/libvterm.
+# The desktop's terminal is its one user: without the desktop, only its headers.
 
 set(espix_libvterm "${CMAKE_CURRENT_LIST_DIR}/../../external/libvterm")
 
@@ -23,9 +24,11 @@ set(espix_libvterm_sources
 )
 
 set(espix_libvterm_abs "")
-foreach(src ${espix_libvterm_sources})
-    list(APPEND espix_libvterm_abs "${espix_libvterm}/src/${src}")
-endforeach()
+if(CONFIG_ESPIX_DESKTOP)
+    foreach(src ${espix_libvterm_sources})
+        list(APPEND espix_libvterm_abs "${espix_libvterm}/src/${src}")
+    endforeach()
+endif()
 
 idf_component_register(
     SRCS ${espix_libvterm_abs}
@@ -34,9 +37,11 @@ idf_component_register(
 )
 
 # Upstream's warnings, all benign; README.md lists each.
-target_compile_options(${COMPONENT_LIB} PRIVATE
-    -Wno-missing-field-initializers
-    -Wno-implicit-fallthrough
-    -Wno-maybe-uninitialized
-    -Wno-empty-body
-)
+if(espix_libvterm_abs)
+    target_compile_options(${COMPONENT_LIB} PRIVATE
+        -Wno-missing-field-initializers
+        -Wno-implicit-fallthrough
+        -Wno-maybe-uninitialized
+        -Wno-empty-body
+    )
+endif()

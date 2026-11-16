@@ -1,5 +1,8 @@
-idf_component_register(
-    SRCS
+# Off, only the header. Requirements stay unconditional: IDF reads them before a new option
+# has a value.
+set(srcs "")
+if(CONFIG_ESPIX_DESKTOP)
+    set(srcs
         "desk.c"
         "compositor.c"
         "window.c"
@@ -18,7 +21,12 @@ idf_component_register(
         "apps/photo.c"
         "apps/music.c"
         "apps/video.c"
-        "apps/settings.c"
+        "apps/settings.c")
+endif()
+
+idf_component_register(
+    SRCS
+        ${srcs}
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

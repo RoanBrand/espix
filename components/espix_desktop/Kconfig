@@ -1,0 +1,16 @@
+menu "espix desktop"
+
+    config ESPIX_DESKTOP
+        bool "The desktop"
+        depends on ESPIX_LVGL
+        default y
+        help
+            The windowed desktop: compositor, shell, its apps, libvterm for its
+            terminal, and the `desktop` command. Off, a screen still has the
+            on-screen console and full-screen apps.
+
+            Both chips run their image from PSRAM, so what is linked is PSRAM
+            spent for good: the desktop with LVGL, its fonts and libvterm is
+            about 410 KB, which on the S3 is 7% of the heap.
+
+endmenu

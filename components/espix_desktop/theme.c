@@ -109,6 +109,8 @@ void theme_item(lv_obj_t *o)
     lv_obj_add_style(o, &s_item_hover, LV_STATE_HOVERED);
     lv_obj_add_style(o, &s_item_focus, LV_STATE_FOCUS_KEY);
     lv_obj_add_style(o, &s_item_focus, LV_STATE_CHECKED);
+    /* Hovered outranks checked by LVGL's state order: a chosen row stays chosen under the pointer. */
+    lv_obj_add_style(o, &s_item_focus, LV_STATE_CHECKED | LV_STATE_HOVERED);
 }
 
 lv_obj_t *theme_icon(lv_obj_t *parent, const char *icon, int size)

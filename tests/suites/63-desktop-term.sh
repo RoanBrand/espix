@@ -12,6 +12,9 @@ if [ "${ESPIX_APPS:-0}" != 1 ]; then
     espix_skip "the desktop suites need --apps (or 'make test-apps')"
     return 0
 fi
+case $(dev_run "desktop status" 2>&1) in
+    *"command not found"*) espix_skip "this build has no desktop (CONFIG_ESPIX_DESKTOP)"; return 0 ;;
+esac
 if ! dev_testapp_present; then
     espix_skip "test app not built -- run 'make test-app'"
     return 0

@@ -134,7 +134,11 @@ Three preconditions when starting the editor here, each of which cost a bug:
 
 `components/espix_desktop` is a screen owner like the console. LVGL 9.6
 (`components/espix_lvgl`) draws everything inside a surface; espix's own
-compositor does everything between surfaces.
+compositor does everything between surfaces. Both are build options,
+`CONFIG_ESPIX_DESKTOP` and `CONFIG_ESPIX_LVGL`, on by default: what is linked
+costs PSRAM on both chips whether it runs or not, about 410 KB for the desktop
+(see KNOWN-ISSUES), and without them a screen has the console and full-screen
+apps.
 
 ```
  apps: terminal, files, photo, music, video, settings, about       apps/
@@ -728,7 +732,9 @@ Two clients were tried first, and both taught something.
   mutually exclusive, which is the price of not wedging the board.
 - **Files opens text, JPEG images, audio and MJPEG video, and nothing else
   yet.** It lists a directory with its subdirectories first and their sizes, and
-  navigates by mouse, wheel and keyboard; a places column holds home, the root,
+  navigates by mouse, wheel and keyboard. The list is readdir's, at once; the
+  sizes fill in from a task of their own, because a rootfs `stat` sniffs the
+  file for its mode (ROADMAP); a places column holds home, the root,
   a few fixed directories and the mounted volumes, which appear as desktop icons
   too -- the way a stick is reached. Text opens in nano, in a terminal of its
   own; .jpg and .jpeg in Photo; .mp3, .wav, .aac and .flac in Music; .avi, .mjpg

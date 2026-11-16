@@ -412,7 +412,12 @@ void espix_lv_pointer_feed(lv_display_t *d, int x, int y, bool down)
     p->px    = (int16_t)x;
     p->py    = (int16_t)y;
     p->pdown = down;
+
+    /* LVGL looks for what a moving pointer hovers on the default display, not the indev's. */
+    lv_display_t *was = lv_display_get_default();
+    lv_display_set_default(d);
     lv_indev_read(p->ptr);
+    lv_display_set_default(was);
 }
 
 bool espix_lv_pointer_grabbed(lv_display_t *d)

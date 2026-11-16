@@ -1,11 +1,15 @@
 # LVGL on espix: surfaces as displays, input as events, and espix's fonts.
-file(GLOB font_srcs "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.c")
+# Requirements stay unconditional: IDF reads them before a new option has a value. Off, only
+# the sources go, and LVGL, built but called by nothing, is dropped at the link.
+set(srcs "")
+if(CONFIG_ESPIX_LVGL)
+    file(GLOB font_srcs "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.c")
+    set(srcs "lvgl_port.c" "draw_ppa.c" ${font_srcs})
+endif()
 
 idf_component_register(
     SRCS
-        "lvgl_port.c"
-        "draw_ppa.c"
-        ${font_srcs}
+        ${srcs}
     INCLUDE_DIRS
         "include"
         "fonts"

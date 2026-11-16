@@ -2,6 +2,9 @@
  * Files: the desktop's window on the filesystem. Places down the left, the directory as a
  * list -- directories first, by name without regard to case -- and opening a file in
  * whatever app the registry says handles it. Reads only, and never mounts anything.
+ *
+ * The list is what readdir says, at once; the sizes follow from a task of their own, because
+ * a stat on the rootfs works out the file's mode and can take tens of milliseconds.
  */
 
 #include <dirent.h>
@@ -18,6 +21,7 @@
 #include "espix_icons.h"
 #include "espix_kernel.h"
 #include "espix_places.h"
+#include "espix_task.h"
 
 #include "desk.h"
 
@@ -28,12 +32,34 @@
 #define PLACES_W    150
 #define ROW_H       28
 
+#define SIZER_STACK 6144
+#define SIZER_BATCH 8
+
 typedef struct {
-    char     name[NAME_MAX_];
-    bool     is_dir;
-    bool     truncated;         /* the name did not fit: it cannot be opened */
-    uint32_t size;
+    char      name[NAME_MAX_];
+    bool      is_dir;
+    bool      truncated;        /* the name did not fit: it cannot be opened */
+    uint32_t  size;
+    lv_obj_t *size_label;       /* where the size goes when it is known; NULL for a directory */
 } entry_t;
+
+/* One listing's sizes, worked out off the desktop's task. */
+typedef struct {
+    uint32_t gen;
+    char     dir[ESPIX_PATH_MAX];
+    int      n;
+    struct {
+        char name[NAME_MAX_];
+        bool skip;
+    } ents[ENTRIES_MAX];
+} sizer_job_t;
+
+typedef struct {
+    uint32_t gen;
+    int      n;
+    int      idx[SIZER_BATCH];
+    uint32_t size[SIZER_BATCH];
+} sizer_out_t;
 
 static desk_win_t   *s_win;
 static lv_obj_t     *s_places_box, *s_path, *s_list, *s_status;
@@ -43,6 +69,7 @@ static char          s_cwd[ESPIX_PATH_MAX];
 static entry_t      *s_ents;
 static int           s_nents;
 static int           s_sel;     /* row 0 is "..", the listing follows */
+static volatile uint32_t s_gen; /* which listing a size is for; changes on every go() */
 
 static void go(const char *path);
 
@@ -137,13 +164,13 @@ static void scan(char *status, size_t len)
         ent->truncated = strlcpy(ent->name, e->d_name, sizeof(ent->name)) >= sizeof(ent->name);
         ent->is_dir    = (e->d_type == DT_DIR);
 
+        /* Only where readdir cannot say which it is: a directory is listed first. */
         char        child[ESPIX_PATH_MAX];
         struct stat st;
-        if (strlen(s_cwd) + 1 + strlen(e->d_name) < sizeof(child)) {
+        if (e->d_type == DT_UNKNOWN && strlen(s_cwd) + 1 + strlen(e->d_name) < sizeof(child)) {
             path_child(s_cwd, e->d_name, child, sizeof(child));
             if (stat(child, &st) == 0) {
                 ent->is_dir = S_ISDIR(st.st_mode);
-                ent->size   = (uint32_t)st.st_size;
             }
         }
     }
@@ -270,7 +297,100 @@ static void row_event(lv_event_t *e)
     }
 }
 
-static void row_add(const char *icon, const char *name, const char *size)
+/* ------------------------------------------------------------------ */
+/* Sizes                                                               */
+/* ------------------------------------------------------------------ */
+
+static void sizes_arrived(void *arg)
+{
+    sizer_out_t *o = arg;
+
+    if (s_win != NULL && o->gen == s_gen) {
+        for (int i = 0; i < o->n; i++) {
+            entry_t *e = &s_ents[o->idx[i]];
+            char     text[16];
+
+            e->size = o->size[i];
+            size_text(e->size, text, sizeof(text));
+            if (e->size_label != NULL) {
+                lv_label_set_text(e->size_label, text);
+            }
+        }
+    }
+    free(o);
+}
+
+/* A full queue is a busy desktop: wait for it a little rather than lose the sizes. */
+static void sizer_send(sizer_out_t **o)
+{
+    if (*o == NULL || (*o)->n == 0) {
+        return;
+    }
+    for (int tries = 0; tries < 20 && (*o)->gen == s_gen; tries++) {
+        if (espix_desktop_post(sizes_arrived, *o)) {
+            *o = NULL;
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(25));
+    }
+    (*o)->n = 0;
+}
+
+static void sizer_task(void *arg)
+{
+    sizer_job_t *job = arg;
+    sizer_out_t *o   = NULL;
+
+    for (int i = 0; i < job->n && job->gen == s_gen; i++) {
+        char        child[ESPIX_PATH_MAX];
+        struct stat st;
+
+        if (job->ents[i].skip) {
+            continue;
+        }
+        path_child(job->dir, job->ents[i].name, child, sizeof(child));
+        if (stat(child, &st) != 0) {
+            continue;
+        }
+        if (o == NULL && (o = calloc(1, sizeof(*o))) == NULL) {
+            break;
+        }
+        o->gen          = job->gen;
+        o->idx[o->n]    = i;
+        o->size[o->n++] = (uint32_t)st.st_size;
+        if (o->n == SIZER_BATCH || i + 1 == job->n) {
+            sizer_send(&o);
+        }
+    }
+    sizer_send(&o);
+    free(o);
+    heap_caps_free(job);
+}
+
+/* The sizes of what go() listed, from a task: the rows show at once and fill in. */
+static void sizer_start(void)
+{
+    sizer_job_t *job = heap_caps_calloc(1, sizeof(*job), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+
+    if (job == NULL) {
+        return;
+    }
+    job->gen = s_gen;
+    job->n   = s_nents;
+    strlcpy(job->dir, s_cwd, sizeof(job->dir));
+    for (int i = 0; i < s_nents; i++) {
+        strlcpy(job->ents[i].name, s_ents[i].name, sizeof(job->ents[i].name));
+        job->ents[i].skip = s_ents[i].is_dir || s_ents[i].truncated;
+    }
+    TaskHandle_t task = NULL;
+    if (espix_kthread_start(&(const espix_kthread_t){
+            .name = "espix:files", .fn = sizer_task, .arg = job, .stack = SIZER_STACK,
+            .priority = 3, .core = tskNO_AFFINITY }, &task) != ESP_OK || task == NULL) {
+        heap_caps_free(job);
+    }
+}
+
+static lv_obj_t *row_add(const char *icon, const char *name, const char *size)
 {
     lv_obj_t *r = lv_obj_create(s_list);
 
@@ -291,11 +411,13 @@ static void row_add(const char *icon, const char *name, const char *size)
     lv_label_set_text(l, name);
     lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_flex_grow(l, 1);
-    if (size != NULL) {
-        lv_obj_t *s = lv_label_create(r);
-        lv_label_set_text(s, size);
-        lv_obj_set_style_text_color(s, desk_pal.text_dim, 0);
+    if (size == NULL) {
+        return NULL;
     }
+    lv_obj_t *s = lv_label_create(r);
+    lv_label_set_text(s, size);
+    lv_obj_set_style_text_color(s, desk_pal.text_dim, 0);
+    return s;
 }
 
 /* The heading: the path, cut from the left when it does not fit, so the end is what shows. */
@@ -359,15 +481,15 @@ static void go(const char *path)
         return;
     }
     strlcpy(s_cwd, path, sizeof(s_cwd));
+    s_gen++;
     scan(status, sizeof(status));
 
     lv_obj_clean(s_list);
     row_add(ESPIX_ICON_ARROW_UP, "..", NULL);
     for (int i = 0; i < s_nents; i++) {
-        char size[16];
-        size_text(s_ents[i].size, size, sizeof(size));
-        row_add(icon_for(&s_ents[i]), s_ents[i].name, s_ents[i].is_dir ? NULL : size);
+        s_ents[i].size_label = row_add(icon_for(&s_ents[i]), s_ents[i].name, s_ents[i].is_dir ? NULL : "");
     }
+    sizer_start();
     s_sel = 0;
     select_row(0, true);
     lv_obj_scroll_to_y(s_list, 0, LV_ANIM_OFF);
@@ -421,6 +543,7 @@ static void files_close(desk_win_t *w, void *ctx)
     (void)w;
     (void)ctx;
     lv_async_call_cancel(deferred, NULL);
+    s_gen++;
     heap_caps_free(s_ents);
     s_ents = NULL;
     s_win  = NULL;

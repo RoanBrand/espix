@@ -151,6 +151,25 @@ things are as they are.
 
 ## Filesystem
 
+- **Mode bits stored, never sniffed.** A rootfs file nobody has chmod'ed has no
+  stored mode, so `stat()` works one out: directories 0755, and a file 0755 only
+  if opening it finds an ELF header (`looks_executable()` in
+  `components/espix_fs/mode.c`). That open is most of a `stat` -- about 50 ms a
+  file on the S31, 2.6 s of a 49-entry `ls -l`, and why the desktop's Files fills
+  its sizes in from a task of its own. Linux keeps the bits in the inode,
+  decides execute from them alone, and reads a header only at `execve()`; espix
+  can do the same, because LittleFS already carries its attribute:
+  - written at creation: `open(O_CREAT)` and `mkdir()` store `mode & ~umask` and
+    the creator's ids, ideally in the file's own first commit (LittleFS takes
+    user attributes in `lfs_file_config`), so a new file costs no extra write;
+  - written into the image: `tools/make-fs-image.sh` builds through
+    littlefs-python's API rather than its CLI and stamps each file from the
+    source tree's own bits (`/bin` 0755, the rest 0644) and owner rule;
+  - stamped once on a filesystem made before that, from the rule, so old ones
+    converge and the rule is left for volumes that cannot store anything;
+  - then `stat()` is LittleFS's stat and one attribute read, folded into one
+    directory lookup in the port if two still show.
+
 - **Owning the syscalls (option C), if the triggers arrive.** espix routes
   paths through ESP-IDF's VFS, which is enough for files but not for `select()`
   on one — that answers `ENOSYS` today. Owning the syscalls means implementing

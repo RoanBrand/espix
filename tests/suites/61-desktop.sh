@@ -10,6 +10,9 @@ if [ "${ESPIX_APPS:-0}" != 1 ]; then
     espix_skip "the desktop suites need --apps (or 'make test-apps')"
     return 0
 fi
+case $(dev_run "desktop status" 2>&1) in
+    *"command not found"*) espix_skip "this build has no desktop (CONFIG_ESPIX_DESKTOP)"; return 0 ;;
+esac
 
 desk_vnc_was=$(dev_run vnc)
 case $desk_vnc_was in *stopped*) dev_run "vnc start" >/dev/null ;; esac

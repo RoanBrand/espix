@@ -1008,18 +1008,15 @@ Alone it passed 15 runs of 15.
   320x240 canvas ends in a row of stray pixels, so the PPA's
   scale reads or writes past its last row.
 
-- **On a freshly created 320x240 desktop the icons cannot be clicked.** The
-  terminal window is 76 columns wide, which is 616 pixels, and
-  `espix_window_new()` keeps a window in the work area by moving it — `x = ww - w`,
-  then `x = 0` when that comes out negative. On a 320-pixel canvas the terminal
-  therefore lands at x = 0 and covers the whole launcher column, so the icons are
-  behind it and unpressable until it is minimised from the taskbar. A desktop
-  created at 640x480 has the terminal at x = 120, beside them — and one that is
-  *resized* down keeps that position, because `desktop_resized()` only pulls a
-  window back when it has left the work area entirely. So the same board behaves
-  differently depending on the resolution the desktop happened to start at, which
-  is why it is easy to miss. Nothing in the app launch depends on it, but
-  "launch it from the desktop icon" does.
+- **The desktop costs about 410 KB of PSRAM, running or not.** Both chips run
+  their image from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`, which is what lets a
+  flash write leave the cache on), so what is linked is PSRAM spent for good:
+  LVGL about 185 KB, its fonts 147, the desktop 46 and libvterm 23. The S3's
+  heap is 5710 KB where main's was 6118. That leaves Doom too little to start a
+  second time in a row on the S3 -- the killed first run leaves the heap in
+  pieces, the second is refused its 3.2 MB arena region, and VNC then has no
+  memory for a connection -- so 64-gfx fails there. `CONFIG_ESPIX_DESKTOP=n`
+  (and `CONFIG_ESPIX_LVGL=n`) gives it all back.
 
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
