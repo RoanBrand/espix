@@ -151,17 +151,24 @@ things are as they are.
 
 ## Filesystem
 
-- **Mode bits stored, never sniffed.** A rootfs file nobody has chmod'ed has no
-  stored mode, so `stat()` works one out: directories 0755, and a file 0755 only
-  if opening it finds an ELF header (`looks_executable()` in
+- **Mode bits stored, never sniffed.** All twelve bits, the uid and the gid are
+  stored -- one LittleFS user attribute, `ESPIX_FS_ATTR_POSIX` -- but only when
+  something differs from the rule: `chmod` and `chown` write it, and a create
+  writes it only where the creator asked for other than the rule would say
+  (`espix_fs_claim()`, which skips the write to save a metadata commit and to
+  stay clear of littlefs#1076, an attribute written to an open file). What
+  espix creates itself and everything in the rootfs image has none. So most
+  files have no stored mode, and `stat()` works one out: directories 0755, and a
+  file 0755 only if opening it finds an ELF header (`looks_executable()` in
   `components/espix_fs/mode.c`). That open is most of a `stat` -- about 50 ms a
   file on the S31, 2.6 s of a 49-entry `ls -l`, and why the desktop's Files fills
   its sizes in from a task of its own. Linux keeps the bits in the inode,
   decides execute from them alone, and reads a header only at `execve()`; espix
   can do the same, because LittleFS already carries its attribute:
-  - written at creation: `open(O_CREAT)` and `mkdir()` store `mode & ~umask` and
-    the creator's ids, ideally in the file's own first commit (LittleFS takes
-    user attributes in `lfs_file_config`), so a new file costs no extra write;
+  - written at every creation: `open(O_CREAT)` and `mkdir()` store `mode & ~umask`
+    and the creator's ids in the file's own first commit (LittleFS takes user
+    attributes in `lfs_file_config`), which costs no extra write and is not the
+    open-file case littlefs#1076 is about;
   - written into the image: `tools/make-fs-image.sh` builds through
     littlefs-python's API rather than its CLI and stamps each file from the
     source tree's own bits (`/bin` 0755, the rest 0644) and owner rule;
