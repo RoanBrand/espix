@@ -184,7 +184,7 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
 
         const char *fault = espix_display_accel_fault();
         if (fault != NULL) {
-            espix_printf(s, "accelerator: off -- %s\n", fault);
+            espix_printf(s, "accelerator: %s\n", fault);
         }
         return 0;
     }
@@ -512,13 +512,24 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    if (strcmp(sub, "ls") == 0) {
+    if (strcmp(sub, "redraw") == 0) {
+        if (!espix_desktop_redraw(!(argc >= 3 && strcmp(argv[2], "comp") == 0))) {
+            espix_eprintf(s, "desktop: not running\n");
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "ls") == 0 || strcmp(sub, "bench") == 0) {
         char *out = malloc(4096);
 
         if (out == NULL) {
             return 1;
         }
-        if (espix_desktop_describe(out, 4096) == 0) {
+        const bool   bench = sub[0] == 'b';
+        const size_t got   = bench ? espix_desktop_bench(out, 4096) : espix_desktop_describe(out, 4096);
+
+        if (got == 0) {
             espix_eprintf(s, "desktop: not running\n");
             free(out);
             return 1;
@@ -536,7 +547,7 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    espix_eprintf(s, "usage: desktop [start | stop | status | ls | open <app | path>]\n");
+    espix_eprintf(s, "usage: desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]\n");
     return 1;
 }
 
@@ -549,7 +560,7 @@ static espix_cmd_t s_display_cmds[] = {
       .usage = "display [start | stop | status | size <w>x<h> | bench [jpeg]]" },
     { .name = "desktop", .fn = cmd_desktop,
       .help = "the desktop: windows, a taskbar and the apps it ships with",
-      .usage = "desktop [start | stop | status | ls | open <app | path>]" },
+      .usage = "desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]" },
 };
 
 void espix_cmds_register_display(void)

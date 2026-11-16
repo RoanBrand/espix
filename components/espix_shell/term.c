@@ -79,6 +79,7 @@ struct espix_term {
     espix_tty_t      *tty;      /* the keys, and the line discipline between them and readers */
     SemaphoreHandle_t lock;     /* recursive: a write, which the viewer's echo can race */
     volatile bool quit;
+    bool          once;         /* `exit` ends the terminal, not just the session */
 
     /* Our answer to the editor's last query, read ahead of the keys typed before it; an app's goes into the tty. */
     bool    editor_out;
@@ -1259,11 +1260,11 @@ void espix_term_run(espix_term_t *t)
     }
 
     /*
-     * `exit` ends the session, not the terminal.
+     * `exit` ends the session, not the terminal -- unless the terminal is a window.
      *
      * A VT that dropped to a blank screen on logout would be a poor getty: what
      * follows an exit is a *fresh* session, which is what init respawning getty
-     * gives you on Linux. Only the terminal being stopped ends the loop.
+     * gives you on Linux. A terminal window closes instead (espix_term_once()).
      */
     do {
         /* Cleared before reuse, or the next session_run() would return
@@ -1281,7 +1282,14 @@ void espix_term_run(espix_term_t *t)
          * it returned. */
         espix_env_free(s);
         strlcpy(s->cwd, s->home[0] != '\0' ? s->home : "/", sizeof(s->cwd));
-    } while (!t->quit);
+    } while (!t->quit && !t->once);
+}
+
+void espix_term_once(espix_term_t *t)
+{
+    if (t != NULL) {
+        t->once = true;
+    }
 }
 
 void espix_term_stop(espix_term_t *t)

@@ -14,6 +14,10 @@ Each STEP, in order:
                         pixels where the viewer's picture differs from a fresh full frame,
                         and the median bytes per motion
     jpeg:PATH           write a small test JPEG to PATH on this machine (no host needed)
+    pump:S              take updates for S seconds, as a viewer does while it waits
+    check               take updates until the screen is still, then print "check stale=S": the
+                        pixels where the viewer's picture differs from a fresh full frame
+    snap:PATH           write a full frame to PATH, as raw 32-bit pixels
 
 Coordinates come from `desktop ls`, so the steps do not know the desktop's layout.
 """
@@ -86,6 +90,20 @@ def drag(c, x, y, dx, dy, n):
                                                 sizes[len(sizes) // 2]))
 
 
+def pump(c, secs):
+    end = time.time() + secs
+    while time.time() < end:
+        c.frame()
+
+
+def check(c):
+    pump(c, 1.5)
+    seen = bytes(c.fb)
+    full = bytes(c.frame(full=True))
+    stale = sum(1 for i in range(0, len(seen), 4) if seen[i:i + 3] != full[i:i + 3])
+    print("check stale=%d" % stale)
+
+
 def main():
     steps = sys.argv[2:]
     if steps and steps[0].startswith("jpeg:"):
@@ -110,7 +128,7 @@ def main():
             c.click(x, y, settle=0.8)
         elif kind == "type":
             c.type_text(arg + "\n")
-            time.sleep(2.0)
+            pump(c, 2.0)
         elif kind == "key":
             sym = int(arg, 0)
             c.key(sym, True)
@@ -121,6 +139,13 @@ def main():
             time.sleep(float(arg))
         elif kind == "drag":
             drag(c, *point(arg))
+        elif kind == "pump":
+            pump(c, float(arg))
+        elif kind == "check":
+            check(c)
+        elif kind == "snap":
+            with open(arg, "wb") as f:
+                f.write(bytes(c.frame(full=True)))
         else:
             sys.exit("unknown step: " + step)
     c.close()

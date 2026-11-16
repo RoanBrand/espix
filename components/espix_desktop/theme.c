@@ -88,6 +88,12 @@ void theme_apply(lv_display_t *d)
     lv_obj_set_style_bg_opa(lv_display_get_layer_top(d), LV_OPA_TRANSP, 0);
 }
 
+/* LVGL is going: its default theme goes with it. */
+void theme_stop(void)
+{
+    s_theme = NULL;
+}
+
 lv_style_t *theme_style_panel(void)     { return &s_panel; }
 lv_style_t *theme_style_scrollbar(void) { return &s_scrollbar; }
 

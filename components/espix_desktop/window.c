@@ -246,6 +246,9 @@ void desk_win_scroll(desk_win_t *w, espix_rect_t r, int dy)
     if (desk_rect_empty(r) || r.y - dy < 0 || r.y + r.h - dy > sh) {
         return;
     }
+    /* What is waiting to reach the canvas goes now, from the rows as they were. */
+    comp_flush();
+
     const size_t bytes = (size_t)r.w * sizeof(espix_px_t);
     if (dy < 0) {
         for (int y = r.y; y < r.y + r.h; y++) {

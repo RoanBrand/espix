@@ -164,14 +164,15 @@ compositor does everything between surfaces.
   (`espix_canvas_set_cursor`). A viewer moves its copy of the cursor along with
   a CopyRect, so the backend sends the boxes where the cursor was and is again
   after any copy it did not move with.
-- **One task calls LVGL.** `espix:desktop` owns every LVGL object, and LVGL is
-  built with `LV_OS_NONE`, so nothing in it locks. Input, timers and requests
-  from other tasks arrive on the task's queue (`espix_desktop_post()`); each turn
-  drains the queue, runs LVGL's timers, and composites the damage. Pointer moves
-  are coalesced, and a long batch yields so a viewer keeps getting frames.
-  `desktop start`, `stop`, `open` and `ls` run on that task and are waited for.
-  LVGL's FreeRTOS mode would add a lock around every call to buy a second
-  software draw unit on the other core: a measurement to make, not a default.
+- **One task calls LVGL.** `espix:desktop` owns every LVGL object. Input,
+  timers and requests from other tasks arrive on the task's queue
+  (`espix_desktop_post()`); each turn drains the queue, runs LVGL's timers, and
+  composites the damage. Pointer moves are coalesced, and a long batch yields so
+  a viewer keeps getting frames. `desktop start`, `stop`, `open`, `ls`, `bench`
+  and `redraw` run on that task and are waited for. LVGL is built on FreeRTOS
+  for one reason: two drawing threads, so a large redraw uses both cores. They
+  only render what a refresh hands them, and the refresh waits for them.
+  `desktop stop` deinitialises LVGL, and the threads' stacks go with it.
 - **Input goes to the layer under the pointer**, and a press stays with the
   layer that took it until the release. A press on a title bar drags; a double
   press there maximises. Keys go to the focused window: its own key handler
@@ -190,6 +191,34 @@ compositor does everything between surfaces.
 - **`desktop ls`** prints each window (title, position, size, focused or
   minimised), the taskbar's buttons, the start menu's rows while it is open, and
   the icons. Tests find what to click there rather than hard-coding coordinates.
+
+### Drawing a window, measured
+
+`desktop bench` draws each open window whole, five times in each way there is
+to draw it, and prints the fastest. With a terminal full of text, Settings,
+About and Files on /bin open, 800x600:
+
+| window | S31: one thread | + PPA fills | two threads | + PPA fills | partial | S3: one thread | two threads | partial |
+|---|---|---|---|---|---|---|---|---|
+| Terminal 654x444 | 40.6 ms | 35.2 | 26.9 | **25.2** | 81.9 | 79.2 | **70.9** | 106.7 |
+| Settings 602x468 | 25.3 | 21.3 | 17.2 | **15.4** | 63.3 | 58.2 | **48.4** | 92.8 |
+| Files 642x468 | 28.0 | 23.7 | 19.0 | **16.7** | 74.6 | 72.8 | **56.7** | 135.0 |
+| About 322x178 | 5.2 | 4.8 | 3.6 | **3.6** | 8.6 | 11.8 | **10.3** | 13.6 |
+
+- **The PPA takes LVGL's large fills on the S31** (`components/espix_lvgl/draw_ppa.c`):
+  opaque, square-cornered, 2048 pixels or more, in a display's own surface,
+  through espix's arbitrated fill rather than LVGL's stock PPA unit, which waits
+  for ever, bypasses the arbiter and sends a 32x32 fill to an engine four times
+  slower than the CPU there. It waits while the drawing threads draw, because
+  its cache maintenance covers whole rows, so beside them it only takes fills
+  of 64k pixels or more -- a window's background -- and gains 6-12%; smaller
+  ones cost more in stalled threads than they save.
+- **Two drawing threads** take 28-33% on the S31 and 10-22% on the S3, for two
+  6 KiB stacks of internal RAM (each peaked under 2 KiB).
+- **Partial rendering loses on both.** A 16 KiB internal buffer, copied into the
+  surface on flush, re-walks the widget tree for every band it draws, and that
+  costs more than PSRAM saves even on the S3. Every display draws straight into
+  its surface.
 
 ### The terminal
 
@@ -212,7 +241,18 @@ nano draw as they do over SSH. On screen:
 Output is drained once a frame (14 ms) in chunks of up to 2 KiB, the window
 brought up to date before each. When libvterm scrolls the whole screen, the
 window moves its surface's rows and the compositor sends the move as a
-CopyRect, so a scrolling listing costs a copy and one new line per scroll.
+CopyRect, so a scrolling listing costs a copy and one new line per scroll. A
+copy is only right if everything under it was right first, so the compositor
+composites what is waiting before the rows move, and the canvas carries damage
+not yet sent along with the move (`damage_carry()` in `display.c`); a second
+move before the next update turns the first into pixels rather than merging
+them, which only a dragged window may do. 63-desktop-term holds it to that: a
+viewer's picture after scrolling output equals a full frame, and the screen
+equals one drawn afresh (`desktop redraw`).
+
+`exit` closes the window: a terminal window runs one session
+(`espix_term_once()`), where the on-screen console starts another, as a getty
+does.
 What is left is libvterm: it memmoves its screen buffer for every scrolled
 line, which is most of 12 ms per KiB of output on the S31 and 69 on the S3 (see
 ROADMAP).
@@ -554,6 +594,8 @@ espix> display start          # the canvas alone: what a panel or local input us
 espix> desktop start          # the desktop; stop, status as you would expect
 espix> desktop open files     # an app by name, or a file by its path
 espix> desktop ls             # every window, button, menu row and icon, and where
+espix> desktop bench          # each window drawn whole, in each way there is to draw it
+espix> desktop redraw         # everything drawn and composited afresh ('comp': composited only)
 espix> display size 1024x768  # live resize; the viewer resizes, it does not reconnect
 ```
 

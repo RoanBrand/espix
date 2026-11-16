@@ -554,7 +554,8 @@ static lv_obj_t *slider_row(const char *name, int value, bool on, lv_event_cb_t 
         lv_obj_add_state(s, LV_STATE_DISABLED);
     }
     lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_set_style_margin_right(s, 10, 0);
+    /* The knob is centred on the track's end and the row clips: leave it room. */
+    lv_obj_set_style_pad_right(r, 12, 0);
     return s;
 }
 

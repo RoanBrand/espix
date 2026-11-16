@@ -44,6 +44,32 @@ assert_contains "and Up as ESC [ A to one that did not ask" \
     "first 1 1b, then poll 1, rest 5b 41" "$(dev_run 'cat /tmp/kb-plain')"
 dev_run "rm /tmp/kb-up /tmp/kb-f1 /tmp/kb-plain" >/dev/null 2>&1
 
+# Output that scrolls the screen reaches a viewer as it is on the board, and the board shows
+# what drawing the terminal afresh gives: scrolls are copies, so a wrong one stays on screen.
+title=$(dev_desk_at window Terminal)
+out=$("$PY" "$VK" "$ESPIX_HOST" "click:$title" "type:motd" "type:motd" "type:motd" check 2>&1)
+assert_contains "scrolling output reaches a viewer exactly" "check stale=0" "$out"
+
+TERM_DIR=$(espix_mktemp_dir)
+"$PY" "$VK" "$ESPIX_HOST" "snap:$TERM_DIR/before" >/dev/null 2>&1
+dev_run "desktop redraw" >/dev/null
+"$PY" "$VK" "$ESPIX_HOST" "pump:1" "snap:$TERM_DIR/after" >/dev/null 2>&1
+geom=$(dev_run 'desktop ls' | sed -n 's/^window "Terminal" \([0-9]*\),\([0-9]*\) \([0-9]*\)x\([0-9]*\).*/\1 \2 \3 \4/p')
+canvas_w=$(dev_run display | sed -n 's/.* \([0-9]*\)x[0-9]* canvas.*/\1/p')
+redrawn=$("$PY" -c '
+import sys
+a, b = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
+cw, x, y, w, h = (int(v) for v in sys.argv[3:8])
+print(sum(1 for r in range(y, y + h) for c in range(x, x + w)
+          if a[(r * cw + c) * 4:(r * cw + c) * 4 + 3] != b[(r * cw + c) * 4:(r * cw + c) * 4 + 3]))
+' "$TERM_DIR/before" "$TERM_DIR/after" "$canvas_w" $geom 2>&1)
+assert_eq "the terminal on screen is what drawing it afresh gives" "0" "$redrawn"
+rm -rf "$TERM_DIR"
+
+# `exit` ends a window's session, and the window with it.
+"$PY" "$VK" "$ESPIX_HOST" "click:$title" "type:exit" "pump:1" >/dev/null 2>&1
+assert_not_contains "exit closes the terminal's window" '"Terminal"' "$(dev_run 'desktop ls')"
+
 dev_run "desktop stop" >/dev/null
 case $term_desk_was in *"owner is desktop"*) dev_run "desktop start" >/dev/null ;; esac
 case $term_vnc_was in *stopped*) dev_run "vnc stop" >/dev/null ;; esac

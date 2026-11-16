@@ -31,6 +31,12 @@ bool espix_desktop_open(const char *what);
 /* What is on the screen and where, a line each, for scripts and tests. */
 size_t espix_desktop_describe(char *out, size_t len);
 
+/* The screen composited whole, every surface drawn again first if `surfaces`; false when down. */
+bool espix_desktop_redraw(bool surfaces);
+
+/* Each window drawn whole a few times in each render mode there is: the fastest, as text. */
+size_t espix_desktop_bench(char *out, size_t len);
+
 /* Run fn(arg) on the desktop's task. Never blocks; false when not running or full. */
 typedef void (*espix_desktop_fn_t)(void *arg);
 

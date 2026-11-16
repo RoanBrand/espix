@@ -45,6 +45,7 @@
 #define RING      (16 * 1024)
 #define DRAIN_MAX (8 * 1024)    /* per turn, so a flood cannot starve the rest of the desktop */
 #define DRAIN_US  (14 * 1000)   /* output in bulk is taken a frame at a time */
+#define ENDED_WAIT_MS 2000
 #define LINE_MAX_COLS ESPIX_TERM_MAX_COLS
 
 /* A scrollback cell: what is drawn, in eight bytes. */
@@ -1160,6 +1161,22 @@ static const desk_win_ops_t s_ops = {
     .focus   = term_focus,
 };
 
+typedef struct {
+    term_win_t       *tw;
+    SemaphoreHandle_t done;
+} ended_t;
+
+/* The session ended by itself (`exit`): its window goes, before the session is freed. */
+static void term_ended_call(void *arg)
+{
+    ended_t *e = arg;
+
+    if (e->tw->win != NULL && !e->tw->closing) {
+        desk_win_close(e->tw->win);
+    }
+    xSemaphoreGive(e->done);
+}
+
 static void term_task(void *arg)
 {
     term_win_t      *tw = arg;
@@ -1172,8 +1189,24 @@ static void term_task(void *arg)
     strlcpy(s->home, "/home/esp", sizeof(s->home));
     espix_term_run(tw->term);
 
-    espix_term_free(tw->term);
+    ended_t *e = calloc(1, sizeof(*e));
+    if (e != NULL && (e->done = xSemaphoreCreateBinary()) != NULL) {
+        e->tw = tw;
+        if (!tw->closing && espix_desktop_post(term_ended_call, e)
+            && xSemaphoreTake(e->done, pdMS_TO_TICKS(ENDED_WAIT_MS)) != pdTRUE) {
+            e = NULL;               /* still queued, and it holds the record: left to it */
+        }
+    }
+    if (e != NULL) {
+        if (e->done != NULL) {
+            vSemaphoreDelete(e->done);
+        }
+        free(e);
+    }
+
+    espix_term_t *t = tw->term;
     tw->term = NULL;
+    espix_term_free(t);
     if (!espix_desktop_post(term_free_call, tw)) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "terminal record left behind");
     }
@@ -1275,6 +1308,7 @@ void terminal_open(const char *cmd)
         term_free_call(tw);
         return;
     }
+    espix_term_once(tw->term);
     if (cmd != NULL && cmd[0] != '\0') {
         espix_term_feed(tw->term, cmd);
     }

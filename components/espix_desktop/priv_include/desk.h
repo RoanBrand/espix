@@ -151,6 +151,7 @@ typedef struct {
 extern const desk_palette_t desk_pal;
 
 void        theme_init(void);
+void        theme_stop(void);
 /* A display themed as the desktop: the default theme, espix's palette and fonts. */
 void        theme_apply(lv_display_t *d);
 /* Styles shared across the shell and the apps. */

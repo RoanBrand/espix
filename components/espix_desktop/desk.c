@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -424,8 +425,10 @@ static void stop_call(void *arg)
     comp_reset();
     input_reset();
     s_up = false;
-    /* What closing left for later goes now, while LVGL can still run it. */
+    /* What closing left for later goes now, while LVGL can still run it; then LVGL itself. */
     (void)espix_lvgl_run();
+    theme_stop();
+    espix_lvgl_deinit();
 }
 
 void espix_desktop_stop(void)
@@ -446,8 +449,12 @@ static void open_call(void *arg)
     if (desk_on_screen()) {
         const desk_app_t *app = apps_find(what);
 
+        struct stat st;
+
         if (app != NULL) {
             app->open(NULL);
+        } else if (stat(what, &st) == 0 && S_ISDIR(st.st_mode)) {
+            files_open(what);
         } else if (!apps_open_file(what)) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "%s: nothing opens it", what);
         }
@@ -510,6 +517,131 @@ size_t espix_desktop_describe(char *out, size_t len)
     }
     out[0] = '\0';
     if (s_task == NULL || !run_sync(describe_call, &d)) {
+        return 0;
+    }
+    return d.n;
+}
+
+/* ------------------------------------------------------------------ */
+/* What a window costs to draw                                         */
+/* ------------------------------------------------------------------ */
+
+#define BENCH_ROUNDS     5
+#define BENCH_PART_BYTES 16384
+#define BENCH_WIN_MAX    16
+
+enum { BENCH_SW, BENCH_PPA, BENCH_PARTIAL, BENCH_MODES };
+
+static const char *const s_bench_mode[BENCH_MODES] = { "software", "ppa", "partial" };
+
+static bool bench_mode(int m)
+{
+    espix_lv_accel_set(m == BENCH_PPA);
+    if (m == BENCH_PPA && !espix_lv_accel()) {
+        return false;
+    }
+    return espix_lv_partial_set(m == BENCH_PARTIAL ? BENCH_PART_BYTES : 0);
+}
+
+/* The fastest of a few full redraws, after one to warm the caches. */
+static uint32_t bench_redraw(lv_display_t *d)
+{
+    uint32_t best = UINT32_MAX;
+
+    for (int i = 0; i <= BENCH_ROUNDS; i++) {
+        lv_obj_invalidate(lv_display_get_screen_active(d));
+        const int64_t t0 = esp_timer_get_time();
+        lv_refr_now(d);
+        const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+        if (i > 0 && us < best) {
+            best = us;
+        }
+    }
+    return best;
+}
+
+static void bench_call(void *arg)
+{
+    describe_t *d = arg;
+    size_t      n = 0;
+    uint32_t    us[BENCH_MODES][BENCH_WIN_MAX];
+    bool        ran[BENCH_MODES] = { false };
+    int         nw = 0;
+
+    if (!desk_on_screen()) {
+        return;
+    }
+    for (int m = 0; m < BENCH_MODES; m++) {
+        if (!bench_mode(m)) {
+            continue;
+        }
+        ran[m] = true;
+        nw     = 0;
+        for (desk_win_t *w = desk_win_first(); w != NULL && nw < BENCH_WIN_MAX; w = desk_win_next(w)) {
+            if (!desk_win_hidden(w)) {
+                us[m][nw++] = bench_redraw(desk_win_display(w));
+            }
+        }
+    }
+    if (!bench_mode(BENCH_PPA)) {
+        (void)bench_mode(BENCH_SW);
+    }
+
+    int i = 0;
+    for (desk_win_t *w = desk_win_first(); w != NULL && i < nw && n < d->len; w = desk_win_next(w)) {
+        if (desk_win_hidden(w)) {
+            continue;
+        }
+        const espix_rect_t r = desk_win_rect(w);
+
+        n += (size_t)snprintf(d->out + n, d->len - n, "redraw \"%s\" %dx%d:", desk_win_title(w), r.w, r.h);
+        for (int m = 0; m < BENCH_MODES && n < d->len; m++) {
+            if (ran[m]) {
+                n += (size_t)snprintf(d->out + n, d->len - n, " %s %u.%02u ms", s_bench_mode[m],
+                                      (unsigned)(us[m][i] / 1000), (unsigned)(us[m][i] % 1000 / 10));
+            }
+        }
+        if (n < d->len) {
+            n += (size_t)snprintf(d->out + n, d->len - n, "\n");
+        }
+        i++;
+    }
+    d->n = (n < d->len) ? n : d->len - 1;
+}
+
+/* Everything drawn again from what it shows: what incremental drawing must already agree with. */
+static void redraw_call(void *arg)
+{
+    const bool surfaces = *(bool *)arg;
+
+    if (!desk_on_screen()) {
+        return;
+    }
+    for (lv_display_t *d = lv_display_get_next(NULL); surfaces && d != NULL; d = lv_display_get_next(d)) {
+        lv_obj_invalidate(lv_display_get_screen_active(d));
+        lv_obj_invalidate(lv_display_get_layer_top(d));
+    }
+    if (surfaces) {
+        lv_refr_now(NULL);
+    }
+    comp_repaint();
+    comp_flush();
+}
+
+bool espix_desktop_redraw(bool surfaces)
+{
+    return s_task != NULL && run_sync(redraw_call, &surfaces);
+}
+
+size_t espix_desktop_bench(char *out, size_t len)
+{
+    describe_t d = { out, len, 0 };
+
+    if (out == NULL || len == 0) {
+        return 0;
+    }
+    out[0] = '\0';
+    if (s_task == NULL || !run_sync(bench_call, &d)) {
         return 0;
     }
     return d.n;

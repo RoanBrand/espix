@@ -682,8 +682,8 @@ void comp_reset(void)
 
 /*
  * Pixels the layer's owner moved within its own surface, by dy rows, landing in `r` (layer
- * coordinates). Where nothing covers it the canvas slides them too and a viewer is told to copy;
- * otherwise they are damage like any other.
+ * coordinates), after a comp_flush() from the rows as they were. Where nothing covers it the
+ * canvas slides them too and a viewer is told to copy; otherwise they are damage like any other.
  */
 void comp_layer_scrolled(desk_layer_t *l, espix_rect_t r, int dy)
 {
@@ -706,7 +706,6 @@ void comp_layer_scrolled(desk_layer_t *l, espix_rect_t r, int dy)
         desk_unlock();
         return;
     }
-    comp_flush();
     espix_canvas_lock(c);
     cursor_off(c);
     espix_canvas_move(c, dst, src.x, src.y);

@@ -109,6 +109,9 @@ bool espix_term_stopping(const espix_term_t *t);
  */
 void espix_term_key(espix_term_t *t, uint32_t keysym, bool down);
 
+/* One session: espix_term_run() returns at `exit`, as a terminal window's does, rather than starting another. */
+void espix_term_once(espix_term_t *t);
+
 /* Bytes as if typed: what a renderer's own emulator encodes a key or a reply as. */
 void espix_term_input(espix_term_t *t, const char *data, size_t len);
 

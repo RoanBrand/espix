@@ -2,6 +2,10 @@
  * Photo: a JPEG in a window. Decoded once (the codec on the S31, TJpgDec on the S3), fitted
  * to the window -- smaller when it is too big, never bigger -- and centred on grey. The
  * window starts the picture's size, within the work area.
+ *
+ * The picture is a compositor overlay rather than an LVGL image: it is blitted from its own
+ * surface, and a viewer that takes JPEG gets the file itself when it is shown unscaled, or
+ * the codec's encoding of it when it is not.
  */
 
 #include <errno.h>
@@ -18,20 +22,51 @@
 #define TAG "photo"
 
 static desk_win_t      *s_win;
-static lv_obj_t        *s_img;
 static lv_obj_t        *s_msg;
 static espix_surface_t *s_full;     /* decoded, kept for this picture */
-static espix_surface_t *s_fit;      /* scaled to the window */
-static lv_image_dsc_t   s_dsc;
+static espix_surface_t *s_fit;      /* scaled to the window, or NULL when shown as decoded */
+static uint8_t         *s_jpg;      /* the file, for a viewer that takes it as it is */
+static size_t           s_jpg_len;
 static char             s_path[ESPIX_PATH_MAX];
+
+/* The RFB task reads the picture under the canvas lock, so it changes under it too. */
+static void pic_lock(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (c != NULL) {
+        espix_canvas_lock(c);
+    }
+}
+
+static void pic_unlock(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (c != NULL) {
+        espix_canvas_unlock(c);
+    }
+}
+
+static void pic_drop(void)
+{
+    pic_lock();
+    espix_surface_free(s_fit);
+    espix_surface_free(s_full);
+    heap_caps_free(s_jpg);
+    s_fit = s_full = NULL;
+    s_jpg     = NULL;
+    s_jpg_len = 0;
+    s_path[0] = '\0';
+    pic_unlock();
+}
 
 static bool load(const char *path)
 {
     if (s_full != NULL && strcmp(s_path, path) == 0) {
         return true;
     }
-    espix_surface_free(s_full);
-    s_full = NULL;
+    pic_drop();
 
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
@@ -54,22 +89,59 @@ static bool load(const char *path)
     if (buf == NULL) {
         return false;
     }
-    const int64_t t0 = esp_timer_get_time();
-    s_full = espix_image_jpeg(buf, (size_t)n);
-    heap_caps_free(buf);
-    if (s_full == NULL) {
+    const int64_t    t0   = esp_timer_get_time();
+    espix_surface_t *full = espix_image_jpeg(buf, (size_t)n);
+
+    if (full == NULL) {
+        heap_caps_free(buf);
         return false;
     }
+    pic_lock();
+    s_full    = full;
+    s_jpg     = buf;
+    s_jpg_len = (size_t)n;
+    pic_unlock();
     strlcpy(s_path, path, sizeof(s_path));
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s: %dx%d decoded in %lld ms", path, espix_surface_width(s_full),
                espix_surface_height(s_full), (long long)((esp_timer_get_time() - t0) / 1000));
     return true;
 }
 
+static void pic_draw(void *ctx, espix_canvas_t *c, int x, int y, espix_rect_t clip)
+{
+    (void)ctx;
+    espix_surface_t *show = (s_fit != NULL) ? s_fit : s_full;
+
+    if (show != NULL) {
+        espix_canvas_blit_surface_rect(c, x, y, show, (espix_rect_t){ clip.x - x, clip.y - y, clip.w, clip.h });
+    }
+}
+
+/* The file itself, while it is shown as decoded; under the canvas lock. */
+static size_t pic_jpeg(void *ctx, uint8_t *out, size_t cap)
+{
+    (void)ctx;
+    if (s_fit != NULL || s_jpg == NULL) {
+        return 0;
+    }
+    if (out == NULL) {
+        return s_jpg_len;
+    }
+    if (s_jpg_len > cap) {
+        return 0;
+    }
+    memcpy(out, s_jpg, s_jpg_len);
+    return s_jpg_len;
+}
+
 /* Scaled once into a surface of its own, so a redraw is a copy and not a rescale. */
 static void fit(void)
 {
-    if (s_full == NULL || s_win == NULL) {
+    if (s_win == NULL) {
+        return;
+    }
+    if (s_full == NULL) {
+        desk_win_set_overlay(s_win, (espix_rect_t){ 0, 0, 0, 0 }, NULL, NULL, NULL);
         return;
     }
     const espix_rect_t box = desk_win_content_rect(s_win);
@@ -93,33 +165,24 @@ static void fit(void)
     if (next != NULL) {
         (void)espix_surface_scale(next, s_full);
     }
-    const espix_surface_t *show = (next != NULL) ? next : s_full;
-
-    lv_image_set_src(s_img, NULL);
-    s_dsc = (lv_image_dsc_t){
-        .header = {
-            .magic  = LV_IMAGE_HEADER_MAGIC,
-            .cf     = LV_COLOR_FORMAT_RGB565,
-            .w      = (uint32_t)espix_surface_width(show),
-            .h      = (uint32_t)espix_surface_height(show),
-            .stride = (uint32_t)espix_surface_width(show) * 2,
-        },
-        .data_size = (uint32_t)(espix_surface_width(show) * espix_surface_height(show) * 2),
-        .data      = (const uint8_t *)espix_surface_pixels((espix_surface_t *)show),
-    };
-    lv_image_set_src(s_img, &s_dsc);
-    espix_surface_free(s_fit);
+    if (next == NULL) {
+        fw = iw;
+        fh = ih;
+    }
+    pic_lock();
+    espix_surface_t *old = s_fit;
     s_fit = next;
+    pic_unlock();
+    espix_surface_free(old);
+    desk_win_set_overlay(s_win, (espix_rect_t){ (box.w - fw) / 2, (box.h - fh) / 2, fw, fh }, pic_draw,
+                         pic_jpeg, NULL);
 }
 
 static void photo_close(desk_win_t *w, void *ctx)
 {
     (void)w;
     (void)ctx;
-    espix_surface_free(s_fit);
-    espix_surface_free(s_full);
-    s_fit = s_full = NULL;
-    s_path[0] = '\0';
+    pic_drop();
     s_win = NULL;
 }
 
@@ -157,8 +220,6 @@ void photo_open(const char *path)
         }
         lv_obj_t *c = desk_win_content(s_win);
         lv_obj_set_style_bg_color(c, lv_color_hex(0x50545A), 0);
-        s_img = lv_image_create(c);
-        lv_obj_center(s_img);
         s_msg = lv_label_create(c);
         lv_obj_center(s_msg);
     } else {
@@ -166,12 +227,11 @@ void photo_open(const char *path)
     }
     if (got) {
         lv_obj_set_hidden(s_msg, true);
-        lv_obj_set_hidden(s_img, false);
-        fit();
     } else {
+        pic_drop();
         lv_label_set_text_fmt(s_msg, "%s: not a picture this can show", base_name(path));
         lv_obj_set_hidden(s_msg, false);
-        lv_obj_set_hidden(s_img, true);
     }
+    fit();
     desk_win_present(s_win);
 }
