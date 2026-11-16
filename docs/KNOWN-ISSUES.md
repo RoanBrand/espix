@@ -1008,15 +1008,21 @@ Alone it passed 15 runs of 15.
   320x240 canvas ends in a row of stray pixels, so the PPA's
   scale reads or writes past its last row.
 
-- **The desktop costs about 410 KB of PSRAM, running or not.** Both chips run
+- **The desktop costs about 320 KB of PSRAM, running or not.** Both chips run
   their image from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`, which is what lets a
   flash write leave the cache on), so what is linked is PSRAM spent for good:
-  LVGL about 185 KB, its fonts 147, the desktop 46 and libvterm 23. The S3's
-  heap is 5710 KB where main's was 6118. That leaves Doom too little to start a
-  second time in a row on the S3 -- the killed first run leaves the heap in
-  pieces, the second is refused its 3.2 MB arena region, and VNC then has no
-  memory for a connection -- so 64-gfx fails there. `CONFIG_ESPIX_DESKTOP=n`
-  (and `CONFIG_ESPIX_LVGL=n`) gives it all back.
+  LVGL 166 KB, its fonts 121, the desktop 52 and libvterm 30, less the old
+  desktop they replaced. The S3's heap is 5802 KB where main's was 6118.
+  `CONFIG_ESPIX_DESKTOP=n` (and `CONFIG_ESPIX_LVGL=n`) gives it back.
+
+- **Doom cannot start twice in a row on the S3** (64-gfx fails there). Not a
+  leak: after the first run is killed less PSRAM is in use than before it,
+  because its 320x240 canvas replaced the console's 800x600 one. But Doom sizes
+  its zone as the largest free block in whole MiB (`apps/doom/main/main.c`), so
+  where the first run found 2 MiB the second finds 3, takes it, and leaves 266
+  KB -- too little for the VNC connection the suite opens next. The desktop's
+  PSRAM was the slack that used to absorb it; a zone that leaves the system a
+  margin would end it.
 
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,

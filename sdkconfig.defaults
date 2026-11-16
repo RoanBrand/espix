@@ -535,8 +535,16 @@ CONFIG_LV_THEME_DEFAULT_TRANSITION_TIME=0
 CONFIG_LV_USE_CUSTOM_FONT_DEFAULT=y
 CONFIG_LV_FONT_USE_CUSTOM_INCLUDE=y
 CONFIG_LV_FONT_CUSTOM_INCLUDE="espix_lv_font_default.h"
-# The widgets the desktop uses, and none it does not.
+# The widgets the desktop uses, and none it does not: the default theme links every one enabled.
 # CONFIG_LV_USE_ANIMIMG is not set
+# CONFIG_LV_USE_ARC is not set
+# CONFIG_LV_USE_CHECKBOX is not set
+# CONFIG_LV_USE_IMAGE is not set
+# CONFIG_LV_USE_LIST is not set
+# CONFIG_LV_USE_MSGBOX is not set
+# CONFIG_LV_USE_SPINNER is not set
+# CONFIG_LV_USE_TABLE is not set
+# CONFIG_LV_USE_TEXTAREA is not set
 # CONFIG_LV_USE_ARCLABEL is not set
 # CONFIG_LV_USE_BUTTONMATRIX is not set
 # CONFIG_LV_USE_CALENDAR is not set

@@ -11,6 +11,6 @@ menu "espix desktop"
 
             Both chips run their image from PSRAM, so what is linked is PSRAM
             spent for good: the desktop with LVGL, its fonts and libvterm is
-            about 410 KB, which on the S3 is 7% of the heap.
+            about 320 KB, which on the S3 is 5% of the heap.
 
 endmenu

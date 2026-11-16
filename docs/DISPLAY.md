@@ -136,7 +136,7 @@ Three preconditions when starting the editor here, each of which cost a bug:
 (`components/espix_lvgl`) draws everything inside a surface; espix's own
 compositor does everything between surfaces. Both are build options,
 `CONFIG_ESPIX_DESKTOP` and `CONFIG_ESPIX_LVGL`, on by default: what is linked
-costs PSRAM on both chips whether it runs or not, about 410 KB for the desktop
+costs PSRAM on both chips whether it runs or not, about 320 KB for the desktop
 (see KNOWN-ISSUES), and without them a screen has the console and full-screen
 apps.
 
@@ -191,7 +191,9 @@ apps.
   DejaVu Sans Mono for the terminal (an 8x17 cell), Lucide for icons, rendered
   at 4 bits per pixel by `lv_font_conv` (`tools/gen-fonts.sh`) and committed
   under `components/espix_lvgl/fonts/` with their licences, so a build needs no
-  Node. Colours, metrics and styles are in `theme.c`.
+  Node. Only what the code names is linked: the 16 and 20 px UI sizes and
+  Terminus are generated and cost nothing until something uses them. Colours,
+  metrics and styles are in `theme.c`.
 - **`desktop ls`** prints each window (title, position, size, focused or
   minimised), the taskbar's buttons, the start menu's rows while it is open, and
   the icons. Tests find what to click there rather than hard-coding coordinates.

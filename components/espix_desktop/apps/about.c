@@ -39,7 +39,7 @@ void about_open(const char *path)
 
     lv_obj_t *h = lv_label_create(c);
     lv_label_set_text(h, "espix");
-    lv_obj_set_style_text_font(h, &espix_font_ui_20, 0);
+    lv_obj_set_style_text_font(h, &espix_font_ui_bold_16, 0);
 
     char line[96];
     lv_obj_t *v = lv_label_create(c);

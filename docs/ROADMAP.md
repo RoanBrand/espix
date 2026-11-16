@@ -1127,6 +1127,15 @@ order of what each unlocks:
   fix-up after a CopyRect.
 - **Notifications**, in the popup band above windows, for a finished download
   or a paired device.
+- **Load the desktop when it starts, not at boot.** Both chips run their image
+  from PSRAM, so the desktop's ~320 KB (LVGL, fonts, libvterm, the desktop) is
+  spent whether it runs or not. Two steps, smallest first: fonts as LVGL binary
+  fonts on the rootfs (`lv_binfont_create()`), read in when the first window
+  names one and freed when the last goes -- 121 KB that then costs nothing
+  while the desktop is down; then LVGL and the desktop as a module the loader
+  relocates into PSRAM at `desktop start` and frees at `stop`, which is the
+  same shared LVGL runtime external apps want (above), loaded on first use and
+  unloaded with its last user.
 - **App data at install time.** The first launch of plasma or doom fetches its
   data (see above); a package manager would fetch at install, and the desktop
   would list what is installed rather than a fixed pair.

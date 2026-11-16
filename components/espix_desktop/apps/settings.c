@@ -230,7 +230,7 @@ static lv_obj_t *heading(const char *text)
     lv_obj_t *l = lv_label_create(s_pane);
 
     lv_label_set_text(l, text);
-    lv_obj_set_style_text_font(l, &espix_font_ui_20, 0);
+    lv_obj_set_style_text_font(l, &espix_font_ui_bold_16, 0);
     lv_obj_set_style_pad_bottom(l, 4, 0);
     return l;
 }
