@@ -116,23 +116,23 @@ void espix_canvas_text(espix_canvas_t *c, int x, int y, const char *s,
 
 /* Damage: the rectangles changed since the last drain. */
 /*
- * Move the pixels that are in `r` from (sx, sy), and note that they moved.
- *
- * The move is the point and the note is the second half of it. A dragged window
- * is the same pixels somewhere else, so the canvas should slide them rather than
- * repaint them -- which measured 5.7 ms a motion as a fill and a blit, and is
- * well under one as a row-wise memmove. And a *client* that already has those
+ * Move the pixels that are in `r` from (sx, sy), and note that they moved: a scroll. The
+ * canvas slides them rather than repainting them, and a *client* that already has those
  * pixels can be told to move them too, which is CopyRect.
  *
- * The destination is not marked as damaged: an accelerated backend sends the
- * copy as the update for those pixels and must not also send them. So a caller
- * has to repair whatever this did *not* cover -- the strips it left behind.
+ * The destination is not marked as damaged: the copy is the update for those pixels. Damage
+ * not yet sent goes with it -- what was under the source is carried to the destination -- so
+ * a caller repairs only what the move did *not* cover: the rows it uncovered.
  *
  * The source and the destination must both be inside the canvas.
  */
 void   espix_canvas_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy);
 
-/* The note without the move, for a caller that has already painted the pixels. */
+/*
+ * The note without the move, for a caller that has already painted the pixels: a dragged
+ * rectangle. Its next motion before an update continues the same note, so a fast drag is
+ * still one copy from where the client last saw it.
+ */
 void   espix_canvas_moved(espix_canvas_t *c, espix_rect_t r, int sx, int sy);
 size_t espix_canvas_move_take(espix_canvas_t *c, espix_move_t *out, size_t max);
 void   espix_canvas_move_clear(espix_canvas_t *c);
@@ -204,8 +204,18 @@ typedef struct {
 /* Fills up to `max` rows and returns how many. Allocates its own buffers. */
 size_t espix_display_bench(espix_display_bench_t *out, size_t max);
 
-/* Why the accelerator was retired (a lost transaction, with its geometry), or NULL. */
+/* A late PPA transaction the accelerator is waiting for, or how many there were this boot; NULL: none. */
 const char *espix_display_accel_fault(void);
+
+/* Below this many pixels the CPU beats the accelerator (measured: see docs/DISPLAY.md). */
+#define ESPIX_DISPLAY_ACCEL_MIN_PX 2048
+
+/*
+ * A fill of the caller's own w x h picture (stride w, cache-line aligned, buf_size bytes as a
+ * surface has), by the accelerator when it pays and is free. False: it was not done, so draw
+ * it in software. For a renderer's own draw unit; everything else fills a surface.
+ */
+bool espix_display_accel_fill(espix_px_t *px, int w, int h, espix_rect_t r, espix_px_t v);
 
 /* PPA blits checked pixel by pixel: the recorded hang's geometry, then `iters` random; failures or -1. */
 int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len);

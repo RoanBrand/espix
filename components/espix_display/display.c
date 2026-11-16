@@ -123,6 +123,7 @@ struct espix_canvas {
     int              ndamage;
     espix_move_t     moves[ESPIX_DISPLAY_MOVE_MAX];
     int              nmoves;
+    bool             move_follow; /* the one note is a dragged rectangle a next motion continues */
     espix_rect_t     photo;       /* where the owner says a picture is, or empty */
     espix_canvas_photo_jpeg_fn photo_fn;
     void            *photo_ctx;
@@ -473,12 +474,65 @@ void espix_canvas_damage_clear(espix_canvas_t *c) { c->ndamage = 0; }
  * `r` is the destination and `sx,sy` the source, both already inside the
  * canvas -- the two callers differ only in how they got them there.
  */
-static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
+/* `a` without `b`, in up to four pieces; returns how many. */
+static int rect_cut(espix_rect_t a, espix_rect_t b, espix_rect_t out[4])
+{
+    const int x0 = (a.x > b.x) ? a.x : b.x;
+    const int y0 = (a.y > b.y) ? a.y : b.y;
+    const int x1 = (a.x + a.w < b.x + b.w) ? a.x + a.w : b.x + b.w;
+    const int y1 = (a.y + a.h < b.y + b.h) ? a.y + a.h : b.y + b.h;
+    int       n  = 0;
+
+    if (x1 <= x0 || y1 <= y0) {
+        out[0] = a;
+        return 1;
+    }
+    if (y0 > a.y)            { out[n++] = (espix_rect_t){ a.x, a.y, a.w, y0 - a.y }; }
+    if (y1 < a.y + a.h)      { out[n++] = (espix_rect_t){ a.x, y1, a.w, a.y + a.h - y1 }; }
+    if (x0 > a.x)            { out[n++] = (espix_rect_t){ a.x, y0, x0 - a.x, y1 - y0 }; }
+    if (x1 < a.x + a.w)      { out[n++] = (espix_rect_t){ x1, y0, a.x + a.w - x1, y1 - y0 }; }
+    return n;
+}
+
+/*
+ * Damage not yet sent, as a move leaves it. What was waiting under the source travels with the
+ * pixels, because a client's copy carries its own stale version along; what the destination
+ * covered is the copy's now. Damage taken after the move is not touched and is sent as itself.
+ */
+static void damage_carry(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
+{
+    espix_rect_t       old[ESPIX_DISPLAY_DAMAGE_MAX];
+    const int          n   = c->ndamage;
+    const espix_rect_t src = { sx, sy, r.w, r.h };
+
+    memcpy(old, c->damage, (size_t)n * sizeof(old[0]));
+    c->ndamage = 0;
+    for (int i = 0; i < n; i++) {
+        espix_rect_t parts[4];
+        const int    np = rect_cut(old[i], r, parts);
+
+        for (int k = 0; k < np; k++) {
+            espix_canvas_damage(c, parts[k]);
+        }
+        const int x0 = (old[i].x > src.x) ? old[i].x : src.x;
+        const int y0 = (old[i].y > src.y) ? old[i].y : src.y;
+        const int x1 = (old[i].x + old[i].w < src.x + src.w) ? old[i].x + old[i].w : src.x + src.w;
+        const int y1 = (old[i].y + old[i].h < src.y + src.h) ? old[i].y + old[i].h : src.y + src.h;
+        if (x1 > x0 && y1 > y0) {
+            espix_canvas_damage(c, (espix_rect_t){ x0 + r.x - sx, y0 + r.y - sy, x1 - x0, y1 - y0 });
+        }
+    }
+}
+
+/* `follow`: a dragged rectangle, whose next motion continues this note rather than starting one. */
+static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy, bool follow)
 {
     damage_notify();
 
-    if (c->nmoves == 1) {
+    if (c->nmoves == 1 && follow && c->move_follow) {
         espix_move_t *m = &c->moves[0];
+
+        damage_carry(c, r, sx, sy);
         int           x0, y0, x1, y1;
 
         m->r.x += r.x - sx;
@@ -499,6 +553,7 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
 
         if (x1 <= x0 || y1 <= y0) {
             c->nmoves = 0;
+            espix_canvas_damage(c, r);
             return;
         }
 
@@ -509,17 +564,23 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
         if (m->sx < 0 || m->sy < 0 || m->sx + m->r.w > c->w ||
             m->sy + m->r.h > c->h) {
             c->nmoves = 0;              /* the source has left: send pixels */
+            espix_canvas_damage(c, r);
         }
         return;
     }
 
-    if (c->nmoves >= ESPIX_DISPLAY_MOVE_MAX) {
-        return;                     /* no room for the note; the pixels are sent */
+    /*
+     * Anything else after a note -- a scroll after a scroll, a scroll after a drag -- cannot be
+     * one copy of the client's framebuffer: the earlier note becomes pixels, and this move's
+     * source takes them along like any other damage.
+     */
+    for (int i = 0; i < c->nmoves; i++) {
+        espix_canvas_damage(c, c->moves[i].r);
     }
-    c->moves[c->nmoves].r  = r;
-    c->moves[c->nmoves].sx = sx;
-    c->moves[c->nmoves].sy = sy;
-    c->nmoves++;
+    damage_carry(c, r, sx, sy);
+    c->moves[0]    = (espix_move_t){ .r = r, .sx = sx, .sy = sy };
+    c->nmoves      = 1;
+    c->move_follow = follow;
 }
 
 /* The note without the move: for a caller that has already painted the pixels
@@ -549,40 +610,16 @@ void espix_canvas_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
     const int dx = sx - r.x;
     const int dy = sy - r.y;
 
+    /* Source below: top row first, so each row is read before it is written over. */
     for (int i = 0; i < r.h; i++) {
-        const int         k   = (dy > 0) ? (r.h - 1 - i) : i;
+        const int         k   = (dy > 0) ? i : (r.h - 1 - i);
         espix_px_t       *dst = c->px + (size_t)(r.y + k) * c->w + r.x;
-        const espix_px_t *src = dst + (size_t)dy * c->w + dx;
+        const espix_px_t *src = dst + (ptrdiff_t)dy * c->w + dx;
 
         memmove(dst, src, (size_t)r.w * sizeof(espix_px_t));
     }
-    /*
-     * A move that starts where the last one ended is the same thing still
-     * moving, and the two notes have to become one: a copy is an instruction
-     * about the client's framebuffer *as it is*, and there has been no chance
-     * to apply anything in between -- so the only copy it can act on is the
-     * whole of it.
-     *
-     * Which is not a nicety. A fast drag is several motions between two frames,
-     * and without this every one of them counts as a separate move, the backend
-     * refuses to send more than one copy per update, and the drag falls back to
-     * pixels -- feeling exactly as slow as before, which is what it did.
-     */
-    /*
-     * The same rectangle, still moving: follow it and keep the source.
-     *
-     * The source is where the *client* last saw it -- nothing has been sent
-     * since this note was taken, so the client is still showing the window
-     * there -- and the destination is that source carried along by the whole
-     * motion. Which is not the same as this motion's own overlap shifted: the
-     * overlap is clipped by the window's old and new positions, so taking it
-     * fresh each time lands the pixels a few columns further along every
-     * motion, and the window arrives distorted by exactly the error.
-     *
-     * So the stored destination is shifted by this motion's delta, and its size
-     * is left alone. It is the same rectangle from beginning to end of the drag.
-     */
-    canvas_note_move(c, r, sx, sy);
+    /* Its own note: a scroll's next move is a new one, not this one going on. */
+    canvas_note_move(c, r, sx, sy, false);
 }
 
 void espix_canvas_moved(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
@@ -616,7 +653,7 @@ void espix_canvas_moved(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
     if (sx < 0 || sy < 0 || sx + r.w > c->w || sy + r.h > c->h) {
         return;                     /* not a copy of anything that exists */
     }
-    canvas_note_move(c, r, sx, sy);
+    canvas_note_move(c, r, sx, sy, true);
 }
 
 size_t espix_canvas_move_take(espix_canvas_t *c, espix_move_t *out, size_t max)
@@ -740,30 +777,40 @@ static ppa_client_handle_t s_ppa_srm;
  * a character cell, a small icon. Above it the accelerator is simply better, and
  * the gap widens with size because the software path has no fixed cost to amortise.
  */
-#define PPA_MIN_PIXELS 2048
+#define PPA_MIN_PIXELS ESPIX_DISPLAY_ACCEL_MIN_PX
 
 /* The benchmark's two columns, and nothing else: production never sets either. */
 static bool s_sw_only;
 static bool s_force_hw;
 
-/* Past this a transaction is lost (seen on this board); a full canvas takes ~20 ms. */
+/* Past this a transaction is late; a full canvas takes ~20 ms. */
 #define PPA_WAIT_MS 250
 
-/* A lost transaction still owns the engine, so it retires the PPA for the boot. */
-static volatile bool s_ppa_dead;
-static char          s_ppa_why[160];
+/*
+ * A late transaction still owns the engine, so everything goes to software until it
+ * completes -- then the PPA is back. One that never completes keeps it off for the boot.
+ */
+static volatile uint32_t s_ppa_pending;     /* submitted, and not yet completed */
+static volatile bool     s_ppa_stalled;
+static int64_t           s_ppa_stall_us;
+static uint32_t          s_ppa_stalls;
+static char              s_ppa_why[200];
 
 static SemaphoreHandle_t s_ppa_done;
 
-/* Outputs a lost transaction may still write: never freed, never reused. */
+/* Outputs a late transaction may still write: kept until it completes, even once freed. */
 #define PPA_QUARANTINE_MAX 4
 
-static void *s_ppa_quarantine[PPA_QUARANTINE_MAX];
+static struct {
+    void *p;
+    bool  freed;
+} s_ppa_quarantine[PPA_QUARANTINE_MAX];
 
 static bool ppa_quarantined(const void *p)
 {
     for (int i = 0; i < PPA_QUARANTINE_MAX; i++) {
-        if (p != NULL && s_ppa_quarantine[i] == p) {
+        if (p != NULL && s_ppa_quarantine[i].p == p) {
+            s_ppa_quarantine[i].freed = true;
             return true;
         }
     }
@@ -773,14 +820,27 @@ static bool ppa_quarantined(const void *p)
 static void ppa_quarantine(void *p)
 {
     for (int i = 0; i < PPA_QUARANTINE_MAX; i++) {
-        if (s_ppa_quarantine[i] == NULL) {
-            s_ppa_quarantine[i] = p;
+        if (s_ppa_quarantine[i].p == NULL) {
+            s_ppa_quarantine[i].p     = p;
+            s_ppa_quarantine[i].freed = false;
             return;
         }
     }
 }
 
-/* ISR context: the one transaction in flight is the one being waited for. */
+/* The late transaction completed: what its owner freed meanwhile can go now. */
+static void ppa_release_quarantine(void)
+{
+    for (int i = 0; i < PPA_QUARANTINE_MAX; i++) {
+        if (s_ppa_quarantine[i].freed) {
+            heap_caps_free(s_ppa_quarantine[i].p);
+        }
+        s_ppa_quarantine[i].p     = NULL;
+        s_ppa_quarantine[i].freed = false;
+    }
+}
+
+/* ISR context: the one transaction in flight is the one being waited for, or a late one. */
 static bool IRAM_ATTR ppa_on_done(ppa_client_handle_t client,
                                   ppa_event_data_t *edata, void *user)
 {
@@ -790,6 +850,7 @@ static bool IRAM_ATTR ppa_on_done(ppa_client_handle_t client,
 
     BaseType_t woken = pdFALSE;
 
+    s_ppa_pending = 0;
     xSemaphoreGiveFromISR(s_ppa_done, &woken);
     return woken == pdTRUE;
 }
@@ -813,9 +874,6 @@ static bool ppa_aligned(const void *p)
 
 static bool ppa_ready(ppa_operation_t op, ppa_client_handle_t *client)
 {
-    if (s_ppa_dead) {
-        return false;
-    }
     if (*client != NULL) {
         return true;
     }
@@ -874,31 +932,57 @@ static void ppa_describe(bool fill, const void *cfg)
              (unsigned)m->out.pic_w, (unsigned)m->out.pic_h, m->out.buffer);
 }
 
+/* Under the arbiter: false while a late transaction is still out, and back once it is in. */
+static bool ppa_in_service(void)
+{
+    if (!s_ppa_stalled) {
+        return true;
+    }
+    if (s_ppa_pending != 0) {
+        return false;
+    }
+    s_ppa_stalled = false;
+    ppa_release_quarantine();
+    espix_klog(ESPIX_KLOG_WARN, TAG, "PPA back after %lld ms: the late %s completed",
+               (long long)((esp_timer_get_time() - s_ppa_stall_us) / 1000), s_ppa_why);
+    return true;
+}
+
 /* Queue one operation and wait for it; false means do it in software. */
 static bool ppa_run(ppa_client_handle_t client, bool fill, const void *cfg,
                     void *dst)
 {
-    if (s_ppa_dead || !ppa_lock_take()) {
+    if (s_ppa_stalled && s_ppa_pending != 0) {
         return false;
     }
-    if (s_ppa_dead) {
+    if (!ppa_lock_take()) {
+        return false;
+    }
+    if (!ppa_in_service()) {
         ppa_lock_give();
         return false;
     }
 
     (void)xSemaphoreTake(s_ppa_done, 0);
+    s_ppa_pending = 1;
     const esp_err_t err = fill ? ppa_do_fill(client, cfg)
                                : ppa_do_scale_rotate_mirror(client, cfg);
     bool ok = false;
 
-    if (err == ESP_OK) {
+    if (err != ESP_OK) {
+        s_ppa_pending = 0;
+    } else {
         ok = xSemaphoreTake(s_ppa_done, pdMS_TO_TICKS(PPA_WAIT_MS)) == pdTRUE;
-        if (!ok) {
-            s_ppa_dead = true;
+        if (!ok && s_ppa_pending != 0) {
+            s_ppa_stalled  = true;
+            s_ppa_stall_us = esp_timer_get_time();
+            s_ppa_stalls++;
             ppa_quarantine(dst);
             ppa_describe(fill, cfg);
             espix_klog(ESPIX_KLOG_ERROR, TAG, "PPA %s did not complete in %d ms; "
-                       "the accelerator is off until reboot", s_ppa_why, PPA_WAIT_MS);
+                       "software until it does", s_ppa_why, PPA_WAIT_MS);
+        } else if (!ok) {
+            ok = true;                  /* completed between the timeout and the check */
         }
     }
     ppa_lock_give();
@@ -1172,7 +1256,18 @@ static bool bench_convert_verify(const espix_px_t *src, uint32_t *dst, int w, in
 
 const char *espix_display_accel_fault(void)
 {
-    return s_ppa_dead ? s_ppa_why : NULL;
+    static char line[sizeof(s_ppa_why) + 64];
+
+    if (s_ppa_stalled && s_ppa_pending != 0) {
+        snprintf(line, sizeof(line), "waiting %lld s for a late %s",
+                 (long long)((esp_timer_get_time() - s_ppa_stall_us) / 1000000), s_ppa_why);
+        return line;
+    }
+    if (s_ppa_stalls > 0) {
+        snprintf(line, sizeof(line), "%u late this boot, the last %s", (unsigned)s_ppa_stalls, s_ppa_why);
+        return line;
+    }
+    return NULL;
 }
 
 /* A pattern no two neighbouring pixels share, so an offset error shows. */
@@ -1220,7 +1315,7 @@ static bool stress_one(espix_px_t *dst, int dw, int dh, espix_px_t *src,
     if (!ok && *at < len) {
         *at += (size_t)snprintf(out + *at, len - *at,
                                 "%s: %dx%d from %d,%d of %dx%d to %d,%d of %dx%d\n",
-                                hw ? "wrong pixels" : (s_ppa_dead ? "LOST" : "refused"),
+                                hw ? "wrong pixels" : (s_ppa_stalled ? "LATE" : "refused"),
                                 bw, bhh, bx, by, sw, sh, dx, dy, dw, dh);
     }
     return ok;
@@ -1257,7 +1352,7 @@ int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len)
     uint32_t seed = 0x5EED1234u;
     int      run  = 0;
 
-    for (; run < iters && !s_ppa_dead; run++) {
+    for (; run < iters && !s_ppa_stalled; run++) {
         const int sw = 64 + (int)(stress_rand(&seed) % 961);
         const int sh = 32 + (int)(stress_rand(&seed) % 737);
         const int bw = 1 + (int)(stress_rand(&seed) % (uint32_t)sw);
@@ -1278,8 +1373,8 @@ int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len)
 
     if (at < len) {
         snprintf(out + at, len - at, "%d random blits, %d failed%s%s\n", run, bad,
-                 s_ppa_dead ? "; accelerator lost: " : "",
-                 s_ppa_dead ? s_ppa_why : "");
+                 s_ppa_stalled ? "; accelerator waiting: " : "",
+                 s_ppa_stalled ? s_ppa_why : "");
     }
     espix_surface_free(src);
     espix_surface_free(dst);
@@ -1328,7 +1423,7 @@ static void dmatest_ppa_task(void *arg)
     espix_surface_t *b = espix_surface_new(1024, 768);
     uint32_t         seed = 0xC0FFEEu;
 
-    while (a != NULL && b != NULL && !t->stop && !s_ppa_dead) {
+    while (a != NULL && b != NULL && !t->stop && !s_ppa_stalled) {
         dmatest_ppa_step(a, b, &seed);
         t->ppa++;
     }
@@ -1366,7 +1461,7 @@ int espix_display_dma_stress(int secs, bool serial, char *out, size_t len)
     }
 
     const int64_t end = esp_timer_get_time() + (int64_t)secs * 1000000;
-    while (esp_timer_get_time() < end && !s_ppa_dead) {
+    while (esp_timer_get_time() < end && !s_ppa_stalled) {
         if (serial) {
             dmatest_ppa_step(a, b, &seed);
             t.ppa++;
@@ -1382,8 +1477,8 @@ int espix_display_dma_stress(int secs, bool serial, char *out, size_t len)
     }
     snprintf(out, len, "%s: %u PPA steps, %u JPEG round trips (%d failed)%s%s\n",
              serial ? "serial" : "concurrent", (unsigned)t.ppa, (unsigned)t.jpeg,
-             t.failed, s_ppa_dead ? "; accelerator lost: " : "",
-             s_ppa_dead ? s_ppa_why : "");
+             t.failed, s_ppa_stalled ? "; accelerator waiting: " : "",
+             s_ppa_stalled ? s_ppa_why : "");
 done:
     espix_surface_free(pic);
     espix_surface_free(back);
@@ -1508,6 +1603,17 @@ static void op_fill(espix_px_t *px, int w, int h, int stride, espix_rect_t r,
     for (int y = 0; y < r.h; y++) {
         px_fill_row(px + (size_t)(r.y + y) * stride + r.x, r.w, v);
     }
+}
+
+bool espix_display_accel_fill(espix_px_t *px, int w, int h, espix_rect_t r, espix_px_t v)
+{
+#if SOC_PPA_SUPPORTED
+    r = rect_clip_wh(r, w, h);
+    return px != NULL && r.w > 0 && r.h > 0 && ppa_fill_rect(px, w, h, w, r, v);
+#else
+    (void)px; (void)w; (void)h; (void)r; (void)v;
+    return false;
+#endif
 }
 
 /* src_ph is the source picture's height; the software path clips once and copies rows. */

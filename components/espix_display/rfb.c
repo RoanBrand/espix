@@ -2158,7 +2158,6 @@ static bool update_send(rfb_conn_t *c)
     }
 
     espix_rect_t rects[ESPIX_DISPLAY_DAMAGE_MAX];
-    espix_rect_t keep[ESPIX_DISPLAY_DAMAGE_MAX];
     espix_move_t moves[ESPIX_DISPLAY_MOVE_MAX];
     const bool   full = c->pending_full;
     size_t       nmove = 0;
@@ -2196,32 +2195,9 @@ static bool update_send(rfb_conn_t *c)
     bool copy = c->copyrect && !full && nmove == 1;
 
     /*
-     * And the moved pixels come out of the damage, because sending both would
-     * send the same rectangle twice -- once as a copy and once as itself.
+     * The damage already left the moved pixels out when the move was noted (and carried what
+     * was under the source along); what is in the copy's destination now was drawn after it.
      */
-    if (copy) {
-        size_t k = 0;
-
-        for (size_t i = 0; i < n; i++) {
-            espix_rect_t parts[4];
-            const size_t np = rect_subtract(rects[i], moves[0].r, parts);
-
-            for (size_t j = 0; j < np; j++) {
-                if (k >= ESPIX_DISPLAY_DAMAGE_MAX) {
-                    copy = false;           /* no room: send everything */
-                    break;
-                }
-                keep[k++] = parts[j];
-            }
-            if (!copy) {
-                break;
-            }
-        }
-        if (copy) {
-            memcpy(rects, keep, k * sizeof(keep[0]));
-            n = k;
-        }
-    }
 
     /*
      * And when there is no copy -- more than one move since the last update, or

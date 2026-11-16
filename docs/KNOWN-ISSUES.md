@@ -1068,15 +1068,20 @@ Alone it passed 15 runs of 15.
   What is in place:
   - Every PPA operation and every JPEG encode and decode goes through one
     arbiter (`espix_dma2d.h`).
-  - PPA waits are bounded. A lost transaction switches the PPA off for the boot
-    (`display status` names it) and quarantines its output buffer.
+  - PPA waits are bounded. A transaction past 250 ms sends the PPA's work to
+    software until it completes, and its output buffer is kept until then;
+    `display status` names it, and says how many there were this boot. One
+    that never completes keeps the PPA in software for the boot.
   - The JPEG path's reset spin is inside IDF and cannot be bounded: a recurrence
     there is a watchdog reset with a core dump.
 
-  Recheck: IDF's `release/v6.1` at f011425 decides PPA idleness under the engine
-  lock, closing a race that could strand a last transaction (1e90de680), and
-  aborts the AXI and 2D-DMA channels before a software reset (9b4b3a1ae, whose
-  new reset waits are unbounded). Either may be these wedges.
+  The likeliest cause of the stuck blit is fixed upstream, and espix now builds
+  on the fix: IDF's `release/v6.1` at f011425 decides PPA idleness under the
+  engine lock (1e90de680). Before it, a transaction submitted from one core while
+  the completion interrupt ran on the other could be left at the head of an idle
+  engine's queue for good -- and the stuck blit predates espix serialising PPA
+  use. The same tree aborts the AXI and 2D-DMA channels before a software reset
+  (9b4b3a1ae, whose new reset waits are unbounded), which may be the JPEG one.
 - **1280x720 video plays only fullscreen on a 1280x800 canvas.**
   - Fullscreen, the frames go to a viewer as the file's own JPEGs, at
     23-24 fps.
