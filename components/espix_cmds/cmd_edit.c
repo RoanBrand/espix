@@ -35,6 +35,7 @@
 
 #include "espix_cmds_priv.h"
 #include "espix_proc.h"
+#include "espix_tty.h"
 
 #define MAX_LINES   4096
 #define MAX_LINE    1024
@@ -889,6 +890,20 @@ static int cmd_edit(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
+    /*
+     * Keys as they come, unechoed: a terminal is cooked until its reader says otherwise,
+     * and an editor that does not leaves the line discipline echoing ^[[A for every arrow.
+     */
+    espix_tty_t   *tty = (s->tty != NULL && !espix_tty_is_pipe(s->tty)) ? s->tty : NULL;
+    struct termios cooked;
+    if (tty != NULL) {
+        struct termios raw;
+        espix_tty_getattr(tty, &cooked);
+        raw = cooked;
+        espix_tty_makeraw(&raw);
+        espix_tty_setattr(tty, TCSANOW, &raw);
+    }
+
     for (;;) {
         render();
         const int k = read_key();
@@ -965,6 +980,9 @@ static int cmd_edit(espix_session_t *s, int argc, char **argv)
     o_reset();
     o_str("\033[2J\033[H");     /* leave a clean screen behind */
     o_flush();
+    if (tty != NULL) {
+        espix_tty_setattr(tty, TCSANOW, &cooked);
+    }
 
     doc_free();
     free(cut_buf);

@@ -276,4 +276,10 @@ assert_contains "stty shows a flag it changed" "-echo" "$(dev_run 'stty -echo; s
 assert_not_contains "and stty sane puts it back" "-echo" "$(dev_run 'stty')"
 assert_contains "stty without a terminal says so" "not a terminal" "$(dev_once 'stty')"
 
+# The built-in editor takes keys raw: an arrow moves the cursor rather than being echoed as
+# ^[[B and kept for the next Enter. Down a line, a letter, ^O ^X: the letter starts line two.
+dev_run "echo one > $T/edit.txt; echo two >> $T/edit.txt" >/dev/null
+dev_keys "nano $T/edit.txt" "expect:one" "send:1b5b42" "send:58" "send:0f" "expect:wrote" "send:18" >/dev/null
+assert_contains "nano moves with the arrow keys" "one Xtwo" "$(dev_run "cat $T/edit.txt" | tr -d '\r' | tr '\n' ' ')"
+
 dev_run "rm -r $T" >/dev/null 2>&1
