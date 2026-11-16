@@ -1089,11 +1089,23 @@ order of what each unlocks:
 
 - **LVGL for apps that are not built in.** A program on the filesystem cannot
   draw with LVGL: it gets a surface through `espix_gfx` and draws pixels. The
-  shape is one LVGL instance per app (`LV_ENABLE_GLOBAL_CUSTOM` keeps LVGL's
-  globals per instance), drawing into a surface the desktop composites like any
-  window. LVGL is several hundred KB of code, so not a copy per app: a shared
-  object exported to S3 apps the way libc is, and a U-mode library image on the
-  S31. The gate is the resident size a shared copy pins, measured first.
+  shape is one LVGL *instance* per user and one copy of the *code*: with
+  `LV_ENABLE_GLOBAL_CUSTOM` every bit of LVGL's state is one `lv_global_t`, and
+  `lv_global_default()` -- espix's -- returns the calling process's (the
+  desktop's, for the kernel). The code is shared the way libc's already is:
+  - on the S3, the kernel's own copy, its names exported to apps through the app
+    ABI as libc's are; the desktop and every app call the same functions, each
+    with its own `lv_global_t`, its own surface and its own allocator hook;
+  - on the S31 an app runs in U-mode and cannot call into the kernel's copy, so
+    apps share one U-mode image at a fixed address, mapped into each, as libc is
+    at `0x6FC00000` -- pure code, the build failing on writable data -- and the
+    desktop keeps the kernel's copy. Two copies there, each shared by everyone
+    on its side of the privilege line.
+  Staged: a full-screen app with LVGL linked in (no kernel change, a copy per
+  app) to prove the app side; then a window from the desktop instead of the
+  screen (below); then the shared copy. The first test app is a premade
+  SquareLine Studio export, built unchanged, so "a SquareLine app runs" is a
+  test rather than a claim.
 - **A window API, modelled on Wayland.** What an app tells the desktop: a
   surface, a buffer attached to it, damage, a commit. What the desktop tells it:
   a size to draw at, focus, input. That is what `desk_win_*` is inside the
@@ -1136,13 +1148,21 @@ order of what each unlocks:
   or a paired device.
 - **Load the desktop when it starts, not at boot.** Both chips run their image
   from PSRAM, so the desktop's ~320 KB (LVGL, fonts, libvterm, the desktop) is
-  spent whether it runs or not. Two steps, smallest first: fonts as LVGL binary
-  fonts on the rootfs (`lv_binfont_create()`), read in when the first window
-  names one and freed when the last goes -- 121 KB that then costs nothing
-  while the desktop is down; then LVGL and the desktop as a module the loader
-  relocates into PSRAM at `desktop start` and frees at `stop`, which is the
-  same shared LVGL runtime external apps want (above), loaded on first use and
-  unloaded with its last user.
+  spent whether it runs or not. The shape that keeps it part of the kernel is an
+  *overlay* rather than a module: LVGL, the fonts, libvterm and the desktop
+  linked with the kernel as now -- direct calls both ways, the same types, no
+  export table -- but into a section at an address of its own that the boot
+  image leaves out. It ships beside each OTA slot (a partition, or past the
+  image's end), and the first user (`desktop start`, later the first LVGL app on
+  the S3) copies it into PSRAM and maps it there; the last one's end unmaps and
+  frees it. A module, by contrast, is relocated at load and bound by name to
+  what the kernel exports, which is what an app needs and the desktop does not.
+  Executing it straight from flash instead would cost nothing in PSRAM but
+  bring back the write stall XIP from PSRAM exists to avoid. What it needs:
+  linker-script placement, an MMU mapping that may execute (and the S31's PMP),
+  and nothing in the overlay still registered -- a timer, an interrupt, a
+  callback -- when it goes. Fonts can go first and alone: copied in with the
+  rest, or as LVGL binary fonts (`lv_binfont_create()`).
 - **App data at install time.** The first launch of plasma or doom fetches its
   data (see above); a package manager would fetch at install, and the desktop
   would list what is installed rather than a fixed pair.
