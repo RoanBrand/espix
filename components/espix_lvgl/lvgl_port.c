@@ -1,17 +1,19 @@
 /*
  * The LVGL port: surfaces as displays, input fed as events, a tick from the system clock.
  *
- * No task and no lock here. LVGL is single-threaded and the desktop's task is the one
- * that calls it; every other task posts to that task, so a second lock would only add
- * contention and an ordering to get wrong.
+ * No task and no lock here. The desktop's task is the one that calls LVGL; every other task
+ * posts to it. LVGL's own drawing threads only render the tasks a refresh hands them, and
+ * the refresh waits for them, so nothing here runs beside them.
  */
 
 #include <string.h>
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "soc/soc_caps.h"
 
 #include "espix_lvgl.h"
+#include "lvgl_port_priv.h"
 
 /* Rows of a scrollbar's track a press counts as on it, for a mouse rather than a finger. */
 #define SCROLLBAR_GRAB_W 12
@@ -85,7 +87,35 @@ void espix_lvgl_init(void)
     }
     lv_init();
     lv_tick_set_cb(tick_ms);
+#if SOC_PPA_SUPPORTED
+    espix_lv_draw_ppa_init();
+#endif
 }
+
+/* The id LVGL gave the wheel event; LVGL's ids start again after lv_deinit(). */
+static uint32_t s_wheel_id;
+
+void espix_lvgl_deinit(void)
+{
+    if (!lv_is_initialized()) {
+        return;
+    }
+    (void)espix_lv_partial_set(0);
+    s_wheel_id = 0;
+    lv_deinit();
+}
+
+#if !SOC_PPA_SUPPORTED
+void espix_lv_accel_set(bool on)
+{
+    (void)on;
+}
+
+bool espix_lv_accel(void)
+{
+    return false;
+}
+#endif
 
 uint32_t espix_lvgl_run(void)
 {
@@ -93,7 +123,9 @@ uint32_t espix_lvgl_run(void)
 }
 
 /* A display's own state: its surface, who hears about damage, and its input. */
-typedef struct {
+typedef struct port_disp {
+    struct port_disp  *next;
+    lv_display_t      *disp;
     espix_surface_t   *surf;
     espix_lv_damage_fn fn;
     void              *ctx;
@@ -111,6 +143,12 @@ typedef struct {
     bool        kdown;
 } port_disp_t;
 
+static port_disp_t *s_disps;
+
+/* Partial mode's one buffer, shared: displays render one at a time. NULL: direct mode. */
+static uint8_t *s_part;
+static size_t   s_part_size;
+
 static port_disp_t *port(lv_display_t *d)
 {
     return (d != NULL) ? lv_display_get_driver_data(d) : NULL;
@@ -118,10 +156,17 @@ static port_disp_t *port(lv_display_t *d)
 
 static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
-    (void)px;
-
     port_disp_t *p = port(d);
 
+    if (p != NULL && s_part != NULL) {
+        const int   aw  = lv_area_get_width(a);
+        const int   sw  = espix_surface_width(p->surf);
+        espix_px_t *dst = espix_surface_pixels(p->surf) + (size_t)a->y1 * sw + a->x1;
+
+        for (int y = 0; y < lv_area_get_height(a); y++) {
+            memcpy(dst + (size_t)y * sw, px + (size_t)y * aw * sizeof(espix_px_t), (size_t)aw * sizeof(espix_px_t));
+        }
+    }
     if (p != NULL && p->fn != NULL) {
         p->fn(p->ctx, (espix_rect_t){ a->x1, a->y1, a->x2 - a->x1 + 1, a->y2 - a->y1 + 1 });
     }
@@ -134,9 +179,35 @@ static void bind_surface(lv_display_t *d, espix_surface_t *s)
     const int h = espix_surface_height(s);
 
     lv_display_set_resolution(d, w, h);
+    if (s_part != NULL) {
+        lv_display_set_buffers(d, s_part, NULL, (uint32_t)s_part_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+        return;
+    }
     lv_display_set_buffers(d, espix_surface_pixels(s), NULL,
                            (uint32_t)w * (uint32_t)h * sizeof(espix_px_t),
                            LV_DISPLAY_RENDER_MODE_DIRECT);
+}
+
+bool espix_lv_partial_set(size_t bytes)
+{
+    uint8_t *buf = NULL;
+
+    if (bytes > 0) {
+        buf = heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (buf == NULL) {
+            return false;
+        }
+    }
+    uint8_t *old = s_part;
+
+    s_part      = buf;
+    s_part_size = bytes;
+    for (port_disp_t *p = s_disps; p != NULL; p = p->next) {
+        bind_surface(p->disp, p->surf);
+        lv_obj_invalidate(lv_display_get_screen_active(p->disp));
+    }
+    heap_caps_free(old);
+    return true;
 }
 
 lv_display_t *espix_lv_display_new(espix_surface_t *s, espix_lv_damage_fn fn, void *ctx)
@@ -153,9 +224,12 @@ lv_display_t *espix_lv_display_new(espix_surface_t *s, espix_lv_damage_fn fn, vo
         lv_free(p);
         return NULL;
     }
+    p->disp = d;
     p->surf = s;
     p->fn   = fn;
     p->ctx  = ctx;
+    p->next = s_disps;
+    s_disps = p;
     lv_display_set_driver_data(d, p);
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
     bind_surface(d, s);
@@ -183,6 +257,12 @@ void espix_lv_display_delete(lv_display_t *d)
         return;
     }
     if (p != NULL) {
+        for (port_disp_t **pp = &s_disps; *pp != NULL; pp = &(*pp)->next) {
+            if (*pp == p) {
+                *pp = p->next;
+                break;
+            }
+        }
         if (p->ptr != NULL) {
             lv_indev_delete(p->ptr);
         }
@@ -344,12 +424,10 @@ bool espix_lv_pointer_grabbed(lv_display_t *d)
 
 uint32_t espix_lv_event_wheel(void)
 {
-    static uint32_t id;
-
-    if (id == 0) {
-        id = lv_event_register_id();
+    if (s_wheel_id == 0) {
+        s_wheel_id = lv_event_register_id();
     }
-    return id;
+    return s_wheel_id;
 }
 
 void espix_lv_wheel(lv_display_t *d, int x, int y, int notches)

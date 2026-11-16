@@ -4,6 +4,7 @@ file(GLOB font_srcs "${CMAKE_CURRENT_SOURCE_DIR}/fonts/*.c")
 idf_component_register(
     SRCS
         "lvgl_port.c"
+        "draw_ppa.c"
         ${font_srcs}
     INCLUDE_DIRS
         "include"
@@ -20,3 +21,5 @@ idf_component_register(
 idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
 target_include_directories(${lvgl_lib} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(${lvgl_lib} PUBLIC ${COMPONENT_LIB})
+# Its FreeRTOS layer includes IDF's atomic.h, whose unused static helpers warn.
+target_compile_options(${lvgl_lib} PRIVATE -Wno-unused-function)

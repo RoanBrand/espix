@@ -8,6 +8,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "lvgl.h"
@@ -20,6 +21,9 @@ extern "C" {
 
 /* lv_init() and the tick, once; later calls do nothing. */
 void espix_lvgl_init(void);
+
+/* Everything LVGL holds given back, its drawing threads among it; after the last display goes. */
+void espix_lvgl_deinit(void);
 
 /* Run LVGL's timers and refreshes; returns the milliseconds until it wants to run again. */
 uint32_t espix_lvgl_run(void);
@@ -67,6 +71,16 @@ void espix_lv_key_feed(lv_display_t *d, uint32_t key, bool down);
 
 /* An X11 keysym as LVGL's key, or 0 for one LVGL has no use for. */
 uint32_t espix_lv_keysym(uint32_t keysym);
+
+/* Whether large opaque fills go to the PPA, where there is one; on unless a benchmark says. */
+void espix_lv_accel_set(bool on);
+bool espix_lv_accel(void);
+
+/*
+ * Render every display through one internal buffer of `bytes` (partial mode, copied into the
+ * surface on flush) instead of straight into its surface; 0 goes back. False: no memory.
+ */
+bool espix_lv_partial_set(size_t bytes);
 
 #ifdef __cplusplus
 }

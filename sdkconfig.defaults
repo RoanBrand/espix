@@ -506,10 +506,13 @@ CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
 # CONFIG_AUDIO_ENCODER_LC3_SUPPORT is not set
 # CONFIG_AUDIO_ENCODER_G722_SUPPORT is not set
 
-# LVGL, the desktop's toolkit (components/espix_lvgl). No OS layer: one task, the
-# desktop's, calls it, so LVGL's own lock and render threads would only add cost.
+# LVGL, the desktop's toolkit (components/espix_lvgl). One task, the desktop's, calls it;
+# FreeRTOS gives it two drawing threads, so a large redraw uses both cores (28% faster on
+# the S31, 10-22% on the S3; each thread's stack peaked under 2 KB).
 CONFIG_LV_COLOR_DEPTH_16=y
-CONFIG_LV_OS_NONE=y
+CONFIG_LV_OS_FREERTOS=y
+CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+CONFIG_LV_DRAW_THREAD_STACK_SIZE=6144
 CONFIG_LV_DEF_REFR_PERIOD=16
 CONFIG_LV_DPI_DEF=100
 CONFIG_LV_USE_CUSTOM_MALLOC=y
