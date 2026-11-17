@@ -29,6 +29,7 @@
 #include "espix_shell.h"
 #include "espix_task.h"
 #include "espix_term.h"
+#include "espix_vt.h"
 
 #include "desk.h"
 
@@ -52,20 +53,15 @@
 typedef struct {
     uint16_t ch;
     uint16_t fg, bg;            /* RGB565 */
-    uint8_t  attr;              /* ATTR_* */
+    uint8_t  attr;              /* ESPIX_VT_* */
     uint8_t  width;
 } sb_cell_t;
-
-#define ATTR_BOLD      0x01
-#define ATTR_UNDERLINE 0x02
-#define ATTR_DEFAULT_BG 0x04
 
 typedef struct term_win {
     desk_win_t   *win;
     lv_obj_t     *view;
     espix_term_t *term;
-    VTerm        *vt;
-    VTermScreen  *vs;
+    espix_vt_t    v;            /* libvterm, its colours and the modifier keys */
     int           cols, rows;
     bool          closing;
     bool          focused;
@@ -89,8 +85,6 @@ typedef struct term_win {
     int        back;
     bool       sb_grab;
 
-    bool ctrl, alt, shift;
-
     /* Invalidated since LVGL last drew: the surface does not match libvterm's screen. */
     bool   stale;
     VTermPos drawn_cur;         /* where the cursor block was last drawn, or row -1 */
@@ -101,9 +95,6 @@ typedef struct term_win {
     char   out[256];
     size_t out_len;
 
-    uint16_t pal565[256];       /* the palette, ready to draw: no library call per cell */
-    uint16_t fg565, bg565;
-
     char title[ESPIX_WINDOW_TITLE_MAX];
     int  title_len;
 
@@ -111,14 +102,6 @@ typedef struct term_win {
 } term_win_t;
 
 static term_win_t *s_terms;
-
-/* xterm's sixteen, as GNOME Terminal's Tango. */
-static const uint32_t s_palette[16] = {
-    0x2E3436, 0xCC0000, 0x4E9A06, 0xC4A000, 0x3465A4, 0x75507B, 0x06989A, 0xD3D7CF,
-    0x555753, 0xEF2929, 0x8AE234, 0xFCE94F, 0x729FCF, 0xAD7FA8, 0x34E2E2, 0xEEEEEC,
-};
-#define TERM_FG 0xDCDFE4
-#define TERM_BG 0x15171C
 
 static int term_count(void)
 {
@@ -182,28 +165,6 @@ static void invalidate_cells(term_win_t *tw, int r0, int r1, int c0, int c1)
 /* ------------------------------------------------------------------ */
 /* libvterm's side                                                     */
 /* ------------------------------------------------------------------ */
-
-static void *vt_alloc(size_t size, void *data)
-{
-    (void)data;
-    void *p = heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-
-    if (p == NULL) {
-        p = heap_caps_calloc(1, size, MALLOC_CAP_8BIT);
-    }
-    if (p == NULL) {
-        abort();                /* libvterm never checks */
-    }
-    return p;
-}
-
-static void vt_free(void *p, void *data)
-{
-    (void)data;
-    heap_caps_free(p);
-}
-
-static const VTermAllocatorFunctions s_vt_alloc = { .malloc = vt_alloc, .free = vt_free };
 
 static int on_damage(VTermRect r, void *user)
 {
@@ -286,40 +247,6 @@ static int on_settermprop(VTermProp prop, VTermValue *v, void *user)
     }
 }
 
-static uint16_t pack565(uint8_t r, uint8_t g, uint8_t b)
-{
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
-
-static uint16_t rgb565(const term_win_t *tw, VTermColor c)
-{
-    if (VTERM_COLOR_IS_DEFAULT_FG(&c)) {
-        return tw->fg565;
-    }
-    if (VTERM_COLOR_IS_DEFAULT_BG(&c)) {
-        return tw->bg565;
-    }
-    if (VTERM_COLOR_IS_INDEXED(&c)) {
-        return tw->pal565[c.indexed.idx];
-    }
-    return pack565(c.rgb.red, c.rgb.green, c.rgb.blue);
-}
-
-/* Every indexed colour resolved once, as libvterm would resolve it per cell. */
-static void palette_build(term_win_t *tw)
-{
-    VTermState *st = vterm_obtain_state(tw->vt);
-    VTermColor  c;
-
-    for (int i = 0; i < 256; i++) {
-        vterm_state_get_palette_color(st, i, &c);
-        vterm_screen_convert_color_to_rgb(tw->vs, &c);
-        tw->pal565[i] = pack565(c.rgb.red, c.rgb.green, c.rgb.blue);
-    }
-    tw->fg565 = pack565((uint8_t)(TERM_FG >> 16), (uint8_t)(TERM_FG >> 8), (uint8_t)TERM_FG);
-    tw->bg565 = pack565((uint8_t)(TERM_BG >> 16), (uint8_t)(TERM_BG >> 8), (uint8_t)TERM_BG);
-}
-
 static int on_sb_pushline(int cols, const VTermScreenCell *cells, void *user)
 {
     term_win_t *tw = user;
@@ -342,7 +269,7 @@ static int on_sb_pushline(int cols, const VTermScreenCell *cells, void *user)
 
     for (int c = 0; c < tw->sb_cols; c++) {
         if (c >= cols) {
-            line[c] = (sb_cell_t){ .ch = ' ', .attr = ATTR_DEFAULT_BG, .width = 1 };
+            line[c] = (sb_cell_t){ .ch = ' ', .attr = ESPIX_VT_DEFAULT_BG, .width = 1 };
             continue;
         }
         const VTermScreenCell *s = &cells[c];
@@ -354,10 +281,10 @@ static int on_sb_pushline(int cols, const VTermScreenCell *cells, void *user)
         }
         line[c] = (sb_cell_t){
             .ch    = (s->chars[0] < 0x10000) ? (uint16_t)s->chars[0] : 0xFFFD,
-            .fg    = rgb565(tw, fg),
-            .bg    = rgb565(tw, bg),
-            .attr  = (uint8_t)((s->attrs.bold ? ATTR_BOLD : 0) | (s->attrs.underline ? ATTR_UNDERLINE : 0)
-                               | (!s->attrs.reverse && VTERM_COLOR_IS_DEFAULT_BG(&s->bg) ? ATTR_DEFAULT_BG : 0)),
+            .fg    = espix_vt_rgb565(&tw->v, fg),
+            .bg    = espix_vt_rgb565(&tw->v, bg),
+            .attr  = (uint8_t)((s->attrs.bold ? ESPIX_VT_BOLD : 0) | (s->attrs.underline ? ESPIX_VT_UNDERLINE : 0)
+                               | (!s->attrs.reverse && VTERM_COLOR_IS_DEFAULT_BG(&s->bg) ? ESPIX_VT_DEFAULT_BG : 0)),
             .width = (uint8_t)s->width,
         };
     }
@@ -382,15 +309,15 @@ static int on_sb_popline(int cols, VTermScreenCell *cells, void *user)
         memset(d, 0, sizeof(*d));
         d->chars[0] = (c < tw->sb_cols && line[c].ch != 0) ? line[c].ch : ' ';
         d->width    = 1;
-        vterm_state_get_default_colors(vterm_obtain_state(tw->vt), &d->fg, &d->bg);
+        vterm_state_get_default_colors(vterm_obtain_state(tw->v.vt), &d->fg, &d->bg);
         if (c < tw->sb_cols) {
             vterm_color_rgb(&d->fg, (uint8_t)((line[c].fg >> 8) & 0xF8), (uint8_t)((line[c].fg >> 3) & 0xFC),
                             (uint8_t)(line[c].fg << 3));
-            if (!(line[c].attr & ATTR_DEFAULT_BG)) {
+            if (!(line[c].attr & ESPIX_VT_DEFAULT_BG)) {
                 vterm_color_rgb(&d->bg, (uint8_t)((line[c].bg >> 8) & 0xF8),
                                 (uint8_t)((line[c].bg >> 3) & 0xFC), (uint8_t)(line[c].bg << 3));
             }
-            d->attrs.bold = (line[c].attr & ATTR_BOLD) != 0;
+            d->attrs.bold = (line[c].attr & ESPIX_VT_BOLD) != 0;
         }
     }
     return 1;
@@ -513,10 +440,10 @@ static void tstat_log(void)
 
 static void feed(term_win_t *tw, const char *data, size_t len)
 {
-    if (tw->vt != NULL && len > 0) {
+    if (tw->v.vt != NULL && len > 0) {
         const int64_t t0 = esp_timer_get_time();
         tw->busy++;
-        vterm_input_write(tw->vt, data, len);
+        vterm_input_write(tw->v.vt, data, len);
         tw->busy--;
         s_tstat.feed_us += esp_timer_get_time() - t0;
         s_tstat.bytes   += (uint32_t)len;
@@ -569,8 +496,8 @@ static void drain(term_win_t *tw)
             break;
         }
     }
-    if (tw->vs != NULL) {
-        vterm_screen_flush_damage(tw->vs);
+    if (tw->v.vs != NULL) {
+        vterm_screen_flush_damage(tw->v.vs);
     }
     flush_out(tw);
 }
@@ -585,8 +512,8 @@ static void raw_write(void *ctx, const char *data, size_t len)
         drain(tw);
         catch_up(tw);
         feed(tw, data, len);
-        if (tw->vs != NULL) {
-            vterm_screen_flush_damage(tw->vs);
+        if (tw->v.vs != NULL) {
+            vterm_screen_flush_damage(tw->v.vs);
         }
         flush_out(tw);
         return;
@@ -638,93 +565,14 @@ static void fill(lv_layer_t *layer, int32_t x1, int32_t y1, int32_t x2, int32_t 
     lv_draw_fill(layer, &d, &a);
 }
 
-/* Box drawing U+2500-257F: each line's weight up, down, left and right; 0 none, 1 light, 2 heavy, 3 double. */
-#define B(u, d, l, r) (uint8_t)(((u) << 6) | ((d) << 4) | ((l) << 2) | (r))
-static const uint8_t s_box[128] = {
-    B(0,0,1,1), B(0,0,2,2), B(1,1,0,0), B(2,2,0,0), B(0,0,1,1), B(0,0,2,2), B(1,1,0,0), B(2,2,0,0),
-    B(0,0,1,1), B(0,0,2,2), B(1,1,0,0), B(2,2,0,0), B(0,1,0,1), B(0,1,0,2), B(0,2,0,1), B(0,2,0,2),
-    B(0,1,1,0), B(0,1,2,0), B(0,2,1,0), B(0,2,2,0), B(1,0,0,1), B(1,0,0,2), B(2,0,0,1), B(2,0,0,2),
-    B(1,0,1,0), B(1,0,2,0), B(2,0,1,0), B(2,0,2,0), B(1,1,0,1), B(1,1,0,2), B(2,1,0,1), B(1,2,0,1),
-    B(2,2,0,1), B(2,1,0,2), B(1,2,0,2), B(2,2,0,2), B(1,1,1,0), B(1,1,2,0), B(2,1,1,0), B(1,2,1,0),
-    B(2,2,1,0), B(2,1,2,0), B(1,2,2,0), B(2,2,2,0), B(0,1,1,1), B(0,1,2,1), B(0,1,1,2), B(0,1,2,2),
-    B(0,2,1,1), B(0,2,2,1), B(0,2,1,2), B(0,2,2,2), B(1,0,1,1), B(1,0,2,1), B(1,0,1,2), B(1,0,2,2),
-    B(2,0,1,1), B(2,0,2,1), B(2,0,1,2), B(2,0,2,2), B(1,1,1,1), B(1,1,2,1), B(1,1,1,2), B(1,1,2,2),
-    B(2,1,1,1), B(1,2,1,1), B(2,2,1,1), B(2,1,2,1), B(2,1,1,2), B(1,2,2,1), B(1,2,1,2), B(2,1,2,2),
-    B(1,2,2,2), B(2,2,2,1), B(2,2,1,2), B(2,2,2,2), B(0,0,1,1), B(0,0,2,2), B(1,1,0,0), B(2,2,0,0),
-    B(0,0,3,3), B(3,3,0,0), B(0,1,0,3), B(0,3,0,1), B(0,3,0,3), B(0,1,3,0), B(0,3,1,0), B(0,3,3,0),
-    B(1,0,0,3), B(3,0,0,1), B(3,0,0,3), B(1,0,3,0), B(3,0,1,0), B(3,0,3,0), B(1,1,0,3), B(3,3,0,1),
-    B(3,3,0,3), B(1,1,3,0), B(3,3,1,0), B(3,3,3,0), B(0,1,3,3), B(0,3,1,1), B(0,3,3,3), B(1,0,3,3),
-    B(3,0,1,1), B(3,0,3,3), B(1,1,3,3), B(3,3,1,1), B(3,3,3,3), B(0,1,0,1), B(0,1,1,0), B(1,0,1,0),
-    B(1,0,0,1), 0, 0, 0, B(0,0,1,0), B(1,0,0,0), B(0,0,0,1), B(0,1,0,0),
-    B(0,0,2,0), B(2,0,0,0), B(0,0,0,2), B(0,2,0,0), B(0,0,1,2), B(1,2,0,0), B(0,0,2,1), B(2,1,0,0),
-};
-#undef B
-
-static void box_cell(lv_layer_t *layer, int32_t x, int32_t y, uint8_t spec, lv_color_t c)
+/* espix_vt's shapes, filled by LVGL. */
+static void shape_fill(void *ctx, int x1, int y1, int x2, int y2, uint16_t c, uint8_t opa)
 {
-    const int32_t cx = x + CW / 2 - 1, cy = y + CH / 2 - 1;
-    const int     wu = (spec >> 6) & 3, wd = (spec >> 4) & 3, wl = (spec >> 2) & 3, wr = spec & 3;
-
-    /* Vertical halves, then horizontal: a weight is a width, double is two lines a gap apart. */
-    for (int half = 0; half < 2; half++) {
-        const int w = half ? wd : wu;
-        const int32_t y1 = half ? cy : y, y2 = half ? y + CH - 1 : cy + 1;
-        if (w == 1) { fill(layer, cx, y1, cx, y2, c, LV_OPA_COVER); }
-        if (w == 2) { fill(layer, cx, y1, cx + 1, y2, c, LV_OPA_COVER); }
-        if (w == 3) { fill(layer, cx - 1, y1, cx - 1, y2, c, LV_OPA_COVER);
-                      fill(layer, cx + 1, y1, cx + 1, y2, c, LV_OPA_COVER); }
-    }
-    for (int half = 0; half < 2; half++) {
-        const int w = half ? wr : wl;
-        const int32_t x1 = half ? cx : x, x2 = half ? x + CW - 1 : cx + 1;
-        if (w == 1) { fill(layer, x1, cy, x2, cy, c, LV_OPA_COVER); }
-        if (w == 2) { fill(layer, x1, cy, x2, cy + 1, c, LV_OPA_COVER); }
-        if (w == 3) { fill(layer, x1, cy - 1, x2, cy - 1, c, LV_OPA_COVER);
-                      fill(layer, x1, cy + 1, x2, cy + 1, c, LV_OPA_COVER); }
-    }
+    fill((lv_layer_t *)ctx, x1, y1, x2, y2, c565(c), (lv_opa_t)opa);
 }
-
-/* Block elements U+2580-259F: eighths, halves, quadrants and shades, filled exactly. */
-static void block_cell(lv_layer_t *layer, int32_t x, int32_t y, uint32_t cp, lv_color_t c)
-{
-    const int32_t x2 = x + CW - 1, y2 = y + CH - 1;
-    const int32_t mx = x + CW / 2, my = y + CH / 2;
-
-    if (cp == 0x2580) { fill(layer, x, y, x2, my - 1, c, LV_OPA_COVER); return; }
-    if (cp >= 0x2581 && cp <= 0x2588) {
-        fill(layer, x, y2 + 1 - (CH * (int)(cp - 0x2580) + 4) / 8, x2, y2, c, LV_OPA_COVER);
-        return;
-    }
-    if (cp >= 0x2589 && cp <= 0x258F) {
-        fill(layer, x, y, x + (CW * (int)(0x2590 - cp) + 4) / 8 - 1, y2, c, LV_OPA_COVER);
-        return;
-    }
-    if (cp == 0x2590) { fill(layer, mx, y, x2, y2, c, LV_OPA_COVER); return; }
-    if (cp >= 0x2591 && cp <= 0x2593) {
-        fill(layer, x, y, x2, y2, c, (lv_opa_t)(64 * (int)(cp - 0x2590)));
-        return;
-    }
-    if (cp == 0x2594) { fill(layer, x, y, x2, y + CH / 8 - 1, c, LV_OPA_COVER); return; }
-    if (cp == 0x2595) { fill(layer, x2 - CW / 8 + 1, y, x2, y2, c, LV_OPA_COVER); return; }
-
-    /* Quadrants: upper-left, upper-right, lower-left, lower-right bits. */
-    static const uint8_t q[] = { 0x4, 0x8, 0x1, 0xD, 0x9, 0x7, 0xB, 0x2, 0x6, 0xE };
-    const uint8_t m = q[cp - 0x2596];
-    if (m & 1) { fill(layer, x, y, mx - 1, my - 1, c, LV_OPA_COVER); }
-    if (m & 2) { fill(layer, mx, y, x2, my - 1, c, LV_OPA_COVER); }
-    if (m & 4) { fill(layer, x, my, mx - 1, y2, c, LV_OPA_COVER); }
-    if (m & 8) { fill(layer, mx, my, x2, y2, c, LV_OPA_COVER); }
-}
-
-typedef struct {
-    uint32_t ch;
-    uint16_t fg, bg;
-    uint8_t  attr;
-    uint8_t  width;
-} cell_t;
 
 /* A screen row, or a scrollback row, as cells to draw. */
-static void row_cells(term_win_t *tw, int line, cell_t *out)
+static void row_cells(term_win_t *tw, int line, espix_vt_cell_t *out)
 {
     if (line < 0) {
         const int        idx = (tw->sb_first + tw->sb_n + line) % tw->sb_max;
@@ -732,46 +580,16 @@ static void row_cells(term_win_t *tw, int line, cell_t *out)
 
         for (int c = 0; c < tw->cols; c++) {
             if (c < tw->sb_cols) {
-                out[c] = (cell_t){ sb[c].ch, sb[c].fg, sb[c].bg, sb[c].attr, sb[c].width };
+                out[c] = (espix_vt_cell_t){ sb[c].ch, sb[c].fg, sb[c].bg, sb[c].attr, sb[c].width };
             } else {
-                out[c] = (cell_t){ ' ', 0, 0, ATTR_DEFAULT_BG, 1 };
+                out[c] = (espix_vt_cell_t){ ' ', 0, 0, ESPIX_VT_DEFAULT_BG, 1 };
             }
         }
         return;
     }
     for (int c = 0; c < tw->cols; c++) {
-        VTermScreenCell s;
-
-        if (!vterm_screen_get_cell(tw->vs, (VTermPos){ line, c }, &s)) {
-            out[c] = (cell_t){ ' ', 0, 0, ATTR_DEFAULT_BG, 1 };
-            continue;
-        }
-        VTermColor fg = s.fg, bg = s.bg;
-        bool       def_bg = VTERM_COLOR_IS_DEFAULT_BG(&s.bg);
-        if (s.attrs.reverse) {
-            const VTermColor t = fg;
-            fg     = bg;
-            bg     = t;
-            def_bg = false;
-        }
-        out[c] = (cell_t){
-            .ch    = s.chars[0] != 0 ? s.chars[0] : ' ',
-            .fg    = rgb565(tw, fg),
-            .bg    = rgb565(tw, bg),
-            .attr  = (uint8_t)((s.attrs.bold ? ATTR_BOLD : 0) | (s.attrs.underline ? ATTR_UNDERLINE : 0)
-                               | (def_bg ? ATTR_DEFAULT_BG : 0)),
-            .width = (uint8_t)(s.width > 0 ? s.width : 1),
-        };
-        if (s.attrs.conceal) {
-            out[c].ch = ' ';
-        }
+        espix_vt_cell(&tw->v, line, c, &out[c]);
     }
-}
-
-/* Box lines and blocks are drawn as shapes: a font's leave seams between cells. */
-static bool self_drawn(uint32_t cp)
-{
-    return (cp >= 0x2500 && cp <= 0x257F && s_box[cp - 0x2500] != 0) || (cp >= 0x2580 && cp <= 0x259F);
 }
 
 static bool drawn_by_font(const lv_font_t *f, uint32_t cp)
@@ -812,7 +630,7 @@ static void text_run(lv_layer_t *layer, int32_t x, int32_t y, int n, const char 
 
 static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, int line)
 {
-    cell_t cells[LINE_MAX_COLS];
+    espix_vt_cell_t cells[LINE_MAX_COLS];
 
     row_cells(tw, line, cells);
 
@@ -820,10 +638,10 @@ static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, i
     for (int c = 0; c < tw->cols; ) {
         int e = c + 1;
         while (e < tw->cols && cells[e].bg == cells[c].bg
-               && (cells[e].attr & ATTR_DEFAULT_BG) == (cells[c].attr & ATTR_DEFAULT_BG)) {
+               && (cells[e].attr & ESPIX_VT_DEFAULT_BG) == (cells[c].attr & ESPIX_VT_DEFAULT_BG)) {
             e++;
         }
-        if (!(cells[c].attr & ATTR_DEFAULT_BG)) {
+        if (!(cells[c].attr & ESPIX_VT_DEFAULT_BG)) {
             fill(layer, x0 + c * CW, y, x0 + e * CW - 1, y + CH - 1, c565(cells[c].bg), LV_OPA_COVER);
         }
         c = e;
@@ -831,16 +649,11 @@ static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, i
 
     char txt[LINE_MAX_COLS * 4 + 1];
     for (int c = 0; c < tw->cols; ) {
-        const cell_t    *a    = &cells[c];
-        const lv_font_t *font = (a->attr & ATTR_BOLD) ? &espix_font_term_bold : &espix_font_term;
+        const espix_vt_cell_t    *a    = &cells[c];
+        const lv_font_t *font = (a->attr & ESPIX_VT_BOLD) ? &espix_font_term_bold : &espix_font_term;
 
-        if (a->ch >= 0x2500 && a->ch <= 0x257F && s_box[a->ch - 0x2500] != 0) {
-            box_cell(layer, x0 + c * CW, y, s_box[a->ch - 0x2500], c565(a->fg));
-            c++;
-            continue;
-        }
-        if (a->ch >= 0x2580 && a->ch <= 0x259F) {
-            block_cell(layer, x0 + c * CW, y, a->ch, c565(a->fg));
+        if (espix_vt_shape(a->ch)) {
+            espix_vt_draw_shape(a->ch, x0 + c * CW, y, CW, CH, a->fg, shape_fill, layer);
             c++;
             continue;
         }
@@ -852,7 +665,7 @@ static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, i
         size_t n = 0;
         int    e = c;
         while (e < tw->cols && cells[e].fg == a->fg && cells[e].attr == a->attr && cells[e].width == 1
-               && cells[e].ch != 0 && !self_drawn(cells[e].ch)
+               && cells[e].ch != 0 && !espix_vt_shape(cells[e].ch)
                && (cells[e].ch == ' ' || drawn_by_font(font, cells[e].ch))) {
             n += utf8(cells[e].ch, txt + n);
             e++;
@@ -862,7 +675,7 @@ static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, i
             e = c + a->width;
         }
         txt[n] = '\0';
-        text_run(layer, x0 + c * CW, y, e - c, txt, font, c565(a->fg), (a->attr & ATTR_UNDERLINE) != 0);
+        text_run(layer, x0 + c * CW, y, e - c, txt, font, c565(a->fg), (a->attr & ESPIX_VT_UNDERLINE) != 0);
         c = e;
     }
 
@@ -871,7 +684,7 @@ static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, i
         const int     col = tw->cursor.col < tw->cols ? tw->cursor.col : tw->cols - 1;
         tw->drawn_cur = (VTermPos){ line, col };
         const int32_t cx  = x0 + col * CW;
-        const cell_t *a   = &cells[col];
+        const espix_vt_cell_t *a   = &cells[col];
         lv_color_t    fg  = c565(a->fg);
 
         if (!tw->focused) {
@@ -888,8 +701,8 @@ static void draw_row(term_win_t *tw, lv_layer_t *layer, int32_t x0, int32_t y, i
             if (a->ch != ' ' && a->ch < 0x2500) {
                 const size_t n = utf8(a->ch, txt);
                 txt[n] = '\0';
-                text_run(layer, cx, y, 1, txt, (a->attr & ATTR_BOLD) ? &espix_font_term_bold : &espix_font_term,
-                         (a->attr & ATTR_DEFAULT_BG) ? lv_color_hex(TERM_BG) : c565(a->bg), false);
+                text_run(layer, cx, y, 1, txt, (a->attr & ESPIX_VT_BOLD) ? &espix_font_term_bold : &espix_font_term,
+                         (a->attr & ESPIX_VT_DEFAULT_BG) ? lv_color_hex(ESPIX_VT_BG) : c565(a->bg), false);
             }
         }
     }
@@ -901,7 +714,7 @@ static void view_draw(lv_event_t *e)
     lv_layer_t *layer = lv_event_get_layer(e);
     const int64_t t0  = esp_timer_get_time();
 
-    if (tw->vs == NULL) {
+    if (tw->v.vs == NULL) {
         return;
     }
     const lv_area_t b    = view_box(tw);
@@ -991,78 +804,26 @@ static void view_press(lv_event_t *e)
 /* Keys                                                                */
 /* ------------------------------------------------------------------ */
 
-static VTermModifier mods(const term_win_t *tw)
-{
-    return (VTermModifier)((tw->shift ? VTERM_MOD_SHIFT : 0) | (tw->alt ? VTERM_MOD_ALT : 0)
-                           | (tw->ctrl ? VTERM_MOD_CTRL : 0));
-}
-
-static VTermKey vterm_key(uint32_t ks)
-{
-    switch (ks) {
-    case 0xFF0D: return VTERM_KEY_ENTER;
-    case 0xFF8D: return VTERM_KEY_KP_ENTER;
-    case 0xFF09:
-    case 0xFE20: return VTERM_KEY_TAB;
-    case 0xFF08: return VTERM_KEY_BACKSPACE;
-    case 0xFF1B: return VTERM_KEY_ESCAPE;
-    case 0xFF52: return VTERM_KEY_UP;
-    case 0xFF54: return VTERM_KEY_DOWN;
-    case 0xFF51: return VTERM_KEY_LEFT;
-    case 0xFF53: return VTERM_KEY_RIGHT;
-    case 0xFF63: return VTERM_KEY_INS;
-    case 0xFFFF:
-    case 0xFF9F: return VTERM_KEY_DEL;
-    case 0xFF50: return VTERM_KEY_HOME;
-    case 0xFF57: return VTERM_KEY_END;
-    case 0xFF55: return VTERM_KEY_PAGEUP;
-    case 0xFF56: return VTERM_KEY_PAGEDOWN;
-    default:
-        break;
-    }
-    if (ks >= 0xFFBE && ks <= 0xFFC9) {
-        return (VTermKey)(VTERM_KEY_FUNCTION_0 + 1 + (int)(ks - 0xFFBE));
-    }
-    return VTERM_KEY_NONE;
-}
-
 static bool term_key(desk_win_t *w, uint32_t ks, bool down, void *ctx)
 {
     (void)w;
     term_win_t *tw = ctx;
 
-    switch (ks) {
-    case 0xFFE1: case 0xFFE2: tw->shift = down; return true;
-    case 0xFFE3: case 0xFFE4: tw->ctrl  = down; return true;
-    case 0xFFE7: case 0xFFE8:
-    case 0xFFE9: case 0xFFEA: tw->alt   = down; return true;
-    default: break;
+    if (espix_vt_modifier(&tw->v, ks, down)) {
+        return true;
     }
-    if (!down || tw->vt == NULL) {
+    if (!down || tw->v.vt == NULL) {
         return true;
     }
     /* Shift+PgUp/PgDn page through the scrollback, as every terminal does. */
-    if (tw->shift && (ks == 0xFF55 || ks == 0xFF56)) {
+    if (tw->v.shift && (ks == 0xFF55 || ks == 0xFF56)) {
         scroll_to(tw, tw->back + (ks == 0xFF55 ? tw->rows - 1 : -(tw->rows - 1)));
         return true;
     }
     scroll_to(tw, 0);
 
-    const VTermKey k = vterm_key(ks);
-    uint32_t       cp = 0;
-
-    if ((ks >= 0x20 && ks <= 0x7E) || (ks >= 0xA0 && ks <= 0xFF)) {
-        cp = ks;
-    } else if (ks >= 0x1000100 && ks <= 0x110FFFF) {
-        cp = ks - 0x1000000;
-    }
     tw->busy++;
-    if (k != VTERM_KEY_NONE) {
-        vterm_keyboard_key(tw->vt, k, (VTermModifier)(mods(tw) | (ks == 0xFE20 ? VTERM_MOD_SHIFT : 0)));
-    } else if (cp != 0) {
-        /* Shift is already in the keysym a viewer sends. */
-        vterm_keyboard_unichar(tw->vt, cp, (VTermModifier)(mods(tw) & ~VTERM_MOD_SHIFT));
-    }
+    espix_vt_key(&tw->v, ks);
     tw->busy--;
     flush_out(tw);
     return true;
@@ -1079,7 +840,7 @@ static void term_focus(desk_win_t *w, bool on, void *ctx)
 
     tw->focused = on;
     if (!on) {
-        tw->ctrl = tw->alt = tw->shift = false;
+        tw->v.ctrl = tw->v.alt = tw->v.shift = false;
     }
     invalidate_cells(tw, tw->cursor.row, tw->cursor.row + 1, tw->cursor.col, tw->cursor.col + 1);
 }
@@ -1101,8 +862,8 @@ static void term_resized(desk_win_t *w, void *ctx)
     tw->cols = cols;
     tw->rows = rows;
     tw->busy++;
-    vterm_set_size(tw->vt, rows, cols);
-    vterm_screen_flush_damage(tw->vs);
+    vterm_set_size(tw->v.vt, rows, cols);
+    vterm_screen_flush_damage(tw->v.vs);
     tw->busy--;
     flush_out(tw);
     espix_term_resize(tw->term, cols, rows);
@@ -1116,8 +877,8 @@ static void term_free_call(void *arg)
     term_win_t *tw = arg;
 
     unlink_term(tw);
-    if (tw->vt != NULL) {
-        vterm_free(tw->vt);
+    if (tw->v.vt != NULL) {
+        espix_vt_free(&tw->v);
     }
     heap_caps_free(tw->sb);
     heap_caps_free(tw->ring);
@@ -1145,10 +906,8 @@ static void term_close(desk_win_t *w, void *ctx)
         lv_obj_delete(tw->view);
         tw->view = NULL;
     }
-    if (tw->vt != NULL) {
-        vterm_free(tw->vt);
-        tw->vt = NULL;
-        tw->vs = NULL;
+    if (tw->v.vt != NULL) {
+        espix_vt_free(&tw->v);
     }
     xSemaphoreGive(tw->ring_space);
     espix_term_stop(tw->term);
@@ -1236,29 +995,10 @@ static term_win_t *term_new(void)
         term_free_call(tw);
         return NULL;
     }
-    tw->vt = vterm_build(&(const struct VTermBuilder){
-        .rows = ROWS, .cols = COLS, .allocator = &s_vt_alloc, .outbuffer_len = 64 });
-    vterm_set_utf8(tw->vt, 1);
-    vterm_output_set_callback(tw->vt, on_output, tw);
-
-    VTermState *st = vterm_obtain_state(tw->vt);
-    for (int i = 0; i < 16; i++) {
-        VTermColor c;
-        vterm_color_rgb(&c, (uint8_t)(s_palette[i] >> 16), (uint8_t)(s_palette[i] >> 8), (uint8_t)s_palette[i]);
-        vterm_state_set_palette_color(st, i, &c);
+    if (!espix_vt_init(&tw->v, ROWS, COLS, true, &s_screen_cbs, tw, on_output)) {
+        term_free_call(tw);
+        return NULL;
     }
-    vterm_state_set_bold_highbright(st, 1);
-
-    tw->vs = vterm_obtain_screen(tw->vt);
-    VTermColor fg, bg;
-    vterm_color_rgb(&fg, (uint8_t)(TERM_FG >> 16), (uint8_t)(TERM_FG >> 8), (uint8_t)TERM_FG);
-    vterm_color_rgb(&bg, (uint8_t)(TERM_BG >> 16), (uint8_t)(TERM_BG >> 8), (uint8_t)TERM_BG);
-    vterm_screen_set_default_colors(tw->vs, &fg, &bg);
-    vterm_screen_enable_altscreen(tw->vs, 1);
-    vterm_screen_set_damage_merge(tw->vs, VTERM_DAMAGE_SCROLL);
-    vterm_screen_set_callbacks(tw->vs, &s_screen_cbs, tw);
-    vterm_screen_reset(tw->vs, 1);
-    palette_build(tw);
     return tw;
 }
 
@@ -1289,7 +1029,7 @@ void terminal_open(const char *cmd)
     lv_obj_remove_style_all(tw->view);
     lv_obj_set_size(tw->view, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_bg_opa(tw->view, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(tw->view, lv_color_hex(TERM_BG), 0);
+    lv_obj_set_style_bg_color(tw->view, lv_color_hex(ESPIX_VT_BG), 0);
     lv_obj_set_scrollable(tw->view, false);
     lv_obj_set_clickable(tw->view, true);
     lv_obj_add_event_cb(tw->view, view_draw, LV_EVENT_DRAW_MAIN, tw);

@@ -1,5 +1,5 @@
 # The ESP-IDF component for the libvterm that tools/fetch-libvterm.py puts in external/libvterm.
-# The desktop's terminal is its one user: without the desktop, only its headers.
+# Both of espix's terminals run on it: the desktop's window and the on-screen console.
 
 set(espix_libvterm "${CMAKE_CURRENT_LIST_DIR}/../../external/libvterm")
 
@@ -24,11 +24,9 @@ set(espix_libvterm_sources
 )
 
 set(espix_libvterm_abs "")
-if(CONFIG_ESPIX_DESKTOP)
-    foreach(src ${espix_libvterm_sources})
-        list(APPEND espix_libvterm_abs "${espix_libvterm}/src/${src}")
-    endforeach()
-endif()
+foreach(src ${espix_libvterm_sources})
+    list(APPEND espix_libvterm_abs "${espix_libvterm}/src/${src}")
+endforeach()
 
 idf_component_register(
     SRCS ${espix_libvterm_abs}
@@ -37,19 +35,13 @@ idf_component_register(
 )
 
 # Upstream's warnings, all benign; README.md lists each.
-if(espix_libvterm_abs)
-    target_compile_options(${COMPONENT_LIB} PRIVATE
-        -Wno-missing-field-initializers
-        -Wno-implicit-fallthrough
-        -Wno-maybe-uninitialized
-        -Wno-empty-body
-    )
-endif()
+target_compile_options(${COMPONENT_LIB} PRIVATE
+    -Wno-missing-field-initializers
+    -Wno-implicit-fallthrough
+    -Wno-maybe-uninitialized
+    -Wno-empty-body
+)
 
 # A base character and one combining mark per cell: 20 bytes instead of 36
 # (tools/libvterm-cell-chars.patch). Everything that includes vterm.h must agree.
-if(espix_libvterm_abs)
-    target_compile_definitions(${COMPONENT_LIB} PUBLIC VTERM_MAX_CHARS_PER_CELL=2)
-else()
-    target_compile_definitions(${COMPONENT_LIB} INTERFACE VTERM_MAX_CHARS_PER_CELL=2)
-endif()
+target_compile_definitions(${COMPONENT_LIB} PUBLIC VTERM_MAX_CHARS_PER_CELL=2)
