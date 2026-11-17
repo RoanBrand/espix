@@ -111,6 +111,13 @@ void espix_canvas_fill(espix_canvas_t *c, espix_rect_t r, espix_px_t px);
 void espix_canvas_blit(espix_canvas_t *c, int dst_x, int dst_y,
                        const espix_px_t *src, int src_w, int src_h, int src_stride);
 void espix_canvas_outline(espix_canvas_t *c, espix_rect_t r, espix_px_t px);
+/* The console's 8x16 font (Terminus): a glyph's sixteen rows, leftmost pixel the top bit; NULL: none. */
+const uint8_t *espix_font16(uint32_t cp, bool bold);
+
+/* n 8x16 cells from x, y, glyphs[i] in fg[i] on bg[i] (a NULL glyph is background); damaged as one. */
+void espix_canvas_cells16(espix_canvas_t *c, int x, int y, int n, const uint8_t *const *glyphs,
+                          const espix_px_t *fg, const espix_px_t *bg);
+
 void espix_canvas_text(espix_canvas_t *c, int x, int y, const char *s,
                        espix_px_t fg, espix_px_t bg);
 
@@ -165,15 +172,6 @@ void   espix_display_set_damage_hook(espix_display_damage_hook_t fn);
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max);
 void   espix_canvas_damage_clear(espix_canvas_t *c);
 bool   espix_canvas_damaged(const espix_canvas_t *c);
-
-/*
- * The sixteen ANSI colours as RGB565, for the terminal's SGR.
- *
- * Here rather than in the terminal or in each renderer because a colour is a
- * pixel and this service is what owns pixels -- and because two renderers, the
- * console and a desktop window, have to agree about what colour 4 is.
- */
-espix_px_t espix_ansi_colour(uint8_t index);
 
 /* ------------------------------------------------------------------ */
 /* Benchmark                                                           */

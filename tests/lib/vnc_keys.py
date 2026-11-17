@@ -18,6 +18,9 @@ Each STEP, in order:
     check               take updates until the screen is still, then print "check stale=S": the
                         pixels where the viewer's picture differs from a fresh full frame
     snap:PATH           write a full frame to PATH, as raw 32-bit pixels
+    screen              print the on-screen console's text, read back through its font, one
+                        "screen| " line a row
+    say:TEXT            print TEXT, to tell one screen from the next in the output
 
 Coordinates come from `desktop ls`, so the steps do not know the desktop's layout.
 """
@@ -27,7 +30,7 @@ import sys
 import time
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
-from rfb import Rfb  # noqa: E402
+from rfb import Rfb, load_font, pixel, read_screen  # noqa: E402
 
 TEST_JPEG = (
     "/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYzLjEuMTAyAP/bAEMACAwMDgwOEBAQEBAQExITFBQUExMTExQUFBUVFRkZ"
@@ -143,6 +146,15 @@ def main():
             pump(c, float(arg))
         elif kind == "check":
             check(c)
+        elif kind == "say":
+            print(arg)
+        elif kind == "screen":
+            pump(c, 1.0)
+            fb = c.frame(full=True)
+            bg = pixel(fb, c.width, 0, 0)
+            font = load_font(__file__.rsplit("/", 3)[0] + "/components/espix_display/font_console.c")
+            for line in read_screen(fb, c.width, (c.width - 8) // 8, (c.height - 8) // 16, (4, 4), bg, font):
+                print("screen| " + line)
         elif kind == "snap":
             with open(arg, "wb") as f:
                 f.write(bytes(c.frame(full=True)))

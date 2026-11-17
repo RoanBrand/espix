@@ -572,59 +572,47 @@ def count_differing(a, b):
     return sum(1 for i in range(0, len(a), 4) if a[i:i + 4] != b[i:i + 4])
 
 
-def load_font(path="components/espix_display/font8x8.c"):
-    """The 8x8 font, read out of the C table it lives in.
+def load_font(path="components/espix_display/font_console.c"):
+    """The console's 8x16 font (Terminus, regular), read out of the C table it lives in.
 
-    `espix_font8x8[128][8]`, one byte a row, bit 0 the leftmost pixel -- which is
-    the only thing about it that cannot be guessed and is worth the comment it
-    has in the source.
+    A dict from sixteen row bytes, the leftmost pixel in the top bit, to the
+    character -- what `read_screen` matches a cell against.
     """
     import re
 
-    glyphs = []
     with open(path) as f:
-        for line in f:
-            found = re.findall(r"0x([0-9A-Fa-f]{2})", line)
-            if len(found) == 8:
-                glyphs.append(tuple(int(v, 16) for v in found))
-    if len(glyphs) < 128:
-        raise RfbError("font table looks wrong: %d glyphs" % len(glyphs))
-    return glyphs
+        src = f.read()
+    cps = [int(v, 16) for v in re.findall(r"0x([0-9A-F]{4,5})",
+                                          re.search(r"espix_font16_cps\[.*?\] = \{(.*?)\};", src, re.S).group(1))]
+    table = re.search(r"espix_font16_regular\[.*?\] = \{(.*?)\n\};", src, re.S).group(1)
+    rows = [tuple(int(v, 16) for v in re.findall(r"0x([0-9a-f]{2})", line))
+            for line in table.strip().split("\n")]
+    if len(rows) != len(cps) or any(len(r) != 16 for r in rows):
+        raise RfbError("font table looks wrong: %d code points, %d glyphs" % (len(cps), len(rows)))
+    font = {}
+    for cp, bits in zip(cps, rows):
+        if any(bits):
+            font.setdefault(bits, chr(cp))     # where two glyphs are one bitmap, the lower code point: '-' over '–'
+    return font
 
 
-def _cell_bits(fb, w, x, y, fg):
-    fgs = (fg,) if isinstance(fg[0], int) else tuple(fg)
-    rows = []
-    for r in range(8):
-        bits = 0
-        for c in range(8):
-            if pixel(fb, w, x + c, y + r) in fgs:
-                bits |= 1 << c
-        rows.append(bits)
-    return tuple(rows)
-
-
-def read_screen(fb, w, cols, rows, origin, fg, font):
-    """`fg` is a colour, or several: a panel uses a bright one for the text, a
-    brighter one for headings and a dim one for what is disabled, and all three
-    are the same glyphs."""
-    fgs = (fg,) if isinstance(fg[0], int) else tuple(fg)
-    """Decode a grid of cells back into text.
+def read_screen(fb, w, cols, rows, origin, bg, font):
+    """Decode a grid of 8x16 cells back into text.
 
     This is what makes "the console printed the command" a test rather than a
     count of lit pixels that happened to go up: the screen is read the same way
-    it was written, through the font, and the result is a string.
+    it was written, through the font. A pixel is ink when it is not the
+    background colour `bg`; bold and coloured text read the same as plain only
+    where the glyphs agree, which for a check of plain output is the point.
     """
-    lookup = {bits: i for i, bits in enumerate(font)}
     lines = []
     for r in range(rows):
         line = ""
         for c in range(cols):
-            bits = _cell_bits(fb, w, origin[0] + c * 8, origin[1] + r * 8, fgs)
-            if bits == (0,) * 8:
-                line += " "
-            else:
-                line += chr(lookup.get(bits, ord("?")))
+            x0, y0 = origin[0] + c * 8, origin[1] + r * 16
+            bits = tuple(sum((0x80 >> x) for x in range(8) if pixel(fb, w, x0 + x, y0 + y) != bg)
+                         for y in range(16))
+            line += " " if not any(bits) else font.get(bits, "?")
         lines.append(line.rstrip())
     return lines
 

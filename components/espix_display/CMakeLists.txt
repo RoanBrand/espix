@@ -9,6 +9,7 @@ endif()
 idf_component_register(
     SRCS
         "display.c"
+        "font_console.c"
         "rfb.c"
         "vnc_des.c"
         "font8x8.c"
