@@ -97,22 +97,40 @@ VNC client and no desktop still gives you a shell. It runs as `esp`, not root:
 the serial console is root because holding the board has already won, and a
 viewer over the network has not. A headless board allocates none of it.
 
-The output side is a terminal, because the shell's output assumes one: CSI
-sequences that move the cursor or erase are acted on, unknown ones are parsed
-and dropped, and UTF-8 is decoded one cell per code point -- box drawing is
-three bytes per glyph, so counting bytes made the greeting wrap. Control
-characters are synthesised from modifiers, because an RFB `KeyEvent` carries a
-keysym and no modifier field: Ctrl-C arrives as Control, then `c`.
+The terminal is libvterm, as the desktop's window is -- one emulator for both,
+set up the same way by `espix_vt` (`components/espix_shell/vt.c`): xterm's
+scroll regions, the alternate screen, insert and delete line, UTF-8, 256 and
+24-bit colour, the Tango palette. It is drawn without LVGL, so it works in a
+build without the desktop:
 
-**The console answers the queries it is asked.** This is not optional: an RFB
-viewer is a framebuffer, so on this side espix *is* the terminal, and nothing
-else will answer. `esp_linenoise` finds the terminal by sending `ESC[5n` and
-reading the reply, so with nobody answering it waits for ever inside
-`create_instance()` -- before a frame is ever sent, which is what a black screen
-was. It wants exactly `ESC[0n` within 500 ms; without it, it concludes the
-terminal is dumb and turns line editing and history off. `ESC[6n` (cursor
-position) and `ESC[c` (device attributes) are answered for the same reason:
-every query answered is one fewer way to hang.
+- **Terminus 8x16**, regular and bold, as plain bitmaps
+  (`components/espix_display/font_console.c`, from the committed LVGL Terminus
+  fonts by `tools/gen-console-font.py`): 384 glyphs a weight, 13 KB in all.
+- **Box drawing and block elements as shapes** (`espix_vt_draw_shape`), so lines
+  meet across cells -- the motd's antenna is whole and htop's frames join.
+- **A scroll of the whole screen is a copy**: the canvas moves the rows and a
+  viewer gets a CopyRect, so only the uncovered row is drawn.
+- **The cursor is drawn last**, once a write has been drawn, never at
+  libvterm's cursor callback: that fires while the scrolls it implies are still
+  pending, and drawing then would put post-scroll cells on pre-scroll pixels.
+- **The grid is the canvas's size** (98x37 at 800x600, 159x44 at 1280x720), and
+  follows it when the display is resized. With the alternate screen it is about
+  145 KB of PSRAM at 800x600 while a viewer is attached.
+
+Keys go through libvterm too, so an app in keypad mode gets `ESC O A` for Up.
+Control characters are synthesised from modifiers, because an RFB `KeyEvent`
+carries a keysym and no modifier field: Ctrl-C arrives as Control, then `c`.
+libvterm answers an app's queries (cursor position, device attributes) through
+the tty.
+
+**The editor's own probe is answered before libvterm sees it.** An RFB viewer is
+a framebuffer, so on this side espix *is* the terminal, and nothing else will
+answer. `esp_linenoise` finds the terminal by sending `ESC[5n` and reading the
+reply, so with nobody answering it waits for ever inside `create_instance()` --
+before a frame is ever sent, which is what a black screen was. It wants exactly
+`ESC[0n` within 500 ms; without it, it concludes the terminal is dumb and turns
+line editing and history off. `espix_term` answers it, because the probe is sent
+before any emulator could.
 
 Three preconditions when starting the editor here, each of which cost a bug:
 
@@ -136,7 +154,7 @@ Three preconditions when starting the editor here, each of which cost a bug:
 (`components/espix_lvgl`) draws everything inside a surface; espix's own
 compositor does everything between surfaces. Both are build options,
 `CONFIG_ESPIX_DESKTOP` and `CONFIG_ESPIX_LVGL`, on by default: what is linked
-costs PSRAM on both chips whether it runs or not, about 320 KB for the desktop
+costs PSRAM on both chips whether it runs or not, about 290 KB for the desktop
 (see KNOWN-ISSUES), and without them a screen has the console and full-screen
 apps.
 
@@ -756,13 +774,11 @@ Two clients were tried first, and both taught something.
   reason a file failed is logged. Worth knowing when producing a test image:
   macOS `sips` re-encodes a JPEG as progressive if the source was progressive,
   and a round trip through PNG is the quick way to get baseline out of it.
-- **The on-screen console is sixteen colours, not 256 and not true colour**
-  (the desktop's terminal is all three). A cell
-  carries an attribute byte -- foreground in the low nibble, background in the
-  high -- which SGR sets, so a colouring program and the motd's logo look as they
-  should. A program that asks for `38;5;N` or `38;2;r;g;b` gets the nearest of
-  the sixteen rather than nothing. The font is still one bit per pixel, so a
-  glyph is one colour on a background, as in every other terminal bitmap font.
+- **The on-screen console shows no scrollback,** and a viewer's console is its
+  own: it is libvterm with the alternate screen, like the desktop's terminal,
+  but what scrolls off the top is gone (the desktop's window keeps a thousand
+  lines), and each viewer that connects gets a fresh console and session. The
+  font is one bit per pixel, so text is crisp but not anti-aliased.
 - **One client at a time**, like `sshd` for now: memory and failure isolation
   are worth proving with a single session before multiplying them.
 - **Authentication is weak and not enforced against a client that can

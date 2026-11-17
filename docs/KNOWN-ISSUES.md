@@ -1008,11 +1008,12 @@ Alone it passed 15 runs of 15.
   320x240 canvas ends in a row of stray pixels, so the PPA's
   scale reads or writes past its last row.
 
-- **The desktop costs about 320 KB of PSRAM, running or not.** Both chips run
+- **The desktop costs about 290 KB of PSRAM, running or not.** Both chips run
   their image from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`, which is what lets a
   flash write leave the cache on), so what is linked is PSRAM spent for good:
-  LVGL 166 KB, its fonts 121, the desktop 52 and libvterm 30, less the old
-  desktop they replaced. The S3's heap is 5802 KB where main's was 6118.
+  LVGL 166 KB, its fonts 121 and the desktop 52, less the old desktop they
+  replaced; libvterm's 30 is linked either way, for the console. On the S3 a
+  fresh boot's MemTotal is 6075 KB with the desktop and 6405 KB without.
   `CONFIG_ESPIX_DESKTOP=n` (and `CONFIG_ESPIX_LVGL=n`) gives it back.
 
 - **Doom cannot start twice in a row on the S3** (64-gfx fails there). Not a

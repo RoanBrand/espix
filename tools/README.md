@@ -338,6 +338,17 @@ and it needs Node (`npx`).
 ./tools/gen-fonts.sh             # cache in $TMPDIR/espix-gen-fonts
 ```
 
+## gen-console-font.py
+
+The on-screen console's font: Terminus 8x16, regular and bold, as plain 1-bpp
+bitmaps it draws without LVGL, in `components/espix_display/font_console.c`.
+It reads the committed Terminus fonts that `gen-fonts.sh` makes, so it needs
+only Python; `gen-fonts.sh` runs it last.
+
+```bash
+python3 tools/gen-console-font.py
+```
+
 ## fetch-libvterm.py
 
 Fetches libvterm's release tarball, pinned by sha256, into the gitignored

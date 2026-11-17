@@ -291,6 +291,42 @@ elf_loader's own example tables are off, so espix is the one definition;
 The resolver runs before every table; that is the seam for a name espix must
 *own* rather than merely allow.
 
+How libc reaches apps ([USER-MODE.md](USER-MODE.md)) could come closer to
+Linux's in three steps, each building on the last:
+
+- **`libc.so` position-independent on the S31, bound by name at `exec`.** The
+  S31's `libc.so` is an image at a fixed address (`0x6FC00000`), and apps are
+  linked against its addresses. That needs no dynamic linker, its frames are
+  identical in every process and so shared at no per-process cost, and calls are
+  direct, with no GOT or PLT. The price is that each app is tied to one
+  `libc.so` build. Position-independent, as on the S3 and on Linux, needs an
+  in-kernel dynamic linker that maps the text shared and relocates only a
+  per-process GOT and data page -- `elf_loader` relocates a whole private copy
+  and cannot share text -- and a few percent of code size and call cost. It buys
+  the standard model, apps that outlive a `libc.so` once the build-ID check
+  becomes an ABI version as a soname is, and the virtual `libc.so` below.
+- **The OS calls in the shared part.** On Linux libc makes its own syscalls.
+  Here `tools/libc-split.py` keeps every libc member that calls the OS layer in
+  each app, so the syscall stubs, and whatever reaches one, are copied into
+  every app from libespix. On the S31 a stub is an `ecall` with no state but
+  `errno`, which already goes through the hook slots, so the stubs could move
+  into `libc.so` and take along the members that are private only for calling
+  one; on the S3 they are calls into the kernel, bound once when `libc.so`
+  loads. What owns data or allocates stays per app.
+- **A virtual `libc.so` backed by the kernel's picolibc.** The kernel links
+  picolibc too, so many of the pure functions apps share (strings, math,
+  conversion) are already resident. `/lib/libc.so` could be a synthetic file,
+  served as `/proc` is, whose symbols are the kernel's copies -- the case of
+  *libraries built with the kernel* (Processes) that pays most. A build chooses
+  it or the real file, and apps do not change, because they bind by name: S3
+  apps already do; the S31 needs the first step, and the kernel's copies in a
+  section of their own so U-mode is given those pages and no other kernel text.
+  Only what the kernel already links can be offered (forcing more in costs image
+  PSRAM for good), and only where the ABI matches the apps' picolibc, which is
+  configured differently from the kernel's. Anything with state stays per app.
+  The saving is up to `libc.so`'s size (187 KB on the S3) while apps run,
+  against a file that is loaded only then.
+
 ### ext2/3/4, via a port rather than a library
 
 The port is integrated: `components/espix_fs/ext.c` mounts ext2, ext3 and ext4
@@ -1088,24 +1124,27 @@ The desktop is LVGL on espix's compositor, with its apps built in
 order of what each unlocks:
 
 - **LVGL for apps that are not built in.** A program on the filesystem cannot
-  draw with LVGL: it gets a surface through `espix_gfx` and draws pixels. The
-  shape is one LVGL *instance* per user and one copy of the *code*: with
-  `LV_ENABLE_GLOBAL_CUSTOM` every bit of LVGL's state is one `lv_global_t`, and
-  `lv_global_default()` -- espix's -- returns the calling process's (the
-  desktop's, for the kernel). The code is shared the way libc's already is:
-  - on the S3, the kernel's own copy, its names exported to apps through the app
-    ABI as libc's are; the desktop and every app call the same functions, each
-    with its own `lv_global_t`, its own surface and its own allocator hook;
-  - on the S31 an app runs in U-mode and cannot call into the kernel's copy, so
-    apps share one U-mode image at a fixed address, mapped into each, as libc is
-    at `0x6FC00000` -- pure code, the build failing on writable data -- and the
-    desktop keeps the kernel's copy. Two copies there, each shared by everyone
-    on its side of the privilege line.
-  Staged: a full-screen app with LVGL linked in (no kernel change, a copy per
-  app) to prove the app side; then a window from the desktop instead of the
-  screen (below); then the shared copy. The first test app is a premade
-  SquareLine Studio export, built unchanged, so "a SquareLine app runs" is a
-  test rather than a claim.
+  draw with the kernel's LVGL: it gets a surface through `espix_gfx` and draws
+  pixels. The kernel's LVGL is the desktop's, configured for what the desktop
+  uses (its widgets, its fonts, RGB565) and free to shrink with it, so it is no
+  ABI to offer apps -- and an S31 app runs in U-mode and could not call it
+  anyway. Apps carry their own LVGL, then share one:
+  - **An app-side port and a template.** LVGL's display and input drivers over
+    `espix_gfx` (a surface, its flush, the pointer and keys) in libespix, and a
+    template project that compiles a SquareLine Studio or LVGL Editor export
+    unchanged with LVGL linked in. The first test is a premade SquareLine
+    export, so "a SquareLine app runs" is a test rather than a claim.
+  - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
+    loaded with its first app and dropped after its last as `libc.so` is. Each
+    app keeps its own state: with `LV_ENABLE_GLOBAL_CUSTOM` all of it is one
+    `lv_global_t`, per process. The template chooses between bundling LVGL and
+    linking the shared one. On the S31 it is a fixed-address image of pure code,
+    as `libc.so` is, until shared objects there bind by name (the app ABI,
+    above).
+  - **Window or fullscreen is the environment's call.** An app states the size
+    it wants and whether it insists on the whole screen, as doom does; under the
+    desktop it gets a window (the window API, below), without one the screen.
+    The port hides which, so one binary runs both ways.
 - **A window API, modelled on Wayland.** What an app tells the desktop: a
   surface, a buffer attached to it, damage, a commit. What the desktop tells it:
   a size to draw at, focus, input. That is what `desk_win_*` is inside the
@@ -1147,22 +1186,21 @@ order of what each unlocks:
 - **Notifications**, in the popup band above windows, for a finished download
   or a paired device.
 - **Load the desktop when it starts, not at boot.** Both chips run their image
-  from PSRAM, so the desktop's ~320 KB (LVGL, fonts, libvterm, the desktop) is
-  spent whether it runs or not. The shape that keeps it part of the kernel is an
-  *overlay* rather than a module: LVGL, the fonts, libvterm and the desktop
-  linked with the kernel as now -- direct calls both ways, the same types, no
-  export table -- but into a section at an address of its own that the boot
-  image leaves out. It ships beside each OTA slot (a partition, or past the
-  image's end), and the first user (`desktop start`, later the first LVGL app on
-  the S3) copies it into PSRAM and maps it there; the last one's end unmaps and
-  frees it. A module, by contrast, is relocated at load and bound by name to
-  what the kernel exports, which is what an app needs and the desktop does not.
-  Executing it straight from flash instead would cost nothing in PSRAM but
-  bring back the write stall XIP from PSRAM exists to avoid. What it needs:
-  linker-script placement, an MMU mapping that may execute (and the S31's PMP),
-  and nothing in the overlay still registered -- a timer, an interrupt, a
-  callback -- when it goes. Fonts can go first and alone: copied in with the
-  rest, or as LVGL binary fonts (`lv_binfont_create()`).
+  from PSRAM, so the desktop's ~290 KB (LVGL, its fonts and the desktop;
+  libvterm stays, for the console) is spent whether it runs or not. Code that is
+  not resident comes from a file, as `libc.so` does: LVGL and the desktop built
+  as a kernel module on the rootfs (and so on a USB disk, once the rootfs can
+  be one), loaded into PSRAM by `desktop start`, bound by name to what the
+  kernel exports, and tagged with the kernel's build ID so a stale file is
+  refused rather than misbound; the last user's end frees it. No partition and
+  no second image per OTA slot: it ships with the apps. What it costs against
+  linking it in: an export table for what the desktop calls (the compositor,
+  input, the terminal session, the allocator), and nothing of the module's
+  still registered -- a timer, an interrupt, a callback -- when it goes.
+  Running it from flash instead would cost no PSRAM but bring back the write
+  stall XIP from PSRAM exists to avoid. Fonts can go first and alone, as LVGL
+  binary fonts (`lv_binfont_create()`) on the rootfs, read in with the first
+  window that names one.
 - **App data at install time.** The first launch of plasma or doom fetches its
   data (see above); a package manager would fetch at install, and the desktop
   would list what is installed rather than a fixed pair.
@@ -1259,24 +1297,22 @@ assertion rather than as the mechanism.
 
 ## Terminals
 
-The desktop's terminal is libvterm drawn by LVGL, and has what this section used
-to ask for: box drawing drawn exactly, 256 and 24-bit colour, UTF-8, and a
-scroll that moves pixels rather than repainting them
-([DISPLAY.md](DISPLAY.md#the-terminal)). Two things are left.
+Both of espix's terminals are libvterm -- the desktop's window drawn by LVGL, the
+on-screen console in Terminus 8x16 straight into the canvas -- set up the same
+way by `espix_vt`, with libvterm's screen patched to scroll as a ring
+(DISPLAY.md: [the console](DISPLAY.md#the-on-screen-console),
+[the terminal](DISPLAY.md#the-terminal)). What is left:
 
-- **libvterm's screen, as a ring.** A long listing is slower than it was on the
-  old font8x8 terminal: 500 lines take about 1.0 s on the S31 (0.44 s before)
-  and 3.1 s on the S3 (1.97 s), about 12 and 69 ms per KiB of output, and the
-  time is libvterm's rather than the drawing's. Its screen is one array of
-  cells -- 80x24 cells of 36 bytes, 69 KB in PSRAM -- and a scroll memmoves all
-  of it for every line. A row index kept as a ring makes the scroll a rotation
-  and one cleared row. The change is to libvterm's own `screen.c` (its scroll
-  callback and the cell lookup), small and upstreamable, and the measurement is
-  already in place: `tools/desktop-bench.py --listing`.
-- **The on-screen console onto libvterm.** The canvas console is still
-  `espix_term`'s own grid: a byte of text and a byte of colour per cell, sixteen
-  colours, font8x8, and box drawing approximated by dashes and bars. libvterm
-  and the desktop terminal's renderer would give it everything above. What it
-  costs is the screen buffer and the fonts' flash on a board that runs no
-  desktop, and a renderer that draws into the canvas rather than into a
-  window's LVGL display.
+- **Send the two libvterm patches upstream** (`tools/libvterm-*.patch`): the
+  ring is a plain speed-up with a test, the cell size a one-line knob. Each
+  version they land in is a patch fewer to carry.
+- **The S31's listing is still slower than the old desktop's**: 0.77 s for 500
+  lines against 0.44 s. The S3 is now faster than it was (1.06 s against 1.97),
+  so what is left on the S31 is not the scroll; measure where it goes
+  (`tools/desktop-bench.py --listing` with `log terminal debug`) before
+  guessing.
+- **Scrollback on the console,** as the desktop's window has: libvterm's
+  `sb_pushline` callback, a ring of cells, Shift+PgUp. Bounded by PSRAM on the S3.
+- **An anti-aliased console font where LVGL is built:** the console could draw
+  the desktop's DejaVu through LVGL's font data when `CONFIG_ESPIX_LVGL` is on,
+  and keep Terminus when it is not.
