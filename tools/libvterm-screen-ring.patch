@@ -1,0 +1,160 @@
+screen: keep each buffer's rows as a ring, so a full scroll moves no cells
+
+Every scroll of the whole screen memmoved all of it, a row at a time: 23 rows of
+the screen for each line a `cat` prints. Each buffer now has a row offset;
+getcell() maps through it, a full-width scroll from the first row to the last
+turns it, and vterm_scroll_rect() erases the rows that come round as before.
+Partial scrolls (regions, margins, ICH/DCH) still move rows. resize() puts the
+rows back in order first, since the reflow reads the old buffer directly.
+t/71screen_ring.test covers both directions, a region, the alternate screen and
+a resize after the ring has turned.
+
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -67,6 +67,10 @@
+   /* buffer will == buffers[0] or buffers[1], depending on altscreen */
+   ScreenCell *buffer;
+ 
++  /* Each buffer's rows are a ring: row 0 is stored at row top[i], so a scroll
++   * of the whole screen turns the ring instead of moving every cell */
++  int top[2];
++
+   /* buffer for a single screen row used in scrollback storage callbacks */
+   VTermScreenCell *sb_buffer;
+ 
+@@ -85,9 +89,32 @@
+     return NULL;
+   if(col < 0 || col >= screen->cols)
+     return NULL;
++  row += screen->top[screen->buffer == screen->buffers[BUFIDX_ALTSCREEN]];
++  if(row >= screen->rows)
++    row -= screen->rows;
+   return screen->buffer + (screen->cols * row) + col;
+ }
+ 
++/* Rows back in storage order, for code that indexes a buffer directly */
++static void buffer_linearize(VTermScreen *screen, int bufidx)
++{
++  ScreenCell *buffer = screen->buffers[bufidx];
++  int top = screen->top[bufidx];
++  if(!buffer || !top)
++    return;
++
++  int rows = screen->rows, cols = screen->cols;
++  ScreenCell *linear = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * rows * cols);
++  memcpy(linear, buffer + top * cols, sizeof(ScreenCell) * (rows - top) * cols);
++  memcpy(linear + (rows - top) * cols, buffer, sizeof(ScreenCell) * top * cols);
++
++  if(screen->buffer == buffer)
++    screen->buffer = linear;
++  screen->buffers[bufidx] = linear;
++  screen->top[bufidx] = 0;
++  vterm_allocator_free(screen->vt, buffer);
++}
++
+ static ScreenCell *alloc_buffer(VTermScreen *screen, int rows, int cols)
+ {
+   ScreenCell *new_buffer = vterm_allocator_malloc(screen->vt, sizeof(ScreenCell) * rows * cols);
+@@ -228,6 +255,17 @@
+ 
+   int cols = src.end_col - src.start_col;
+   int downward = src.start_row - dest.start_row;
++
++  /* The whole screen scrolling: turn the ring. The rows that come round are
++   * the ones vterm_scroll_rect() erases next */
++  if(dest.start_col == 0 && src.start_col == 0 && cols == screen->cols && downward != 0 &&
++     (dest.start_row < src.start_row ? dest.start_row : src.start_row) == 0 &&
++     (dest.end_row > src.end_row ? dest.end_row : src.end_row) == screen->rows) {
++    int bufidx = screen->buffer == screen->buffers[BUFIDX_ALTSCREEN];
++    int top = (screen->top[bufidx] + downward) % screen->rows;
++    screen->top[bufidx] = top < 0 ? top + screen->rows : top;
++    return 1;
++  }
+ 
+   int init_row, test_row, inc_row;
+   if(downward < 0) {
+@@ -746,6 +784,9 @@
+ static int resize(int new_rows, int new_cols, VTermStateFields *fields, void *user)
+ {
+   VTermScreen *screen = user;
++
++  buffer_linearize(screen, BUFIDX_PRIMARY);
++  buffer_linearize(screen, BUFIDX_ALTSCREEN);
+ 
+   int altscreen_active = (screen->buffers[BUFIDX_ALTSCREEN] && screen->buffer == screen->buffers[BUFIDX_ALTSCREEN]);
+ 
+@@ -878,6 +919,9 @@
+   screen->cbdata    = NULL;
+ 
+   screen->buffers[BUFIDX_PRIMARY] = alloc_buffer(screen, rows, cols);
++  screen->buffers[BUFIDX_ALTSCREEN] = NULL;
++  screen->top[BUFIDX_PRIMARY] = 0;
++  screen->top[BUFIDX_ALTSCREEN] = 0;
+ 
+   screen->buffer = screen->buffers[BUFIDX_PRIMARY];
+ 
+@@ -1047,6 +1091,7 @@
+     vterm_get_size(screen->vt, &rows, &cols);
+ 
+     screen->buffers[BUFIDX_ALTSCREEN] = alloc_buffer(screen, rows, cols);
++    screen->top[BUFIDX_ALTSCREEN] = 0;
+   }
+ }
+ 
+--- /dev/null
++++ b/t/71screen_ring.test
+@@ -0,0 +1,54 @@
++INIT
++WANTSTATE
++WANTSCREEN a
++
++!Scrolling past a whole screen keeps the rows in order
++RESET
++RESIZE 4,10
++PUSH "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n8\r\n9"
++  ?screen_row 0 = "6"
++  ?screen_row 1 = "7"
++  ?screen_row 2 = "8"
++  ?screen_row 3 = "9"
++  ?cursor = 3,1
++
++!A scroll down turns the ring the other way
++PUSH "\e[H\eM\eMtop"
++  ?screen_row 0 = "top"
++  ?screen_row 1 = ""
++  ?screen_row 2 = "6"
++  ?screen_row 3 = "7"
++
++!A scroll region still moves only its rows
++PUSH "\e[2;3r\e[3H\n"
++  ?screen_row 0 = "top"
++  ?screen_row 1 = "6"
++  ?screen_row 2 = ""
++  ?screen_row 3 = "7"
++PUSH "\e[r"
++
++!The alternate screen scrolls on its own, and the main screen survives it
++RESET
++RESIZE 4,10
++PUSH "a\r\nb\r\nc\r\nd\r\ne"
++  ?screen_row 0 = "b"
++PUSH "\e[?1049h\e[HA\r\nB\r\nC\r\nD\r\nE\r\nF"
++  ?screen_row 0 = "C"
++  ?screen_row 3 = "F"
++PUSH "\e[?1049l"
++  ?screen_row 0 = "b"
++  ?screen_row 1 = "c"
++  ?screen_row 2 = "d"
++  ?screen_row 3 = "e"
++
++!A resize after the ring has turned keeps the screen
++RESET
++RESIZE 4,10
++PUSH "p\r\nq\r\nr\r\ns\r\nt\r\nu"
++  ?screen_row 0 = "r"
++  ?screen_row 3 = "u"
++RESIZE 4,12
++  ?screen_row 0 = "r"
++  ?screen_row 1 = "s"
++  ?screen_row 2 = "t"
++  ?screen_row 3 = "u"

@@ -45,3 +45,11 @@ if(espix_libvterm_abs)
         -Wno-empty-body
     )
 endif()
+
+# A base character and one combining mark per cell: 20 bytes instead of 36
+# (tools/libvterm-cell-chars.patch). Everything that includes vterm.h must agree.
+if(espix_libvterm_abs)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC VTERM_MAX_CHARS_PER_CELL=2)
+else()
+    target_compile_definitions(${COMPONENT_LIB} INTERFACE VTERM_MAX_CHARS_PER_CELL=2)
+endif()

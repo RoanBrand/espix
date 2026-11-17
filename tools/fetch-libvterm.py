@@ -6,12 +6,18 @@ Upstream is bzr on launchpad and releases tarballs, so this pins a tarball hash 
 fetch-libsmb2.py pins a commit. The tarball already ships the generated encoding tables
 (src/encoding/*.inc), so there is no perl step. components/libvterm builds the tree.
 
-Runs on every configure. A stamp naming the version and hash makes that a no-op.
+Then applies espix's patches to it (tools/libvterm-*.patch, each a plain diff that could go
+upstream): the screen's rows as a ring, so a full scroll moves no cells, and a cell size the
+build may set.
+
+Runs on every configure. A stamp naming the version, its hash and each patch's makes that a
+no-op; changing a patch fetches afresh.
 """
 
 import hashlib
 import io
 import shutil
+import subprocess
 import sys
 import tarfile
 import urllib.request
@@ -23,6 +29,12 @@ URL = f"https://launchpad.net/libvterm/trunk/v0.3/+download/libvterm-{VERSION}.t
 SHA256 = "09156f43dd2128bd347cbeebe50d9a571d32c64e0cf18d211197946aff7226e0"
 
 STAMP = ".espix-stamp"
+
+# (patch, file it changes, a string only there once it is applied)
+PATCHES = [
+    ("libvterm-screen-ring.patch", "src/screen.c", "buffer_linearize("),
+    ("libvterm-cell-chars.patch", "include/vterm.h", "#ifndef VTERM_MAX_CHARS_PER_CELL"),
+]
 
 TOOLS = Path(__file__).resolve().parent
 
@@ -58,10 +70,22 @@ def extract(data, into):
             tar.extractall(into, members=members)
 
 
+def apply(tree, name, path, marker):
+    patch = str(TOOLS / name)
+    for args in (["--check"], []):
+        done = subprocess.run(["git", "apply", *args, patch], cwd=tree, capture_output=True, text=True)
+        if done.returncode != 0:
+            die(f"{name} does not apply to {VERSION}:\n{done.stdout}{done.stderr}")
+    # git apply inside another repository can skip a path silently: check it landed.
+    if marker not in (tree / path).read_text():
+        die(f"{name} reported success but {path} is unchanged")
+
+
 def main():
     root = TOOLS.parent
     dest = root / "external" / COMPONENT
-    want = f"{VERSION} {SHA256}\n"
+    want = " ".join([VERSION, SHA256] + [hashlib.sha256((TOOLS / n).read_bytes()).hexdigest()
+                                         for n, _, _ in PATCHES]) + "\n"
 
     try:
         if (dest / STAMP).read_text() == want:
@@ -85,10 +109,13 @@ def main():
             die(f"{VERSION} does not ship src/encoding/{inc}; generate it from the .tbl "
                 f"with upstream's tbl2inc_c.pl and teach this script to do so.")
 
+    for name, path, marker in PATCHES:
+        apply(work, name, path, marker)
+
     (work / STAMP).write_text(want)
     shutil.rmtree(dest, ignore_errors=True)
     work.rename(dest)
-    print(f"fetch-libvterm: {COMPONENT} {VERSION} in external/{COMPONENT}")
+    print(f"fetch-libvterm: {COMPONENT} {VERSION}, patched, in external/{COMPONENT}")
     return 0
 
 

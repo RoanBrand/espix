@@ -341,9 +341,11 @@ and it needs Node (`npx`).
 ## fetch-libvterm.py
 
 Fetches libvterm's release tarball, pinned by sha256, into the gitignored
-`external/libvterm`; `components/libvterm` builds it for the desktop's terminal.
-The firmware build runs it before `project()`, and a stamp makes every later
-configure a no-op.
+`external/libvterm`, and applies `libvterm-screen-ring.patch` and
+`libvterm-cell-chars.patch` with `git apply`, checking each landed;
+`components/libvterm` builds it (its README says what the patches do). The
+firmware build runs it before `project()`, and a stamp naming the tarball and
+each patch makes every later configure a no-op until one of them changes.
 
 ## desktop-bench.py
 
