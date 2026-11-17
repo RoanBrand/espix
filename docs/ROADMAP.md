@@ -1129,10 +1129,12 @@ order of what each unlocks:
   uses (its widgets, its fonts, RGB565) and free to shrink with it, so it is no
   ABI to offer apps -- and an S31 app runs in U-mode and could not call it
   anyway. Apps carry their own LVGL, then share one:
-  - **An app-side port and a template.** LVGL's display and input drivers over
-    `espix_gfx` (a surface, its flush, the pointer and keys) in libespix, and a
-    template project that compiles a SquareLine Studio or LVGL Editor export
-    unchanged with LVGL linked in. The first test is a premade SquareLine
+  - **An app-side driver and a template.** An LVGL driver for espix, as LVGL
+    has for Linux's framebuffer and for NuttX (`src/drivers/`): a display over
+    an `espix_gfx` surface, the pointer and keys, the tick. It is compiled with
+    the app's own LVGL and `lv_conf.h`, whose settings shape LVGL's types, so
+    it cannot be built ahead of time into libespix. A template project compiles
+    a SquareLine Studio or LVGL Editor export unchanged with LVGL linked in. The first test is a premade SquareLine
     export, so "a SquareLine app runs" is a test rather than a claim.
   - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
     loaded with its first app and dropped after its last as `libc.so` is. Each
@@ -1145,6 +1147,36 @@ order of what each unlocks:
     it wants and whether it insists on the whole screen, as doom does; under the
     desktop it gets a window (the window API, below), without one the screen.
     The port hides which, so one binary runs both ways.
+- **Hardware help for an app's LVGL, once measured.** An app's LVGL draws in
+  software into a kernel surface, as the desktop's mostly does: the desktop's
+  one hardware unit is the S31's PPA for opaque fills of 64k pixels or more
+  (`components/espix_lvgl/draw_ppa.c`), and the S3 has no PPA. What
+  `lv_demo_benchmark` as an app shows is what decides these:
+  - **Offloading to the kernel.** A draw unit in the app's LVGL whose dispatch
+    is a syscall on its surface, which the kernel runs on the PPA (S31) under
+    the same threshold as the desktop's fills; batched, so a syscall's
+    microseconds are paid once for several operations. Fills first; blending
+    or scaling the app's own images later, since the kernel must then reach the
+    source pixels in the app's memory and keep the caches coherent. The arbiter
+    is re-evaluated then: how many requests it takes in flight, whether the
+    engine runs queued jobs back to back, and fairness between the desktop and
+    apps.
+  - **JPEG for apps:** an LVGL image decoder in the app that calls the kernel's
+    `espix_image_jpeg` -- the codec on the S31, TJpgDec on the S3 -- which the
+    desktop's photo viewer already uses.
+  - **SIMD for software drawing,** the kernel's LVGL and apps' alike. On the S3,
+    esp_lvgl_port's PIE routines (a fill and an RGB565 blend into RGB565;
+    Apache-2.0) through `LV_DRAW_SW_ASM_CUSTOM`, without the rest of
+    esp_lvgl_port, which is built around an `esp_lcd` panel. On the S31 the same
+    two written for its PIE, which only core 1 has: the draw thread pinned
+    there takes them and the one on core 0 keeps C; a U-mode app also needs PIE
+    enabled in U-mode and its registers saved per task. esp_lvgl_port has no
+    RISC-V versions to start from; esp-dsp's ESP32-P4 code is the closest.
+  - **Draw threads pinned to separate cores,** if a benchmark says it pays.
+    LVGL starts its two unpinned (`xTaskCreate` in the kernel, `pthread_create`
+    in an app), and IDF pins a task to the core it first uses the FPU on, so
+    both can end up on one. Pinning needs LVGL's thread layer
+    (`LV_OS_CUSTOM`) and, for apps, `pthread_attr_setaffinity_np` in libespix.
 - **A window API, modelled on Wayland.** What an app tells the desktop: a
   surface, a buffer attached to it, damage, a commit. What the desktop tells it:
   a size to draw at, focus, input. That is what `desk_win_*` is inside the
