@@ -10,6 +10,7 @@
 #   tools/espix-cc --strip hello hello.staged
 #   tools/espix-cc --target=esp32s3 --build-lib                prints the path of libespix.a
 #   tools/espix-cc --target=esp32s3 -static -o hello hello.c  libc linked in whole
+#   tools/espix-cc --target=esp32s3 --tool=ar                  the toolchain's ar, for a build system
 #
 # Both chips' apps link libc's state (libc-app.a) and share the rest, one
 # /lib/libc.so (tools/build-libc.sh), or link all of libc with -static. On the
@@ -43,6 +44,12 @@ fi
 [[ -x "$gcc" ]] || { echo "espix-cc: no $gname" >&2; exit 1; }
 bin=$(dirname "$gcc")
 ar="$bin/${tool}ar"
+
+# espix-cc --tool=<name>: the toolchain's own binutils program, e.g. a build system's archiver.
+if [[ ${1:-} == --tool=* ]]; then
+    echo "$bin/${tool}${1#--tool=}"
+    exit 0
+fi
 
 incs=(-I"$root/user/include" -I"$root/user/include/common" -include "$root/cmake/offt64.h")
 # picolibc's headers declare the pthread subset IDF implements; libespix implements barriers and spinlocks too.

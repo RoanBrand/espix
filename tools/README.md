@@ -158,7 +158,8 @@ build its shared part comes from; `-static` links all of libc instead.
 without debug info on the S31, and on the S3 without anything the loader does
 not read, which leaves it the size of the same app built by IDF.
 `cmake/espix-uapp.cmake` is the CMake toolchain file over it, its chip chosen
-with `-DESPIX_TARGET`.
+with `-DESPIX_TARGET`; it takes the archiver from `espix-cc --tool=ar` (and
+`--tool=ranlib`), since the host's cannot index the target's objects.
 
 `libespix.a` is built into `user/build/` (or `user/build-<target>/`) when a
 source is newer; `espix-cc --target=<t> --build-lib` builds only that and prints
