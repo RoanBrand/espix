@@ -1025,6 +1025,19 @@ Alone it passed 15 runs of 15.
   PSRAM was the slack that used to absorb it; a zone that leaves the system a
   margin would end it.
 
+- **An LVGL app on the S3 runs out of memory once a viewer is attached**
+  (68-lvgl-app fails there). `lvgl-demo widgets` at 800x600 takes free PSRAM
+  from 4.7 MB to 2.4 MB as it starts -- its 842 KB image, `libc.so`'s 187 KB
+  and a 66 KB arena account for part of that, the rest is not yet traced -- and
+  a viewer takes another 1 MB, leaving 1.3 MB. An app's arena may not take
+  PSRAM below a floor of the canvas plus a staging buffer, 1875 KB at 800x600
+  (`abi_alloc.c`), so every region after its first two is refused; LVGL,
+  refused 32 KB on a tab switch, dereferences the NULL and the app faults. The
+  floor counts both buffers as still to come when, with the app on the screen
+  and a viewer attached, both are already allocated. Once the board then
+  panicked, with no core dump stored and no serial console attached to see
+  where. With no viewer the benchmark runs to its end.
+
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
   and its SDL mouse case is commented out -- so the app builds the engine's own
