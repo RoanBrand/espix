@@ -571,6 +571,8 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
      * than by a hand call after the slot is already done.
      */
     espix_gfx_recover(slot->info.pid);
+    /* A size the app borrowed and its release could not put back: its memory is back now. */
+    espix_display_settle();
 }
 
 /* SIGCHLD to slot's parent, and its wake: a shell's foreground wait sees an exit or a stop. Under the lock. */

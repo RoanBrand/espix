@@ -168,11 +168,8 @@ the whole reason to prefer them.
   new region until every existing one has been tried. What *was* wrong was the
   size of the list it appends to.
 - **A global ceiling, not a per-process cap**: the sum of all app regions may not
-  take PSRAM past a reserved floor, so one app cannot take the pool and leave the
-  system unable to draw. Expressed as *free PSRAM stays above N* rather than a
-  flat reserve, because espix's own need varies with the display mode — the canvas
-  and the RFB staging buffer are 960 KB each at 800x600, 2 MB each at 1280x800, so
-  a flat "keep 1 MB" is too little exactly when a large canvas is live.
+  take free PSRAM below 256 KB, the kernel's headroom. Nothing is reserved for
+  the display (see "The ceiling").
 - **Per-process regions**, so teardown on exit and kill is a few frees rather
   than a walk, and an app's fragmentation is its own.
 - **Lazy**: no region until the first allocation. The cost is one
@@ -238,12 +235,14 @@ resolver, calling the region-aware allocator.
 
 ### The ceiling
 
-**Free PSRAM must stay above 4 MB.** Not a flat reserve for espix in general, but
-the size of the largest thing espix asks for at once: at 1280x800 the canvas is
-2 MB and the RFB staging buffer beside it is another 2 MB, and the moment they are
-asked for is **an app's exit** — which is the known case where the allocation
-fails and the viewer is dropped (KNOWN-ISSUES). The floor exists so the way out
-stays affordable; below it, an app's request to grow is refused.
+**Free PSRAM must stay above 256 KB**, the kernel's headroom; below it, an app's
+request to grow is refused. Nothing is reserved for the display. Its largest
+allocations -- a canvas and each viewer's staging copy, 940 KB each at 800x600 --
+already exist while an app draws at the display's size, and are only made anew
+when an app that borrowed another size (Doom's 320x240) gives it back. That
+restore is tried when the app releases the screen and, if its memory is still
+held, kept pending and done when the app's memory returns at exit
+(`espix_display_settle()`). A board with no display up spends nothing on one.
 
 ### The `ps` column
 
@@ -307,7 +306,7 @@ void espix_proc_regions_release(espix_proc_slot_t *slot);  /* for teardown */
 `heap_caps_aligned_alloc(8, size, SPIRAM)` — aligned, because
 `multi_heap_register` requires it — then `multi_heap_register`, then append. The
 region is sized from the request that failed, and refused when it would take free
-PSRAM below the 4 MB floor.
+PSRAM below the 256 KB floor.
 
 **Free**: `region_owning()` and `multi_heap_free()`, else the global `free()` and
 a counter. **This is the one that must be right before anything is enabled**,

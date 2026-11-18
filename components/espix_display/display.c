@@ -2347,6 +2347,20 @@ static bool s_mode_restore_valid;
 /* Defined at the service end of this file; the owner's mode needs it here. */
 static esp_err_t display_set_size(int w, int h, bool persist);
 
+/* Put back the size an app borrowed; still pending when there is no memory for it yet. */
+static void mode_restore(void)
+{
+    if (!s_mode_restore_valid) {
+        return;
+    }
+    if (display_set_size(s_mode_restore_w, s_mode_restore_h, false) == ESP_OK) {
+        s_mode_restore_valid = false;
+        return;
+    }
+    espix_klog(ESPIX_KLOG_WARN, TAG, "no memory to go back to %dx%d yet; kept for later",
+               s_mode_restore_w, s_mode_restore_h);
+}
+
 /*
  * A screen that wants the canvas to itself declares the size it wants. Applied
  * when it takes the canvas and put back when it gives it up, and deliberately
@@ -2370,11 +2384,10 @@ static void display_owner_mode(const espix_screen_t *screen)
          * what has to put the canvas right. Doom exits that way, deliberately.
          */
         if (s_mode_restore_valid) {
-            s_mode_restore_valid = false;
             espix_klog(ESPIX_KLOG_INFO, TAG,
                        "%s takes the canvas back at %dx%d", screen->name,
                        s_mode_restore_w, s_mode_restore_h);
-            (void)display_set_size(s_mode_restore_w, s_mode_restore_h, false);
+            mode_restore();
         }
         return;
     }
@@ -2586,12 +2599,11 @@ void espix_display_release(const espix_screen_t *screen)
 
     /*
      * And the canvas goes back to the size the app borrowed it at -- before
-     * anything else draws, whoever that turns out to be.
+     * anything else draws, whoever that turns out to be. An app that closes
+     * still holds its memory, so this can fail; espix_display_settle() retries
+     * once the app has gone.
      */
-    if (screen->full_w > 0 && s_mode_restore_valid) {
-        s_mode_restore_valid = false;
-        (void)display_set_size(s_mode_restore_w, s_mode_restore_h, false);
-    }
+    mode_restore();
 
     if (s_hold_default && s_canvas != NULL) {
         /*
@@ -2629,6 +2641,22 @@ void espix_display_release(const espix_screen_t *screen)
     espix_klog(ESPIX_KLOG_INFO, TAG, "screen owner: none");
     if (s_canvas != NULL) {
         /* The canvas's own size: the floor has to cover whatever it is now. */
+        const espix_rect_t all = { 0, 0, espix_canvas_width(s_canvas),
+                                   espix_canvas_height(s_canvas) };
+
+        espix_canvas_lock(s_canvas);
+        espix_canvas_fill(s_canvas, all, COL_BG);
+        espix_canvas_unlock(s_canvas);
+    }
+}
+
+void espix_display_settle(void)
+{
+    if (!s_mode_restore_valid || (s_owner != NULL && s_owner->full_w > 0)) {
+        return;
+    }
+    mode_restore();
+    if (!s_mode_restore_valid && s_owner == NULL && s_canvas != NULL) {
         const espix_rect_t all = { 0, 0, espix_canvas_width(s_canvas),
                                    espix_canvas_height(s_canvas) };
 

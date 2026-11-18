@@ -544,6 +544,14 @@ void espix_display_set_default(const espix_display_default_t *def);
  * a general "keep the console down".
  */
 void espix_display_hold(bool on);
+
+/*
+ * Put back a size an app borrowed (espix_gfx_open_mode()) that its release
+ * could not, for want of memory: the process layer calls it once an app's
+ * memory is returned.
+ */
+void espix_display_settle(void);
+
 void espix_display_viewer_attached(void);
 void espix_display_viewer_detached(void);
 

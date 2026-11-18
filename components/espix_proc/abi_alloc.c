@@ -24,11 +24,10 @@
  * allocation, which is the whole reason to prefer regions over a side table --
  * see docs/APP-MEMORY.md for the design and the hazards.
  *
- * The one hazard that shaped this file: espix_proc_self() keys on the calling
- * *task*, so an app's pthread finds no slot. A free() from that thread must
- * still find the app's region, or it would hand a region pointer to the global
- * heap -- corruption, not a leak. region_locate() therefore walks every
- * process's regions when there is no slot of our own.
+ * An app's threads carry its slot as its main task does. A task with no slot
+ * -- one espix owns -- may still free an app's block, so region_locate() walks
+ * every process's regions for it rather than hand a region pointer to the
+ * global heap, which would be corruption, not a leak.
  *
  * Note that free() still frees anything: ESP-IDF's heap is one system with
  * several pools, so a pointer from the internal heap frees correctly through
@@ -46,39 +45,13 @@
 #include "esp_heap_caps.h"
 #include "multi_heap.h"
 
-#include "espix_display.h"
 #include "espix_kernel.h"
 #include "espix_proc_priv.h"
 
 #define TAG "abi"
 
-/*
- * Free PSRAM must stay above what the display would need to rebuild itself,
- * because that is the largest thing espix asks for at once and the moment it is
- * asked for is an app's exit: the app owned the screen, and the display comes
- * back when it leaves. Below the floor an app's request to grow is refused; see
- * docs/APP-MEMORY.md, "The ceiling".
- *
- * The canvas and the RFB staging buffer beside it, each w*h*2 bytes. At 1280x800
- * that is the 4 MB the entry above describes; at 320x240 it is 300 KB. It was
- * the 1280x800 figure whatever the canvas was, so a small one reserved 4 MB it
- * would never ask for -- and on an S3 with 4.7 MB free, Doom's 4.35 MB arena
- * request was refused for the sake of 3.7 MB nothing wanted.
- */
-#define PSRAM_FLOOR_MIN_BYTES (256u * 1024u)
-
-static size_t psram_floor_bytes(void)
-{
-    const espix_canvas_t *c = espix_display_canvas();
-    size_t                frame = (size_t)ESPIX_DISPLAY_W * ESPIX_DISPLAY_H * 2;
-
-    if (c != NULL) {
-        frame = (size_t)espix_canvas_width(c) * (size_t)espix_canvas_height(c) * 2;
-    }
-
-    const size_t need = 2 * frame;      /* the canvas and the staging beside it */
-    return (need < PSRAM_FLOOR_MIN_BYTES) ? PSRAM_FLOOR_MIN_BYTES : need;
-}
+/* Free PSRAM an app's arena may not take: the kernel's headroom. The display reserves none; it rebuilds once the app's memory is back. */
+#define PSRAM_FLOOR_BYTES (256u * 1024u)
 
 /* No region smaller than this, so a first small malloc does not carve a
  * straw-sized heap; and a granule to round the request to. */
@@ -209,11 +182,9 @@ static espix_app_region_t *region_owning(espix_proc_slot_t *slot, const void *p)
 /*
  * p's region and, when it can be known, the process it belongs to.
  *
- * With a slot of our own the answer is one test. Without one -- an app's
- * pthread, or a task espix owns -- every process's regions are searched before
- * giving up, because a free() from an app thread of a pointer the app's main
- * task allocated must find it. Forty-eight range checks on this path is the
- * price; see the note at the top of the file.
+ * With a slot of our own the answer is one test. Without one -- a task espix
+ * owns -- every process's regions are searched before giving up. Forty-eight
+ * range checks on this path is the price; see the note at the top of the file.
  */
 static espix_app_region_t *region_locate(const void *p, espix_proc_slot_t **out_slot)
 {
@@ -294,7 +265,7 @@ static espix_app_region_t *region_grow(espix_proc_slot_t *slot, size_t n)
         return NULL;
     }
 
-    const size_t floor = psram_floor_bytes();
+    const size_t floor = PSRAM_FLOOR_BYTES;
     size_t       want  = region_need_for(n);
 
     /* The tuning is optional: prefer it, drop it before the request itself. The
@@ -473,8 +444,7 @@ void *espix_abi_alloc(size_t n)
 {
     espix_proc_slot_t *const slot = espix_proc_self();
 
-    /* Not a process (the loader, a command task), an app thread that has no
-     * slot, or a lock that never came up: the global heap, as before. */
+    /* Not a process (the loader, a command task), or a lock that never came up: the global heap. */
     if (slot == NULL || s_region_lock == NULL || !regions_available()) {
         return alloc_psram(n);
     }

@@ -1023,20 +1023,19 @@ Alone it passed 15 runs of 15.
   where the first run found 2 MiB the second finds 3, takes it, and leaves 266
   KB -- too little for the VNC connection the suite opens next. The desktop's
   PSRAM was the slack that used to absorb it; a zone that leaves the system a
-  margin would end it.
+  margin would end it. The floor does not: Doom's zone, refused a region at
+  it, is taken from the global heap as an escape (`abi_alloc.c`).
 
-- **An LVGL app on the S3 runs out of memory once a viewer is attached**
-  (68-lvgl-app fails there). `lvgl-demo widgets` at 800x600 takes free PSRAM
-  from 4.7 MB to 2.4 MB as it starts -- its 842 KB image, `libc.so`'s 187 KB
-  and a 66 KB arena account for part of that, the rest is not yet traced -- and
-  a viewer takes another 1 MB, leaving 1.3 MB. An app's arena may not take
-  PSRAM below a floor of the canvas plus a staging buffer, 1875 KB at 800x600
-  (`abi_alloc.c`), so every region after its first two is refused; LVGL,
-  refused 32 KB on a tab switch, dereferences the NULL and the app faults. The
-  floor counts both buffers as still to come when, with the app on the screen
-  and a viewer attached, both are already allocated. Once the board then
-  panicked, with no core dump stored and no serial console attached to see
-  where. With no viewer the benchmark runs to its end.
+- **An LVGL app killed mid-render orphans the canvas lock on the S3.** It draws
+  in the canvas itself and holds the lock for the whole render, which is most of
+  its time, so a SIGKILL or a fault usually lands inside it (one kill in three,
+  measured), and the canvas then has no mutual exclusion for the rest of the
+  boot (apps/README, "Graphics and input"). SIGTERM, which `kill` sends first,
+  ends the app between renders. A lock its dead holder's process can give back
+  -- not a FreeRTOS mutex, which walks the freed holder -- would end it. Once,
+  before the PSRAM floor stopped reserving the display, the S3 panicked after an
+  LVGL app ran out of memory, with no core dump; three kills mid-render since,
+  with the serial console attached, have not repeated it.
 
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
