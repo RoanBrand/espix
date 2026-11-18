@@ -3,14 +3,14 @@
 #define LV_CONF_H
 
 /* The screen is RGB565. */
-#define LV_COLOR_DEPTH 16
+#define LV_COLOR_FORMAT_DEFAULT LV_COLOR_FORMAT_RGB565
 
 /* The app's own libc: its allocator, strings and printf. */
 #define LV_USE_STDLIB_MALLOC  LV_STDLIB_CLIB
 #define LV_USE_STDLIB_STRING  LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
 
-/* Two drawing threads, one per core, as the desktop's LVGL has. */
+/* Two drawing threads, as the desktop's LVGL has. */
 #define LV_USE_OS                LV_OS_PTHREAD
 #define LV_DRAW_SW_DRAW_UNIT_CNT 2
 

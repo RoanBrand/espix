@@ -2,10 +2,10 @@
  * The LVGL driver for espix apps (lv_espix.h).
  *
  * LVGL draws in DIRECT mode into the screen's own buffer: the canvas itself on the S3,
- * a surface mapped into the app on the S31. The lock is held from the start of a render
- * to its end, and each area LVGL flushes is presented as it comes, so a viewer gets
- * exactly what changed. Input is fed to LVGL as it is polled, in event mode, as the
- * desktop's port does.
+ * a surface mapped into the app on the S31. The loop takes the lock before LVGL runs,
+ * so a render never meets a resize, and LVGL's buffer follows the screen whenever it
+ * moved; a render's flushed areas are presented together when it is done. Input is fed
+ * to LVGL as it is polled, in event mode, as the desktop's port does.
  */
 #include <time.h>
 #include <unistd.h>
@@ -28,6 +28,8 @@ static struct {
     lv_display_t  *disp;
     lv_draw_buf_t  buf;
     bool           locked;
+    lv_area_t      dirty;           /* this render's flushed areas, joined */
+    bool           any;
 
     lv_indev_t    *ptr;
     int32_t        px, py;
@@ -52,19 +54,48 @@ static void delay_ms(uint32_t ms)
     usleep(ms * 1000u);
 }
 
+/* Point LVGL's buffer at the screen's pixels, at their size. */
+static void bind(const espix_gfx_fb_t *fb)
+{
+    const uint32_t stride = (uint32_t)fb->stride * sizeof(uint16_t);
+
+    if (fb->w != lv_display_get_horizontal_resolution(s.disp)
+        || fb->h != lv_display_get_vertical_resolution(s.disp)) {
+        lv_display_set_resolution(s.disp, fb->w, fb->h);
+    }
+    lv_draw_buf_init(&s.buf, (uint32_t)fb->w, (uint32_t)fb->h, LV_COLOR_FORMAT_RGB565, stride,
+                     fb->pixels, stride * (uint32_t)fb->h);
+    lv_display_set_draw_buffers(s.disp, &s.buf, NULL);
+}
+
+/* The screen, locked, with LVGL's buffer on it: a resize between locks moves the pixels. */
 static void lock(void)
 {
-    if (!s.locked) {
-        (void)espix_gfx_lock(s.g);
-        s.locked = true;
+    if (s.locked || s.g == NULL) {
+        return;
+    }
+    const espix_gfx_fb_t fb = espix_gfx_lock(s.g);
+
+    s.locked = true;
+    if (fb.pixels != NULL && ((void *)fb.pixels != s.buf.data || fb.w != (int)s.buf.header.w
+                              || fb.h != (int)s.buf.header.h)) {
+        bind(&fb);
     }
 }
 
+/* Present what this render flushed, which also unlocks; or just unlock. */
 static void unlock(void)
 {
-    if (s.locked) {
+    if (!s.locked) {
+        return;
+    }
+    s.locked = false;
+    if (s.any) {
+        s.any = false;
+        espix_gfx_present_rect(s.g, s.dirty.x1, s.dirty.y1, lv_area_get_width(&s.dirty),
+                               lv_area_get_height(&s.dirty));
+    } else {
         espix_gfx_unlock(s.g);
-        s.locked = false;
     }
 }
 
@@ -72,12 +103,20 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
 {
     LV_UNUSED(px);
     if (s.locked && lv_area_get_width(a) > 0 && lv_area_get_height(a) > 0) {
-        espix_gfx_present_rect(s.g, a->x1, a->y1, lv_area_get_width(a), lv_area_get_height(a));
-        (void)espix_gfx_lock(s.g);
+        if (s.any) {
+            s.dirty.x1 = LV_MIN(s.dirty.x1, a->x1);
+            s.dirty.y1 = LV_MIN(s.dirty.y1, a->y1);
+            s.dirty.x2 = LV_MAX(s.dirty.x2, a->x2);
+            s.dirty.y2 = LV_MAX(s.dirty.y2, a->y2);
+        } else {
+            s.dirty = *a;
+            s.any   = true;
+        }
     }
     lv_display_flush_ready(d);
 }
 
+/* The loop already holds the lock; this is for a render outside lv_espix_run(). */
 static void render_start_cb(lv_event_t *e)
 {
     LV_UNUSED(e);
@@ -114,25 +153,22 @@ lv_display_t *lv_espix_display_create(int32_t w, int32_t h)
         return NULL;
     }
     const espix_gfx_fb_t fb = espix_gfx_lock(s.g);
-    espix_gfx_unlock(s.g);
     lv_display_t *d = (fb.pixels != NULL) ? lv_display_create(fb.w, fb.h) : NULL;
     if (d == NULL) {
+        espix_gfx_unlock(s.g);
         espix_gfx_close(s.g);
         s.g = NULL;
         return NULL;
     }
-    const uint32_t stride = (uint32_t)fb.stride * sizeof(uint16_t);
-
+    s.disp = d;
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
-    lv_draw_buf_init(&s.buf, (uint32_t)fb.w, (uint32_t)fb.h, LV_COLOR_FORMAT_RGB565, stride,
-                     fb.pixels, stride * (uint32_t)fb.h);
-    lv_display_set_draw_buffers(d, &s.buf, NULL);
+    bind(&fb);
+    espix_gfx_unlock(s.g);
     lv_display_set_render_mode(d, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush_cb);
     lv_display_add_event_cb(d, render_start_cb, LV_EVENT_RENDER_START, NULL);
     lv_display_add_event_cb(d, render_ready_cb, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(d, delete_cb, LV_EVENT_DELETE, NULL);
-    s.disp = d;
     s.px   = fb.w / 2;
     s.py   = fb.h / 2;
     return d;
@@ -306,7 +342,9 @@ void lv_espix_run(const volatile sig_atomic_t *stop)
 {
     while (s.g != NULL && (stop == NULL || !*stop)) {
         input();
+        lock();
         uint32_t next = lv_timer_handler();
+        unlock();
         if (next > IDLE_MAX_MS) {
             next = IDLE_MAX_MS;
         }

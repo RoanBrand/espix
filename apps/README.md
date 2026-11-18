@@ -231,12 +231,15 @@ lv_deinit();                                        /* gives the screen back */
 ```
 
 The driver claims the screen through `espix_gfx` and LVGL draws straight into
-it -- the canvas itself on the S3, a surface mapped into the app on the S31 --
-holding the lock for a render and presenting each area LVGL flushes. A viewer's
+it -- the canvas itself on the S3, a surface mapped into the app on the S31.
+The loop holds the lock while LVGL runs, so a resize never lands mid-render,
+points LVGL at the screen's pixels again whenever they moved, and presents a
+render's flushed areas together. A viewer's
 pointer and keys, and a local mouse (with a cursor, since nothing else draws
 one), arrive as LVGL input; the wheel scrolls what is under the pointer. Handle
 `SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop: a process that ends
-without `lv_deinit()` leaves the screen claimed until the next owner takes it.
+without `lv_deinit()` leaves the screen claimed until the next owner takes it,
+and on the S3 one killed mid-render orphans the canvas lock (KNOWN-ISSUES).
 
 `lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is 900 KB staged, about
 400 KB of it LVGL and the rest the demos' images and fonts; `lvgl-demo
