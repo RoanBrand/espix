@@ -163,6 +163,7 @@ for name in "${names[@]}"; do
             newer=$(find "$root/user/libespix" "$root/user/include" "$root/user/crt0.S" "$root/user/uapp.ld" \
                         "$root/components/espix_proc/include/espix_syscall.h" "$root/tools/espix-cc" \
                         "$root/cmake/espix-uapp.cmake" "$root/cmake/espix-app.cmake" \
+                        "$root/cmake/espix-lvgl.cmake" "$root/user/lvgl" \
                         "$root/build-libc-$target/split/libc-app.a" "$root/build-libc-$target/split/abi-note.o" \
                         -type f -newer "$staged" -print -quit 2>/dev/null || true)
         fi

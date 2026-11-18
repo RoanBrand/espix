@@ -11,6 +11,7 @@ worked example for building an app that way.
 | [plasma](plasma/) | the graphics/input ABI: a full-screen app the desktop launches from an icon |
 | [doom](doom/) | a large C program from upstream, with sound, input and a video mode of its own |
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
+| [lvgl-demo](lvgl-demo/) | LVGL in an app: its own copy linked in, LVGL's widgets demo and benchmark; the template for an LVGL app |
 | [htop](htop/) | a full-screen terminal program from upstream: htop over ncurses, both autotools projects, built by the app's own `build.sh` |
 | [neopixel](neopixel/) | an Arduino sketch and a real Arduino library, as an ESP-IDF project |
 
@@ -204,3 +205,39 @@ table in `components/espix_desktop/shell/background.c` plus its ELF in `/bin`;
 the launcher and its waiter are `desk_launch()` in `desk.c`. The desktop also resets its pointer state on
 reclaim, because the click that started the app sent its *release* to the app --
 without that, the first click after every app would be swallowed.
+
+## LVGL apps
+
+An app can draw with LVGL, its own copy linked in: the desktop's LVGL is the
+kernel's, configured for the desktop, and is not offered to apps. `lvgl-demo`
+is the template:
+
+- `CMakeLists.txt` calls `espix_lvgl(<target> CONF_DIR <dir> [DEMOS ...])` from
+  `cmake/espix-lvgl.cmake`, which compiles the LVGL tree the firmware build
+  fetched (`managed_components/lvgl__lvgl`, so build the firmware once first)
+  with the app's own `lv_conf.h`, at `-O2`, and links it in with espix's driver.
+- `lv_conf.h` sets only what differs from LVGL's defaults: RGB565, libc's
+  allocator, LVGL's pthread layer with two drawing threads, the fonts.
+- `main.c` is LVGL's usual start, over the driver in `user/lvgl/lv_espix.h`:
+
+```c
+lv_init();
+lv_display_t *d = lv_espix_display_create(0, 0);   /* the screen, at its size */
+lv_espix_pointer_create(d);
+lv_espix_keypad_create(d);
+ui_init();                                          /* a SquareLine export, say */
+lv_espix_run(&stop);                                /* until a signal sets stop */
+lv_deinit();                                        /* gives the screen back */
+```
+
+The driver claims the screen through `espix_gfx` and LVGL draws straight into
+it -- the canvas itself on the S3, a surface mapped into the app on the S31 --
+holding the lock for a render and presenting each area LVGL flushes. A viewer's
+pointer and keys, and a local mouse (with a cursor, since nothing else draws
+one), arrive as LVGL input; the wheel scrolls what is under the pointer. Handle
+`SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop: a process that ends
+without `lv_deinit()` leaves the screen claimed until the next owner takes it.
+
+`lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is 900 KB staged, about
+400 KB of it LVGL and the rest the demos' images and fonts; `lvgl-demo
+benchmark` prints LVGL's per-scene numbers and quits.

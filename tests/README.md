@@ -274,7 +274,7 @@ than no check, because the next real one gets waved away with it.
 ## App suites, and why they are not in the default run
 
 ```bash
-make test-apps              # mqtt, desktop, vnc-console, gfx and htop, each alone
+make test-apps              # mqtt, desktop, vnc-console, lvgl-app, gfx and htop, each alone
 ./tests/run.sh --apps --suite gfx
 ```
 
@@ -283,8 +283,9 @@ console, and through the test app. `62-mqtt` and `64-gfx` run programs from
 `apps/` (mosquitto, plasma, Doom, and their POSIX builds), which hold megabytes
 and the screen; beside the kernel's suites they make those fail for want of
 memory. They run with `--apps`, one at a time, and so do the suites that take
-the screen and VNC: the desktop's, `61-desktop` and `63-desktop-term`, and
-`67-vnc-console`, the console a viewer gets with the desktop stopped.
+the screen and VNC: the desktop's, `61-desktop` and `63-desktop-term`,
+`67-vnc-console`, the console a viewer gets with the desktop stopped, and
+`68-lvgl-app`, an app with LVGL linked in, which also prints LVGL's benchmark.
 
 The desktop suites click what `desktop ls` says is there: `dev_desk_at start`,
 `dev_desk_at menu terminal` or `dev_desk_at window About` gives the centre of
@@ -301,7 +302,8 @@ should not have.
 
 `screen` prints the console's text, read back from its pixels with the console's
 own font (`components/espix_display/font_console.c`), one `screen|` line per
-row; `say:TEXT` prints a marker between screens, so a suite can tell them apart.
+row; `say:TEXT` prints a marker between screens, so a suite can tell them apart;
+`pixel:X,Y` prints the colour at one point of a fresh full frame.
 
 ## Stress, and why it is not in the default run
 

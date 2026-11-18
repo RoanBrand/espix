@@ -21,6 +21,7 @@ Each STEP, in order:
     screen              print the on-screen console's text, read back through its font, one
                         "screen| " line a row
     say:TEXT            print TEXT, to tell one screen from the next in the output
+    pixel:X,Y           print "pixel X,Y RRGGBB", the colour there in a fresh full frame
 
 Coordinates come from `desktop ls`, so the steps do not know the desktop's layout.
 """
@@ -155,6 +156,10 @@ def main():
             font = load_font(__file__.rsplit("/", 3)[0] + "/components/espix_display/font_console.c")
             for line in read_screen(fb, c.width, (c.width - 8) // 8, (c.height - 8) // 16, (4, 4), bg, font):
                 print("screen| " + line)
+        elif kind == "pixel":
+            x, y = point(arg)
+            r, g, b = pixel(c.frame(full=True), c.width, x, y)
+            print("pixel %d,%d %02x%02x%02x" % (x, y, r, g, b))
         elif kind == "snap":
             with open(arg, "wb") as f:
                 f.write(bytes(c.frame(full=True)))
