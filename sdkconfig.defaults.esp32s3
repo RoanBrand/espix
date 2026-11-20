@@ -71,3 +71,10 @@ CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 #
 CONFIG_SPI_FLASH_VERIFY_WRITE=y
 CONFIG_SPI_FLASH_LOG_FAILED_WRITE=y
+
+#
+# 64-byte data-cache lines rather than 32: everything heavy here streams
+# through PSRAM, and longer lines cost no internal RAM. Measured with lvgl-demo
+# at 800x600: LVGL renders 10-12% faster and a band copies 27% faster.
+#
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
