@@ -1037,6 +1037,16 @@ Alone it passed 15 runs of 15.
   LVGL app ran out of memory, with no core dump; three kills mid-render since,
   with the serial console attached, have not repeated it.
 
+- **Once, the S3's network died under `lvgl-demo` and a TigerVNC viewer.**
+  About a minute of clicking and scrolling, then the viewer went silent and the
+  board dropped the SSH session that ran the app (the hang-up ended it cleanly).
+  The board stayed up with nothing spinning in `ps` and 121 KB of internal RAM
+  free, but answered nothing over WiFi, and later not on its serial console
+  either, until an EN reset. Not reproduced since: twelve minutes of scripted
+  clicking with hextile and with ZRLE/Tight viewers, and the user's own retries.
+  If it comes back, ask the serial console `wifi`, `ip`, a ping to the router,
+  `free` and `ps`, then `crash` for a core dump of every task.
+
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
   and its SDL mouse case is commented out -- so the app builds the engine's own
