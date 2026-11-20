@@ -1047,6 +1047,14 @@ Alone it passed 15 runs of 15.
   If it comes back, ask the serial console `wifi`, `ip`, a ping to the router,
   `free` and `ps`, then `crash` for a core dump of every task.
 
+- **One copy to the S3 came out with two bits flipped.** An 846 KB `scp` to
+  `/home`, of six, stored two bytes that should be `0x00` as `0x10` and `0x40`,
+  11.6 KB apart, and read back that way; the other five, and eight to the S31,
+  were exact. SSH's MAC rules out the wire, so it happened on the board: a 0
+  that stays 1 is what a flash program failure leaves (erased flash is 1s), and
+  PSRAM is the other candidate. `CONFIG_SPI_FLASH_VERIFY_WRITE` (off) would
+  tell flash from RAM by reporting a write that did not land.
+
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
   and its SDL mouse case is commented out -- so the app builds the engine's own
