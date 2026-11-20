@@ -123,7 +123,8 @@
     X(MEMINFO,       meminfo,       2090)        /* (struct espix_meminfo *) */ \
     X(WAIT4,         wait4,         2091)        /* (pid, int *status or 0, WNOHANG | WUNTRACED): a child's pid, 0 for none yet */ \
     X(FORK,          fork,          2092)        /* (): the child's pid, and 0 in the child */ \
-    X(VFORK,         vfork,         2093)        /* (): fork, the child borrowing the caller's memory and the caller waiting until it execs or ends */
+    X(VFORK,         vfork,         2093)        /* (): fork, the child borrowing the caller's memory and the caller waiting until it execs or ends */ \
+    X(GFX_WINDOW,    gfx_window,    2094)        /* (title or 0, w, h, flags): 1 for a window, 0 for the screen (no desktop) */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 

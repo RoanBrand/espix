@@ -182,6 +182,17 @@ apps.
   screen it is a fill: the background is a colour, not a surface.
 - **Overlays draw what LVGL does not.** A video frame or a photo is composited
   from its own buffer, and if it came from a JPEG the backend sends that JPEG.
+- **An app's window is an overlay too** (`appwin.c`, over
+  `espix_gfx_wm.h`). `espix_gfx_open_window()` asks the desktop for a window
+  with a content size; the frame is a desktop window like any other, and its
+  content an overlay drawn from a buffer the kernel holds for the app -- on the
+  S3 the app draws in it, on the S31 present copies the app's own surface in.
+  A present only wakes the desktop, which takes the damage on its own task, so
+  the app never waits on the desktop lock; the two flag who is drawing and who
+  is copying under a spinlock, and the desktop fills a part the app is drawing
+  with the window colour until the app's next present. The content takes the
+  pointer and keys from LVGL and sends them to the app's queue. Without a
+  desktop on screen the same call takes the screen.
 - **The cursor is save-under**, and the canvas knows where it is
   (`espix_canvas_set_cursor`). A viewer moves its copy of the cursor along with
   a CopyRect, so the backend sends the boxes where the cursor was and is again

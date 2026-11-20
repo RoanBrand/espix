@@ -1142,10 +1142,6 @@ order of what each unlocks:
     linking the shared one. On the S31 it is a fixed-address image of pure code,
     as `libc.so` is, until shared objects there bind by name (the app ABI,
     above).
-  - **Window or fullscreen is the environment's call.** An app states the size
-    it wants and whether it insists on the whole screen, as doom does; under the
-    desktop it gets a window (the window API, below), without one the screen.
-    The port hides which, so one binary runs both ways.
 - **Hardware help for an app's LVGL, once measured.** An app's LVGL draws in
   software into a kernel surface, as the desktop's mostly does: the desktop's
   one hardware unit is the S31's PPA for opaque fills of 64k pixels or more
@@ -1187,14 +1183,27 @@ order of what each unlocks:
     in an app), and IDF pins a task to the core it first uses the FPU on, so
     both can end up on one -- as `lvgl-demo`'s two did on the S31. Pinning needs LVGL's thread layer
     (`LV_OS_CUSTOM`) and, for apps, `pthread_attr_setaffinity_np` in libespix.
-- **A window API, modelled on Wayland.** What an app tells the desktop: a
-  surface, a buffer attached to it, damage, a commit. What the desktop tells it:
-  a size to draw at, focus, input. That is what `desk_win_*` is inside the
-  desktop, and what `espix_gfx`, which takes the whole screen, is not. Wayland's
-  model rather than X's, because this compositor already owns every pixel and a
-  client that draws its own buffer and says what changed is how it works. A
-  Wayland compatibility layer, the wire protocol for real clients, only once a
-  real client wants one.
+- **The rest of the window API.** An app has a window
+  (`espix_gfx_open_window()`, apps/README): a buffer the size of its content,
+  damage on present, pointer and keys while it has them, a close request -- the
+  Wayland model, since this compositor already owns every pixel. What it lacks:
+  - **A size from the desktop.** A window is the size the app asked for. A
+    resize event with the new content size, the buffer reallocated and the app
+    rebinding at its next lock (the LVGL driver already does), brings maximise,
+    fullscreen and edge resizing to app windows.
+  - **Frame callbacks:** the app told when what it presented is on screen, so
+    LVGL renders no faster than the desktop shows and a hidden window not at all.
+  - **Focus and pointer-leave events,** and more than one window per S31
+    process (its syscalls hold one screen or window).
+  - **A frame-only surface.** A window's desktop surface spans its content
+    too, which the overlay covers: 300 KB of PSRAM unused under a 480x320 app.
+  - **Windowed apps from an icon.** An icon launch stops the desktop to give a
+    full-screen app its PSRAM, before it knows what the app will ask for; the
+    desktop could instead stop when a full-screen claim arrives.
+  - **Surviving `desktop stop`.** Its windows are closed (the apps get CLOSE);
+    a desktop that starts again could adopt them instead.
+  - A Wayland compatibility layer, the wire protocol for real clients, only
+    once a real client wants one.
 - **SDL2, then raylib and TinyGL or PortableGL, on that API.** SDL2's video
   backend is a window, a framebuffer and events; raylib and the software GL
   rasterisers sit on SDL or on a framebuffer. Each is a port of a library, not

@@ -1016,6 +1016,16 @@ Alone it passed 15 runs of 15.
   fresh boot's MemTotal is 6075 KB with the desktop and 6405 KB without.
   `CONFIG_ESPIX_DESKTOP=n` (and `CONFIG_ESPIX_LVGL=n`) gives it back.
 
+- **An 800 KB app may not load beside the S3's desktop.** `lvgl-demo` typed
+  into the desktop's Terminal with a viewer connected fails ("relocation
+  failed", exit 126; `ELF: Failed to malloc 404060 bytes for text section`).
+  The viewer's encoder takes about 1 MB of PSRAM and the Terminal's window
+  0.6 MB, leaving a 1.5 MB largest block, and the loader holds the whole file
+  (845 KB) while it allocates the 400 KB of text and 400 KB of data it copies
+  into. Started over SSH with no viewer connected yet, it loads and opens its
+  window. Loading sections from the file rather than from a copy of all of it
+  would take 845 KB off the peak.
+
 - **Doom cannot start twice in a row on the S3** (64-gfx fails there). Not a
   leak: after the first run is killed less PSRAM is in use than before it,
   because its 320x240 canvas replaced the console's 800x600 one. But Doom sizes

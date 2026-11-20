@@ -1,6 +1,7 @@
 # An app with LVGL linked in (apps/lvgl-demo, user/lvgl): it takes the screen, draws LVGL's
 # widgets demo, takes a viewer's clicks, gives the screen back on SIGTERM, and runs LVGL's
-# benchmark, whose summary is the number the ROADMAP's hardware-help entry waits on.
+# benchmark, whose summary is the number the ROADMAP's hardware-help entry waits on. Then,
+# under the desktop, the same binary in a window.
 #
 # RESOURCES: exclusive -- the one screen, and a benchmark is a measurement.
 #
@@ -77,6 +78,46 @@ assert_contains "LVGL's benchmark runs to its summary" "benchmark: all," "$out"
 printf '  %s %s: %s\n' "$(_espix_dim note:)" "$ESPIX_TARGET" \
     "$(printf '%s\n' "$out" | sed -n 's/^benchmark: all, /cpu %, fps, render ms, flush ms: /p')"
 
+# Under a desktop the same binary gets a window: its content the size it asked for, the frame
+# the desktop's, clicks in content coordinates, and the close button ends it.
+dev_run "desktop start" >/dev/null
+lv_window() {
+    dev_run "desktop ls" | grep "^window \"$LV_NAME\""
+}
+dev_once "$LV_APP -s 480x320 -t 60 widgets; echo rc=\$?" > "$LV_DIR/window" 2>&1 &
+lv_bg=$!
+lv_app=$(lv_pid)
+sleep 3
+lv_win=$(lv_window)
+assert_contains "under the desktop it gets a window" "window \"$LV_NAME\"" "$lv_win"
+assert_contains "and the desktop keeps the screen" "owner is desktop" "$(dev_run "desktop status" 2>&1)"
+read -r wx wy ww <<EOF
+$(printf '%s\n' "$lv_win" | sed -E 's/.* ([0-9]+),([0-9]+) ([0-9]+)x[0-9]+.*/\1 \2 \3/')
+EOF
+# The content is inside a 1-pixel border, under a 26-pixel title bar; three tabs of 160.
+cx=$((wx + 1)); cy=$((wy + 27))
+profile=$(lv_px $((cx + 80)) $((cy + 6)))
+analytics=$(lv_px $((cx + 240)) $((cy + 6)))
+"$LV_PY" "$LV_VK" "$ESPIX_HOST" "click:$((cx + 240)),$((cy + 22))" "pump:1.5" >/dev/null 2>&1
+now=$(lv_px $((cx + 240)) $((cy + 6)))
+if [ -n "$profile" ] && [ "$profile" != "$analytics" ] && [ "$now" = "$profile" ]; then
+    espix_pass "a click in the window switches its tab"
+else
+    espix_fail "a click in the window switches its tab" "profile=$profile analytics=$analytics after=$now"
+fi
+"$LV_PY" "$LV_VK" "$ESPIX_HOST" "click:$((wx + ww - 16)),$((wy + 13))" >/dev/null 2>&1
+wait "$lv_bg"
+assert_contains "its close button ends it cleanly" "rc=0" "$(cat "$LV_DIR/window")"
+assert_eq "and the window goes" "" "$(lv_window)"
+
+dev_once "$LV_APP -s 480x320 -t 60 widgets" >/dev/null 2>&1 &
+lv_bg=$!
+lv_app=$(lv_pid)
+sleep 3
+[ -n "$lv_app" ] && dev_run "kill -9 $lv_app" >/dev/null
+wait "$lv_bg"
+assert_eq "a window goes with its killed process" "" "$(lv_window)"
+
 rm -rf "$LV_DIR"
-case $lv_desk_was in *"owner is desktop"*) dev_run "desktop start" >/dev/null ;; esac
+case $lv_desk_was in *"owner is desktop"*) ;; *) dev_run "desktop stop" >/dev/null ;; esac
 case $lv_vnc_was in *stopped*) dev_run "vnc stop" >/dev/null ;; esac

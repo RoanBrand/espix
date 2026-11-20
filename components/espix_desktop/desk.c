@@ -195,7 +195,7 @@ static void sync_trampoline(void *arg)
     xSemaphoreGive(c->done);
 }
 
-static bool run_sync(espix_desktop_fn_t fn, void *arg)
+bool desk_run_sync(espix_desktop_fn_t fn, void *arg)
 {
     if (desk_is_task()) {
         fn(arg);
@@ -293,6 +293,7 @@ static void desk_task(void *arg)
         if (s_up) {
             next_ms = espix_lvgl_run();
             t2      = esp_timer_get_time();
+            appwin_turn();
             comp_flush();
         } else {
             next_ms = IDLE_MS;
@@ -398,6 +399,7 @@ static void start_call(void *arg)
     input_reset();
     *err = espix_display_claim(&s_screen);
     comp_repaint();
+    appwin_start();
 }
 
 esp_err_t espix_desktop_start(void)
@@ -410,7 +412,7 @@ esp_err_t espix_desktop_start(void)
         return ESP_ERR_NO_MEM;
     }
     esp_err_t err = ESP_FAIL;
-    return run_sync(start_call, &err) ? err : ESP_ERR_TIMEOUT;
+    return desk_run_sync(start_call, &err) ? err : ESP_ERR_TIMEOUT;
 }
 
 static void stop_call(void *arg)
@@ -419,6 +421,7 @@ static void stop_call(void *arg)
     if (!s_up) {
         return;
     }
+    appwin_stop();
     espix_display_release(&s_screen);
     desk_win_close_all();
     shell_stop();
@@ -434,7 +437,7 @@ static void stop_call(void *arg)
 void espix_desktop_stop(void)
 {
     if (s_task != NULL) {
-        (void)run_sync(stop_call, NULL);
+        (void)desk_run_sync(stop_call, NULL);
     }
 }
 
@@ -516,7 +519,7 @@ size_t espix_desktop_describe(char *out, size_t len)
         return 0;
     }
     out[0] = '\0';
-    if (s_task == NULL || !run_sync(describe_call, &d)) {
+    if (s_task == NULL || !desk_run_sync(describe_call, &d)) {
         return 0;
     }
     return d.n;
@@ -630,7 +633,7 @@ static void redraw_call(void *arg)
 
 bool espix_desktop_redraw(bool surfaces)
 {
-    return s_task != NULL && run_sync(redraw_call, &surfaces);
+    return s_task != NULL && desk_run_sync(redraw_call, &surfaces);
 }
 
 size_t espix_desktop_bench(char *out, size_t len)
@@ -641,7 +644,7 @@ size_t espix_desktop_bench(char *out, size_t len)
         return 0;
     }
     out[0] = '\0';
-    if (s_task == NULL || !run_sync(bench_call, &d)) {
+    if (s_task == NULL || !desk_run_sync(bench_call, &d)) {
         return 0;
     }
     return d.n;

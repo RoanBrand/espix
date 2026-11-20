@@ -419,6 +419,9 @@ typedef enum {
     ESPIX_INPUT_MOTION,
 
     ESPIX_INPUT_KEY,
+
+    /* An app window's close button (espix_gfx); no source posts it. */
+    ESPIX_INPUT_CLOSE,
 } espix_input_kind_t;
 
 typedef struct {

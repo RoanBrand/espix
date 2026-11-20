@@ -37,6 +37,7 @@ struct desk_win {
     bool     hidden;            /* minimised */
     bool     closing;
     bool     maxed, fs;
+    bool     fixed;             /* its size is the owner's */
     espix_rect_t rest, fs_rest;
 
     const desk_win_ops_t *ops;
@@ -278,7 +279,11 @@ static void btn_async(void *arg)
     switch (which) {
     case BTN_MIN:   desk_win_minimize(w); break;
     case BTN_MAX:   desk_win_toggle_max(w); break;
-    case BTN_CLOSE: desk_win_close(w); break;
+    case BTN_CLOSE:
+        if (w->ops == NULL || w->ops->close_request == NULL || !w->ops->close_request(w, w->ctx)) {
+            desk_win_close(w);
+        }
+        break;
     default:        break;
     }
 }
@@ -594,7 +599,7 @@ bool desk_win_resize(desk_win_t *w, int x, int y, int width, int height)
 
 void desk_win_toggle_max(desk_win_t *w)
 {
-    if (w == NULL || w->fs) {
+    if (w == NULL || w->fs || w->fixed) {
         return;
     }
     if (w->maxed) {
@@ -635,6 +640,29 @@ void desk_win_set_fullscreen(desk_win_t *w, bool on)
     }
     win_apply_overlay(w);
     win_sync_panel();
+}
+
+void desk_win_set_fixed(desk_win_t *w)
+{
+    w->fixed = true;
+    lv_obj_set_hidden(w->btn[BTN_MAX], true);
+}
+
+bool desk_win_takes_pointer(desk_win_t *w, int x, int y)
+{
+    if (w == NULL || w->closing || w->ops == NULL || w->ops->pointer == NULL) {
+        return false;
+    }
+    const espix_rect_t c = desk_win_content_rect(w);
+    return desk_rect_has(c, x, y);
+}
+
+void desk_win_pointer(desk_win_t *w, int x, int y, uint8_t buttons)
+{
+    if (w != NULL && !w->closing && w->ops != NULL && w->ops->pointer != NULL) {
+        const espix_rect_t c = desk_win_content_rect(w);
+        w->ops->pointer(w, x - c.x, y - c.y, buttons, w->ctx);
+    }
 }
 
 void desk_win_hover(desk_win_t *w, int x, int y)

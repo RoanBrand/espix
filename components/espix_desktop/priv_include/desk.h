@@ -3,6 +3,7 @@
  *
  *   compositor.c  layers (a surface at a place, in a band), damage, repair, moves, cursor
  *   window.c      windows: a layer, an LVGL display on its surface, chrome, focus
+ *   appwin.c      apps' windows: an espix_gfx app's buffer as a window's content
  *   input.c       pointer and keys, routed to the layer under the pointer
  *   desk.c        the task, the lock, the screen owner, starting apps
  *   theme.c       colours, fonts, metrics, styles
@@ -50,6 +51,8 @@ bool desk_is_task(void);
 void desk_wake(void);
 /* On the task: draw what has changed before taking the next message. */
 void desk_yield(void);
+/* fn(arg) on the task, waited for; directly when already on it. */
+bool desk_run_sync(espix_desktop_fn_t fn, void *arg);
 
 /* The canvas's size, or 0 when the display is down. */
 int desk_canvas_w(void);
@@ -57,6 +60,12 @@ int desk_canvas_h(void);
 
 /* An app from the filesystem, full screen: the desktop goes, and comes back after. */
 void desk_launch(const char *path);
+
+/* Apps' windows (appwin.c): offered to espix_gfx while the desktop runs, and their commits
+ * taken each turn, before composing. */
+void appwin_start(void);
+void appwin_stop(void);
+void appwin_turn(void);
 
 /* ------------------------------------------------------------------ */
 /* Compositor                                                          */
@@ -180,6 +189,11 @@ typedef struct {
     void (*focus)(desk_win_t *w, bool on, void *ctx);
     /* The pointer moved over it (window coordinates), or left it (x = y = -1). */
     void (*hover)(desk_win_t *w, int x, int y, void *ctx);
+    /* The close button: true when the owner will close the window itself. */
+    bool (*close_request)(desk_win_t *w, void *ctx);
+    /* The pointer over the content, or holding a press that began there (content coordinates,
+     * RFB's buttons and wheel). Set, it takes the content's pointer from LVGL. */
+    void (*pointer)(desk_win_t *w, int x, int y, uint8_t buttons, void *ctx);
 } desk_win_ops_t;
 
 /* A window whose content area is cw x ch, placed by the desktop. */
@@ -202,6 +216,8 @@ void desk_win_focus(desk_win_t *w);
 void desk_win_minimize(desk_win_t *w);
 void desk_win_toggle_max(desk_win_t *w);
 void desk_win_set_fullscreen(desk_win_t *w, bool on);
+/* Its size is the owner's: no maximise. */
+void desk_win_set_fixed(desk_win_t *w);
 bool desk_win_fullscreen(const desk_win_t *w);
 bool desk_win_hidden(const desk_win_t *w);
 bool desk_win_maxed(const desk_win_t *w);
@@ -226,6 +242,10 @@ int         desk_win_count(void);
 /* Is the press at window point (x, y) on the title bar's empty part? */
 bool        desk_win_title_hit(desk_win_t *w, int x, int y);
 bool        desk_win_raw_key(desk_win_t *w, uint32_t keysym, bool down);
+/* Does the owner take the pointer at window point (x, y)? */
+bool        desk_win_takes_pointer(desk_win_t *w, int x, int y);
+/* The pointer for the owner, at window point (x, y). */
+void        desk_win_pointer(desk_win_t *w, int x, int y, uint8_t buttons);
 void        desk_win_hover(desk_win_t *w, int x, int y);
 void        desk_win_close_all(void);
 /* The canvas changed size: windows follow it or stay reachable. */

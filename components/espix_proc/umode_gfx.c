@@ -18,6 +18,9 @@
 #include "espix_audio.h"
 #include "espix_display.h"
 #include "espix_gfx.h"
+#include "espix_gfx_wm.h"
+#include "espix_posix.h"
+#include "espix_proc_priv.h"
 #include "espix_umode.h"
 #include "umode_sys.h"
 
@@ -133,6 +136,23 @@ int32_t um_sys_gfx_open(um_call_t *c)
     return 0;
 }
 
+int32_t um_sys_gfx_window(um_call_t *c)
+{
+    char title[ESPIX_GFX_TITLE_MAX];
+    if (c->a[0] != 0 && espix_um_strin(c->p->as, title, c->a[0], sizeof(title)) < 0) {
+        return -EFAULT;
+    }
+    if (c->p->gfx != NULL) {
+        return -EBUSY;
+    }
+    espix_gfx_t *g = espix_gfx_open_window((c->a[0] != 0) ? title : NULL, (int)c->a[1], (int)c->a[2], c->a[3]);
+    if (g == NULL) {
+        return (espix_display_canvas() == NULL) ? -ENODEV : -EBUSY;
+    }
+    c->p->gfx = g;
+    return espix_gfx_is_window(g) ? 1 : 0;
+}
+
 int32_t um_sys_gfx_close(um_call_t *c)
 {
     espix_gfx_t *g = c->p->gfx;
@@ -145,12 +165,10 @@ int32_t um_sys_gfx_surface(um_call_t *c)
 {
     int w = (int)c->a[0], h = (int)c->a[1];
     if (w == 0 && h == 0) {
-        espix_canvas_t *cv = espix_display_canvas();
-        if (cv == NULL) {
+        espix_gfx_size(c->p->gfx, &w, &h);
+        if (w == 0) {
             return -ENODEV;
         }
-        w = espix_canvas_width(cv);
-        h = espix_canvas_height(cv);
     }
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
         return -EINVAL;
@@ -193,7 +211,7 @@ int32_t um_sys_gfx_present(um_call_t *c)
     if (o == NULL) {
         return -EBADF;
     }
-    const bool ok = espix_gfx_present_rect_of(o->obj, (int)c->a[1], (int)c->a[2], (int)c->a[3], (int)c->a[4]);
+    const bool ok = espix_gfx_present_rect_of(c->p->gfx, o->obj, (int)c->a[1], (int)c->a[2], (int)c->a[3], (int)c->a[4]);
     obj_put(c->p, o);
     return ok ? 0 : -ENODEV;
 }

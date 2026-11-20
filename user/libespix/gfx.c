@@ -10,6 +10,7 @@
 
 struct espix_gfx {
     bool                 open;
+    bool                 window;
     espix_gfx_surface_t *screen;
 };
 
@@ -26,8 +27,26 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
     if (espix_ret(espix_sys2(ESPIX_SYS_GFX_OPEN, full_w, full_h)) < 0) {
         return NULL;
     }
-    s_gfx.open = true;
+    s_gfx.open   = true;
+    s_gfx.window = false;
     return &s_gfx;
+}
+
+/* In a window the screen surface is the content's size, and present copies into the window. */
+espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned flags)
+{
+    const long r = espix_ret(espix_sys4(ESPIX_SYS_GFX_WINDOW, title, w, h, flags));
+    if (r < 0) {
+        return NULL;
+    }
+    s_gfx.open   = true;
+    s_gfx.window = r == 1;
+    return &s_gfx;
+}
+
+bool espix_gfx_is_window(const espix_gfx_t *g)
+{
+    return g != NULL && g->window;
 }
 
 espix_gfx_t *espix_gfx_open(void)

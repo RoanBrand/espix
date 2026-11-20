@@ -177,7 +177,7 @@ An app that ignores it is deleted a few hundred milliseconds later.
 
 ## Graphics and input
 
-`espix_gfx.h` is the app-facing graphics ABI: the whole screen, an optional
+`espix_gfx.h` is the app-facing graphics ABI: the whole screen or a window, an optional
 render surface, and a queue of input events. An app claims the screen with
 `espix_gfx_open()`, draws into the framebuffer from
 `espix_gfx_lock()` -- or into a surface and `espix_gfx_present_surface()`,
@@ -194,6 +194,21 @@ renders, because that is the size that puts Doom's non-square pixels back at
 4:3. The desktop's resolution is restored when the app closes, and the mode is
 never written to `/etc/display.conf`.
 
+**Under a desktop an app can have a window instead.**
+`espix_gfx_open_window(title, w, h, flags)` asks for one whose content is w x h
+(NULL title: the program's name); where no desktop is on screen it is the screen
+at that size, as `espix_gfx_open_mode(w, h)` gives, so one binary runs both
+ways, and `espix_gfx_is_window()` says which it got. In a window the lock gives
+the content's own buffer, not the canvas, and present tells the desktop what
+changed in it. The desktop draws the frame and composites the content, as it
+does a video's frames; it sends the app pointer events in content coordinates
+while the pointer is over it and keys while it has the focus, and draws the
+pointer itself. Neither side waits on the other's drawing: the desktop skips a
+part the app is drawing and repaints it at the next present. The size is the
+app's -- no maximise yet. The close button sends `ESPIX_INPUT_CLOSE`, a second
+press SIGTERM, and `desktop stop` sends CLOSE to every window; a window goes
+with its process. `ESPIX_GFX_FULLSCREEN` insists on the screen, as a game would.
+
 The canvas is RGB565 and shared with the desktop and the VNC encoder, so the
 lock is real: draw inside it and present promptly. A process killed while
 holding it is the one case it cannot survive -- the holder's TCB is gone, and
@@ -202,7 +217,8 @@ lock instead. The canvas loses mutual exclusion for the rest of the boot, which
 is the price of not taking a watchdog reset.
 
 **Ctrl+C follows the terminal the app was started from.** The app owns the
-keyboard while it owns the screen, so a key its terminal would signal on --
+keyboard while it owns the screen or its window has the focus, so a key its
+terminal would signal on --
 ^C, ^\ and ^Z -- goes to that terminal while `ISIG` is on there, as if typed
 into it: SIGINT (SIGQUIT, SIGTSTP) to its foreground group, and a third ^C
 insists. An app that clears `ISIG` with `tcsetattr`, as raw-mode programs do,
@@ -233,18 +249,19 @@ is the template:
 
 ```c
 lv_init();
-lv_display_t *d = lv_espix_display_create(0, 0);   /* the screen, at its size */
+lv_display_t *d = lv_espix_display_create(0, 0);   /* a window, or the screen */
 lv_espix_pointer_create(d);
 lv_espix_keypad_create(d);
 ui_init();                                          /* a SquareLine export, say */
-lv_espix_run(&stop);                                /* until a signal sets stop */
-lv_deinit();                                        /* gives the screen back */
+lv_espix_run(&stop);                                /* until a signal or the close button */
+lv_deinit();                                        /* closes the window, or gives the screen back */
 ```
 
-The driver claims the screen through `espix_gfx`. On the S31 LVGL draws
-straight into it, a surface mapped into the app that present copies in, with
-the lock held while LVGL runs so a resize never lands mid-render. On the S3,
-where the screen is the canvas the VNC encoder reads, LVGL draws a 100-row band
+The driver asks `espix_gfx` for a window, which is the screen where no desktop
+runs, and draws the same way in both. On the S31 LVGL draws straight into a
+surface mapped into the app that present copies in, with the lock held while
+LVGL runs so a resize never lands mid-render. On the S3, where the screen is
+the canvas the VNC encoder reads, LVGL draws a 100-row band
 (160 KB at 800 wide) in the app's own memory, and each band is copied in under
 the lock and presented, so the encoder works while LVGL draws: a viewer of
 `lvgl-demo`'s gauges gets 8.5 updates a second against 4.9 when LVGL draws in
@@ -256,11 +273,13 @@ what is under the pointer. The pointer is queued for LVGL's own reads, as a
 polled mouse is, so a swipe adds up to a gesture: moves with the button state
 unchanged are one read, and every press and release a read of its own. Once a
 mouse is seen the driver draws the desktop's
-arrow, as the desktop does; a touch screen sends none, so shows none. Handle
+arrow on the screen -- in a window the desktop draws it; a touch screen sends
+none, so shows none. The window's close button ends `lv_espix_run()`. Handle
 `SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop. A process that ends
 without `lv_deinit()` still gives the screen back as it goes, but on the S3 one
 killed mid-render orphans the canvas lock (KNOWN-ISSUES).
 
 `lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is 900 KB staged, about
 400 KB of it LVGL and the rest the demos' images and fonts; `lvgl-demo
-benchmark` prints LVGL's per-scene numbers and quits.
+benchmark` prints LVGL's per-scene numbers and quits. On the S3 it may not load
+beside the desktop's Terminal while a viewer is connected (KNOWN-ISSUES).

@@ -1,11 +1,11 @@
 /*
  * Graphics and input, for loadable apps.
  *
- * This is the surface a program draws on when it wants the whole screen rather
- * than a terminal: claim it, get a linear RGB565 framebuffer, draw, present,
- * poll input, release. It is deliberately not a widget toolkit -- a game, a
- * video player and a paint program all want "pixels, and the keys", and none of
- * them wants espix's window model.
+ * This is the surface a program draws on when it wants the whole screen, or a
+ * window under a desktop, rather than a terminal: claim it, get a linear RGB565
+ * framebuffer, draw, present, poll input, release. It is deliberately not a
+ * widget toolkit -- a game, a video player and a paint program all want
+ * "pixels, and the keys", and none of them wants espix's widgets.
  *
  * The shape is the one every software renderer already expects: a width, a
  * height, a row stride in pixels, and a pointer. That is what makes an engine
@@ -18,10 +18,11 @@
  * the console -- comes back. A program that ends without closing -- killed,
  * crashed, hung up -- gives it back the same way when its process goes.
  *
- * The keyboard is the app's while it owns the screen. A key its terminal would
- * signal on -- ^C, ^\ and ^Z -- goes to that terminal while ISIG is on there,
- * as if typed into it, so it signals the terminal's foreground group; an app
- * that clears ISIG (tcsetattr), or one started without a terminal, gets the key.
+ * The keyboard is the app's while it owns the screen, or its window has the
+ * focus. A key its terminal would signal on -- ^C, ^\ and ^Z -- goes to that
+ * terminal while ISIG is on there, as if typed into it, so it signals the
+ * terminal's foreground group; an app that clears ISIG (tcsetattr), or one
+ * started without a terminal, gets the key.
  *
  * RGB565, not 888: the canvas is 565 end to end, PPA scales it, and the RFB
  * encoder converts it to whatever the viewer asked for. A surface that is not
@@ -68,6 +69,26 @@ typedef struct {
  */
 espix_gfx_t *espix_gfx_open(void);
 espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h);
+
+/*
+ * A window, where there is a desktop to put one in; the screen, at w x h, where there
+ * is not -- the environment's call, so one binary runs both ways.
+ *
+ * In a window the app draws its content, w x h (0, 0: the desktop's choice), and the
+ * desktop draws the frame. espix_gfx_lock() gives the content's buffer and present
+ * says what changed in it; the desktop composites it and sends POINTER events in
+ * content coordinates while the pointer is over it, and keys while it has the focus.
+ * Read the size from each lock: the desktop may not give exactly what was asked.
+ * The close button sends ESPIX_INPUT_CLOSE, and a second press SIGTERM.
+ *
+ * title NULL is the program's name. ESPIX_GFX_FULLSCREEN insists on the screen, as
+ * espix_gfx_open_mode() does.
+ */
+#define ESPIX_GFX_FULLSCREEN 0x1u
+espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned flags);
+
+/* A window rather than the screen: the desktop draws the pointer over it, so the app does not. */
+bool espix_gfx_is_window(const espix_gfx_t *g);
 
 /* Release the screen. Idempotent; NULL is a no-op. */
 void         espix_gfx_close(espix_gfx_t *g);

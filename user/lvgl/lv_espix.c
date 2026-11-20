@@ -10,6 +10,9 @@
  *   surface of the app's own that present copies in. The loop holds the lock while LVGL
  *   runs, so a render never meets a resize, and a render's areas are presented together.
  *
+ * Under a desktop "the screen" is a window's content (espix_gfx_open_window()), drawn the
+ * same way: the lock gives its buffer, and the desktop composites what was presented.
+ *
  * Keys are fed to LVGL as they arrive; the pointer is queued for LVGL's own reads (pointer()).
  */
 #include <stdlib.h>
@@ -62,6 +65,8 @@ static struct {
     lv_indev_t    *kbd;
     uint32_t       key;
     bool           kdown;
+
+    bool           closed;          /* the window's close button */
 } s;
 
 static uint32_t tick_ms(void)
@@ -217,7 +222,7 @@ lv_display_t *lv_espix_display_create(int32_t w, int32_t h)
     lv_tick_set_cb(tick_ms);
     lv_delay_set_cb(delay_ms);
 
-    s.g = espix_gfx_open_mode((int)w, (int)h);
+    s.g = espix_gfx_open_window(NULL, (int)w, (int)h, 0);
     if (s.g == NULL) {
         return NULL;
     }
@@ -423,7 +428,7 @@ static void cursor_build(void)
 /* Shown once a mouse is seen -- a viewer's or a local one -- as the desktop shows its own; a touch screen never sends one. */
 static void show_cursor(void)
 {
-    if (s.cursor != NULL || s.ptr == NULL) {
+    if (s.cursor != NULL || s.ptr == NULL || espix_gfx_is_window(s.g)) {
         return;
     }
     cursor_build();
@@ -487,13 +492,17 @@ static void input(void)
         case ESPIX_INPUT_KEY:
             key(ev.keysym, ev.down);
             break;
+        case ESPIX_INPUT_CLOSE:
+            s.closed = true;
+            break;
         }
     }
 }
 
 void lv_espix_run(const volatile sig_atomic_t *stop)
 {
-    while (s.g != NULL && (stop == NULL || !*stop)) {
+    s.closed = false;
+    while (s.g != NULL && !s.closed && (stop == NULL || !*stop)) {
         input();
         if (s.band == NULL) {
             lock();

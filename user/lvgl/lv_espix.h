@@ -23,9 +23,10 @@ extern "C" {
 #endif
 
 /*
- * Claim the screen at w x h (0, 0: as it is) and draw on it directly; NULL when there is
- * no screen ('vnc start' or 'display start' first) or it is already claimed. Deleting the
- * display, or lv_deinit(), gives the screen back.
+ * A window whose content is w x h under a desktop, else the screen at that size (0, 0: the
+ * desktop's choice, or the screen as it is); NULL when there is no screen ('vnc start' or
+ * 'display start' first). The display takes whatever size it got. Deleting the display, or
+ * lv_deinit(), closes the window or gives the screen back.
  */
 lv_display_t *lv_espix_display_create(int32_t w, int32_t h);
 
@@ -35,7 +36,8 @@ lv_indev_t *lv_espix_pointer_create(lv_display_t *d);
 /* The keys, to the default group, which is created when there is none. */
 lv_indev_t *lv_espix_keypad_create(lv_display_t *d);
 
-/* LVGL's loop: input as it arrives and timers when due, until *stop is set. */
+/* LVGL's loop: input as it arrives and timers when due, until *stop is set or the window's
+ * close button is pressed. */
 void lv_espix_run(const volatile sig_atomic_t *stop);
 
 #ifdef __cplusplus

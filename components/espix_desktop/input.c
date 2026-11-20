@@ -22,6 +22,7 @@
 static uint8_t       s_buttons;
 static uint8_t       s_wheel;
 static desk_layer_t *s_press;           /* who took the press */
+static bool          s_press_owner;     /* the press is the window owner's, not LVGL's */
 static desk_layer_t *s_hover;           /* who the pointer is over */
 static desk_win_t   *s_drag;
 static int           s_grab_x, s_grab_y;
@@ -33,6 +34,7 @@ void input_reset(void)
     s_buttons   = 0;
     s_wheel     = 0;
     s_press     = NULL;
+    s_press_owner = false;
     s_hover     = NULL;
     s_drag      = NULL;
     s_title_win = NULL;
@@ -75,6 +77,24 @@ static void feed(desk_layer_t *l, int x, int y, bool down)
     if (d != NULL) {
         espix_lv_pointer_feed(d, x - r.x, y - r.y, down);
     }
+}
+
+/* Is (x, y) a window's content whose owner takes the pointer? Its window, or NULL. */
+static desk_win_t *owner_at(desk_layer_t *l, int x, int y)
+{
+    desk_win_t *w = desk_win_of_layer(l);
+
+    if (w == NULL) {
+        return NULL;
+    }
+    const espix_rect_t r = comp_layer_rect(l);
+    return desk_win_takes_pointer(w, x - r.x, y - r.y) ? w : NULL;
+}
+
+static void to_owner(desk_layer_t *l, int x, int y, uint8_t buttons)
+{
+    const espix_rect_t r = comp_layer_rect(l);
+    desk_win_pointer(desk_win_of_layer(l), x - r.x, y - r.y, buttons);
 }
 
 /* Off the layer: what it hovered is left. */
@@ -134,7 +154,8 @@ static void wheel(int x, int y, uint8_t now)
     lv_display_t      *d = layer_display(l);
     const espix_rect_t r = comp_layer_rect(l);
 
-    if (d != NULL) {
+    /* An owner's content gets the wheel with the pointer, as RFB's buttons. */
+    if (d != NULL && s_press == NULL && owner_at(l, x, y) == NULL) {
         espix_lv_wheel(d, x - r.x, y - r.y, (edge & WHEEL_DOWN) ? 1 : -1);
     }
 }
@@ -160,10 +181,16 @@ static void pointer(int x, int y, uint8_t buttons)
     }
     if (s_press != NULL) {
         desk_layer_t *l = s_press;
+        const bool    o = s_press_owner;
         if (!down) {
-            s_press = NULL;
+            s_press       = NULL;
+            s_press_owner = false;
         }
-        feed(l, x, y, down);
+        if (o) {
+            to_owner(l, x, y, buttons);
+        } else {
+            feed(l, x, y, down);
+        }
         return;
     }
 
@@ -197,7 +224,17 @@ static void pointer(int x, int y, uint8_t buttons)
             }
         }
         s_press = l;
+        if (owner_at(l, x, y) != NULL) {
+            s_press_owner = true;
+            to_owner(l, x, y, buttons);
+            return;
+        }
         feed(l, x, y, true);
+        return;
+    }
+    if (owner_at(l, x, y) != NULL) {
+        feed(l, -1, -1, false);
+        to_owner(l, x, y, buttons);
         return;
     }
     feed(l, x, y, false);
@@ -234,6 +271,8 @@ void input_event(const espix_input_event_t *ev)
         break;
     case ESPIX_INPUT_KEY:
         key(ev->keysym, ev->down);
+        break;
+    case ESPIX_INPUT_CLOSE:
         break;
     }
 }
