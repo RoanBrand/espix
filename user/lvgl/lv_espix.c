@@ -10,7 +10,7 @@
  *   surface of the app's own that present copies in. The loop holds the lock while LVGL
  *   runs, so a render never meets a resize, and a render's areas are presented together.
  *
- * Input is fed to LVGL as it is polled, in event mode, as the desktop's port does.
+ * Keys are fed to LVGL as they arrive; the pointer is queued for LVGL's own reads (pointer()).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +31,9 @@
 #define BAND_ROWS 0                 /* the S31: the screen is a surface of the app's own */
 #endif
 
+/* Pointer states held for LVGL's next read. */
+#define PQ_LEN 64
+
 /* RFB's button mask: left, and the wheel's two directions. */
 #define BTN_LEFT       0x01
 #define BTN_WHEEL_UP   0x08
@@ -48,8 +51,12 @@ static struct {
     bool           resized;         /* the screen changed size under a band; applied between renders */
 
     lv_indev_t    *ptr;
-    int32_t        px, py;
+    int32_t        px, py;          /* what LVGL last read */
+    bool           down;
+    int32_t        qx, qy;          /* the newest input, as queued */
     uint8_t        buttons;
+    struct { int16_t x, y; bool down; } pq[PQ_LEN];
+    int            pq_head, pq_n;
     lv_obj_t      *cursor;
 
     lv_indev_t    *kbd;
@@ -245,17 +252,35 @@ lv_display_t *lv_espix_display_create(int32_t w, int32_t h)
         lv_display_add_event_cb(d, render_ready_cb, LV_EVENT_RENDER_READY, NULL);
     }
     lv_display_add_event_cb(d, delete_cb, LV_EVENT_DELETE, NULL);
-    s.px   = fb.w / 2;
-    s.py   = fb.h / 2;
+    s.px   = s.qx = fb.w / 2;
+    s.py   = s.qy = fb.h / 2;
     return d;
 }
 
 static void ptr_read(lv_indev_t *in, lv_indev_data_t *data)
 {
     LV_UNUSED(in);
-    data->point.x = s.px;
-    data->point.y = s.py;
-    data->state   = (s.buttons & BTN_LEFT) ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    if (s.pq_n > 0) {
+        int i = s.pq_head;
+
+        s.pq_head = (s.pq_head + 1) % PQ_LEN;
+        s.pq_n--;
+        /* A press or release is a read of its own; a move runs on to the next button change. */
+        if (s.pq[i].down == s.down) {
+            while (s.pq_n > 0 && s.pq[s.pq_head].down == s.down) {
+                i         = s.pq_head;
+                s.pq_head = (s.pq_head + 1) % PQ_LEN;
+                s.pq_n--;
+            }
+        }
+        s.px   = s.pq[i].x;
+        s.py   = s.pq[i].y;
+        s.down = s.pq[i].down;
+    }
+    data->point.x          = s.px;
+    data->point.y          = s.py;
+    data->state            = s.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    data->continue_reading = s.pq_n > 0;
 }
 
 lv_indev_t *lv_espix_pointer_create(lv_display_t *d)
@@ -270,7 +295,6 @@ lv_indev_t *lv_espix_pointer_create(lv_display_t *d)
     lv_indev_set_type(s.ptr, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(s.ptr, ptr_read);
     lv_indev_set_display(s.ptr, d);
-    lv_indev_set_mode(s.ptr, LV_INDEV_MODE_EVENT);
     return s.ptr;
 }
 
@@ -313,7 +337,7 @@ static lv_obj_t *obj_at(int32_t x, int32_t y)
 
 static void wheel(int notches)
 {
-    for (lv_obj_t *o = obj_at(s.px, s.py); o != NULL; o = lv_obj_get_parent(o)) {
+    for (lv_obj_t *o = obj_at(s.qx, s.qy); o != NULL; o = lv_obj_get_parent(o)) {
         if (lv_obj_is_scrollable(o) && (lv_obj_get_scroll_dir(o) & LV_DIR_VER)
             && lv_obj_get_scroll_top(o) + lv_obj_get_scroll_bottom(o) > 0) {
             lv_obj_scroll_by_bounded(o, 0, notches * WHEEL_STEP, LV_ANIM_OFF);
@@ -322,18 +346,28 @@ static void wheel(int notches)
     }
 }
 
+/*
+ * Queued for LVGL's own read, as a polled mouse is: fed one event at a time, LVGL's timer
+ * reads in between would see the pointer stand still, and a swipe never adds up to a gesture.
+ */
 static void pointer(int32_t x, int32_t y, uint8_t buttons)
 {
     const int32_t w = lv_display_get_horizontal_resolution(s.disp);
     const int32_t h = lv_display_get_vertical_resolution(s.disp);
     const uint8_t pressed = buttons & (uint8_t)~s.buttons;
 
-    s.px      = LV_CLAMP(0, x, w - 1);
-    s.py      = LV_CLAMP(0, y, h - 1);
+    s.qx      = LV_CLAMP(0, x, w - 1);
+    s.qy      = LV_CLAMP(0, y, h - 1);
     s.buttons = buttons;
-    if (s.ptr != NULL) {
-        lv_indev_read(s.ptr);
+    if (s.pq_n == PQ_LEN) {
+        s.pq_head = (s.pq_head + 1) % PQ_LEN;
+        s.pq_n--;
     }
+    const int i = (s.pq_head + s.pq_n++) % PQ_LEN;
+
+    s.pq[i].x    = (int16_t)s.qx;
+    s.pq[i].y    = (int16_t)s.qy;
+    s.pq[i].down = (buttons & BTN_LEFT) != 0;
     if (pressed & BTN_WHEEL_UP) {
         wheel(1);
     }
@@ -448,7 +482,7 @@ static void input(void)
             break;
         case ESPIX_INPUT_MOTION:
             show_cursor();
-            pointer(s.px + ev.x, s.py + ev.y, s.buttons);
+            pointer(s.qx + ev.x, s.qy + ev.y, s.buttons);
             break;
         case ESPIX_INPUT_KEY:
             key(ev.keysym, ev.down);
