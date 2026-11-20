@@ -808,6 +808,9 @@ umode:
     espix_klog(ESPIX_KLOG_DEBUG, TAG, "pid %d: %s relocated (%u bytes)",
                (int)slot->info.pid, slot->info.name,
                (unsigned)slot->info.image_bytes);
+    /* The program runs from the loader's copies, which hold nothing of the file's buffer. */
+    free(slot->app->image);
+    slot->app->image = NULL;
 
     if (slot->app->elf.entry == NULL) {
         espix_eprintf(slot->info.session, "espix: %s: no entry point\n",
