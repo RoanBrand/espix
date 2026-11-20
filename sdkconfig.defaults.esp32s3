@@ -78,3 +78,13 @@ CONFIG_SPI_FLASH_LOG_FAILED_WRITE=y
 # at 800x600: LVGL renders 10-12% faster and a band copies 27% faster.
 #
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+
+#
+# A 32 KB instruction cache rather than 16: all code runs from PSRAM through
+# it. Measured with lvgl-demo and a viewer at 800x600: the encoder's update
+# 90 ms rather than 121, a viewer 8.5 updates a second rather than 6.5, LVGL
+# 10-20% faster. It costs 16 KB of internal RAM: make test's low-water mark
+# fell from 55 KB to 35 KB, all passing. A 64 KB data cache would take another
+# 32 KB, which the S3 does not have.
+#
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y

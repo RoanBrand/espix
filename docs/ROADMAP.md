@@ -1250,23 +1250,24 @@ order of what each unlocks:
 ## Moving pixels faster
 
 Where the time goes, measured with `lvgl-demo` at 800x600 over TigerVNC on the
-S3: LVGL renders a frame in 46 ms on average (120 in the widgets scene), any
-whole-frame copy between two PSRAM buffers costs about 20 ms (the encoder's
-staging copy, an app's band), and ZRLE encodes a full update in 120-200 ms, so a
-viewer of the Analytics gauges gets 4-6 updates a second. The S31 renders in 22
-ms, copies through the PPA and runs its PSRAM at 250 MHz rather than 80.
-Already recorded elsewhere: the encoder's own levers (DISPLAY.md, "What the
-encoder costs" -- unchanged bands, both cores for the tile grid) and LVGL's
-(above, "Hardware help for an app's LVGL"). Each of these is an experiment for
-a number, not a decision:
+S3: LVGL renders a frame in 41 ms on average in a band, a whole-frame copy
+between two PSRAM buffers costs 16-20 ms (the encoder's staging copy, an app's
+band), and ZRLE encodes a full update in about 90 ms, so a viewer of the
+Analytics gauges gets 8.5 updates a second. The S31 renders in 22 ms, copies
+through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
+elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
+unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
+help for an app's LVGL"). Each of these is an experiment for a number, not a
+decision:
 
-- **The S3's memory system first, since everything above is PSRAM-bound.** Its
-  data cache is 32 KB with 32-byte lines and its instruction cache 16 KB, with
-  all code running from PSRAM; 64 KB and 64-byte lines, and a 32 KB
-  instruction cache, are IDF options -- paid in internal RAM, which the S3 is
-  short of. Octal PSRAM at 120 MHz rather than 80 is IDF's experimental option
-  where the module allows it: half as much again for every copy, render and
-  encode.
+- **The S3's memory system: what is left.** 64-byte data-cache lines and a 32 KB
+  instruction cache are its defaults now (`sdkconfig.defaults.esp32s3`, with
+  the numbers); a 64 KB data cache would cost the 32 KB of internal RAM the
+  S3 does not have. Octal PSRAM at 120 MHz needs the flash at 120 MHz too --
+  IDF has timing tables only for both on its 240 MHz core clock -- and is
+  experimental and temperature-sensitive, so it is a board's choice, never a
+  default; not on the board here, whose flash already loses bits at 80. The
+  S31's caches are fixed and its PSRAM already at its top speed.
 - **Copies by DMA, not the CPU, on the S3.** The S31's staging copy is the
   PPA's; the S3's is a `memcpy`. The S3's GDMA (`esp_async_memcpy`, which takes
   PSRAM) could do it, and an LVGL app's band: drawing in a band rather than the

@@ -244,9 +244,9 @@ the lock held while LVGL runs so a resize never lands mid-render. On the S3,
 where the screen is the canvas the VNC encoder reads, LVGL draws a 100-row band
 (160 KB at 800 wide) in the app's own memory, and each band is copied in under
 the lock and presented, so the encoder works while LVGL draws: a viewer of
-`lvgl-demo`'s gauges gets 6.3 updates a second against 4.3 when LVGL draws in
-the canvas, though LVGL's own rate falls from 28 frames a second to 19, the
-copy being 22 ms of a frame. `LV_ESPIX_BAND` in the environment sets the rows,
+`lvgl-demo`'s gauges gets 8.5 updates a second against 4.9 when LVGL draws in
+the canvas, though LVGL's own rate falls from 34 frames a second to 25, the
+copy being 16 ms of a frame. `LV_ESPIX_BAND` in the environment sets the rows,
 0 drawing in the screen directly. A viewer's
 pointer and keys and a local mouse arrive as LVGL input, and the wheel scrolls
 what is under the pointer. The pointer is queued for LVGL's own reads, as a
