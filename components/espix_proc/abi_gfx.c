@@ -14,6 +14,7 @@
  * (the desktop, or the app run again) takes over from it.
  */
 
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,8 @@ struct espix_gfx {
     bool           open;
     bool           canvas_locked;
     espix_pid_t    lock_pid;    /* who holds the canvas; see espix_gfx_recover() */
+    espix_pid_t    owner;       /* the process that opened the screen */
+    bool           ctrl;        /* a Control key is down */
 };
 
 struct espix_gfx_surface {
@@ -94,6 +97,15 @@ static void gfx_input(void *ctx, const espix_input_event_t *ev)
 {
     struct espix_gfx *g = ctx;
 
+    if (ev->kind == ESPIX_INPUT_KEY) {
+        if (ev->keysym == 0xFFE3 || ev->keysym == 0xFFE4) {     /* Control_L, Control_R */
+            g->ctrl = ev->down;
+        } else if (g->ctrl && ev->down && (ev->keysym == 'c' || ev->keysym == 'C')) {
+            /* What a terminal's Ctrl+C is: the app owns the keyboard, so nothing else would send it. */
+            (void)espix_proc_signal(g->owner, SIGINT);
+            return;
+        }
+    }
     if (g->events != NULL) {
         (void)xQueueSend(g->events, ev, 0);
     }
@@ -143,7 +155,9 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
     if (espix_display_claim(&s_gfx.screen) != ESP_OK) {
         return NULL;
     }
-    s_gfx.open = true;
+    s_gfx.owner = espix_proc_self_pid();
+    s_gfx.ctrl  = false;
+    s_gfx.open  = true;
     return &s_gfx;
 }
 

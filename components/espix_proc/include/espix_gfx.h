@@ -19,6 +19,9 @@
  * release: nothing does that for it, so whatever claims the screen next is what
  * takes it back, and a program that wants the console back should close.
  *
+ * The keyboard is the app's while it owns the screen, so Ctrl+C is not a key it
+ * receives: it sends the app SIGINT, as a terminal would.
+ *
  * RGB565, not 888: the canvas is 565 end to end, PPA scales it, and the RFB
  * encoder converts it to whatever the viewer asked for. A surface that is not
  * the screen's size is scaled to fill it on present, which is how a renderer

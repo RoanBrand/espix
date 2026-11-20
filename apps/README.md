@@ -201,6 +201,11 @@ handing a FreeRTOS mutex back walks it -- so the process layer **orphans** the
 lock instead. The canvas loses mutual exclusion for the rest of the boot, which
 is the price of not taking a watchdog reset.
 
+**Ctrl+C sends the app SIGINT.** It owns the keyboard while it owns the
+screen, so the terminal it was started from never sees the key; the kernel
+sends it instead, as a terminal would. An app that handles SIGINT can tidy up
+-- the LVGL apps give the screen back -- and one that does not is ended.
+
 **The desktop launches apps from an icon.** Double-clicking a desktop icon runs
 the program full-screen: it claims the screen, and the desktop reclaims it when
 the app exits or is killed. Adding a program is one row in the `s_launchers`
