@@ -1,12 +1,19 @@
 /*
  * The LVGL driver for espix apps (lv_espix.h).
  *
- * LVGL draws in DIRECT mode into the screen's own buffer: the canvas itself on the S3,
- * a surface mapped into the app on the S31. The loop takes the lock before LVGL runs,
- * so a render never meets a resize, and LVGL's buffer follows the screen whenever it
- * moved; a render's flushed areas are presented together when it is done. Input is fed
- * to LVGL as it is polled, in event mode, as the desktop's port does.
+ * Two ways to draw, chosen per chip and overridden with LV_ESPIX_BAND (rows; 0 is direct):
+ *
+ * - In a band (the S3): LVGL draws a band of rows in the app's own memory, and each band
+ *   is copied into the screen under its lock and presented. The lock is held for a copy,
+ *   not a render, so the VNC encoder works while LVGL draws.
+ * - Direct (the S31): LVGL draws in the screen's buffer itself, which on the S31 is a
+ *   surface of the app's own that present copies in. The loop holds the lock while LVGL
+ *   runs, so a render never meets a resize, and a render's areas are presented together.
+ *
+ * Input is fed to LVGL as it is polled, in event mode, as the desktop's port does.
  */
+#include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -17,6 +24,12 @@
 #define WHEEL_STEP 48
 /* The longest the loop sleeps, so input waits at most this long. */
 #define IDLE_MAX_MS 10
+
+#ifdef ESPIX_NOMMU_APP
+#define BAND_ROWS 100               /* the S3: the app draws in the canvas itself otherwise */
+#else
+#define BAND_ROWS 0                 /* the S31: the screen is a surface of the app's own */
+#endif
 
 /* RFB's button mask: left, and the wheel's two directions. */
 #define BTN_LEFT       0x01
@@ -30,6 +43,9 @@ static struct {
     bool           locked;
     lv_area_t      dirty;           /* this render's flushed areas, joined */
     bool           any;
+    uint8_t       *band;            /* NULL: direct */
+    int32_t        band_w, band_rows;
+    bool           resized;         /* the screen changed size under a band; applied between renders */
 
     lv_indev_t    *ptr;
     int32_t        px, py;
@@ -116,6 +132,50 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     lv_display_flush_ready(d);
 }
 
+/* A band LVGL finished: copied into the screen under its lock, and presented. */
+static void flush_band_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    const espix_gfx_fb_t fb = espix_gfx_lock(s.g);
+    const int32_t        w  = lv_area_get_width(a);
+    const int32_t        h  = lv_area_get_height(a);
+
+    if (fb.pixels != NULL && fb.w == lv_display_get_horizontal_resolution(d)
+        && fb.h == lv_display_get_vertical_resolution(d)) {
+        for (int32_t y = 0; y < h; y++) {
+            memcpy(fb.pixels + (size_t)(a->y1 + y) * fb.stride + a->x1, px + (size_t)y * w * 2,
+                   (size_t)w * 2);
+        }
+        espix_gfx_present_rect(s.g, a->x1, a->y1, w, h);
+    } else {
+        s.resized = fb.pixels != NULL;
+        espix_gfx_unlock(s.g);
+    }
+    lv_display_flush_ready(d);
+}
+
+/* The band's display takes the screen's new size; a wider screen needs a wider band. */
+static void band_resize(void)
+{
+    const espix_gfx_fb_t fb = espix_gfx_lock(s.g);
+    espix_gfx_unlock(s.g);
+    s.resized = false;
+    if (fb.pixels == NULL) {
+        return;
+    }
+    if (fb.w > s.band_w) {
+        uint8_t *band = malloc((size_t)fb.w * s.band_rows * 2);
+        if (band == NULL) {
+            return;
+        }
+        lv_display_set_buffers(s.disp, band, NULL, (uint32_t)fb.w * s.band_rows * 2,
+                               LV_DISPLAY_RENDER_MODE_PARTIAL);
+        free(s.band);
+        s.band   = band;
+        s.band_w = fb.w;
+    }
+    lv_display_set_resolution(s.disp, fb.w, fb.h);
+}
+
 /* The loop already holds the lock; this is for a render outside lv_espix_run(). */
 static void render_start_cb(lv_event_t *e)
 {
@@ -134,6 +194,8 @@ static void delete_cb(lv_event_t *e)
     LV_UNUSED(e);
     unlock();
     espix_gfx_close(s.g);
+    free(s.band);
+    s.band = NULL;
     s.g    = NULL;
     s.disp = NULL;
     s.ptr  = NULL;
@@ -162,12 +224,26 @@ lv_display_t *lv_espix_display_create(int32_t w, int32_t h)
     }
     s.disp = d;
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
-    bind(&fb);
-    espix_gfx_unlock(s.g);
-    lv_display_set_render_mode(d, LV_DISPLAY_RENDER_MODE_DIRECT);
-    lv_display_set_flush_cb(d, flush_cb);
-    lv_display_add_event_cb(d, render_start_cb, LV_EVENT_RENDER_START, NULL);
-    lv_display_add_event_cb(d, render_ready_cb, LV_EVENT_RENDER_READY, NULL);
+
+    const char *env  = getenv("LV_ESPIX_BAND");
+    const int   rows = (env != NULL) ? atoi(env) : BAND_ROWS;
+
+    s.band = (rows > 0) ? malloc((size_t)fb.w * rows * 2) : NULL;
+    if (s.band != NULL) {
+        espix_gfx_unlock(s.g);
+        s.band_w    = fb.w;
+        s.band_rows = (rows < fb.h) ? rows : fb.h;
+        lv_display_set_buffers(d, s.band, NULL, (uint32_t)fb.w * s.band_rows * 2,
+                               LV_DISPLAY_RENDER_MODE_PARTIAL);
+        lv_display_set_flush_cb(d, flush_band_cb);
+    } else {
+        bind(&fb);
+        espix_gfx_unlock(s.g);
+        lv_display_set_render_mode(d, LV_DISPLAY_RENDER_MODE_DIRECT);
+        lv_display_set_flush_cb(d, flush_cb);
+        lv_display_add_event_cb(d, render_start_cb, LV_EVENT_RENDER_START, NULL);
+        lv_display_add_event_cb(d, render_ready_cb, LV_EVENT_RENDER_READY, NULL);
+    }
     lv_display_add_event_cb(d, delete_cb, LV_EVENT_DELETE, NULL);
     s.px   = fb.w / 2;
     s.py   = fb.h / 2;
@@ -385,7 +461,11 @@ void lv_espix_run(const volatile sig_atomic_t *stop)
 {
     while (s.g != NULL && (stop == NULL || !*stop)) {
         input();
-        lock();
+        if (s.band == NULL) {
+            lock();
+        } else if (s.resized) {
+            band_resize();
+        }
         uint32_t next = lv_timer_handler();
         unlock();
         if (next > IDLE_MAX_MS) {

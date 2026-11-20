@@ -230,11 +230,16 @@ lv_espix_run(&stop);                                /* until a signal sets stop 
 lv_deinit();                                        /* gives the screen back */
 ```
 
-The driver claims the screen through `espix_gfx` and LVGL draws straight into
-it -- the canvas itself on the S3, a surface mapped into the app on the S31.
-The loop holds the lock while LVGL runs, so a resize never lands mid-render,
-points LVGL at the screen's pixels again whenever they moved, and presents a
-render's flushed areas together. A viewer's
+The driver claims the screen through `espix_gfx`. On the S31 LVGL draws
+straight into it, a surface mapped into the app that present copies in, with
+the lock held while LVGL runs so a resize never lands mid-render. On the S3,
+where the screen is the canvas the VNC encoder reads, LVGL draws a 100-row band
+(160 KB at 800 wide) in the app's own memory, and each band is copied in under
+the lock and presented, so the encoder works while LVGL draws: a viewer of
+`lvgl-demo`'s gauges gets 6.3 updates a second against 4.3 when LVGL draws in
+the canvas, though LVGL's own rate falls from 28 frames a second to 19, the
+copy being 22 ms of a frame. `LV_ESPIX_BAND` in the environment sets the rows,
+0 drawing in the screen directly. A viewer's
 pointer and keys and a local mouse arrive as LVGL input, and the wheel scrolls
 what is under the pointer. Once a mouse is seen the driver draws the desktop's
 arrow, as the desktop does; a touch screen sends none, so shows none. Handle

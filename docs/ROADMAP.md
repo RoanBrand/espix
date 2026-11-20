@@ -1248,6 +1248,54 @@ order of what each unlocks:
   data (see above); a package manager would fetch at install, and the desktop
   would list what is installed rather than a fixed pair.
 
+## Moving pixels faster
+
+Where the time goes, measured with `lvgl-demo` at 800x600 over TigerVNC on the
+S3: LVGL renders a frame in 46 ms on average (120 in the widgets scene), any
+whole-frame copy between two PSRAM buffers costs about 20 ms (the encoder's
+staging copy, an app's band), and ZRLE encodes a full update in 120-200 ms, so a
+viewer of the Analytics gauges gets 4-6 updates a second. The S31 renders in 22
+ms, copies through the PPA and runs its PSRAM at 250 MHz rather than 80.
+Already recorded elsewhere: the encoder's own levers (DISPLAY.md, "What the
+encoder costs" -- unchanged bands, both cores for the tile grid) and LVGL's
+(above, "Hardware help for an app's LVGL"). Each of these is an experiment for
+a number, not a decision:
+
+- **The S3's memory system first, since everything above is PSRAM-bound.** Its
+  data cache is 32 KB with 32-byte lines and its instruction cache 16 KB, with
+  all code running from PSRAM; 64 KB and 64-byte lines, and a 32 KB
+  instruction cache, are IDF options -- paid in internal RAM, which the S3 is
+  short of. Octal PSRAM at 120 MHz rather than 80 is IDF's experimental option
+  where the module allows it: half as much again for every copy, render and
+  encode.
+- **Copies by DMA, not the CPU, on the S3.** The S31's staging copy is the
+  PPA's; the S3's is a `memcpy`. The S3's GDMA (`esp_async_memcpy`, which takes
+  PSRAM) could do it, and an LVGL app's band: drawing in a band rather than the
+  canvas gave a viewer 6.3 updates a second rather than 4.3, but cost LVGL 22
+  ms a frame of copying, 28 frames a second down to 19.
+- **Flip, don't copy.** A canvas of two buffers: the owner draws in the back one
+  and present swaps them, as DRM's page flip does, and the encoder reads the
+  front one with neither a staging copy nor a wait on the lock. One frame of
+  PSRAM more (940 KB at 800x600): easy on the S31, dear on the S3. A cheaper
+  half-way is a generation count: encode from the canvas itself and resend
+  what changed under it.
+- **Frame callbacks.** An app now renders every 16 ms whether or not a viewer
+  can take it, and on the S3 renderer and encoder share two cores. Telling the
+  app when its last frame has been taken -- Wayland's `wl_surface.frame` -- lets
+  it render then instead, and frames nobody sees stop costing the encoder its
+  CPU. With it, the encoder on one core and LVGL's drawing on the other.
+- **Encoding chosen by its cost, not the client's order.** The wire is 1-3 ms
+  an update on a LAN and ZRLE's encode 120-200, its zlib already at level 1, so
+  on the S3 the cheaper hextile may deliver more frames even when a client lists
+  ZRLE first; RFB lets the server pick any encoding the client offers.
+  Similarly the pixel format: the server offers 16 bpp, and a viewer that takes
+  it (TigerVNC asks for 32) saves the conversion and half the bytes.
+- **The kernel's hot loops at `-O2`, and in IRAM where it pays.** Only the
+  encoder's files are `-O2` today. On the S3 the canvas operations, the
+  compositor and LVGL run `-Og` from PSRAM through the 16 KB instruction cache;
+  on the S31, count cache fills before moving anything, since it is
+  instruction-bound.
+
 ## Further out
 
 Not costed, not committed to, and further from the current shape of espix than
