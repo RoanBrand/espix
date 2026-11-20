@@ -9,14 +9,13 @@
  * One static handle, not one per app, and that is deliberate. The display keeps
  * a pointer to the screen it was handed, and an app's heap does not outlive it:
  * a program killed mid-frame would leave the service holding a pointer into
- * freed memory. The handle lives in the firmware instead, so the worst a killed
- * app leaves behind is an owner that has stopped drawing -- and the next claim
- * (the desktop, or the app run again) takes over from it.
+ * freed memory. The handle lives in the firmware instead, and the process's end
+ * releases it (espix_gfx_gone()) if the app did not.
  */
 
-#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -30,6 +29,7 @@
 #include "espix_kernel.h"
 #include "espix_proc.h"
 #include "espix_proc_priv.h"
+#include "espix_tty.h"
 
 #define TAG "gfx"
 
@@ -42,6 +42,7 @@ struct espix_gfx {
     bool           canvas_locked;
     espix_pid_t    lock_pid;    /* who holds the canvas; see espix_gfx_recover() */
     espix_pid_t    owner;       /* the process that opened the screen */
+    espix_tty_t   *tty;         /* the terminal it was started from, held; NULL for none */
     bool           ctrl;        /* a Control key is down */
 };
 
@@ -77,18 +78,49 @@ static void gfx_canvas_give(espix_canvas_t *c)
 
 void espix_gfx_recover(espix_pid_t pid)
 {
-    if (!s_gfx.canvas_locked || s_gfx.lock_pid != pid) {
+    if (s_gfx.canvas_locked && s_gfx.lock_pid == pid) {
+        espix_canvas_t *c = espix_display_canvas();
+        if (c != NULL) {
+            espix_canvas_orphan(c);     /* not give: the holder TCB is gone */
+        }
+        s_gfx.canvas_locked = false;
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "canvas orphaned: pid %d died holding it", (int)pid);
+    }
+}
+
+void espix_gfx_gone(espix_pid_t pid)
+{
+    if (s_gfx.owner != pid) {
         return;
     }
+    /* Killed, crashed or hung up without closing: the screen goes back as a close would give it. */
+    espix_gfx_close(&s_gfx);
+}
 
-    espix_canvas_t *c = espix_display_canvas();
-    if (c != NULL) {
-        espix_canvas_orphan(c);     /* not give: the holder TCB is gone */
+/*
+ * A Control key the app's terminal would signal on -- ^C, ^\ and ^Z by default -- goes to that
+ * terminal, which signals its foreground group as for one typed there. Only with ISIG on: an
+ * app that turned it off, or one started without a terminal (a desktop icon), gets the key.
+ */
+static bool to_terminal(struct espix_gfx *g, uint32_t keysym)
+{
+    if (g->tty == NULL || !g->ctrl) {
+        return false;
     }
-    s_gfx.canvas_locked = false;
+    const uint32_t k = (keysym >= 'A' && keysym <= 'Z') ? keysym + 32 : keysym;
+    if (!((k >= 'a' && k <= 'z') || k == '\\')) {
+        return false;
+    }
+    const cc_t c = (cc_t)(k & 0x1F);
+    struct termios tio;
 
-    espix_klog(ESPIX_KLOG_WARN, TAG,
-               "canvas orphaned: pid %d died holding it", (int)pid);
+    espix_tty_getattr(g->tty, &tio);
+    if (!(tio.c_lflag & ISIG) || (c != tio.c_cc[VINTR] && c != tio.c_cc[VQUIT] && c != tio.c_cc[VSUSP])) {
+        return false;
+    }
+    (void)espix_tty_input(g->tty, &c, 1);
+    return true;
 }
 
 /* Runs in whoever posted the input -- the RFB connection task. Never blocks: a
@@ -100,9 +132,7 @@ static void gfx_input(void *ctx, const espix_input_event_t *ev)
     if (ev->kind == ESPIX_INPUT_KEY) {
         if (ev->keysym == 0xFFE3 || ev->keysym == 0xFFE4) {     /* Control_L, Control_R */
             g->ctrl = ev->down;
-        } else if (g->ctrl && ev->down && (ev->keysym == 'c' || ev->keysym == 'C')) {
-            /* What a terminal's Ctrl+C is: the app owns the keyboard, so nothing else would send it. */
-            (void)espix_proc_signal(g->owner, SIGINT);
+        } else if (ev->down && to_terminal(g, ev->keysym)) {
             return;
         }
     }
@@ -155,6 +185,12 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
     if (espix_display_claim(&s_gfx.screen) != ESP_OK) {
         return NULL;
     }
+    espix_tty_t *const tty = espix_proc_std_tty();
+
+    if (s_gfx.tty != NULL) {
+        espix_tty_put(s_gfx.tty);
+    }
+    s_gfx.tty   = (tty != NULL) ? espix_tty_get(tty) : NULL;
     s_gfx.owner = espix_proc_self_pid();
     s_gfx.ctrl  = false;
     s_gfx.open  = true;
@@ -174,6 +210,10 @@ void espix_gfx_close(espix_gfx_t *g)
     }
     espix_display_release(&g->screen);
     g->open = false;
+    if (g->tty != NULL) {
+        espix_tty_put(g->tty);
+        g->tty = NULL;
+    }
 }
 
 espix_gfx_fb_t espix_gfx_lock(espix_gfx_t *g)

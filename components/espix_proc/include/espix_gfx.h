@@ -15,12 +15,13 @@
  * What a screen is: the display service has exactly one owner at a time (the
  * console, the desktop, or this). espix_gfx_open() claims it, and
  * espix_gfx_close() releases it, at which point whatever owned it before -- or
- * the console -- comes back. A program that exits without closing does NOT
- * release: nothing does that for it, so whatever claims the screen next is what
- * takes it back, and a program that wants the console back should close.
+ * the console -- comes back. A program that ends without closing -- killed,
+ * crashed, hung up -- gives it back the same way when its process goes.
  *
- * The keyboard is the app's while it owns the screen, so Ctrl+C is not a key it
- * receives: it sends the app SIGINT, as a terminal would.
+ * The keyboard is the app's while it owns the screen. A key its terminal would
+ * signal on -- ^C, ^\ and ^Z -- goes to that terminal while ISIG is on there,
+ * as if typed into it, so it signals the terminal's foreground group; an app
+ * that clears ISIG (tcsetattr), or one started without a terminal, gets the key.
  *
  * RGB565, not 888: the canvas is 565 end to end, PPA scales it, and the RFB
  * encoder converts it to whatever the viewer asked for. A surface that is not

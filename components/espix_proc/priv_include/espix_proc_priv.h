@@ -567,6 +567,8 @@ void espix_proc_abi_gfx_register(void);
  * every later repaint. Called from espix_proc_release_resources(), with the
  * rest of the process's resources; see abi_gfx.c. */
 void espix_gfx_recover(espix_pid_t pid);
+/* An ended process that still owned the screen: it is released, and the process's terminal let go. */
+void espix_gfx_gone(espix_pid_t pid);
 
 /* A U-mode app's present: w 0 scales s to fill the screen, else that rectangle is copied to the
  * same place on it. False when no app holds the screen. */

@@ -201,10 +201,13 @@ handing a FreeRTOS mutex back walks it -- so the process layer **orphans** the
 lock instead. The canvas loses mutual exclusion for the rest of the boot, which
 is the price of not taking a watchdog reset.
 
-**Ctrl+C sends the app SIGINT.** It owns the keyboard while it owns the
-screen, so the terminal it was started from never sees the key; the kernel
-sends it instead, as a terminal would. An app that handles SIGINT can tidy up
--- the LVGL apps give the screen back -- and one that does not is ended.
+**Ctrl+C follows the terminal the app was started from.** The app owns the
+keyboard while it owns the screen, so a key its terminal would signal on --
+^C, ^\ and ^Z -- goes to that terminal while `ISIG` is on there, as if typed
+into it: SIGINT (SIGQUIT, SIGTSTP) to its foreground group, and a third ^C
+insists. An app that clears `ISIG` with `tcsetattr`, as raw-mode programs do,
+gets Ctrl+C as a key, and so does one started without a terminal, from a
+desktop icon. The LVGL apps handle SIGINT by giving the screen back.
 
 **The desktop launches apps from an icon.** Double-clicking a desktop icon runs
 the program full-screen: it claims the screen, and the desktop reclaims it when
@@ -254,9 +257,9 @@ polled mouse is, so a swipe adds up to a gesture: moves with the button state
 unchanged are one read, and every press and release a read of its own. Once a
 mouse is seen the driver draws the desktop's
 arrow, as the desktop does; a touch screen sends none, so shows none. Handle
-`SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop: a process that ends
-without `lv_deinit()` leaves the screen claimed until the next owner takes it,
-and on the S3 one killed mid-render orphans the canvas lock (KNOWN-ISSUES).
+`SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop. A process that ends
+without `lv_deinit()` still gives the screen back as it goes, but on the S3 one
+killed mid-render orphans the canvas lock (KNOWN-ISSUES).
 
 `lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is 900 KB staged, about
 400 KB of it LVGL and the rest the demos' images and fonts; `lvgl-demo

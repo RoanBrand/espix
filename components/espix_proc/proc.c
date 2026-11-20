@@ -571,6 +571,7 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
      * than by a hand call after the slot is already done.
      */
     espix_gfx_recover(slot->info.pid);
+    espix_gfx_gone(slot->info.pid);
     /* A size the app borrowed and its release could not put back: its memory is back now. */
     espix_display_settle();
 }
