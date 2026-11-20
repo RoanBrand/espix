@@ -235,8 +235,9 @@ it -- the canvas itself on the S3, a surface mapped into the app on the S31.
 The loop holds the lock while LVGL runs, so a resize never lands mid-render,
 points LVGL at the screen's pixels again whenever they moved, and presents a
 render's flushed areas together. A viewer's
-pointer and keys, and a local mouse (with a cursor, since nothing else draws
-one), arrive as LVGL input; the wheel scrolls what is under the pointer. Handle
+pointer and keys and a local mouse arrive as LVGL input, and the wheel scrolls
+what is under the pointer. Once a mouse is seen the driver draws the desktop's
+arrow, as the desktop does; a touch screen sends none, so shows none. Handle
 `SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop: a process that ends
 without `lv_deinit()` leaves the screen claimed until the next owner takes it,
 and on the S3 one killed mid-render orphans the canvas lock (KNOWN-ISSUES).

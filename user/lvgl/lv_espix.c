@@ -266,20 +266,62 @@ static void pointer(int32_t x, int32_t y, uint8_t buttons)
     }
 }
 
-/* A local mouse moves a pointer only the screen shows, so it gets a cursor; a viewer draws its own. */
+/* The desktop's arrow, 12x19 (compositor.c): white, ringed in black, a pixel larger all round. */
+#define CUR_W  12
+#define CUR_H  19
+#define CUR_BW (CUR_W + 2)
+#define CUR_BH (CUR_H + 2)
+
+static const uint16_t s_arrow[CUR_H] = {
+    0x800, 0xC00, 0xA00, 0x900, 0x880, 0x840, 0x820, 0x810, 0x808, 0x804,
+    0x83E, 0x920, 0xA90, 0xC90, 0x848, 0x048, 0x024, 0x024, 0x018,
+};
+
+static uint32_t      s_cur_px[CUR_BW * CUR_BH];
+static lv_image_dsc_t s_cur_img;
+
+static bool arrow_bit(int bx, int by)
+{
+    const int ax = bx - 1, ay = by - 1;
+
+    return ax >= 0 && ax < CUR_W && ay >= 0 && ay < CUR_H && (s_arrow[ay] & (1u << (CUR_W - 1 - ax)));
+}
+
+static void cursor_build(void)
+{
+    for (int by = 0; by < CUR_BH; by++) {
+        for (int bx = 0; bx < CUR_BW; bx++) {
+            bool edge = false;
+
+            for (int dy = -1; dy <= 1 && !edge; dy++) {
+                for (int dx = -1; dx <= 1 && !edge; dx++) {
+                    edge = arrow_bit(bx + dx, by + dy);
+                }
+            }
+            s_cur_px[by * CUR_BW + bx] = arrow_bit(bx, by) ? 0xFFFFFFFFu : edge ? 0xFF000000u : 0;
+        }
+    }
+    s_cur_img.header.magic  = LV_IMAGE_HEADER_MAGIC;
+    s_cur_img.header.cf     = LV_COLOR_FORMAT_ARGB8888;
+    s_cur_img.header.w      = CUR_BW;
+    s_cur_img.header.h      = CUR_BH;
+    s_cur_img.header.stride = CUR_BW * 4;
+    s_cur_img.data_size     = sizeof(s_cur_px);
+    s_cur_img.data          = (const uint8_t *)s_cur_px;
+}
+
+/* Shown once a mouse is seen -- a viewer's or a local one -- as the desktop shows its own; a touch screen never sends one. */
 static void show_cursor(void)
 {
     if (s.cursor != NULL || s.ptr == NULL) {
         return;
     }
-    s.cursor = lv_obj_create(lv_layer_sys());
-    lv_obj_remove_style_all(s.cursor);
-    lv_obj_set_size(s.cursor, 10, 10);
-    lv_obj_set_style_radius(s.cursor, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_opa(s.cursor, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(s.cursor, lv_color_white(), 0);
-    lv_obj_set_style_border_width(s.cursor, 2, 0);
-    lv_obj_set_style_border_color(s.cursor, lv_color_black(), 0);
+    cursor_build();
+    s.cursor = lv_image_create(lv_layer_sys());
+    lv_image_set_src(s.cursor, &s_cur_img);
+    lv_obj_set_clickable(s.cursor, false);
+    lv_obj_set_style_translate_x(s.cursor, -1, 0);
+    lv_obj_set_style_translate_y(s.cursor, -1, 0);
     lv_indev_set_cursor(s.ptr, s.cursor);
 }
 
@@ -325,6 +367,7 @@ static void input(void)
     while (s.g != NULL && espix_gfx_poll_event(s.g, &ev)) {
         switch (ev.kind) {
         case ESPIX_INPUT_POINTER:
+            show_cursor();
             pointer(ev.x, ev.y, ev.buttons);
             break;
         case ESPIX_INPUT_MOTION:
