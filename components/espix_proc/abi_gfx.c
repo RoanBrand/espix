@@ -228,6 +228,7 @@ espix_gfx_t *espix_gfx_open(void)
 struct espix_gfx_win {
     struct espix_gfx  g;            /* the app's handle */
     espix_surface_t  *buf;          /* the content */
+    espix_surface_t  *next_buf;     /* a resize's, taken in when the app stops drawing */
     void             *wm;           /* the WM's handle; NULL once it let go */
     espix_rect_t      commit;       /* changed, and not yet taken by the WM */
     espix_rect_t      deferred;     /* what the WM found the app drawing */
@@ -322,16 +323,42 @@ static void win_begin(espix_gfx_win_t *c)
     }
 }
 
+/* The old content in the new buffer's corner. */
+static void win_copy(espix_surface_t *to, espix_surface_t *from)
+{
+    const int fw = espix_surface_width(from);
+
+    espix_surface_blit(to, 0, 0, espix_surface_pixels(from), MIN(fw, espix_surface_width(to)),
+                       MIN(espix_surface_height(from), espix_surface_height(to)), fw);
+}
+
 /* The app is done drawing, having changed r (content coordinates; empty for nothing). */
 static void win_end(espix_gfx_win_t *c, espix_rect_t r)
 {
-    r = rect_clip(r, espix_surface_width(c->buf), espix_surface_height(c->buf));
     taskENTER_CRITICAL(&s_win_mux);
+    espix_surface_t *const nb = c->next_buf;
+    c->next_buf = NULL;
+    taskEXIT_CRITICAL(&s_win_mux);
+
+    /* Resized while the app drew: still `drawing`, so the WM reads neither buffer. */
+    espix_surface_t *old = NULL;
+    if (nb != NULL) {
+        win_copy(nb, c->buf);
+        r = (espix_rect_t){ 0, 0, INT16_MAX, INT16_MAX };
+    }
+    const espix_surface_t *const b = (nb != NULL) ? nb : c->buf;
+    r = rect_clip(r, espix_surface_width(b), espix_surface_height(b));
+    taskENTER_CRITICAL(&s_win_mux);
+    if (nb != NULL) {
+        old    = c->buf;
+        c->buf = nb;
+    }
     c->drawing  = false;
     r           = rect_join(r, c->deferred);
     c->deferred = (espix_rect_t){ 0, 0, 0, 0 };
     c->commit   = rect_join(c->commit, r);
     taskEXIT_CRITICAL(&s_win_mux);
+    espix_surface_free(old);
 
     const espix_gfx_wm_t *wm = s_wm;
     if (!rect_empty(r) && wm != NULL) {
@@ -339,7 +366,7 @@ static void win_end(espix_gfx_win_t *c, espix_rect_t r)
     }
 }
 
-static espix_gfx_win_t *win_open(const char *title, int w, int h)
+static espix_gfx_win_t *win_open(const char *title, int w, int h, unsigned flags)
 {
     win_lock();
     const espix_gfx_wm_t *wm = s_wm;
@@ -372,7 +399,7 @@ static espix_gfx_win_t *win_open(const char *title, int w, int h)
     s_wins  = c;
     win_unlock();
 
-    void *h_wm = wm->open(c, title, &w, &h);
+    void *h_wm = wm->open(c, title, &w, &h, flags);
     espix_surface_t *buf = (h_wm != NULL) ? espix_surface_new(w, h) : NULL;
     if (buf != NULL) {
         espix_surface_fill(buf, (espix_rect_t){ 0, 0, w, h }, 0);
@@ -413,6 +440,7 @@ static void win_close(espix_gfx_win_t *c)
         wm->close(h);
     }
     espix_surface_free(c->buf);
+    espix_surface_free(c->next_buf);
     vQueueDelete(c->g.events);
     if (c->g.tty != NULL) {
         espix_tty_put(c->g.tty);
@@ -426,7 +454,7 @@ espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned fla
         return NULL;
     }
     if (!(flags & ESPIX_GFX_FULLSCREEN) && espix_display_canvas() != NULL) {
-        espix_gfx_win_t *c = win_open(title, w, h);
+        espix_gfx_win_t *c = win_open(title, w, h, flags);
         if (c != NULL) {
             return &c->g;
         }
@@ -455,7 +483,8 @@ bool espix_gfx_win_damage(espix_gfx_win_t *c, espix_rect_t *r)
     return !rect_empty(*r);
 }
 
-bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, espix_rect_t clip)
+bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, espix_rect_t clip,
+                        espix_px_t fill)
 {
     const espix_rect_t r = { clip.x - x, clip.y - y, clip.w, clip.h };
 
@@ -463,17 +492,73 @@ bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, es
     if (c->drawing || c->buf == NULL) {
         c->deferred = rect_join(c->deferred, r);
         taskEXIT_CRITICAL(&s_win_mux);
+        espix_canvas_fill(cv, clip, fill);
         return false;
     }
     c->reading = true;
     taskEXIT_CRITICAL(&s_win_mux);
 
-    espix_canvas_blit_surface_rect(cv, x, y, c->buf, r);
+    const int bw = espix_surface_width(c->buf), bh = espix_surface_height(c->buf);
+    const espix_rect_t in = rect_clip(r, bw, bh);
+    if (!rect_empty(in)) {
+        espix_canvas_blit_surface_rect(cv, x, y, c->buf, in);
+    }
+    /* Past the buffer's right and bottom: a window resized before its app has drawn at the size. */
+    const int rx = MAX(r.x, bw), by = MAX(r.y, bh);
+    if (r.x + r.w > rx) {
+        espix_canvas_fill(cv, (espix_rect_t){ x + rx, clip.y, r.x + r.w - rx, clip.h }, fill);
+    }
+    if (r.y + r.h > by && MIN(r.x + r.w, bw) > r.x) {
+        espix_canvas_fill(cv, (espix_rect_t){ clip.x, y + by, MIN(r.x + r.w, bw) - r.x, r.y + r.h - by }, fill);
+    }
 
     taskENTER_CRITICAL(&s_win_mux);
     c->reading = false;
     taskEXIT_CRITICAL(&s_win_mux);
     return true;
+}
+
+void espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
+{
+    taskENTER_CRITICAL(&s_win_mux);
+    const espix_surface_t *cur  = (c->next_buf != NULL) ? c->next_buf : c->buf;
+    const bool             same = cur == NULL || (espix_surface_width(cur) == w && espix_surface_height(cur) == h);
+    taskEXIT_CRITICAL(&s_win_mux);
+    if (w <= 0 || h <= 0 || same) {
+        return;
+    }
+    espix_surface_t *nb = espix_surface_new(w, h);
+    if (nb == NULL) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: no room for a %dx%d window", (int)c->g.owner, w, h);
+        return;
+    }
+    espix_surface_fill(nb, (espix_rect_t){ 0, 0, w, h }, 0);
+
+    espix_surface_t *stale = NULL, *old = NULL;
+    taskENTER_CRITICAL(&s_win_mux);
+    const bool now = !c->drawing;
+    if (now) {
+        c->reading = true;      /* the app waits while the old pixels move */
+    } else {
+        stale       = c->next_buf;
+        c->next_buf = nb;
+    }
+    taskEXIT_CRITICAL(&s_win_mux);
+    if (now) {
+        win_copy(nb, c->buf);
+        taskENTER_CRITICAL(&s_win_mux);
+        old         = c->buf;
+        stale       = c->next_buf;
+        c->buf      = nb;
+        c->next_buf = NULL;
+        c->reading  = false;
+        taskEXIT_CRITICAL(&s_win_mux);
+    }
+    espix_surface_free(old);
+    espix_surface_free(stale);
+
+    const espix_input_event_t ev = { .kind = ESPIX_INPUT_RESIZE, .x = (int16_t)w, .y = (int16_t)h };
+    (void)xQueueSend(c->g.events, &ev, 0);
 }
 
 static void gfx_input(void *ctx, const espix_input_event_t *ev);
@@ -721,8 +806,11 @@ void espix_gfx_size(espix_gfx_t *g, int *w, int *h)
 
     *w = *h = 0;
     if (g != NULL && g->win != NULL) {
-        *w = espix_surface_width(g->win->buf);
-        *h = espix_surface_height(g->win->buf);
+        taskENTER_CRITICAL(&s_win_mux);
+        const espix_surface_t *b = (g->win->next_buf != NULL) ? g->win->next_buf : g->win->buf;
+        taskEXIT_CRITICAL(&s_win_mux);
+        *w = espix_surface_width(b);
+        *h = espix_surface_height(b);
     } else if (c != NULL) {
         *w = espix_canvas_width(c);
         *h = espix_canvas_height(c);

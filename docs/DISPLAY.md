@@ -75,6 +75,12 @@ Three pieces, and the seams between them are the point:
 - **The backend** (`rfb.c`) serves the canvas over TCP. It is a client of the
   canvas, not part of it, which is what lets a second backend (an RGB panel, an
   SPI display) be added without either owner knowing.
+- **A viewer's buffers outlive it.** A connection encodes from a copy of the
+  canvas, one canvas-sized block (960 KB at 800x600), plus a row and a 64 KB
+  output buffer. They stay allocated for the next viewer, and go with `vnc
+  stop` or a change of canvas size: on an S3 whose PSRAM an app has broken up
+  there may be no block that size left, and a viewer that dropped could not
+  come back.
 - **What drives an update, and why a local mouse used to feel slow.** A viewer
   keeps one `FramebufferUpdateRequest` outstanding, and the server holds it
   rather than answering with an empty update -- so the only thing that decides
@@ -191,10 +197,15 @@ apps.
   the app never waits on the desktop lock; the two flag who is drawing and who
   is copying under a spinlock, and the desktop fills a part the app is drawing
   with the window colour until the app's next present. The content takes the
-  pointer and keys from LVGL and sends them to the app's queue. Without a
-  desktop on screen the same call takes the screen.
+  pointer and keys from LVGL and sends them to the app's queue. A resize gives
+  the app a new buffer with the old pixels in its corner -- at once when it is
+  not drawing, else at its next present -- and an `ESPIX_INPUT_RESIZE`; past the
+  buffer's edge the desktop fills until the app has drawn at the new size.
+  Without a desktop on screen the same call takes the screen.
 - **The cursor is save-under**, and the canvas knows where it is
-  (`espix_canvas_set_cursor`). A viewer moves its copy of the cursor along with
+  (`espix_canvas_set_cursor`). It has five shapes, each a black body with a white
+  rim and its own hotspot: the arrow, and the four resize arrows (↔, ↕ and the
+  two diagonals) over a window's edges and corners. A viewer moves its copy of the cursor along with
   a CopyRect, so the backend sends the boxes where the cursor was and is again
   after any copy it did not move with.
 - **One task calls LVGL.** `espix:desktop` owns every LVGL object. Input,
@@ -208,7 +219,12 @@ apps.
   `desktop stop` deinitialises LVGL, and the threads' stacks go with it.
 - **Input goes to the layer under the pointer**, and a press stays with the
   layer that took it until the release. A press on a title bar drags; a double
-  press there maximises. Keys go to the focused window: its own key handler
+  press there maximises. A window's edges and corners resize it: the grab zone
+  is 4 pixels outside the 1-pixel border and 3 inside, a corner's reaching 14
+  along both edges; while the press is held the compositor draws the new bounds
+  as an outline over everything, and the release resizes once -- a live resize
+  would redraw the window's LVGL at every motion. A window its owner keeps one
+  size (`desk_win_set_fixed()`) has neither the zones nor maximise. Keys go to the focused window: its own key handler
   first (the terminal, video), then LVGL's keypad and focus group. The wheel
   scrolls whatever scrolls under the pointer, and a press within 12 pixels of a
   scrollable object's right edge drags its scrollbar.

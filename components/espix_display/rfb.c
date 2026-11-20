@@ -35,6 +35,7 @@
 #include "freertos/task.h"
 
 #include "esp_cpu.h"
+#include "esp_memory_utils.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_rom_sys.h"
@@ -2056,6 +2057,25 @@ static bool send_desktop_size_old(rfb_conn_t *c, int w, int h)
  * reconnects at the new size -- ServerInit is only ever sent once.
  */
 /* Cache-line aligned and sized, so the PPA can write it. */
+/*
+ * A connection's buffers, kept for the next one rather than freed. The stage is one
+ * canvas-sized block, and once apps have broken up an S3's PSRAM there may be no block that
+ * size left for a viewer to reconnect with. Freed with the server, or when the canvas size changes.
+ */
+static struct {
+    espix_px_t *stage;
+    uint8_t    *row, *out;
+    int         w, h;
+} s_keep;
+
+static void keep_drop(void)
+{
+    heap_caps_free(s_keep.stage);
+    heap_caps_free(s_keep.row);
+    heap_caps_free(s_keep.out);
+    memset(&s_keep, 0, sizeof(s_keep));
+}
+
 static void *stage_alloc(size_t bytes)
 {
     bytes = (bytes + RFB_ALIGN - 1) & ~(size_t)(RFB_ALIGN - 1);
@@ -3022,9 +3042,19 @@ static void rfb_serve(int fd)
     c.qlevel = -1;              /* nothing offered yet, and Tight is not assumed */
     c.pf = pf_default();
 
-    c.stage = stage_alloc((size_t)cw * ch * sizeof(espix_px_t));
-    c.row   = stage_alloc((size_t)cw * 4);
-    c.out   = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_keep.stage != NULL && s_keep.w == cw && s_keep.h == ch) {
+        c.stage = s_keep.stage;
+        c.row   = s_keep.row;
+        c.out   = s_keep.out;
+        memset(&s_keep, 0, sizeof(s_keep));
+    } else {
+        keep_drop();
+        c.stage = stage_alloc((size_t)cw * ch * sizeof(espix_px_t));
+        c.row   = stage_alloc((size_t)cw * 4);
+    }
+    if (c.out == NULL) {
+        c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     if (c.out == NULL) {
         c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
@@ -3124,9 +3154,14 @@ static void rfb_serve(int fd)
     latency_want(false);
 
 done:
-    heap_caps_free(c.stage);
-    heap_caps_free(c.out);
-    heap_caps_free(c.row);
+    /* Internal RAM is not kept: there is too little of it to hold for a viewer to come back. */
+    if (esp_ptr_external_ram(c.stage) && esp_ptr_external_ram(c.row) && esp_ptr_external_ram(c.out)) {
+        s_keep = (typeof(s_keep)){ c.stage, c.row, c.out, c.stage_w, c.stage_h };
+    } else {
+        heap_caps_free(c.stage);
+        heap_caps_free(c.out);
+        heap_caps_free(c.row);
+    }
     zrle_free(&c);
 }
 
@@ -3243,6 +3278,7 @@ static void rfb_task(void *arg)
 
     close(s_listen_fd);
     s_listen_fd = -1;
+    keep_drop();
     espix_task_exited(&s_exit);
 }
 

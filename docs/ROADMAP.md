@@ -1185,21 +1185,27 @@ order of what each unlocks:
     (`LV_OS_CUSTOM`) and, for apps, `pthread_attr_setaffinity_np` in libespix.
 - **The rest of the window API.** An app has a window
   (`espix_gfx_open_window()`, apps/README): a buffer the size of its content,
-  damage on present, pointer and keys while it has them, a close request -- the
-  Wayland model, since this compositor already owns every pixel. What it lacks:
-  - **A size from the desktop.** A window is the size the app asked for. A
-    resize event with the new content size, the buffer reallocated and the app
-    rebinding at its next lock (the LVGL driver already does), brings maximise,
-    fullscreen and edge resizing to app windows.
+  damage on present, pointer and keys while it has them, a size the user sets
+  and a resize event, a close request -- the Wayland model, since this
+  compositor already owns every pixel. What it lacks:
+  - **Size hints:** a minimum and a maximum, as X's and Wayland's are, rather
+    than only the desktop's minimum or `ESPIX_GFX_FIXED`'s one size.
   - **Frame callbacks:** the app told when what it presented is on screen, so
     LVGL renders no faster than the desktop shows and a hidden window not at all.
   - **Focus and pointer-leave events,** and more than one window per S31
     process (its syscalls hold one screen or window).
   - **A frame-only surface.** A window's desktop surface spans its content
-    too, which the overlay covers: 300 KB of PSRAM unused under a 480x320 app.
-  - **Windowed apps from an icon.** An icon launch stops the desktop to give a
-    full-screen app its PSRAM, before it knows what the app will ask for; the
-    desktop could instead stop when a full-screen claim arrives.
+    too, which the overlay covers: 300 KB of PSRAM unused under a 480x320 app,
+    and on the S3 what refuses maximising `lvgl-demo` while a viewer is
+    connected (an 800x568 frame and an 800x541 content at once).
+  - **Launchers from files.** The desktop's icons are a table in the build. The
+    freedesktop way is a `.desktop` file per program -- `Name=`, `Exec=`,
+    `Icon=`, and `Terminal=true` for one that runs in a terminal (htop) --
+    read from `/usr/share/applications` and `~/.local/share/applications`, with
+    `~/Desktop` for icons on the desktop. A graphical app needs no flag: it
+    opens its own window or takes the screen as it runs. What espix adds is a
+    key for an app that wants the desktop's PSRAM first (`X-Espix-Fullscreen`),
+    since an icon launch stops the desktop before it can know.
   - **Surviving `desktop stop`.** Its windows are closed (the apps get CLOSE);
     a desktop that starts again could adopt them instead.
   - A Wayland compatibility layer, the wire protocol for real clients, only
@@ -1221,11 +1227,6 @@ order of what each unlocks:
   format field on the surface and the canvas, LVGL's RGB888 drawing turned on
   (`CONFIG_LV_DRAW_SW_SUPPORT_RGB888`, off now for flash), and the RFB
   conversion. Each surface costs half as much again.
-- **Resizing a window by its edges.** A resize exists -- maximise and a change
-  of resolution both do one: the surface is reallocated, its LVGL display
-  pointed at the new one, and flex layouts reflow. What is missing is the
-  handle: a press on the border, an outline while dragging, one reallocation at
-  the release.
 - **A light theme and a wallpaper.** The palette is one table in `theme.c`. A
   wallpaper needs a background surface, 960 KB at 800x600, which the solid
   colour avoids.

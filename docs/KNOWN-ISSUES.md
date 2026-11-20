@@ -1023,8 +1023,10 @@ Alone it passed 15 runs of 15.
   0.6 MB, leaving a 1.5 MB largest block, and the loader holds the whole file
   (845 KB) while it allocates the 400 KB of text and 400 KB of data it copies
   into. Started over SSH with no viewer connected yet, it loads and opens its
-  window. Loading sections from the file rather than from a copy of all of it
-  would take 845 KB off the peak.
+  window; the file's copy is freed once it is loaded. Loading sections from the
+  file rather than from a copy of all of it would take 845 KB off the peak
+  (ROADMAP). Maximising its window there is refused the same way ("no room for
+  a 800x568 window"), and the window stays as it was.
 
 - **Doom cannot start twice in a row on the S3** (64-gfx fails there). Not a
   leak: after the first run is killed less PSRAM is in use than before it,

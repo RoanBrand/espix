@@ -28,6 +28,9 @@ static desk_win_t   *s_drag;
 static int           s_grab_x, s_grab_y;
 static desk_win_t   *s_title_win;       /* the last title press, for a double one */
 static int64_t       s_title_us;
+static desk_win_t   *s_resize;          /* the window whose edge is held */
+static int           s_edges;           /* which: DESK_EDGE_* */
+static espix_rect_t  s_rs_from, s_rs_to;
 
 void input_reset(void)
 {
@@ -38,6 +41,7 @@ void input_reset(void)
     s_hover     = NULL;
     s_drag      = NULL;
     s_title_win = NULL;
+    s_resize    = NULL;
 }
 
 void input_forget(desk_layer_t *l)
@@ -53,6 +57,10 @@ void input_forget(desk_layer_t *l)
     }
     if (s_title_win != NULL && desk_win_layer(s_title_win) == l) {
         s_title_win = NULL;
+    }
+    if (s_resize != NULL && desk_win_layer(s_resize) == l) {
+        s_resize = NULL;
+        comp_outline((espix_rect_t){ 0, 0, 0, 0 });
     }
 }
 
@@ -160,6 +168,84 @@ static void wheel(int x, int y, uint8_t now)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Resizing by an edge: an outline while held, one resize at the release */
+/* ------------------------------------------------------------------ */
+
+static desk_cursor_t edge_cursor(int e)
+{
+    const bool h = (e & (DESK_EDGE_L | DESK_EDGE_R)) != 0;
+    const bool v = (e & (DESK_EDGE_T | DESK_EDGE_B)) != 0;
+
+    if (h && v) {
+        return ((e & DESK_EDGE_L) != 0) == ((e & DESK_EDGE_T) != 0) ? DESK_CUR_NWSE : DESK_CUR_NESW;
+    }
+    return h ? DESK_CUR_EW : v ? DESK_CUR_NS : DESK_CUR_ARROW;
+}
+
+/* The window whose edge is at (x, y), its edges in *e; NULL for none. */
+static desk_win_t *edge_at(int x, int y, int *e)
+{
+    desk_win_t *w = desk_win_of_layer(comp_layer_near(x, y, DESK_EDGE_OUT));
+
+    *e = (w != NULL) ? desk_win_edges_at(w, x, y) : 0;
+    return (*e != 0) ? w : NULL;
+}
+
+static int clampi(int v, int lo, int hi)
+{
+    return (v < lo) ? lo : (v > hi) ? hi : v;
+}
+
+static void resize_to(int x, int y)
+{
+    const espix_rect_t f  = s_rs_from;
+    const int          dx = x - s_grab_x, dy = y - s_grab_y;
+    int                mw, mh;
+    int                x1 = f.x, y1 = f.y, x2 = f.x + f.w, y2 = f.y + f.h;
+
+    desk_win_min_size(s_resize, &mw, &mh);
+    /* On screen, or no further off it than it already was. */
+    if (s_edges & DESK_EDGE_L) {
+        x1 = clampi(f.x + dx, (f.x < 0) ? f.x : 0, x2 - mw);
+    }
+    if (s_edges & DESK_EDGE_R) {
+        x2 = clampi(f.x + f.w + dx, x1 + mw, (x2 > desk_canvas_w()) ? x2 : desk_canvas_w());
+    }
+    if (s_edges & DESK_EDGE_T) {
+        y1 = clampi(f.y + dy, (f.y < 0) ? f.y : 0, y2 - mh);
+    }
+    if (s_edges & DESK_EDGE_B) {
+        y2 = clampi(f.y + f.h + dy, y1 + mh, (y2 > shell_work_h()) ? y2 : shell_work_h());
+    }
+    s_rs_to = (espix_rect_t){ x1, y1, x2 - x1, y2 - y1 };
+    comp_outline(s_rs_to);
+}
+
+static void resize_begin(desk_win_t *w, int e, int x, int y)
+{
+    shell_menu_show(false);
+    desk_win_present(w);
+    s_resize  = w;
+    s_edges   = e;
+    s_rs_from = s_rs_to = desk_win_rect(w);
+    s_grab_x  = x;
+    s_grab_y  = y;
+    comp_outline(s_rs_from);
+}
+
+static void resize_end(void)
+{
+    desk_win_t        *w = s_resize;
+    const espix_rect_t r = s_rs_to, f = s_rs_from;
+
+    s_resize = NULL;
+    comp_outline((espix_rect_t){ 0, 0, 0, 0 });
+    if (r.x != f.x || r.y != f.y || r.w != f.w || r.h != f.h) {
+        (void)desk_win_resize(w, r.x, r.y, r.w, r.h);
+    }
+}
+
 static void pointer(int x, int y, uint8_t buttons)
 {
     const bool was  = (s_buttons & BTN_MOUSE) != 0;
@@ -170,6 +256,13 @@ static void pointer(int x, int y, uint8_t buttons)
     wheel(x, y, buttons & (WHEEL_UP | WHEEL_DOWN));
     s_buttons = buttons;
 
+    if (s_resize != NULL) {
+        if (down) {
+            resize_to(x, y);
+            return;
+        }
+        resize_end();
+    }
     if (s_drag != NULL) {
         if (down) {
             drag_to(x, y);
@@ -195,7 +288,14 @@ static void pointer(int x, int y, uint8_t buttons)
     }
 
     desk_layer_t *l = comp_layer_at(x, y);
+    int           e;
+    desk_win_t   *ew = edge_at(x, y, &e);
 
+    comp_cursor_shape(edge_cursor(e));
+    if (ew != NULL && down && !was) {
+        resize_begin(ew, e, x, y);
+        return;
+    }
     if (l != s_hover) {
         if (s_hover != NULL) {
             leave(s_hover);
@@ -273,6 +373,7 @@ void input_event(const espix_input_event_t *ev)
         key(ev->keysym, ev->down);
         break;
     case ESPIX_INPUT_CLOSE:
+    case ESPIX_INPUT_RESIZE:
         break;
     }
 }

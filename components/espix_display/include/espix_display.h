@@ -422,6 +422,9 @@ typedef enum {
 
     /* An app window's close button (espix_gfx); no source posts it. */
     ESPIX_INPUT_CLOSE,
+
+    /* An app window's content resized to x by y (espix_gfx); the next lock has it. */
+    ESPIX_INPUT_RESIZE,
 } espix_input_kind_t;
 
 typedef struct {

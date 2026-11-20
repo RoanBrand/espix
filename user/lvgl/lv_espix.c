@@ -216,13 +216,18 @@ static void delete_cb(lv_event_t *e)
 
 lv_display_t *lv_espix_display_create(int32_t w, int32_t h)
 {
+    return lv_espix_window_create(NULL, w, h, 0);
+}
+
+lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, uint32_t flags)
+{
     if (s.g != NULL) {
         return NULL;
     }
     lv_tick_set_cb(tick_ms);
     lv_delay_set_cb(delay_ms);
 
-    s.g = espix_gfx_open_window(NULL, (int)w, (int)h, 0);
+    s.g = espix_gfx_open_window(title, (int)w, (int)h, flags);
     if (s.g == NULL) {
         return NULL;
     }
@@ -494,6 +499,10 @@ static void input(void)
             break;
         case ESPIX_INPUT_CLOSE:
             s.closed = true;
+            break;
+        case ESPIX_INPUT_RESIZE:
+            /* Direct drawing rebinds at its next lock; a band is resized between renders. */
+            s.resized = s.band != NULL;
             break;
         }
     }

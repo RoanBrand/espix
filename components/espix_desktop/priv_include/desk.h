@@ -104,6 +104,8 @@ bool comp_layer_raise(desk_layer_t *l);
 desk_layer_t *comp_layer_top(desk_band_t band);
 /* The top visible layer at a canvas point, or NULL. */
 desk_layer_t *comp_layer_at(int x, int y);
+/* The same, or a window within `margin` of the point that nothing above it covers there. */
+desk_layer_t *comp_layer_near(int x, int y, int margin);
 
 /* These pixels of the layer changed (layer coordinates). Any task, under the desktop lock. */
 void comp_layer_damage(desk_layer_t *l, espix_rect_t r);
@@ -131,6 +133,19 @@ void comp_resized(void);
 /* Forget every layer and the cursor: the desktop is going. */
 void comp_reset(void);
 
+/* An outline of a window's new bounds while its edge is dragged; empty for none. */
+void comp_outline(espix_rect_t r);
+
+typedef enum {
+    DESK_CUR_ARROW = 0,
+    DESK_CUR_EW,        /* a left or right edge */
+    DESK_CUR_NS,        /* the top or bottom */
+    DESK_CUR_NWSE,      /* the top-left or bottom-right corner */
+    DESK_CUR_NESW,      /* the top-right or bottom-left */
+    DESK_CUR_N,
+} desk_cursor_t;
+
+void comp_cursor_shape(desk_cursor_t shape);
 void comp_cursor_move(int x, int y);
 void comp_cursor_pos(int *x, int *y);
 void comp_cursor_conceal(void);
@@ -216,8 +231,18 @@ void desk_win_focus(desk_win_t *w);
 void desk_win_minimize(desk_win_t *w);
 void desk_win_toggle_max(desk_win_t *w);
 void desk_win_set_fullscreen(desk_win_t *w, bool on);
-/* Its size is the owner's: no maximise. */
+/* Its size is the owner's: no maximise, no edges to drag. */
 void desk_win_set_fixed(desk_win_t *w);
+
+/* Edges a press at canvas point (x, y) would drag: DESK_EDGE_* bits, 0 for none. The zone
+ * reaches DESK_EDGE_OUT pixels outside the window, where comp_layer_near() finds it. */
+#define DESK_EDGE_L   0x1
+#define DESK_EDGE_R   0x2
+#define DESK_EDGE_T   0x4
+#define DESK_EDGE_B   0x8
+#define DESK_EDGE_OUT 4
+int  desk_win_edges_at(desk_win_t *w, int x, int y);
+void desk_win_min_size(const desk_win_t *w, int *mw, int *mh);
 bool desk_win_fullscreen(const desk_win_t *w);
 bool desk_win_hidden(const desk_win_t *w);
 bool desk_win_maxed(const desk_win_t *w);

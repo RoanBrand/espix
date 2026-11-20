@@ -26,8 +26,9 @@ typedef struct espix_gfx_win espix_gfx_win_t;
 
 typedef struct {
     /* A window for `c` with content about *w x *h (0: the WM's choice), which it sets to what
-     * it gave; the WM's handle, or NULL where there is no window to give. Never on the WM's task. */
-    void *(*open)(espix_gfx_win_t *c, const char *title, int *w, int *h);
+     * it gave; ESPIX_GFX_FIXED in flags keeps that size. The WM's handle, or NULL where there
+     * is no window to give. Never on the WM's task. */
+    void *(*open)(espix_gfx_win_t *c, const char *title, int *w, int *h, unsigned flags);
     /* `c` committed: take it with espix_gfx_win_damage(). Any task; never blocks. */
     void (*wake)(void);
     /* The app is done with the window. Returns once the WM no longer reads its pixels. */
@@ -41,9 +42,13 @@ void espix_gfx_wm_set(const espix_gfx_wm_t *wm);
 
 /* Content pixels committed since the last call (content coordinates), into *r; false for none. */
 bool espix_gfx_win_damage(espix_gfx_win_t *c, espix_rect_t *r);
-/* Draw the content inside `clip` (canvas) with its origin at (x, y). False while the app is
- * drawing: the part is the app's next commit's, and the WM shows something neutral meanwhile. */
-bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, espix_rect_t clip);
+/* Draw the content inside `clip` (canvas) with its origin at (x, y), and `fill` where the
+ * buffer does not reach. False while the app is drawing: that part is filled, and drawn again
+ * at the app's next commit. */
+bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, espix_rect_t clip,
+                        espix_px_t fill);
+/* The content is now w x h: a buffer that size, the old pixels in its corner, and the app told. */
+void espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h);
 /* Input for the app: POINTER in content coordinates, KEY while the window has the focus. */
 void espix_gfx_win_input(espix_gfx_win_t *c, const espix_input_event_t *ev);
 /* The close button: ESPIX_INPUT_CLOSE to the app, and SIGTERM on a second press. */

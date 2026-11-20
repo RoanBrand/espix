@@ -195,8 +195,8 @@ renders, because that is the size that puts Doom's non-square pixels back at
 never written to `/etc/display.conf`.
 
 **Under a desktop an app can have a window instead.**
-`espix_gfx_open_window(title, w, h, flags)` asks for one whose content is w x h
-(NULL title: the program's name); where no desktop is on screen it is the screen
+`espix_gfx_open_window(title, w, h, flags)` asks for one that opens with its
+content w x h (NULL title: the program's name); where no desktop is on screen it is the screen
 at that size, as `espix_gfx_open_mode(w, h)` gives, so one binary runs both
 ways, and `espix_gfx_is_window()` says which it got. In a window the lock gives
 the content's own buffer, not the canvas, and present tells the desktop what
@@ -204,8 +204,12 @@ changed in it. The desktop draws the frame and composites the content, as it
 does a video's frames; it sends the app pointer events in content coordinates
 while the pointer is over it and keys while it has the focus, and draws the
 pointer itself. Neither side waits on the other's drawing: the desktop skips a
-part the app is drawing and repaints it at the next present. The size is the
-app's -- no maximise yet. The close button sends `ESPIX_INPUT_CLOSE`, a second
+part the app is drawing and repaints it at the next present. After it opens
+the size is the user's, as on any desktop -- its edges, its corners, maximise --
+and the app is sent `ESPIX_INPUT_RESIZE` with the new size, which its next lock
+has; an app that reads the size from every lock, as it should, follows without
+knowing more. `ESPIX_GFX_FIXED` keeps the window at the size asked for, for a UI
+laid out for one size. The close button sends `ESPIX_INPUT_CLOSE`, a second
 press SIGTERM, and `desktop stop` sends CLOSE to every window; a window goes
 with its process. `ESPIX_GFX_FULLSCREEN` insists on the screen, as a game would.
 
@@ -274,7 +278,10 @@ polled mouse is, so a swipe adds up to a gesture: moves with the button state
 unchanged are one read, and every press and release a read of its own. Once a
 mouse is seen the driver draws the desktop's
 arrow on the screen -- in a window the desktop draws it; a touch screen sends
-none, so shows none. The window's close button ends `lv_espix_run()`. Handle
+none, so shows none. A window resized by the user is drawn at its new size, LVGL
+laying it out again; `lv_espix_window_create(title, w, h, LV_ESPIX_FIXED)` keeps
+one the size a UI was laid out for, as c3mini's watch is. The window's close
+button ends `lv_espix_run()`. Handle
 `SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop. A process that ends
 without `lv_deinit()` still gives the screen back as it goes, but on the S3 one
 killed mid-render orphans the canvas lock (KNOWN-ISSUES).

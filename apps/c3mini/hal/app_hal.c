@@ -247,8 +247,9 @@ static void on_signal(int sig)
 void hal_setup(void)
 {
     lv_init();
-    /* The display's smallest mode: the 240x240 watch, centred. */
-    lv_display_t *d = lv_espix_display_create(320, 240);
+    /* The display's smallest mode: the 240x240 watch, centred; a window that size too, as the
+     * watch's screens are laid out for it. */
+    lv_display_t *d = lv_espix_window_create(NULL, 320, 240, LV_ESPIX_FIXED);
     if (d == NULL) {
         fprintf(stderr, "c3mini: no screen to draw on ('vnc start' first?)\n");
         exit(1);

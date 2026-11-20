@@ -23,6 +23,10 @@
 #define WIN_MIN_H (DESK_TITLE_H + 40)
 #define BTN_W     26
 
+/* An edge's grab zone, inside the 1-pixel border; a corner's reaches this far along both edges. */
+#define EDGE_IN     3
+#define EDGE_CORNER 14
+
 enum { BTN_MIN, BTN_MAX, BTN_CLOSE, BTN_N };
 
 struct desk_win {
@@ -640,6 +644,44 @@ void desk_win_set_fullscreen(desk_win_t *w, bool on)
     }
     win_apply_overlay(w);
     win_sync_panel();
+}
+
+int desk_win_edges_at(desk_win_t *w, int x, int y)
+{
+    if (w == NULL || w->closing || w->hidden || w->fixed || w->fs || w->maxed) {
+        return 0;
+    }
+    const espix_rect_t r = desk_win_rect(w);
+
+    if (x < r.x - DESK_EDGE_OUT || x >= r.x + r.w + DESK_EDGE_OUT
+        || y < r.y - DESK_EDGE_OUT || y >= r.y + r.h + DESK_EDGE_OUT) {
+        return 0;
+    }
+    int e = 0;
+    if (x < r.x + EDGE_IN) {
+        e |= DESK_EDGE_L;
+    } else if (x >= r.x + r.w - EDGE_IN) {
+        e |= DESK_EDGE_R;
+    }
+    if (y < r.y + EDGE_IN) {
+        e |= DESK_EDGE_T;
+    } else if (y >= r.y + r.h - EDGE_IN) {
+        e |= DESK_EDGE_B;
+    }
+    if (e & (DESK_EDGE_L | DESK_EDGE_R)) {
+        e |= (y < r.y + EDGE_CORNER) ? DESK_EDGE_T : (y >= r.y + r.h - EDGE_CORNER) ? DESK_EDGE_B : 0;
+    }
+    if (e & (DESK_EDGE_T | DESK_EDGE_B)) {
+        e |= (x < r.x + EDGE_CORNER) ? DESK_EDGE_L : (x >= r.x + r.w - EDGE_CORNER) ? DESK_EDGE_R : 0;
+    }
+    return e;
+}
+
+void desk_win_min_size(const desk_win_t *w, int *mw, int *mh)
+{
+    (void)w;
+    *mw = WIN_MIN_W;
+    *mh = WIN_MIN_H;
 }
 
 void desk_win_set_fixed(desk_win_t *w)

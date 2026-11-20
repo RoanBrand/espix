@@ -23,12 +23,19 @@ extern "C" {
 #endif
 
 /*
- * A window whose content is w x h under a desktop, else the screen at that size (0, 0: the
- * desktop's choice, or the screen as it is); NULL when there is no screen ('vnc start' or
- * 'display start' first). The display takes whatever size it got. Deleting the display, or
- * lv_deinit(), closes the window or gives the screen back.
+ * A window that opens with its content w x h under a desktop, else the screen at that size
+ * (0, 0: the desktop's choice, or the screen as it is); NULL when there is no screen ('vnc
+ * start' or 'display start' first). The display follows the window's size as the user
+ * changes it, and LVGL lays out again. Deleting the display, or lv_deinit(), closes the
+ * window or gives the screen back.
  */
 lv_display_t *lv_espix_display_create(int32_t w, int32_t h);
+
+/* The same with a title (NULL: the program's name) and espix_gfx's flags: LV_ESPIX_FIXED
+ * for a UI laid out for one size, LV_ESPIX_FULLSCREEN to insist on the screen. */
+#define LV_ESPIX_FULLSCREEN 0x1u
+#define LV_ESPIX_FIXED      0x2u
+lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, uint32_t flags);
 
 /* The pointer: a viewer's absolute one, a local mouse's moves, and the wheel. */
 lv_indev_t *lv_espix_pointer_create(lv_display_t *d);

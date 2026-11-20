@@ -105,6 +105,23 @@ if [ -n "$profile" ] && [ "$profile" != "$analytics" ] && [ "$now" = "$profile" 
 else
     espix_fail "a click in the window switches its tab" "profile=$profile analytics=$analytics after=$now"
 fi
+# Narrowed by its right edge to 360, the app lays itself out again: tabs of 120, so x 140 is
+# Analytics now and was Profile before.
+"$LV_PY" "$LV_VK" "$ESPIX_HOST" "drag:$((wx + ww - 1)),$((wy + 100)),-20,0,6" >/dev/null 2>&1
+sleep 2
+lv_win=$(lv_window)
+assert_contains "dragging its right edge narrows it" " 362x" "$lv_win"
+read -r wx wy ww <<EOF
+$(printf '%s\n' "$lv_win" | sed -E 's/.* ([0-9]+),([0-9]+) ([0-9]+)x[0-9]+.*/\1 \2 \3/')
+EOF
+"$LV_PY" "$LV_VK" "$ESPIX_HOST" "click:$((cx + 140)),$((cy + 22))" "pump:1.5" >/dev/null 2>&1
+at140=$(lv_px $((cx + 140)) $((cy + 6)))
+at40=$(lv_px $((cx + 40)) $((cy + 6)))
+if [ -n "$at140" ] && [ "$at140" = "$profile" ] && [ "$at40" != "$profile" ]; then
+    espix_pass "and the app lays itself out again at that width"
+else
+    espix_fail "and the app lays itself out again at that width" "x 140: $at140, x 40: $at40, active $profile"
+fi
 "$LV_PY" "$LV_VK" "$ESPIX_HOST" "click:$((wx + ww - 16)),$((wy + 13))" >/dev/null 2>&1
 wait "$lv_bg"
 assert_contains "its close button ends it cleanly" "rc=0" "$(cat "$LV_DIR/window")"

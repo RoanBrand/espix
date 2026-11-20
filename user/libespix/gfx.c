@@ -11,6 +11,7 @@
 struct espix_gfx {
     bool                 open;
     bool                 window;
+    bool                 resized;       /* the window's size changed: a new screen surface */
     espix_gfx_surface_t *screen;
 };
 
@@ -84,6 +85,11 @@ static espix_gfx_surface_t *surface_new(int w, int h)
 
 espix_gfx_fb_t espix_gfx_lock(espix_gfx_t *g)
 {
+    if (g != NULL && g->resized) {
+        g->resized = false;
+        espix_gfx_surface_free(g->screen);
+        g->screen = NULL;
+    }
     if (g == NULL || !g->open || (g->screen == NULL && (g->screen = surface_new(0, 0)) == NULL)) {
         return (espix_gfx_fb_t){ 0, 0, 0, NULL };
     }
@@ -161,6 +167,9 @@ bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
         .kind = (espix_input_kind_t)u.kind, .x = u.x, .y = u.y,
         .buttons = (uint8_t)u.buttons, .keysym = u.keysym, .down = u.down != 0,
     };
+    if (ev->kind == ESPIX_INPUT_RESIZE) {
+        g->resized = true;
+    }
     return true;
 }
 

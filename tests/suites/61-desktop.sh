@@ -26,6 +26,9 @@ desk_free() {   # <internal|psram>: free KB
     dev_run "free" | awk -v k="$1" '$1 == k { print $4 }'
 }
 
+# A viewer's buffers stay for the next viewer, so one has come and gone before the first count,
+# as one will have by the last.
+"$PY" "$VK" "$ESPIX_HOST" "pixel:0,0" >/dev/null 2>&1
 int_before=$(desk_free internal)
 ps_before=$(desk_free psram)
 
@@ -70,6 +73,17 @@ if [ -n "$copies" ] && [ "$copies" -ge 8 ]; then
 else
     espix_fail "and reaches it as copies" "$drag"
 fi
+
+# A window's corner dragged up and left: it is resized to where the pointer let go.
+desk_settings() {
+    dev_run 'desktop ls' | grep '^window "Settings"' | sed -E 's/.* (-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+).*/\1 \2 \3 \4/'
+}
+read -r sx sy sw sh <<EOF
+$(desk_settings)
+EOF
+"$PY" "$VK" "$ESPIX_HOST" "click:$((sx + 60)),$((sy + 12))" >/dev/null 2>&1
+"$PY" "$VK" "$ESPIX_HOST" "drag:$((sx + sw - 1)),$((sy + sh - 1)),-6,-4,5" >/dev/null 2>&1
+assert_eq "a window's corner resizes it" "$sx $sy $((sw - 30)) $((sh - 20))" "$(desk_settings)"
 
 # A viewer that allows JPEG still gets the desktop's own pixels exactly.
 jpegs=$("$PY" -c '

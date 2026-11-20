@@ -74,17 +74,21 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h);
  * A window, where there is a desktop to put one in; the screen, at w x h, where there
  * is not -- the environment's call, so one binary runs both ways.
  *
- * In a window the app draws its content, w x h (0, 0: the desktop's choice), and the
- * desktop draws the frame. espix_gfx_lock() gives the content's buffer and present
- * says what changed in it; the desktop composites it and sends POINTER events in
- * content coordinates while the pointer is over it, and keys while it has the focus.
- * Read the size from each lock: the desktop may not give exactly what was asked.
- * The close button sends ESPIX_INPUT_CLOSE, and a second press SIGTERM.
+ * In a window the app draws its content and the desktop draws the frame. w x h is the
+ * size it opens at (0, 0: the desktop's choice); after that the size is the user's,
+ * as on any desktop -- edges, corners, maximise -- and the app is sent
+ * ESPIX_INPUT_RESIZE with the new size, which its next lock has. Read the size from
+ * every lock. espix_gfx_lock() gives the content's buffer and present says what
+ * changed in it; the desktop composites it and sends POINTER events in content
+ * coordinates while the pointer is over it, and keys while it has the focus. The
+ * close button sends ESPIX_INPUT_CLOSE, and a second press SIGTERM.
  *
- * title NULL is the program's name. ESPIX_GFX_FULLSCREEN insists on the screen, as
+ * title NULL is the program's name. ESPIX_GFX_FIXED keeps the window at w x h, for a
+ * UI laid out for one size. ESPIX_GFX_FULLSCREEN insists on the screen, as
  * espix_gfx_open_mode() does.
  */
 #define ESPIX_GFX_FULLSCREEN 0x1u
+#define ESPIX_GFX_FIXED      0x2u
 espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned flags);
 
 /* A window rather than the screen: the desktop draws the pointer over it, so the app does not. */

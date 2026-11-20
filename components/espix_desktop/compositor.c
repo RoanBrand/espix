@@ -281,6 +281,24 @@ desk_layer_t *comp_layer_at(int x, int y)
     return NULL;
 }
 
+desk_layer_t *comp_layer_near(int x, int y, int margin)
+{
+    for (int i = s_n - 1; i >= 0; i--) {
+        const desk_layer_t *l = s_layers[i];
+        const espix_rect_t  r = comp_layer_rect(l);
+
+        if (l->hidden) {
+            continue;
+        }
+        if (desk_rect_has(r, x, y)
+            || (l->band == DESK_BAND_WIN
+                && desk_rect_has((espix_rect_t){ r.x - margin, r.y - margin, r.w + 2 * margin, r.h + 2 * margin }, x, y))) {
+            return s_layers[i];
+        }
+    }
+    return NULL;
+}
+
 void comp_layer_set_overlay(desk_layer_t *l, espix_rect_t r, desk_overlay_fn fn,
                             desk_overlay_jpeg_fn jpeg, void *ctx)
 {
@@ -373,48 +391,132 @@ bool comp_pending(void)
 /* Cursor                                                              */
 /* ------------------------------------------------------------------ */
 
-/* The classic arrow, 12x19, in a box a pixel larger all round for its outline. */
-#define CUR_W  12
-#define CUR_H  19
-#define CUR_BW (CUR_W + 2)
-#define CUR_BH (CUR_H + 2)
+/*
+ * Pointer shapes: 'X' is white, and every pixel touching one is black, so each is a black
+ * shape with a white rim inside a black ring, readable on any background. Drawn in a box a
+ * pixel larger all round, the hotspot on the pointer.
+ */
+#define CUR_MAX_W 14
+#define CUR_MAX_H 19
+#define CUR_BW    (CUR_MAX_W + 2)
+#define CUR_BH    (CUR_MAX_H + 2)
 
-static const uint16_t s_arrow[CUR_H] = {
-    0x800, 0xC00, 0xA00, 0x900, 0x880, 0x840, 0x820, 0x810, 0x808, 0x804,
-    0x83E, 0x920, 0xA90, 0xC90, 0x848, 0x048, 0x024, 0x024, 0x018,
+typedef struct {
+    uint8_t     w, h, hx, hy;
+    const char *rows[CUR_MAX_H];
+} cur_shape_t;
+
+static const cur_shape_t s_shapes[DESK_CUR_N] = {
+    [DESK_CUR_ARROW] = { 12, 19, 0, 0, {
+        "X...........",
+        "XX..........",
+        "X.X.........",
+        "X..X........",
+        "X...X.......",
+        "X....X......",
+        "X.....X.....",
+        "X......X....",
+        "X.......X...",
+        "X........X..",
+        "X.....XXXXX.",
+        "X..X..X.....",
+        "X.X.X..X....",
+        "XX..X..X....",
+        "X....X..X...",
+        ".....X..X...",
+        "......X..X..",
+        "......X..X..",
+        ".......XX...",
+    } },
+    [DESK_CUR_EW] = { 13, 7, 6, 3, {
+        "...X.....X...",
+        "..XX.....XX..",
+        ".X..XXXXX..X.",
+        "X...........X",
+        ".X..XXXXX..X.",
+        "..XX.....XX..",
+        "...X.....X...",
+    } },
+    [DESK_CUR_NS] = { 7, 13, 3, 6, {
+        "...X...",
+        "..X.X..",
+        ".X...X.",
+        "XX...XX",
+        "..X.X..",
+        "..X.X..",
+        "..X.X..",
+        "..X.X..",
+        "..X.X..",
+        "XX...XX",
+        ".X...X.",
+        "..X.X..",
+        "...X...",
+    } },
+    [DESK_CUR_NWSE] = { 13, 13, 6, 6, {
+        "XXXXXX.......",
+        "X...X........",
+        "X..X.........",
+        "X.X.X........",
+        "XX.X.X.......",
+        "X...X.X......",
+        ".....X.X.....",
+        "......X.X...X",
+        ".......X.X.XX",
+        "........X.X.X",
+        ".........X..X",
+        "........X...X",
+        ".......XXXXXX",
+    } },
+    [DESK_CUR_NESW] = { 13, 13, 6, 6, {
+        ".......XXXXXX",
+        "........X...X",
+        ".........X..X",
+        "........X.X.X",
+        ".......X.X.XX",
+        "......X.X...X",
+        ".....X.X.....",
+        "X...X.X......",
+        "XX.X.X.......",
+        "X.X.X........",
+        "X..X.........",
+        "X...X........",
+        "XXXXXX.......",
+    } },
 };
 
-static uint16_t   s_fill[CUR_BH];
-static uint16_t   s_edge[CUR_BH];
-static espix_px_t s_under[CUR_BW * CUR_BH];
-static bool       s_cur_built;
-static bool       s_cur_on;
-static bool       s_cur_hidden;         /* concealed until the pointer next moves */
-static int        s_cx, s_cy;
+static uint16_t      s_fill[CUR_BH];
+static uint16_t      s_edge[CUR_BH];
+static espix_px_t    s_under[CUR_BW * CUR_BH];
+static desk_cursor_t s_shape;
+static bool          s_cur_built;
+static bool          s_cur_on;
+static bool          s_cur_hidden;      /* concealed until the pointer next moves */
+static int           s_cx, s_cy;
 
-static bool arrow_bit(int bx, int by)
+static bool shape_bit(const cur_shape_t *sh, int bx, int by)
 {
-    const int ax = bx - 1, ay = by - 1;
+    const int x = bx - 1, y = by - 1;
 
-    return ax >= 0 && ax < CUR_W && ay >= 0 && ay < CUR_H
-        && (s_arrow[ay] & (1u << (CUR_W - 1 - ax)));
+    return x >= 0 && x < sh->w && y >= 0 && y < sh->h && sh->rows[y][x] == 'X';
 }
 
 static void cursor_build(void)
 {
+    const cur_shape_t *sh = &s_shapes[s_shape];
+
     for (int by = 0; by < CUR_BH; by++) {
         uint16_t f = 0, e = 0;
 
         for (int bx = 0; bx < CUR_BW; bx++) {
             const uint16_t bit = 1u << (CUR_BW - 1 - bx);
 
-            if (arrow_bit(bx, by)) {
+            if (shape_bit(sh, bx, by)) {
                 f |= bit;
                 continue;
             }
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dx = -1; dx <= 1; dx++) {
-                    if (arrow_bit(bx + dx, by + dy)) {
+                    if (shape_bit(sh, bx + dx, by + dy)) {
                         e |= bit;
                     }
                 }
@@ -426,25 +528,34 @@ static void cursor_build(void)
     s_cur_built = true;
 }
 
+/* Where the cursor's box is on the canvas. */
+static espix_rect_t cursor_box(void)
+{
+    const cur_shape_t *sh = &s_shapes[s_shape];
+
+    return (espix_rect_t){ s_cx - sh->hx - 1, s_cy - sh->hy - 1, sh->w + 2, sh->h + 2 };
+}
+
 /* Put back what was under it. Canvas lock held. */
 static void cursor_off(espix_canvas_t *c)
 {
     if (!s_cur_on) {
         return;
     }
-    const int   cw = espix_canvas_width(c);
-    const int   ch = espix_canvas_height(c);
-    espix_px_t *px = espix_canvas_pixels(c);
+    const int          cw = espix_canvas_width(c);
+    const int          ch = espix_canvas_height(c);
+    espix_px_t        *px = espix_canvas_pixels(c);
+    const espix_rect_t b  = cursor_box();
 
-    for (int by = 0; by < CUR_BH; by++) {
-        for (int bx = 0; bx < CUR_BW; bx++) {
-            const int x = s_cx - 1 + bx, y = s_cy - 1 + by;
+    for (int by = 0; by < b.h; by++) {
+        for (int bx = 0; bx < b.w; bx++) {
+            const int x = b.x + bx, y = b.y + by;
             if (x >= 0 && x < cw && y >= 0 && y < ch) {
                 px[(size_t)y * cw + x] = s_under[by * CUR_BW + bx];
             }
         }
     }
-    espix_canvas_damage(c, (espix_rect_t){ s_cx - 1, s_cy - 1, CUR_BW, CUR_BH });
+    espix_canvas_damage(c, b);
     espix_canvas_set_cursor(c, (espix_rect_t){ 0, 0, 0, 0 });
     s_cur_on = false;
 }
@@ -458,13 +569,14 @@ static void cursor_on(espix_canvas_t *c)
     if (!s_cur_built) {
         cursor_build();
     }
-    const int   cw = espix_canvas_width(c);
-    const int   ch = espix_canvas_height(c);
-    espix_px_t *px = espix_canvas_pixels(c);
+    const int          cw = espix_canvas_width(c);
+    const int          ch = espix_canvas_height(c);
+    espix_px_t        *px = espix_canvas_pixels(c);
+    const espix_rect_t b  = cursor_box();
 
-    for (int by = 0; by < CUR_BH; by++) {
-        for (int bx = 0; bx < CUR_BW; bx++) {
-            const int x = s_cx - 1 + bx, y = s_cy - 1 + by;
+    for (int by = 0; by < b.h; by++) {
+        for (int bx = 0; bx < b.w; bx++) {
+            const int x = b.x + bx, y = b.y + by;
             if (x < 0 || x >= cw || y < 0 || y >= ch) {
                 continue;
             }
@@ -479,8 +591,8 @@ static void cursor_on(espix_canvas_t *c)
             }
         }
     }
-    espix_canvas_damage(c, (espix_rect_t){ s_cx - 1, s_cy - 1, CUR_BW, CUR_BH });
-    espix_canvas_set_cursor(c, (espix_rect_t){ s_cx - 1, s_cy - 1, CUR_BW, CUR_BH });
+    espix_canvas_damage(c, b);
+    espix_canvas_set_cursor(c, b);
     s_cur_on = true;
 }
 
@@ -504,6 +616,26 @@ void comp_cursor_move(int x, int y)
     s_cx         = x;
     s_cy         = y;
     s_cur_hidden = false;
+    cursor_on(c);
+    espix_canvas_unlock(c);
+}
+
+void comp_cursor_shape(desk_cursor_t shape)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (shape == s_shape || shape >= DESK_CUR_N) {
+        return;
+    }
+    if (c == NULL || !s_cur_on) {
+        s_shape     = shape;
+        s_cur_built = false;
+        return;
+    }
+    espix_canvas_lock(c);
+    cursor_off(c);
+    s_shape     = shape;
+    s_cur_built = false;
     cursor_on(c);
     espix_canvas_unlock(c);
 }
@@ -571,6 +703,50 @@ static void layer_compose(espix_canvas_t *c, desk_layer_t *l, espix_rect_t r)
     }
 }
 
+/* A window's bounds while its edge is dragged, drawn over everything but the cursor. */
+#define OUTLINE_W 2
+static espix_rect_t s_outline;
+
+/* The outline's four strips. */
+static int outline_strips(espix_rect_t o, espix_rect_t out[4])
+{
+    if (desk_rect_empty(o)) {
+        return 0;
+    }
+    out[0] = (espix_rect_t){ o.x, o.y, o.w, OUTLINE_W };
+    out[1] = (espix_rect_t){ o.x, o.y + o.h - OUTLINE_W, o.w, OUTLINE_W };
+    out[2] = (espix_rect_t){ o.x, o.y, OUTLINE_W, o.h };
+    out[3] = (espix_rect_t){ o.x + o.w - OUTLINE_W, o.y, OUTLINE_W, o.h };
+    return 4;
+}
+
+void comp_outline(espix_rect_t r)
+{
+    espix_rect_t st[4];
+
+    desk_lock();
+    for (int i = outline_strips(s_outline, st); i > 0; i--) {
+        comp_damage(st[i - 1]);
+    }
+    s_outline = r;
+    for (int i = outline_strips(s_outline, st); i > 0; i--) {
+        comp_damage(st[i - 1]);
+    }
+    desk_unlock();
+}
+
+static void outline_draw(espix_canvas_t *c, espix_rect_t r)
+{
+    espix_rect_t st[4];
+
+    for (int i = outline_strips(s_outline, st); i > 0; i--) {
+        const espix_rect_t m = desk_rect_meet(st[i - 1], r);
+        if (!desk_rect_empty(m)) {
+            espix_canvas_fill(c, m, lv_color_to_u16(desk_pal.title_focus));
+        }
+    }
+}
+
 static void repair(espix_canvas_t *c, espix_rect_t r)
 {
     int first = 0;
@@ -590,13 +766,14 @@ static void repair(espix_canvas_t *c, espix_rect_t r)
             layer_compose(c, s_layers[i], r);
         }
     }
+    outline_draw(c, r);
 }
 
 /* What a viewer may take as a JPEG instead of pixels: the top window's overlay, if clear. */
 static size_t photo_jpeg(void *ctx, uint8_t *out, size_t cap)
 {
     desk_layer_t      *l  = ctx;
-    const espix_rect_t cb = { s_cx - 1, s_cy - 1, CUR_BW, CUR_BH };
+    const espix_rect_t cb = cursor_box();
 
     if (l->ov_jpeg == NULL || !desk_rect_empty(l->ov_over)
         || (s_cur_on && desk_rect_overlap(cb, layer_ov(l)))) {
@@ -676,6 +853,9 @@ void comp_reset(void)
     s_n          = 0;
     s_ndmg       = 0;
     s_drag       = NULL;
+    s_outline    = (espix_rect_t){ 0, 0, 0, 0 };
+    s_shape      = DESK_CUR_ARROW;
+    s_cur_built  = false;
     s_cur_on     = false;
     s_cur_hidden = false;
 }

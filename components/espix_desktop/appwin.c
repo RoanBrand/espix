@@ -9,6 +9,7 @@
 
 #include <stdlib.h>
 
+#include "espix_gfx.h"
 #include "espix_gfx_wm.h"
 #include "espix_kernel.h"
 
@@ -60,9 +61,15 @@ static void draw(void *ctx, espix_canvas_t *c, int x, int y, espix_rect_t clip)
 {
     appwin_t *a = ctx;
 
-    if (!espix_gfx_win_draw(a->c, c, x, y, clip)) {
-        espix_canvas_fill(c, clip, lv_color_to_u16(desk_pal.win_bg));
-    }
+    (void)espix_gfx_win_draw(a->c, c, x, y, clip, lv_color_to_u16(desk_pal.win_bg));
+}
+
+/* The content is the overlay, all of it. */
+static void cover(appwin_t *a)
+{
+    const espix_rect_t cr = desk_win_content_rect(a->w);
+
+    desk_win_set_overlay(a->w, (espix_rect_t){ 0, 0, cr.w, cr.h }, draw, NULL, a);
 }
 
 static bool on_key(desk_win_t *w, uint32_t keysym, bool down, void *ctx)
@@ -83,6 +90,17 @@ static void on_pointer(desk_win_t *w, int x, int y, uint8_t buttons, void *ctx)
                                      .buttons = buttons };
 
     espix_gfx_win_input(a->c, &ev);
+}
+
+/* The user resized it (an edge, maximise): the app gets a buffer the new size. */
+static void on_resized(desk_win_t *w, void *ctx)
+{
+    (void)w;
+    appwin_t          *a  = ctx;
+    const espix_rect_t cr = desk_win_content_rect(a->w);
+
+    cover(a);
+    espix_gfx_win_resize(a->c, cr.w, cr.h);
 }
 
 static bool on_close_request(desk_win_t *w, void *ctx)
@@ -109,6 +127,7 @@ static void on_close(desk_win_t *w, void *ctx)
 static const desk_win_ops_t s_ops = {
     .key           = on_key,
     .close         = on_close,
+    .resized       = on_resized,
     .close_request = on_close_request,
     .pointer       = on_pointer,
 };
@@ -121,6 +140,7 @@ typedef struct {
     espix_gfx_win_t *c;
     const char      *title;
     int              w, h;
+    unsigned         flags;
     uint32_t         id;
 } open_req_t;
 
@@ -141,9 +161,11 @@ static void open_call(void *arg)
         free(a);
         return;
     }
-    desk_win_set_fixed(a->w);
+    if (r->flags & ESPIX_GFX_FIXED) {
+        desk_win_set_fixed(a->w);
+    }
+    cover(a);
     const espix_rect_t cr = desk_win_content_rect(a->w);
-    desk_win_set_overlay(a->w, (espix_rect_t){ 0, 0, cr.w, cr.h }, draw, NULL, a);
     a->id   = s_next_id++;
     a->next = s_apps;
     s_apps  = a;
@@ -152,9 +174,9 @@ static void open_call(void *arg)
     r->id   = a->id;
 }
 
-static void *wm_open(espix_gfx_win_t *c, const char *title, int *w, int *h)
+static void *wm_open(espix_gfx_win_t *c, const char *title, int *w, int *h, unsigned flags)
 {
-    open_req_t r = { c, title, *w, *h, 0 };
+    open_req_t r = { c, title, *w, *h, flags, 0 };
 
     if (!desk_run_sync(open_call, &r) || r.id == 0) {
         return NULL;
