@@ -63,3 +63,11 @@ CONFIG_ESPIX_AUDIO_CODEC_PSRAM=y
 # CPU
 #
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+#
+# Flash writes read back and checked: a copy to this board once stored two
+# bits flipped (KNOWN-ISSUES), and a failed write is logged with its address
+# and bytes, which tells flash from RAM.
+#
+CONFIG_SPI_FLASH_VERIFY_WRITE=y
+CONFIG_SPI_FLASH_LOG_FAILED_WRITE=y

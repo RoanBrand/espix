@@ -1047,13 +1047,18 @@ Alone it passed 15 runs of 15.
   If it comes back, ask the serial console `wifi`, `ip`, a ping to the router,
   `free` and `ps`, then `crash` for a core dump of every task.
 
-- **One copy to the S3 came out with two bits flipped.** An 846 KB `scp` to
-  `/home`, of six, stored two bytes that should be `0x00` as `0x10` and `0x40`,
-  11.6 KB apart, and read back that way; the other five, and eight to the S31,
-  were exact. SSH's MAC rules out the wire, so it happened on the board: a 0
-  that stays 1 is what a flash program failure leaves (erased flash is 1s), and
-  PSRAM is the other candidate. `CONFIG_SPI_FLASH_VERIFY_WRITE` (off) would
-  tell flash from RAM by reporting a write that did not land.
+- **The S3 here (a GOOUUU V3 clone, Boya flash) loses bits in files.** About
+  one 846 KB `scp` upload in six stores 0x00 bytes as 0x10, 0x02 and the like
+  -- single bits gone 0 to 1 -- and the kernel's copy of its own image into
+  `/boot` once failed its CRC at boot. Neither RAM nor the flash clock: a 2 MB
+  pattern test in PSRAM ran 400 passes clean under the same load, and the flash
+  at 40 MHz rather than 80 lost bits as often. Writes verify
+  (`CONFIG_SPI_FLASH_VERIFY_WRITE`, on for the S3, logged nothing), yet a file
+  that read back right forty times later had two bits flipped in storage --
+  surviving a reboot -- while other files were being uploaded. Cells losing
+  charge after programming, on a part or a supply that is marginal under WiFi
+  and flash writes, fits; a better 3.3 V supply or another board would tell.
+  The S31 lost nothing in eight uploads of the same file.
 
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
