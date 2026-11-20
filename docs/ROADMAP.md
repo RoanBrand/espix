@@ -1129,13 +1129,12 @@ order of what each unlocks:
   uses (its widgets, its fonts, RGB565) and free to shrink with it, so it is no
   ABI to offer apps -- and an S31 app runs in U-mode and could not call it
   anyway. Apps carry their own LVGL, then share one:
-  - **A SquareLine Studio or LVGL Editor export, built unchanged.** The driver
-    and the template are there (`user/lvgl`, `apps/lvgl-demo`; apps/README,
-    "LVGL apps"); what is left is a third-party export through them, so "a
-    SquareLine app runs" is a test rather than a claim. First candidate:
-    fbiego/esp32-c3-mini (MIT, LVGL 9.3, its UI a SquareLine export), whose
-    SDL2 board layer of some 500 lines is the shape of an espix one; 240x240,
-    and a handful of its hundred watch faces, since an app loads whole.
+  - **A template a fresh SquareLine or LVGL Editor export drops into.** A
+    third-party export runs: `apps/c3mini`, fbiego/esp32-c3-mini built from
+    source unchanged (LVGL 9.3's API on 9.6), its SDL2 board layer ported to
+    `lv_espix` in ~300 lines; 2.8 MB with four of its hundred faces, on the
+    S31. What is left is a template that takes an export with no board layer
+    of its own, and a run on the S3, whose PSRAM a 2.8 MB app may not fit.
   - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
     loaded with its first app and dropped after its last as `libc.so` is. Each
     app keeps its own state: with `LV_ENABLE_GLOBAL_CUSTOM` all of it is one

@@ -12,12 +12,15 @@ worked example for building an app that way.
 | [doom](doom/) | a large C program from upstream, with sound, input and a video mode of its own |
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
 | [lvgl-demo](lvgl-demo/) | LVGL in an app: its own copy linked in, LVGL's widgets demo and benchmark; the template for an LVGL app |
+| [c3mini](c3mini/) | a third-party LVGL UI from source: fbiego's esp32-c3-mini watch (MIT, a SquareLine export), unchanged over espix's board layer; built only when named |
 | [htop](htop/) | a full-screen terminal program from upstream: htop over ncurses, both autotools projects, built by the app's own `build.sh` |
 | [neopixel](neopixel/) | an Arduino sketch and a real Arduino library, as an ESP-IDF project |
 
 The firmware build builds and stages these for you: `idf.py build` runs
 `tools/build-apps.sh`, which drops each one into `fsroot/bin/` so
 `make flash-fs` carries it. Skip it with `idf.py -DESPIX_BUILD_APPS=OFF build`.
+An app with a `manual` file (c3mini) is left out: `tools/build-apps.sh c3mini`
+builds it into `apps/c3mini/build-<target>/`, and copying it over is yours.
 The staged binaries are build artifacts and are not committed; the sources here
 are.
 
@@ -241,7 +244,10 @@ the canvas, though LVGL's own rate falls from 28 frames a second to 19, the
 copy being 22 ms of a frame. `LV_ESPIX_BAND` in the environment sets the rows,
 0 drawing in the screen directly. A viewer's
 pointer and keys and a local mouse arrive as LVGL input, and the wheel scrolls
-what is under the pointer. Once a mouse is seen the driver draws the desktop's
+what is under the pointer. The pointer is queued for LVGL's own reads, as a
+polled mouse is, so a swipe adds up to a gesture: moves with the button state
+unchanged are one read, and every press and release a read of its own. Once a
+mouse is seen the driver draws the desktop's
 arrow, as the desktop does; a touch screen sends none, so shows none. Handle
 `SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop: a process that ends
 without `lv_deinit()` leaves the screen claimed until the next owner takes it,

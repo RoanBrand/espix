@@ -26,8 +26,9 @@ function(espix_lvgl target)
     endif()
 
     add_library(lvgl STATIC ${srcs} "${ESPIX_ROOT}/user/lvgl/lv_espix.c")
+    # LVGL's src too, as PlatformIO gives it: projects include "misc/lv_timer_private.h" and the like.
     target_include_directories(lvgl PUBLIC
-        "${ESPIX_LVGL_DIR}" "${arg_CONF_DIR}" "${ESPIX_ROOT}/user/lvgl"
+        "${ESPIX_LVGL_DIR}" "${ESPIX_LVGL_DIR}/src" "${arg_CONF_DIR}" "${ESPIX_ROOT}/user/lvgl"
         "${ESPIX_ROOT}/components/espix_proc/include" "${ESPIX_ROOT}/components/espix_display/include")
     target_compile_definitions(lvgl PUBLIC LV_CONF_INCLUDE_SIMPLE LV_LVGL_H_INCLUDE_SIMPLE)
     # Drawing is the hot path: optimised whatever the app itself is built with.

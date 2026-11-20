@@ -13,6 +13,9 @@
 #   ./tools/build-apps.sh              # all apps
 #   ./tools/build-apps.sh hello        # just one
 #
+# An app with a `manual` file is left out of "all": it is built only when named,
+# into apps/<name>/build-<target>/<name>.staged, and never staged into the rootfs.
+#
 # Skip it entirely with `idf.py -DESPIX_BUILD_APPS=OFF build`, which is worth
 # doing when iterating on the firmware alone: even an up-to-date app costs a few
 # seconds of idf.py startup, and the Arduino one pulls a large dependency the
@@ -120,6 +123,8 @@ if [ $# -gt 0 ]; then
 else
     names=()
     for d in "$apps_dir"/*/; do
+        # An app marked `manual` is built only when named, and never staged into the rootfs.
+        [ -f "${d}manual" ] && continue
         { [ -f "${d}CMakeLists.txt" ] || [ -x "${d}build.sh" ]; } && names+=("$(basename "$d")")
     done
 fi
@@ -144,6 +149,11 @@ for name in "${names[@]}"; do
 
     staged="$stage_dir/$name"
     stamp="$stage_dir/.espix-target-$name"
+    if [ -f "$app/manual" ]; then
+        mkdir -p "$app/build-$target"
+        staged="$app/build-$target/$name.staged"
+        stamp="$app/build-$target/.espix-target"
+    fi
     idf_app=0
     [ -f "$app/CMakeLists.txt" ] && grep -q 'project.cmake' "$app/CMakeLists.txt" && idf_app=1
 
