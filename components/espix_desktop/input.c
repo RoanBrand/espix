@@ -310,7 +310,7 @@ static void pointer(int x, int y, uint8_t buttons)
         return;
     }
     if (down && !was) {
-        if (shell_menu_open() && l != shell_menu_layer() && l != shell_panel_layer()) {
+        if (shell_menu_open() && !shell_menu_has(l) && l != shell_panel_layer()) {
             shell_menu_show(false);
             return;
         }

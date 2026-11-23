@@ -232,7 +232,7 @@ desktop icon. The LVGL apps handle SIGINT by giving the screen back.
 **The desktop launches apps from desktop entries**, the freedesktop.org
 `.desktop` files Linux desktops read. An app ships one as
 `apps/<name>/<name>.desktop`, which `tools/build-apps.sh` stages into
-`/usr/share/applications`, where the start menu lists it; with a `desktop-icon`
+`/usr/share/applications`, where the start menu's Applications lists it; with a `desktop-icon`
 file beside it, it goes to `~/Desktop` too and is an icon on the desktop. A
 user's own go in `~/.local/share/applications` (one of the same name replaces
 the system's; `Hidden=true` takes it away) and `~/Desktop`.

@@ -332,7 +332,8 @@ void  shell_windows_changed(void);
 void  shell_tick(void);
 bool  shell_menu_open(void);
 void  shell_menu_show(bool on);
-desk_layer_t *shell_menu_layer(void);
+/* Is l the start menu, or the menu flown out of it? */
+bool          shell_menu_has(const desk_layer_t *l);
 desk_layer_t *shell_panel_layer(void);
 /* The panel goes while a fullscreen window is on top. */
 void  shell_panel_show(bool on);

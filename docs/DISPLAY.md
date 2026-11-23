@@ -233,9 +233,10 @@ apps.
   <name>` opens one, `desktop open <path>` opens a file with whatever claims its
   extension, and Files does the same on a double click.
 - **Programs on the filesystem come from desktop entries** (`launchers.c`,
-  apps/README): the start menu lists `/usr/share/applications` and
-  `~/.local/share/applications` below the desktop's own apps, read again when
-  it opens if either changed, and the icon column shows `~/Desktop`'s entries,
+  apps/README): the start menu's Applications, a menu that flies out to the
+  right when pointed at, lists `/usr/share/applications` and
+  `~/.local/share/applications`, read again when the start menu opens if either
+  changed, and the icon column shows `~/Desktop`'s entries,
   looked for every 5 seconds, then the volumes mounted for esp under `/mnt` or
   `/media`.
 - **Fonts and icons are generated.** Inter for the interface (12 to 20 px),

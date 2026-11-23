@@ -138,8 +138,9 @@ printf '[Desktop Entry]\nType=Application\nName=Test icon\nExec=htop\nTerminal=t
 dev_push "$DESK_DIR/espix-test.desktop" "$launch_apps/espix-test.desktop" >/dev/null
 dev_push "$DESK_DIR/lvgl-demo.desktop" "$launch_apps/lvgl-demo.desktop" >/dev/null
 "$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1
+"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu apps)" >/dev/null 2>&1
 menu=$(dev_run "desktop ls" | grep '^menu')
-assert_contains "the start menu lists a user's desktop entry" "menu espix-test " "$menu"
+assert_contains "the start menu's Applications lists a user's desktop entry" "menu espix-test " "$menu"
 assert_not_contains "and a user's Hidden=true takes the system's away" "menu lvgl-demo " "$menu"
 "$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu espix-test)" "sleep:6" >/dev/null 2>&1
 assert_contains "an entry chosen there starts its app beside the desktop, in a window" \
