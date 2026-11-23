@@ -10,7 +10,7 @@ The desktop's terminal window drives it at the screen layer.
 | sha256 | `09156f43dd2128bd347cbeebe50d9a571d32c64e0cf18d211197946aff7226e0` |
 
 The tree is not committed. `tools/fetch-libvterm.py` downloads the tarball at configure time, checks
-the sha256, unpacks it into the gitignored `external/libvterm` and applies espix's two patches; this
+the sha256, unpacks it into the gitignored `external/libvterm` and applies espix's three patches; this
 component compiles its `src/*.c`. The tarball ships the generated `src/encoding/*.inc`, so there is no
 perl step.
 
@@ -21,15 +21,24 @@ Plain diffs in `tools/`, each written to go upstream as it is:
 - `libvterm-screen-ring.patch`: each screen buffer's rows are a ring, so a scroll of the whole screen
   turns an offset instead of moving every cell, a row at a time, for every line printed. A 500-line
   `cat` in the desktop's terminal went from 4.4 s to 1.1 s on the S3 and from 1.0 s to 0.8 s on the
-  S31. Partial scrolls still move rows; `resize()` puts the rows back in order first. It adds
-  `t/71screen_ring.test`.
+  S31. Partial scrolls still move rows; `resize()` puts the rows back in order first, reflow
+  included. It adds `t/71screen_ring.test`.
 - `libvterm-cell-chars.patch`: `VTERM_MAX_CHARS_PER_CELL` may be set by the build. This component sets
   it to 2 -- a character and one combining mark -- for every user of `vterm.h`.
+- `libvterm-sb-pop-width.patch`: a resize asks for the lines it pulls back from scrollback at its new
+  width, not its old one, so widening no longer cuts a line pushed while the screen was wider to the
+  narrower width. It adds `t/72screen_sb_pop_width.test`.
+
+Both terminals turn on libvterm's reflow (`vterm_screen_enable_reflow()`), so a width change
+rewraps lines rather than cutting them.
 
 The test suite runs on the host without libtool, from `external/libvterm`:
 
     cc -std=c99 -Iinclude -DVTERM_MAX_CHARS_PER_CELL=2 -o /tmp/harness src/*.c t/harness.c
     for t in t/*.test; do perl t/run-test.pl -e /tmp/harness $t || echo "FAIL $t"; done
+
+43 pass. `10state_putglyph` and `61screen_unicode` fail, and should: they write more combining marks
+to a cell than the two it keeps.
 
 ## Warnings
 

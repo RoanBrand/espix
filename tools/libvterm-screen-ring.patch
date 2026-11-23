@@ -103,7 +103,7 @@ a resize after the ring has turned.
  
 --- /dev/null
 +++ b/t/71screen_ring.test
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,79 @@
 +INIT
 +WANTSTATE
 +WANTSCREEN a
@@ -158,3 +158,28 @@ a resize after the ring has turned.
 +  ?screen_row 1 = "s"
 +  ?screen_row 2 = "t"
 +  ?screen_row 3 = "u"
++
++!A reflow after the ring has turned: narrower, then back
++WANTSCREEN ar
++RESET
++RESIZE 5,10
++PUSH "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n"
++PUSH "A"x12
++  ?screen_row 0 = "4"
++  ?screen_row 3 = "AAAAAAAAAA"
++  ?screen_row 4 = "AA"
++  ?lineinfo 4 = cont
++RESIZE 5,6
++  ?screen_row 0 = "4"
++  ?screen_row 3 = "AAAAAA"
++  ?screen_row 4 = "AAAAAA"
++RESIZE 5,4
++  ?screen_row 0 = "5"
++  ?screen_row 1 = "6"
++  ?screen_row 2 = "AAAA"
++  ?screen_row 4 = "AAAA"
++RESIZE 5,10
++  ?screen_row 0 = "5"
++  ?screen_row 2 = "AAAAAAAAAA"
++  ?screen_row 3 = "AA"
++  ?screen_row 4 = ""

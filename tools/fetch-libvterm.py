@@ -7,8 +7,8 @@ fetch-libsmb2.py pins a commit. The tarball already ships the generated encoding
 (src/encoding/*.inc), so there is no perl step. components/libvterm builds the tree.
 
 Then applies espix's patches to it (tools/libvterm-*.patch, each a plain diff that could go
-upstream): the screen's rows as a ring, so a full scroll moves no cells, and a cell size the
-build may set.
+upstream): the screen's rows as a ring, so a full scroll moves no cells, a cell size the
+build may set, and scrollback popped back at a resize's new width rather than its old one.
 
 Runs on every configure. A stamp naming the version, its hash and each patch's makes that a
 no-op; changing a patch fetches afresh.
@@ -34,6 +34,7 @@ STAMP = ".espix-stamp"
 PATCHES = [
     ("libvterm-screen-ring.patch", "src/screen.c", "buffer_linearize("),
     ("libvterm-cell-chars.patch", "include/vterm.h", "#ifndef VTERM_MAX_CHARS_PER_CELL"),
+    ("libvterm-sb-pop-width.patch", "src/screen.c", "pushed while the screen was wider"),
 ]
 
 TOOLS = Path(__file__).resolve().parent
