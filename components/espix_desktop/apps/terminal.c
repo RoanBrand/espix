@@ -1008,31 +1008,6 @@ static term_win_t *term_new(void)
     return tw;
 }
 
-size_t terminal_text(desk_win_t *w, char *out, size_t len)
-{
-    size_t n = 0;
-
-    for (term_win_t *tw = s_terms; tw != NULL; tw = tw->next) {
-        if (tw->win != w || tw->closing || tw->v.vs == NULL) {
-            continue;
-        }
-        char line[LINE_MAX_COLS * 4 + 1];
-        for (int r = 0; r < tw->rows && n + 1 < len; r++) {
-            size_t got = vterm_screen_get_text(tw->v.vs, line, sizeof(line) - 1,
-                                               (VTermRect){ .start_row = r, .end_row = r + 1,
-                                                            .start_col = 0, .end_col = tw->cols });
-            while (got > 0 && line[got - 1] == ' ') {
-                got--;
-            }
-            line[got] = '\0';
-            n += (size_t)snprintf(out + n, len - n, "%s\n", line);
-            n = (n < len) ? n : len - 1;
-        }
-        return n;
-    }
-    return 0;
-}
-
 void terminal_open(const char *cmd)
 {
     if (term_count() >= TERM_MAX) {

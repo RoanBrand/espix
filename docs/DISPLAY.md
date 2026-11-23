@@ -242,8 +242,6 @@ apps.
 - **`desktop ls`** prints each window (title, position, size, focused or
   minimised), the taskbar's buttons, the start menu's rows while it is open, and
   the icons. Tests find what to click there rather than hard-coding coordinates.
-  `desktop text` prints the focused terminal's screen, a line a row, so a test
-  reads what it shows rather than its pixels.
 
 ### Drawing a window, measured
 

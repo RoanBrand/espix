@@ -525,27 +525,6 @@ size_t espix_desktop_describe(char *out, size_t len)
     return d.n;
 }
 
-static void text_call(void *arg)
-{
-    describe_t *d = arg;
-
-    d->n = s_up ? terminal_text(desk_win_focused(), d->out, d->len) : 0;
-}
-
-size_t espix_desktop_text(char *out, size_t len)
-{
-    describe_t d = { out, len, 0 };
-
-    if (out == NULL || len == 0) {
-        return 0;
-    }
-    out[0] = '\0';
-    if (s_task == NULL || !desk_run_sync(text_call, &d)) {
-        return 0;
-    }
-    return d.n;
-}
-
 /* ------------------------------------------------------------------ */
 /* What a window costs to draw                                         */
 /* ------------------------------------------------------------------ */

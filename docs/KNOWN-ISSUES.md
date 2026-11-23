@@ -1016,6 +1016,14 @@ Alone it passed 15 runs of 15.
   fresh boot's MemTotal is 6075 KB with the desktop and 6405 KB without.
   `CONFIG_ESPIX_DESKTOP=n` (and `CONFIG_ESPIX_LVGL=n`) gives it back.
 
+- **A terminal's scrollback does not rewrap.** libvterm's reflow rewraps the
+  screen; a line already in the scrollback keeps the shape it left with. A
+  line pushed there while the window was narrow is stored as its wrapped rows,
+  nothing marking them as one line, so after widening, scrolled-back text can
+  show those rows apart, with blank rows between. Nothing is lost: widened
+  back, the text is all there. libvterm 0.3.3's `sb_pushline` carries no
+  continuation flag to keep them together with.
+
 - **An 800 KB app may not load beside the S3's desktop.** `lvgl-demo` typed
   into the desktop's Terminal with a viewer connected fails ("relocation
   failed", exit 126; `ELF: Failed to malloc 404060 bytes for text section`).

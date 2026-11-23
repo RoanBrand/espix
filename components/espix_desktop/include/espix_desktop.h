@@ -30,8 +30,6 @@ bool espix_desktop_open(const char *what);
 
 /* What is on the screen and where, a line each, for scripts and tests. */
 size_t espix_desktop_describe(char *out, size_t len);
-/* The focused terminal window's screen as text, for tests; 0 when the focused window is no terminal. */
-size_t espix_desktop_text(char *out, size_t len);
 
 /* The screen composited whole, every surface drawn again first if `surfaces`; false when down. */
 bool espix_desktop_redraw(bool surfaces);

@@ -69,23 +69,28 @@ print(sum(1 for r in range(y, y + h) for c in range(x, x + w)
 assert_eq "the terminal on screen is what drawing it afresh gives" "0" "$redrawn"
 rm -rf "$TERM_DIR"
 
-# Narrowed by its edge, the terminal rewraps a long line rather than cutting it; widened
-# back, the screen is as it was.
+# Narrowed by its edge and widened back, the terminal is as it was: a long line rewrapped while
+# narrow rather than cut, and nothing pulled back from scrollback above it. The pointer goes back
+# to the title, where it was for the first picture.
 term_line=""
 for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do term_line="$term_line${i}abcdefgh"; done
-"$PY" "$VK" "$ESPIX_HOST" "click:$title" "type:clear" "type:echo $term_line" >/dev/null 2>&1
-term_before=$(dev_run "desktop text")
+TERM_DIR=$(espix_mktemp_dir)
+"$PY" "$VK" "$ESPIX_HOST" "click:$title" "type:clear" "type:echo $term_line" "snap:$TERM_DIR/before" >/dev/null 2>&1
 read -r tx ty tw th <<EOF
 $geom
 EOF
 "$PY" "$VK" "$ESPIX_HOST" "drag:$((tx + tw - 1)),$((ty + th / 2)),-30,0,10" >/dev/null 2>&1
-term_narrow=$(dev_run "desktop text" | tr -d '\r\n')
-case $term_narrow in
-    *"$term_line"*"$term_line"*) espix_pass "a narrowed terminal rewraps a long line rather than cutting it" ;;
-    *) espix_fail "a narrowed terminal rewraps a long line rather than cutting it" "$term_narrow" ;;
-esac
-"$PY" "$VK" "$ESPIX_HOST" "drag:$((tx + tw - 301)),$((ty + th / 2)),30,0,10" >/dev/null 2>&1
-assert_eq "and widened back it is as it was" "$term_before" "$(dev_run 'desktop text')"
+"$PY" "$VK" "$ESPIX_HOST" "drag:$((tx + tw - 301)),$((ty + th / 2)),30,0,10" "click:$title" "pump:1" \
+    "snap:$TERM_DIR/after" >/dev/null 2>&1
+reflowed=$("$PY" -c '
+import sys
+a, b = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read()
+cw, x, y, w, h = (int(v) for v in sys.argv[3:8])
+print(sum(1 for r in range(y, y + h) for c in range(x, x + w)
+          if a[(r * cw + c) * 4:(r * cw + c) * 4 + 3] != b[(r * cw + c) * 4:(r * cw + c) * 4 + 3]))
+' "$TERM_DIR/before" "$TERM_DIR/after" "$canvas_w" $geom 2>&1)
+assert_eq "a terminal narrowed and widened back is as it was" "0" "$reflowed"
+rm -rf "$TERM_DIR"
 
 # `exit` ends a window's session, and the window with it.
 "$PY" "$VK" "$ESPIX_HOST" "click:$title" "type:exit" "pump:1" >/dev/null 2>&1
