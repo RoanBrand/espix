@@ -54,7 +54,7 @@ size_t espix_places(espix_place_t *out, size_t max)
         if (espix_fs_mount_at(i, path, sizeof(path)) != ESP_OK) {
             break;                  /* past the last mount */
         }
-        if (strncmp(path, "/mnt/", 5) != 0) {
+        if (strncmp(path, "/mnt/", 5) != 0 && strncmp(path, "/media/", 7) != 0) {
             continue;               /* somewhere the desktop does not show */
         }
 
