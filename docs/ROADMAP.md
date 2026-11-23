@@ -1199,11 +1199,19 @@ order of what each unlocks:
     and on the S3 what refuses maximising `lvgl-demo` while a viewer is
     connected (an 800x568 frame and an 800x541 content at once).
   - **More of the desktop-entry format** (apps/README): an `Icon=` that is an
-    image file, not only a built-in name; `Categories` as submenus, and a menu
-    that scrolls past its twelve entries; `Path=`; and an app started from the
-    desktop running as the desktop's user, esp, where it now runs as root.
-  - **Surviving `desktop stop`.** Its windows are closed (the apps get CLOSE);
-    a desktop that starts again could adopt them instead.
+    image file, not only a built-in name; `Categories` as submenus of
+    Applications, which scrolls past its 24 entries; `Path=`; and an app
+    started from the desktop running as the desktop's user, esp, where it now
+    runs as root.
+  - **A full-screen app beside a sleeping desktop.** `X-Espix-StopDesktop`
+    stops the desktop for an app that needs its PSRAM, and stopping closes
+    every window, the apps' with them (they get CLOSE). The desktop could
+    instead keep running and free what is big -- the windows' and the shell's
+    surfaces, LVGL's draw buffers -- while keeping its state: the windows,
+    their places and order, the apps' windows and the terminals' sessions and
+    screens. The apps in windows go on drawing into their own buffers, unseen,
+    and the desktop draws it all again when the full-screen app gives the
+    screen back.
   - A Wayland compatibility layer, the wire protocol for real clients, only
     once a real client wants one.
 - **SDL2, then raylib and TinyGL or PortableGL, on that API.** SDL2's video
@@ -1264,7 +1272,31 @@ through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
 elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
 unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
 help for an app's LVGL"). Each of these is an experiment for a number, not a
-decision:
+decision. The first three are what Bevel OS, a desktop on an S3 driving VGA from
+a PSRAM framebuffer, does about the same bandwidth
+([its write-up](https://betterstack.com/community/guides/ai/bevel-os-esp32-desktop/));
+our scan-out is the encoder reading the canvas, not a display:
+
+- **Encode behind the compositor, not from a copy.** Bevel writes a region only
+  behind the line the display has already read, which keeps a frame from
+  tearing without a second framebuffer -- and its copies there ran 6.9 ms to
+  0.55, the rows still in the cache. The encoder copies the whole canvas into a
+  960 KB stage (16-20 ms on the S3) so the compositor may write while it
+  encodes. Encoding straight from the canvas a band at a time, the compositor
+  holding off the band being read (or writing it and marking it damaged
+  again), would drop both the copy and the buffer: the largest single win on
+  the S3, in time and in PSRAM, and cheaper than "flip, don't copy" below.
+- **The pointer drawn on the way out.** The cursor is save-under in the canvas:
+  every move writes the canvas twice, damages two boxes, and every copy is
+  fixed up around it. Drawn into what the encoder sends instead, a move
+  rewrites nothing; the Cursor pseudo-encoding (The desktop, further) then lets
+  the viewer draw it, and for a panel backend it is drawn into the scan-out's
+  bounce buffers, as Bevel does.
+- **Damage composed in internal RAM, PSRAM written once.** Each layer's blit is
+  a PSRAM read and write, and where windows overlap a canvas pixel is written
+  once per layer. Composing a damaged region in an internal-RAM strip and
+  copying it out once is Bevel's way; the strip comes out of the ~110 KB the S3
+  has free, so `desktop bench` and `redraw` decide whether it pays.
 
 - **The S3's memory system: what is left.** 64-byte data-cache lines and a 32 KB
   instruction cache are its defaults now (`sdkconfig.defaults.esp32s3`, with
