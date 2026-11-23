@@ -366,6 +366,8 @@ const desk_app_t *apps_find(const char *name);
 bool  apps_open_file(const char *path);
 
 void  terminal_open(const char *cmd);
+/* A terminal window's screen as text, a line a row, trailing blanks dropped; 0 for no terminal. */
+size_t terminal_text(desk_win_t *w, char *out, size_t len);
 void  files_open(const char *path);
 void  photo_open(const char *path);
 void  music_open(const char *path);

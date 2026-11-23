@@ -88,6 +88,8 @@ bool espix_vt_init(espix_vt_t *v, int rows, int cols, bool altscreen,
     vterm_color_rgb(&bg, (uint8_t)(ESPIX_VT_BG >> 16), (uint8_t)(ESPIX_VT_BG >> 8), (uint8_t)ESPIX_VT_BG);
     vterm_screen_set_default_colors(v->vs, &fg, &bg);
     vterm_screen_enable_altscreen(v->vs, altscreen ? 1 : 0);
+    /* A width change rewraps lines: shrinking moves text down a row, not off the edge. */
+    vterm_screen_enable_reflow(v->vs, true);
     vterm_screen_set_damage_merge(v->vs, VTERM_DAMAGE_SCROLL);
     vterm_screen_set_callbacks(v->vs, cbs, user);
     vterm_screen_reset(v->vs, 1);

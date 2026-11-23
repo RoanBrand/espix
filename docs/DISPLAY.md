@@ -242,6 +242,8 @@ apps.
 - **`desktop ls`** prints each window (title, position, size, focused or
   minimised), the taskbar's buttons, the start menu's rows while it is open, and
   the icons. Tests find what to click there rather than hard-coding coordinates.
+  `desktop text` prints the focused terminal's screen, a line a row, so a test
+  reads what it shows rather than its pixels.
 
 ### Drawing a window, measured
 
@@ -287,7 +289,12 @@ nano draw as they do over SSH. On screen:
   first sixteen;
 - a block cursor, an outline while the window is not focused;
 - scrollback by wheel, scrollbar or Shift+PgUp/PgDn: 1000 lines with 8 MB of
-  PSRAM or more, 300 below that.
+  PSRAM or more, 300 below that;
+- lines that rewrap when the window's width changes (libvterm's reflow): a
+  narrowed window wraps a long line onto more rows rather than cutting it, and
+  widened its rows join again. With the prompt on the last row, the screen keeps
+  it there, lines leaving for the scrollback and coming back from it as rows are
+  needed or freed; with the prompt higher up, the lines stay at the top.
 
 Output is drained once a frame (14 ms) in chunks of up to 2 KiB, the window
 brought up to date before each. When libvterm scrolls the whole screen, the
@@ -304,9 +311,6 @@ equals one drawn afresh (`desktop redraw`).
 `exit` closes the window: a terminal window runs one session
 (`espix_term_once()`), where the on-screen console starts another, as a getty
 does.
-What is left is libvterm: it memmoves its screen buffer for every scrolled
-line, which is most of 12 ms per KiB of output on the S31 and 69 on the S3 (see
-ROADMAP).
 
 The line editor asks the terminal `ESC[5n` when a session starts. `espix_term`
 answers it before the window sees it, because the window is drawn on the very
@@ -669,8 +673,8 @@ that connects logs the encoding numbers it offered, because which of these it
 speaks is otherwise a guess made twice.
 
 The size is remembered in /etc/display.conf, so it survives a reboot. The
-on-screen console does not reflow, because its terminal grid is a fixed 96x71;
-it repaints into the same grid rather than growing with the canvas.
+on-screen console's grid follows the canvas, its lines rewrapping as the
+desktop terminal's do.
 
 ### A full-screen app's own mode
 

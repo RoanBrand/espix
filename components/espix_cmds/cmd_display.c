@@ -523,17 +523,18 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    if (strcmp(sub, "ls") == 0 || strcmp(sub, "bench") == 0) {
-        char *out = malloc(4096);
+    if (strcmp(sub, "ls") == 0 || strcmp(sub, "bench") == 0 || strcmp(sub, "text") == 0) {
+        char *out = malloc(16384);
 
         if (out == NULL) {
             return 1;
         }
-        const bool   bench = sub[0] == 'b';
-        const size_t got   = bench ? espix_desktop_bench(out, 4096) : espix_desktop_describe(out, 4096);
+        const size_t got = (sub[0] == 'b') ? espix_desktop_bench(out, 16384)
+                         : (sub[0] == 't') ? espix_desktop_text(out, 16384)
+                                           : espix_desktop_describe(out, 16384);
 
         if (got == 0) {
-            espix_eprintf(s, "desktop: not running\n");
+            espix_eprintf(s, (sub[0] == 't') ? "desktop: no terminal has the focus\n" : "desktop: not running\n");
             free(out);
             return 1;
         }
@@ -550,7 +551,7 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    espix_eprintf(s, "usage: desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]\n");
+    espix_eprintf(s, "usage: desktop [start | stop | status | ls | text | bench | redraw [comp] | open <app | path>]\n");
     return 1;
 }
 #endif
