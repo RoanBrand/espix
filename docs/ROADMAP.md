@@ -1203,9 +1203,12 @@ order of what each unlocks:
     `Icon=`, and `Terminal=true` for one that runs in a terminal (htop) --
     read from `/usr/share/applications` and `~/.local/share/applications`, with
     `~/Desktop` for icons on the desktop. A graphical app needs no flag: it
-    opens its own window or takes the screen as it runs. What espix adds is a
-    key for an app that wants the desktop's PSRAM first (`X-Espix-Fullscreen`),
-    since an icon launch stops the desktop before it can know.
+    opens its own window or takes the screen as it runs. An icon launch leaves
+    the desktop running, as a window needs it to. What espix adds is
+    `X-Espix-StopDesktop=true`, for a full-screen app that needs the desktop's
+    PSRAM (about 1.5 MB on the S3) before it loads: its claim would only hide
+    the desktop, which keeps what it holds, and doom sizes its zone from what is
+    free when it starts.
   - **Surviving `desktop stop`.** Its windows are closed (the apps get CLOSE);
     a desktop that starts again could adopt them instead.
   - A Wayland compatibility layer, the wire protocol for real clients, only
