@@ -171,6 +171,19 @@ espix_rect_t espix_canvas_cursor(const espix_canvas_t *c);
 void   espix_display_set_damage_hook(espix_display_damage_hook_t fn);
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max);
 void   espix_canvas_damage_clear(espix_canvas_t *c);
+
+/*
+ * Frames, for pacing: every change to the canvas counts one, and the backend marks what it has
+ * taken (under the lock) and says so (after it). A drawer that waits for its change to be taken
+ * draws no faster than a viewer asks, which is a frame callback.
+ */
+typedef void (*espix_display_taken_hook_t)(void);
+uint32_t espix_canvas_seq(const espix_canvas_t *c);
+void     espix_canvas_mark_taken(espix_canvas_t *c);
+void     espix_display_set_taken_hook(espix_display_taken_hook_t fn);
+void     espix_display_taken(void);
+/* Has the backend taken the canvas up to seq? True with no viewer: nobody is waiting for it. */
+bool     espix_display_frame_taken(uint32_t seq);
 bool   espix_canvas_damaged(const espix_canvas_t *c);
 
 /* ------------------------------------------------------------------ */
@@ -425,6 +438,9 @@ typedef enum {
 
     /* An app window's content resized to x by y (espix_gfx); the next lock has it. */
     ESPIX_INPUT_RESIZE,
+
+    /* What the app last presented has been taken: a good time to draw the next (espix_gfx). */
+    ESPIX_INPUT_FRAME,
 } espix_input_kind_t;
 
 typedef struct {

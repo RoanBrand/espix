@@ -26,6 +26,7 @@ typedef struct appwin {
     desk_win_t      *w;
     espix_gfx_win_t *c;
     bool             closing;       /* the app's close: it is not told */
+    bool             owed;          /* a commit taken, its FRAME not yet asked for */
     struct appwin   *next;
 } appwin_t;
 
@@ -233,6 +234,24 @@ void appwin_turn(void)
         espix_rect_t r;
         if (espix_gfx_win_damage(a->c, &r)) {
             desk_win_damage(a->w, r);
+            a->owed = true;
+        }
+    }
+}
+
+/* After composing: a commit now on the canvas earns its app a FRAME once the display takes it.
+ * A hidden window's waits until it is shown, so an app nobody can see stops drawing. */
+void appwin_flushed(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (c == NULL || !desk_on_screen()) {
+        return;
+    }
+    for (appwin_t *a = s_apps; a != NULL; a = a->next) {
+        if (a->owed && !desk_win_hidden(a->w)) {
+            a->owed = false;
+            espix_gfx_win_composited(a->c, espix_canvas_seq(c));
         }
     }
 }

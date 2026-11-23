@@ -14,6 +14,12 @@
  * same way: the lock gives its buffer, and the desktop composites what was presented.
  *
  * Keys are fed to LVGL as they arrive; the pointer is queued for LVGL's own reads (pointer()).
+ *
+ * Paced: LVGL keeps one frame ahead of what the kernel has taken (ESPIX_INPUT_FRAME) and no
+ * more -- a viewer's pace, not 60 a second nobody sees. One ahead, not none: a frame drawn only
+ * once the last was taken arrives a render late for the viewer's next request, which cost a
+ * quarter of a window's updates. Only once a FRAME has been seen, so a kernel without them is
+ * not waited on, and never longer than PACE_GIVE_UP_MS. LV_ESPIX_PACE=0 turns it off.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -33,6 +39,8 @@
 #else
 #define BAND_ROWS 0                 /* the S31: the screen is a surface of the app's own */
 #endif
+
+#define PACE_GIVE_UP_MS 250
 
 /* Pointer states held for LVGL's next read. */
 #define PQ_LEN 64
@@ -67,6 +75,12 @@ static struct {
     bool           kdown;
 
     bool           closed;          /* the window's close button */
+
+    bool           paced;           /* the kernel sends FRAME */
+    bool           pace_off;        /* LV_ESPIX_PACE=0 */
+    int            ahead;           /* frames presented since the last FRAME */
+    bool           owed;            /* two ahead: rendering waits */
+    uint32_t       owed_ms;
 } s;
 
 static uint32_t tick_ms(void)
@@ -111,6 +125,28 @@ static void lock(void)
     }
 }
 
+/* A frame presented: with two ahead of what was taken, rendering waits for a FRAME. */
+static void frame_presented(void)
+{
+    if (s.paced && !s.pace_off && s.disp != NULL && ++s.ahead >= 2) {
+        s.owed    = true;
+        s.owed_ms = tick_ms();
+        lv_timer_pause(lv_display_get_refr_timer(s.disp));
+    }
+}
+
+static void frame_taken(void)
+{
+    s.paced = true;
+    s.ahead = 0;
+    if (s.owed) {
+        lv_timer_t *refr = lv_display_get_refr_timer(s.disp);
+        s.owed = false;
+        lv_timer_resume(refr);
+        lv_timer_ready(refr);       /* now, not at the refresh period's next tick */
+    }
+}
+
 /* Present what this render flushed, which also unlocks; or just unlock. */
 static void unlock(void)
 {
@@ -122,6 +158,7 @@ static void unlock(void)
         s.any = false;
         espix_gfx_present_rect(s.g, s.dirty.x1, s.dirty.y1, lv_area_get_width(&s.dirty),
                                lv_area_get_height(&s.dirty));
+        frame_presented();
     } else {
         espix_gfx_unlock(s.g);
     }
@@ -158,6 +195,9 @@ static void flush_band_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
                    (size_t)w * 2);
         }
         espix_gfx_present_rect(s.g, a->x1, a->y1, w, h);
+        if (lv_display_flush_is_last(d)) {
+            frame_presented();
+        }
     } else {
         s.resized = fb.pixels != NULL;
         espix_gfx_unlock(s.g);
@@ -226,6 +266,12 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
     }
     lv_tick_set_cb(tick_ms);
     lv_delay_set_cb(delay_ms);
+
+    const char *pace = getenv("LV_ESPIX_PACE");
+    s.pace_off = pace != NULL && strcmp(pace, "0") == 0;
+    s.paced    = false;
+    s.owed     = false;
+    s.ahead    = 0;
 
     s.g = espix_gfx_open_window(title, (int)w, (int)h, flags);
     if (s.g == NULL) {
@@ -504,6 +550,9 @@ static void input(void)
             /* Direct drawing rebinds at its next lock; a band is resized between renders. */
             s.resized = s.band != NULL;
             break;
+        case ESPIX_INPUT_FRAME:
+            frame_taken();
+            break;
         }
     }
 }
@@ -513,6 +562,9 @@ void lv_espix_run(const volatile sig_atomic_t *stop)
     s.closed = false;
     while (s.g != NULL && !s.closed && (stop == NULL || !*stop)) {
         input();
+        if (s.owed && tick_ms() - s.owed_ms > PACE_GIVE_UP_MS) {
+            frame_taken();
+        }
         if (s.band == NULL) {
             lock();
         } else if (s.resized) {

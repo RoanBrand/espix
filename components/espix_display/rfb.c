@@ -2194,6 +2194,7 @@ static bool update_send(rfb_conn_t *c)
         nmove = espix_canvas_move_take(cv, moves, ESPIX_DISPLAY_MOVE_MAX);
         n     = espix_canvas_damage_take(cv, rects, ESPIX_DISPLAY_DAMAGE_MAX);
     }
+    espix_canvas_mark_taken(cv);
 
     if (n == 0 && nmove == 0) {
         espix_canvas_unlock(cv);
@@ -2374,6 +2375,7 @@ static bool update_send(rfb_conn_t *c)
         espix_canvas_copy_rect(cv, r, c->stage, cw, ch, cw, r.x, r.y);
     }
     espix_canvas_unlock(cv);
+    espix_display_taken();
     vnc_state(VNC_SENDING);             /* now the encoding and the wire */
     t_canvas = esp_timer_get_time();
     if (t_cls == 0) {

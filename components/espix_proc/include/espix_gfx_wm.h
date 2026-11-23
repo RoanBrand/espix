@@ -47,6 +47,9 @@ bool espix_gfx_win_damage(espix_gfx_win_t *c, espix_rect_t *r);
  * at the app's next commit. */
 bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, espix_rect_t clip,
                         espix_px_t fill);
+/* What the app committed is on the canvas as of canvas seq `seq` (espix_canvas_seq()): the app
+ * gets ESPIX_INPUT_FRAME once the display has taken that far. Not called for a hidden window. */
+void espix_gfx_win_composited(espix_gfx_win_t *c, uint32_t seq);
 /* The content is now w x h: a buffer that size, the old pixels in its corner, and the app told. */
 void espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h);
 /* Input for the app: POINTER in content coordinates, KEY while the window has the focus. */

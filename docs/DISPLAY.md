@@ -202,6 +202,13 @@ apps.
   not drawing, else at its next present -- and an `ESPIX_INPUT_RESIZE`; past the
   buffer's edge the desktop fills until the app has drawn at the new size.
   Without a desktop on screen the same call takes the screen.
+- **An app learns when its frame was taken.** The canvas counts its changes
+  (`espix_canvas_seq()`) and the encoder marks how far it has taken them, which
+  is as far as a viewer has asked. A screen app's present, or the desktop's
+  composite of a window's commit, records the count it made; the app gets
+  `ESPIX_INPUT_FRAME` once the encoder is past it, at once with no viewer, and
+  a hidden window's waits until it is shown. That is a frame callback paced by
+  the viewer, which is what the LVGL driver waits on.
 - **The cursor is save-under**, and the canvas knows where it is
   (`espix_canvas_set_cursor`). It has five shapes, each a black body with a white
   rim and its own hotspot: the arrow, and the four resize arrows (↔, ↕ and the

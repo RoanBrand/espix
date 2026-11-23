@@ -129,6 +129,8 @@ struct espix_canvas {
     espix_canvas_photo_jpeg_fn photo_fn;
     void            *photo_ctx;
     espix_rect_t     cursor;      /* where the pointer's sprite is drawn, or empty */
+    uint32_t         seq;         /* one more for every change */
+    uint32_t         taken;       /* the seq the backend has taken everything up to */
 };
 
 /*
@@ -388,6 +390,7 @@ void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
     if (r.w <= 0 || r.h <= 0) {
         return;
     }
+    c->seq++;
     damage_notify();
 
     /*
@@ -432,6 +435,26 @@ size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max
 }
 
 void espix_canvas_damage_clear(espix_canvas_t *c) { c->ndamage = 0; }
+
+uint32_t espix_canvas_seq(const espix_canvas_t *c) { return c->seq; }
+
+void espix_canvas_mark_taken(espix_canvas_t *c) { c->taken = c->seq; }
+
+static espix_display_taken_hook_t s_taken_hook;
+
+void espix_display_set_taken_hook(espix_display_taken_hook_t fn)
+{
+    s_taken_hook = fn;
+}
+
+void espix_display_taken(void)
+{
+    const espix_display_taken_hook_t fn = s_taken_hook;
+
+    if (fn != NULL) {
+        fn();
+    }
+}
 
 /*
  * Take one move note, merging it into the note already pending when it is the
@@ -503,6 +526,7 @@ static void damage_carry(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
 /* `follow`: a dragged rectangle, whose next motion continues this note rather than starting one. */
 static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy, bool follow)
 {
+    c->seq++;
     damage_notify();
 
     if (c->nmoves == 1 && follow && c->move_follow) {
@@ -2706,9 +2730,17 @@ void espix_display_viewer_attached(void)
     }
 }
 
+bool espix_display_frame_taken(uint32_t seq)
+{
+    const espix_canvas_t *c = espix_display_canvas();
+
+    return !s_viewer || c == NULL || (int32_t)(c->taken - seq) >= 0;
+}
+
 void espix_display_viewer_detached(void)
 {
     s_viewer = false;
+    espix_display_taken();      /* with nobody to send to, whatever waited is taken */
 
     if (s_default_up && s_default.stop != NULL) {
         s_default.stop();

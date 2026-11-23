@@ -374,6 +374,7 @@ void input_event(const espix_input_event_t *ev)
         break;
     case ESPIX_INPUT_CLOSE:
     case ESPIX_INPUT_RESIZE:
+    case ESPIX_INPUT_FRAME:
         break;
     }
 }

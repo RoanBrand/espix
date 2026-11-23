@@ -100,6 +100,7 @@ void        entry_open_file(const char *path);
 void appwin_start(void);
 void appwin_stop(void);
 void appwin_turn(void);
+void appwin_flushed(void);
 
 /* ------------------------------------------------------------------ */
 /* Compositor                                                          */

@@ -1190,8 +1190,6 @@ order of what each unlocks:
   compositor already owns every pixel. What it lacks:
   - **Size hints:** a minimum and a maximum, as X's and Wayland's are, rather
     than only the desktop's minimum or `ESPIX_GFX_FIXED`'s one size.
-  - **Frame callbacks:** the app told when what it presented is on screen, so
-    LVGL renders no faster than the desktop shows and a hidden window not at all.
   - **Focus and pointer-leave events,** and more than one window per S31
     process (its syscalls hold one screen or window).
   - **A frame-only surface.** A window's desktop surface spans its content
@@ -1317,11 +1315,15 @@ our scan-out is the encoder reading the canvas, not a display:
   PSRAM more (940 KB at 800x600): easy on the S31, dear on the S3. A cheaper
   half-way is a generation count: encode from the canvas itself and resend
   what changed under it.
-- **Frame callbacks.** An app now renders every 16 ms whether or not a viewer
-  can take it, and on the S3 renderer and encoder share two cores. Telling the
-  app when its last frame has been taken -- Wayland's `wl_surface.frame` -- lets
-  it render then instead, and frames nobody sees stop costing the encoder its
-  CPU. With it, the encoder on one core and LVGL's drawing on the other.
+- **Frame callbacks: what they buy on the S3.** An app is told when what it
+  presented has been taken (`ESPIX_INPUT_FRAME`, apps/README) and the LVGL
+  driver keeps one frame ahead of that. On the S31 it measured even -- LVGL
+  renders fast there and the encoder is the limit -- so the number that
+  decides it is the S3's, where renderer and encoder share two cores; with it,
+  the encoder on one core and LVGL's drawing on the other. Waiting for each
+  frame to be taken before drawing the next, with none ahead, cost a window a
+  quarter of its updates: the frame came a render late for the viewer's next
+  request.
 - **Encoding chosen by its cost, not the client's order.** The wire is 1-3 ms
   an update on a LAN and ZRLE's encode 120-200, its zlib already at level 1, so
   on the S3 the cheaper hextile may deliver more frames even when a client lists

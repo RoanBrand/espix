@@ -50,6 +50,11 @@ struct espix_gfx {
     espix_tty_t   *tty;         /* the terminal it was started from, held; NULL for none */
     bool           ctrl;        /* a Control key is down */
     espix_gfx_win_t *win;       /* this handle's window; NULL for the screen */
+    /* Pacing: what was presented as of canvas seq frame_seq waits to be taken (frame_owed), and a
+     * FRAME is in the queue (frame_queued) -- one at a time, so they never crowd the keys out. */
+    uint32_t       frame_seq;
+    bool           frame_owed;
+    bool           frame_queued;
 };
 
 struct espix_gfx_surface {
@@ -202,9 +207,11 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
         espix_tty_put(s_gfx.tty);
     }
     s_gfx.tty   = (tty != NULL) ? espix_tty_get(tty) : NULL;
-    s_gfx.owner = espix_proc_self_pid();
-    s_gfx.ctrl  = false;
-    s_gfx.open  = true;
+    s_gfx.owner        = espix_proc_self_pid();
+    s_gfx.ctrl         = false;
+    s_gfx.frame_owed   = false;
+    s_gfx.frame_queued = false;
+    s_gfx.open         = true;
     return &s_gfx;
 }
 
@@ -242,6 +249,35 @@ static portMUX_TYPE          s_win_mux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t     s_win_lock;    /* the list and the WM */
 static const espix_gfx_wm_t *s_wm;
 static espix_gfx_win_t      *s_wins;
+
+/* A FRAME for g once what it presented has been taken. */
+static void frame_check(struct espix_gfx *g)
+{
+    bool send = false;
+
+    taskENTER_CRITICAL(&s_win_mux);
+    if (g->frame_owed && espix_display_frame_taken(g->frame_seq)) {
+        g->frame_owed   = false;
+        send            = !g->frame_queued;
+        g->frame_queued = true;
+    }
+    taskEXIT_CRITICAL(&s_win_mux);
+    if (send) {
+        const espix_input_event_t ev = { .kind = ESPIX_INPUT_FRAME };
+        if (g->events == NULL || xQueueSend(g->events, &ev, 0) != pdTRUE) {
+            g->frame_queued = false;
+        }
+    }
+}
+
+static void frame_owe(struct espix_gfx *g, uint32_t seq)
+{
+    taskENTER_CRITICAL(&s_win_mux);
+    g->frame_seq  = seq;
+    g->frame_owed = true;
+    taskEXIT_CRITICAL(&s_win_mux);
+    frame_check(g);
+}
 
 static bool rect_empty(espix_rect_t r)
 {
@@ -518,6 +554,25 @@ bool espix_gfx_win_draw(espix_gfx_win_t *c, espix_canvas_t *cv, int x, int y, es
     return true;
 }
 
+void espix_gfx_win_composited(espix_gfx_win_t *c, uint32_t seq)
+{
+    frame_owe(&c->g, seq);
+}
+
+/* The display took the canvas's changes: whoever waited on them gets a FRAME. Its task's. */
+static void gfx_taken(void)
+{
+    frame_check(&s_gfx);
+    if (s_win_lock == NULL) {
+        return;
+    }
+    win_lock();
+    for (espix_gfx_win_t *c = s_wins; c != NULL; c = c->next) {
+        frame_check(&c->g);
+    }
+    win_unlock();
+}
+
 void espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
 {
     taskENTER_CRITICAL(&s_win_mux);
@@ -652,7 +707,9 @@ void espix_gfx_present_rect(espix_gfx_t *g, int x, int y, int w, int h)
         return;
     }
     espix_canvas_damage(c, (espix_rect_t){ x, y, w, h });
+    const uint32_t seq = espix_canvas_seq(c);
     gfx_canvas_give(c);
+    frame_owe(g, seq);
 }
 
 void espix_gfx_present(espix_gfx_t *g)
@@ -672,7 +729,9 @@ void espix_gfx_present(espix_gfx_t *g)
     }
     espix_canvas_damage(c, (espix_rect_t){ 0, 0, espix_canvas_width(c),
                                            espix_canvas_height(c) });
+    const uint32_t seq = espix_canvas_seq(c);
     gfx_canvas_give(c);
+    frame_owe(g, seq);
 }
 
 void espix_gfx_unlock(espix_gfx_t *g)
@@ -760,7 +819,9 @@ void espix_gfx_present_surface(espix_gfx_t *g, const espix_gfx_surface_t *s)
 
     gfx_canvas_take(c);
     espix_canvas_scale_surface(c, s->s);
+    const uint32_t seq = espix_canvas_seq(c);
     gfx_canvas_give(c);
+    frame_owe(g, seq);
 }
 
 bool espix_gfx_present_rect_of(espix_gfx_t *g, const espix_surface_t *s, int x, int y, int w, int h)
@@ -796,7 +857,9 @@ bool espix_gfx_present_rect_of(espix_gfx_t *g, const espix_surface_t *s, int x, 
     } else {
         espix_canvas_blit_surface_rect(c, 0, 0, s, (espix_rect_t){ x, y, w, h });
     }
+    const uint32_t seq = espix_canvas_seq(c);
     gfx_canvas_give(c);
+    frame_owe(g, seq);
     return true;
 }
 
@@ -819,10 +882,13 @@ void espix_gfx_size(espix_gfx_t *g, int *w, int *h)
 
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
 {
-    if (g == NULL || ev == NULL || g->events == NULL) {
+    if (g == NULL || ev == NULL || g->events == NULL || xQueueReceive(g->events, ev, 0) != pdTRUE) {
         return false;
     }
-    return xQueueReceive(g->events, ev, 0) == pdTRUE;
+    if (ev->kind == ESPIX_INPUT_FRAME) {
+        g->frame_queued = false;
+    }
+    return true;
 }
 
 static esp_elf_symbol_table_t s_gfx_syms[] = {
@@ -849,6 +915,7 @@ static esp_elf_symbol_table_t s_gfx_syms[] = {
 void espix_proc_abi_gfx_register(void)
 {
     s_win_lock = xSemaphoreCreateMutex();
+    espix_display_set_taken_hook(gfx_taken);
     if (esp_elf_register_symbol(s_gfx_syms) != 0) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "could not publish the graphics symbols to apps");

@@ -139,6 +139,12 @@ void espix_gfx_present_surface(espix_gfx_t *g, const espix_gfx_surface_t *s);
  * POINTER events carry absolute canvas coordinates and the button mask; MOTION
  * carries a delta; KEY carries an X11 keysym (see espix_keysym_char() for the
  * character a key stands for).
+ *
+ * FRAME says what was last presented has been taken -- by the viewer, as the
+ * display sends it; with no viewer, at once; for a window, once the desktop has
+ * composited it, and not while it is hidden. A good time to draw the next
+ * frame: an app that waits for it draws at the viewer's pace. One is queued at
+ * a time, so an app that ignores them loses no other events.
  */
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev);
 

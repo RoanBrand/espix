@@ -295,6 +295,7 @@ static void desk_task(void *arg)
             t2      = esp_timer_get_time();
             appwin_turn();
             comp_flush();
+            appwin_flushed();
         } else {
             next_ms = IDLE_MS;
         }

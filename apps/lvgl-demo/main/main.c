@@ -81,6 +81,11 @@ int main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     signal(SIGHUP, on_signal);
 
+    /* The benchmark measures drawing, so it draws as fast as it can, not at a viewer's pace --
+     * unless LV_ESPIX_PACE says otherwise. */
+    if (strcmp(demo, "benchmark") == 0) {
+        setenv("LV_ESPIX_PACE", "0", 0);
+    }
     lv_init();
     lv_display_t *d = lv_espix_display_create(w, h);
     if (d == NULL) {
