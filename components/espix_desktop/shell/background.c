@@ -1,12 +1,14 @@
 /*
- * The icons down the desktop's left edge -- the programs on the filesystem it offers, then the
- * volumes mounted for the user. A click selects, a double click opens; a program that is not
- * installed shows greyed. The rest of the background is the compositor's plain colour, so only
- * this column is a surface.
+ * The icons down the desktop's left edge -- the entries in ~/Desktop (launchers.c), then the
+ * volumes mounted for the user. A click selects, a double click opens; an entry whose program
+ * is not installed shows greyed. The column follows ~/Desktop as files come and go. The rest of
+ * the background is the compositor's plain colour, so only this column is a surface.
  */
 
 #include <stdio.h>
 #include <string.h>
+
+#include "esp_heap_caps.h"
 
 #include "espix_fonts.h"
 #include "espix_icons.h"
@@ -22,38 +24,19 @@
 #define GAP     6
 #define COL_W   (CELL_W + 2 * LEFT)
 
-typedef struct {
-    const char *label;
-    const char *path;
-    const char *icon;
-    lv_color_t  colour;
-} launcher_t;
-
-static const launcher_t s_launchers[] = {
-    { "plasma", "/bin/plasma", ESPIX_ICON_SPARKLES,  LV_COLOR_MAKE(0x8E, 0x44, 0xAD) },
-    { "doom",   "/bin/doom",   ESPIX_ICON_GAMEPAD_2, LV_COLOR_MAKE(0xC0, 0x39, 0x2B) },
-};
-#define LAUNCHER_N ((int)(sizeof(s_launchers) / sizeof(s_launchers[0])))
+/* The entries shown; more are left out, the column being one screen high. */
+#define ICON_MAX 8
 
 static shell_layer_t s_bg;
 static lv_obj_t     *s_column;
-static lv_obj_t     *s_icon[LAUNCHER_N];
-static bool          s_avail[LAUNCHER_N];
+static desk_entry_t *s_ent;             /* ICON_MAX of them, in PSRAM */
+static int           s_nent;
+static uint32_t      s_ent_stamp;
+static lv_obj_t     *s_icon[ICON_MAX];
+static bool          s_avail[ICON_MAX];
 static espix_place_t s_vols[ESPIX_PLACES_MAX];
 static lv_obj_t     *s_vol_icon[ESPIX_PLACES_MAX];
 static int           s_nvols;
-
-/* fopen, not access(): LittleFS never implemented access(). */
-static bool installed(const char *path)
-{
-    FILE *f = fopen(path, "rb");
-
-    if (f == NULL) {
-        return false;
-    }
-    fclose(f);
-    return true;
-}
 
 static void select_only(lv_obj_t *o)
 {
@@ -78,10 +61,10 @@ static void icon_event(lv_event_t *e)
         return;
     }
     select_only(NULL);
-    if (i >= 0) {
-        s_avail[i] = installed(s_launchers[i].path);
+    if (i >= 0 && i < s_nent) {
+        s_avail[i] = entry_installed(&s_ent[i]);
         if (s_avail[i]) {
-            desk_launch(s_launchers[i].path);
+            entry_launch(&s_ent[i]);
         } else {
             lv_obj_add_state(o, LV_STATE_DISABLED);
         }
@@ -158,6 +141,24 @@ static void vols_build(void)
     }
 }
 
+/* The entries' icons, then the volumes', the column emptied first. */
+static void column_build(void)
+{
+    lv_obj_clean(s_column);
+    memset(s_icon, 0, sizeof(s_icon));
+    memset(s_vol_icon, 0, sizeof(s_vol_icon));
+    s_nvols = 0;
+    s_nent  = (s_ent != NULL) ? entries_desktop(s_ent, ICON_MAX) : 0;
+    for (int i = 0; i < s_nent; i++) {
+        s_avail[i] = entry_installed(&s_ent[i]);
+        s_icon[i]  = icon_new(s_ent[i].name, entry_glyph(&s_ent[i], true), s_ent[i].colour, i);
+        if (!s_avail[i]) {
+            lv_obj_add_state(s_icon[i], LV_STATE_DISABLED);
+        }
+    }
+    vols_build();
+}
+
 /* A volume came or went: the icons follow, without a reboot. */
 static void vols_refresh(void)
 {
@@ -203,21 +204,20 @@ bool background_start(void)
     lv_obj_set_scrollable(s_column, false);
     lv_obj_set_clickable(s_column, false);
 
-    for (int i = 0; i < LAUNCHER_N; i++) {
-        s_avail[i] = installed(s_launchers[i].path);
-        s_icon[i]  = icon_new(s_launchers[i].label, s_launchers[i].icon, s_launchers[i].colour, i);
-        if (!s_avail[i]) {
-            lv_obj_add_state(s_icon[i], LV_STATE_DISABLED);
-        }
+    if (s_ent == NULL) {
+        s_ent = heap_caps_calloc(ICON_MAX, sizeof(*s_ent), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
-    s_nvols = 0;
-    vols_build();
+    s_ent_stamp = entries_desktop_stamp();
+    column_build();
     return true;
 }
 
 void background_stop(void)
 {
     shell_layer_free(&s_bg);
+    heap_caps_free(s_ent);
+    s_ent    = NULL;
+    s_nent   = 0;
     s_column = NULL;
     s_nvols  = 0;
     memset(s_icon, 0, sizeof(s_icon));
@@ -231,8 +231,15 @@ void background_resized(void)
 
 void background_tick(void)
 {
-    for (int i = 0; i < LAUNCHER_N; i++) {
-        const bool now = installed(s_launchers[i].path);
+    const uint32_t stamp = entries_desktop_stamp();
+
+    if (stamp != s_ent_stamp) {
+        s_ent_stamp = stamp;
+        column_build();
+        return;
+    }
+    for (int i = 0; i < s_nent; i++) {
+        const bool now = entry_installed(&s_ent[i]);
 
         if (now != s_avail[i]) {
             s_avail[i] = now;
@@ -250,9 +257,9 @@ size_t background_describe(char *out, size_t len)
 {
     size_t n = 0;
 
-    for (int i = 0; i < LAUNCHER_N && n < len; i++) {
+    for (int i = 0; i < s_nent && n < len; i++) {
         const espix_rect_t r = shell_obj_rect(&s_bg, s_icon[i]);
-        n += (size_t)snprintf(out + n, len - n, "icon \"%s\" %d,%d %dx%d%s\n", s_launchers[i].label,
+        n += (size_t)snprintf(out + n, len - n, "icon \"%s\" %d,%d %dx%d%s\n", s_ent[i].name,
                               r.x, r.y, r.w, r.h, s_avail[i] ? "" : " missing");
     }
     for (int i = 0; i < s_nvols && n < len; i++) {

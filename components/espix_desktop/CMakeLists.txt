@@ -7,6 +7,7 @@ if(CONFIG_ESPIX_DESKTOP)
         "compositor.c"
         "window.c"
         "appwin.c"
+        "launchers.c"
         "input.c"
         "theme.c"
         "places.c"

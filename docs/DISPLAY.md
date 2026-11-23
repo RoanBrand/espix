@@ -232,6 +232,12 @@ apps.
   the start menu lists it, and the file extensions it opens. `desktop open
   <name>` opens one, `desktop open <path>` opens a file with whatever claims its
   extension, and Files does the same on a double click.
+- **Programs on the filesystem come from desktop entries** (`launchers.c`,
+  apps/README): the start menu lists `/usr/share/applications` and
+  `~/.local/share/applications` below the desktop's own apps, read again when
+  it opens if either changed, and the icon column shows `~/Desktop`'s entries,
+  looked for every 5 seconds, then the volumes mounted for esp under `/mnt` or
+  `/media`.
 - **Fonts and icons are generated.** Inter for the interface (12 to 20 px),
   DejaVu Sans Mono for the terminal (an 8x17 cell), Lucide for icons, rendered
   at 4 bits per pixel by `lv_font_conv` (`tools/gen-fonts.sh`) and committed

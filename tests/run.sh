@@ -310,6 +310,19 @@ if dev_session_start; then
         app=${stamp##*/.espix-target-}
         dev_install "$ESPIX_ROOT/fsroot/bin/$app" "/bin/$app" 755 >/dev/null \
             || printf '  %s /bin/%s not installed\n' "$(_espix_dim note:)" "$app"
+        # Its desktop entry, and its icon on the user's desktop when build-apps staged one.
+        entry="$ESPIX_ROOT/fsroot/usr/share/applications/$app.desktop"
+        if [ -f "$entry" ]; then
+            dev_run "sudo mkdir -p /usr/share/applications" >/dev/null 2>&1
+            dev_install "$entry" "/usr/share/applications/$app.desktop" 644 >/dev/null \
+                || printf '  %s the %s desktop entry not installed\n' "$(_espix_dim note:)" "$app"
+        fi
+        icon="$ESPIX_ROOT/fsroot/home/$ESPIX_USER/Desktop/$app.desktop"
+        if [ -f "$icon" ]; then
+            dev_run "mkdir -p /home/$ESPIX_USER/Desktop" >/dev/null 2>&1
+            dev_install "$icon" "/home/$ESPIX_USER/Desktop/$app.desktop" 644 >/dev/null \
+                || printf '  %s the %s desktop icon not installed\n' "$(_espix_dim note:)" "$app"
+        fi
     done
     dev_session_stop
 else

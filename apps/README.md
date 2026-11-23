@@ -229,13 +229,38 @@ insists. An app that clears `ISIG` with `tcsetattr`, as raw-mode programs do,
 gets Ctrl+C as a key, and so does one started without a terminal, from a
 desktop icon. The LVGL apps handle SIGINT by giving the screen back.
 
-**The desktop launches apps from an icon.** Double-clicking a desktop icon runs
-the program full-screen: it claims the screen, and the desktop reclaims it when
-the app exits or is killed. Adding a program is one row in the `s_launchers`
-table in `components/espix_desktop/shell/background.c` plus its ELF in `/bin`;
-the launcher and its waiter are `desk_launch()` in `desk.c`. The desktop also resets its pointer state on
-reclaim, because the click that started the app sent its *release* to the app --
-without that, the first click after every app would be swallowed.
+**The desktop launches apps from desktop entries**, the freedesktop.org
+`.desktop` files Linux desktops read. An app ships one as
+`apps/<name>/<name>.desktop`, which `tools/build-apps.sh` stages into
+`/usr/share/applications`, where the start menu lists it; with a `desktop-icon`
+file beside it, it goes to `~/Desktop` too and is an icon on the desktop. A
+user's own go in `~/.local/share/applications` (one of the same name replaces
+the system's; `Hidden=true` takes it away) and `~/Desktop`.
+
+    [Desktop Entry]
+    Type=Application
+    Name=doom
+    Exec=/bin/doom
+    Icon=gamepad-2
+    X-Espix-StopDesktop=true
+    X-Espix-Color=#C0392B
+
+`Exec` is a program on `/bin` or a path, and its arguments; `Icon` is a Lucide
+name (`terminal`, `folder`, `settings`, `hard-drive`, `gamepad-2`, `sparkles`
+and `app-window` are drawn at an icon's size, the rest only in the menu).
+How an entry starts:
+
+- `Terminal=true` runs the command in the desktop's terminal, as htop's does.
+- By default the app starts beside the desktop, with no terminal, and opens a
+  window or takes the screen as it runs, as `lvgl-demo` does.
+- `X-Espix-StopDesktop=true` stops the desktop first and starts it again when
+  the app ends: for a full-screen app that needs the desktop's PSRAM before it
+  loads, as doom does, which sizes its zone from what is free when it starts.
+  The desktop resets its pointer state on coming back, because the click that
+  started the app sent its *release* to the app.
+
+Files and `desktop open <path>` start a `.desktop` file they are given. The
+reader is `components/espix_desktop/launchers.c`.
 
 ## LVGL apps
 

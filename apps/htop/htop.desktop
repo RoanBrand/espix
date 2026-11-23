@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=htop
+Comment=Processes, memory and CPUs
+Exec=htop
+Icon=cpu
+Terminal=true

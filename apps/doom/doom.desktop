@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=doom
+Comment=Doom, the shareware episode; its WAD is fetched on the first start
+Exec=/bin/doom
+Icon=gamepad-2
+Terminal=false
+X-Espix-StopDesktop=true
+X-Espix-Color=#C0392B

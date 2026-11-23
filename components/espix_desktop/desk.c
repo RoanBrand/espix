@@ -747,50 +747,79 @@ static void appdata_prepare(const char *path)
     vTaskDelay(pdMS_TO_TICKS(4000));
 }
 
-/* On a task of its own: a download must not stop the desktop drawing its progress. */
+/* What a launch carries to its task: argv, its strings after it in the same block. */
+typedef struct {
+    bool  stop;
+    int   argc;
+    char *argv[];
+} launch_t;
+
+/*
+ * On a task of its own: a download must not stop the desktop drawing its progress. An app that
+ * needs the desktop's memory has the desktop stopped for it and started again after; any other
+ * runs beside it, opening a window or taking the screen as it goes, and is not waited for.
+ */
 static void launch_task(void *arg)
 {
-    char       *path   = arg;
-    char *const argv[] = { path, NULL };
-    espix_pid_t pid    = ESPIX_PID_NONE;
+    launch_t   *l   = arg;
+    espix_pid_t pid = ESPIX_PID_NONE;
 
-    appdata_prepare(path);
-
-    /* The app gets the PSRAM the desktop held, and no console shows in between. */
-    espix_display_hold(true);
-    espix_desktop_stop();
-
-    const esp_err_t err = espix_proc_spawn_elf(path, 1, (char **)argv, NULL, NULL, false, &pid);
-    s_launching = false;
+    appdata_prepare(l->argv[0]);
+    if (l->stop) {
+        /* The app gets the PSRAM the desktop held, and no console shows in between. */
+        espix_display_hold(true);
+        espix_desktop_stop();
+    }
+    const esp_err_t err = espix_proc_spawn_elf(l->argv[0], l->argc, l->argv, NULL, NULL, false, &pid);
     if (err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "cannot run %s: %s", path, esp_err_to_name(err));
-    } else {
-        (void)espix_proc_wait(pid, NULL, portMAX_DELAY);
+        espix_klog(ESPIX_KLOG_WARN, TAG, "cannot run %s: %s", l->argv[0], esp_err_to_name(err));
     }
-    espix_display_hold(false);
-    if (espix_display_canvas() != NULL) {
-        (void)espix_desktop_start();
+    if (l->stop) {
+        s_launching = false;
+        if (err == ESP_OK) {
+            (void)espix_proc_wait(pid, NULL, portMAX_DELAY);
+        }
+        espix_display_hold(false);
+        if (espix_display_canvas() != NULL) {
+            (void)espix_desktop_start();
+        }
     }
-    free(path);
+    free(l);
 }
 
-void desk_launch(const char *path)
+void desk_launch(int argc, char *const argv[], bool stop)
 {
-    if (s_launching) {
-        espix_klog(ESPIX_KLOG_INFO, TAG, "%s is already starting", path);
+    if (argc < 1) {
         return;
     }
-    char *copy = strdup(path);
-
-    if (copy == NULL) {
+    if (stop && s_launching) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "%s is already starting", argv[0]);
         return;
     }
-    s_launching = true;
+    size_t strings = 0;
+    for (int i = 0; i < argc; i++) {
+        strings += strlen(argv[i]) + 1;
+    }
+    launch_t *l = malloc(sizeof(*l) + sizeof(char *) * (size_t)(argc + 1) + strings);
+    if (l == NULL) {
+        return;
+    }
+    char *w = (char *)&l->argv[argc + 1];
+    for (int i = 0; i < argc; i++) {
+        l->argv[i] = w;
+        w = stpcpy(w, argv[i]) + 1;
+    }
+    l->argv[argc] = NULL;
+    l->argc       = argc;
+    l->stop       = stop;
+    s_launching   = s_launching || stop;
     if (espix_kthread_start(&(const espix_kthread_t){
-            .name = "espix:appstart", .fn = launch_task, .arg = copy,
+            .name = "espix:appstart", .fn = launch_task, .arg = l,
             .stack = 8192, .priority = 3, .core = tskNO_AFFINITY }, NULL) != ESP_OK) {
-        s_launching = false;
-        free(copy);
-        espix_klog(ESPIX_KLOG_WARN, TAG, "no task to start %s", path);
+        if (stop) {
+            s_launching = false;
+        }
+        espix_klog(ESPIX_KLOG_WARN, TAG, "no task to start %s", argv[0]);
+        free(l);
     }
 }

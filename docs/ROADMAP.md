@@ -1198,17 +1198,10 @@ order of what each unlocks:
     too, which the overlay covers: 300 KB of PSRAM unused under a 480x320 app,
     and on the S3 what refuses maximising `lvgl-demo` while a viewer is
     connected (an 800x568 frame and an 800x541 content at once).
-  - **Launchers from files.** The desktop's icons are a table in the build. The
-    freedesktop way is a `.desktop` file per program -- `Name=`, `Exec=`,
-    `Icon=`, and `Terminal=true` for one that runs in a terminal (htop) --
-    read from `/usr/share/applications` and `~/.local/share/applications`, with
-    `~/Desktop` for icons on the desktop. A graphical app needs no flag: it
-    opens its own window or takes the screen as it runs. An icon launch leaves
-    the desktop running, as a window needs it to. What espix adds is
-    `X-Espix-StopDesktop=true`, for a full-screen app that needs the desktop's
-    PSRAM (about 1.5 MB on the S3) before it loads: its claim would only hide
-    the desktop, which keeps what it holds, and doom sizes its zone from what is
-    free when it starts.
+  - **More of the desktop-entry format** (apps/README): an `Icon=` that is an
+    image file, not only a built-in name; `Categories` as submenus, and a menu
+    that scrolls past its twelve entries; `Path=`; and an app started from the
+    desktop running as the desktop's user, esp, where it now runs as root.
   - **Surviving `desktop stop`.** Its windows are closed (the apps get CLOSE);
     a desktop that starts again could adopt them instead.
   - A Wayland compatibility layer, the wire protocol for real clients, only

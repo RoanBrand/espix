@@ -17,6 +17,7 @@ static const char *const s_text[]  = { "txt", "md", "c", "h", "py", "sh", "conf"
 static const char *const s_image[] = { "jpg", "jpeg", NULL };
 static const char *const s_audio[] = { "mp3", "wav", "aac", "flac", NULL };
 static const char *const s_video[] = { "mjpg", "mjpeg", "avi", NULL };
+static const char *const s_entry[] = { "desktop", NULL };
 
 static void editor_open(const char *path);
 
@@ -29,6 +30,7 @@ static const desk_app_t s_apps[] = {
     { "photo",    "Photo",    ESPIX_ICON_IMAGE,     false, s_image, photo_open },
     { "music",    "Music",    ESPIX_ICON_MUSIC,     false, s_audio, music_open },
     { "video",    "Video",    ESPIX_ICON_FILM,      false, s_video, video_open },
+    { "launch",   "Launch",   ESPIX_ICON_APP_WINDOW, false, s_entry, entry_open_file },
 };
 #define APP_N (sizeof(s_apps) / sizeof(s_apps[0]))
 

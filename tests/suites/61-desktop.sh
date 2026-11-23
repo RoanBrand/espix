@@ -1,6 +1,7 @@
 # The desktop, driven over VNC: its apps open by name, the start menu and the taskbar work, a
-# dragged window reaches a viewer as copies with nothing left behind, its UI is never sent as a
-# lossy JPEG, and stopping it gives back what it held.
+# dragged window reaches a viewer as copies with nothing left behind and a corner resizes it,
+# its UI is never sent as a lossy JPEG, stopping it gives back what it held, and desktop
+# entries are its menu's programs and its icons.
 #
 # RESOURCES: exclusive -- one screen, and memory measured across it.
 #
@@ -121,6 +122,42 @@ else
     espix_fail "stopping gives back what it held" \
         "internal ${int_before}K then ${int_after}K, PSRAM ${ps_before}K then ${ps_after}K"
 fi
+
+# Launchers, from desktop entries. A user's own in ~/.local/share/applications joins the start
+# menu beside the apps' (lvgl-demo's, which the runner installed), and one of theirs with
+# Hidden=true takes the system's away; an entry in ~/Desktop is an icon, looked for every 5 s.
+launch_apps="/home/$ESPIX_USER/.local/share/applications"
+launch_desk="/home/$ESPIX_USER/Desktop"
+dev_run "desktop start; mkdir -p $launch_apps; mkdir -p $launch_desk" >/dev/null 2>&1
+printf '[Desktop Entry]\nType=Application\nName=Test window\nExec=/bin/lvgl-demo -s 320x240 widgets\n' \
+    > "$DESK_DIR/espix-test.desktop"
+printf '[Desktop Entry]\nType=Application\nName=lvgl-demo\nExec=/bin/lvgl-demo\nHidden=true\n' \
+    > "$DESK_DIR/lvgl-demo.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Test icon\nExec=htop\nTerminal=true\n' \
+    > "$DESK_DIR/espix-icon.desktop"
+dev_push "$DESK_DIR/espix-test.desktop" "$launch_apps/espix-test.desktop" >/dev/null
+dev_push "$DESK_DIR/lvgl-demo.desktop" "$launch_apps/lvgl-demo.desktop" >/dev/null
+"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1
+menu=$(dev_run "desktop ls" | grep '^menu')
+assert_contains "the start menu lists a user's desktop entry" "menu espix-test " "$menu"
+assert_not_contains "and a user's Hidden=true takes the system's away" "menu lvgl-demo " "$menu"
+"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu espix-test)" "sleep:6" >/dev/null 2>&1
+assert_contains "an entry chosen there starts its app beside the desktop, in a window" \
+    'window "lvgl-demo"' "$(dev_run 'desktop ls')"
+assert_contains "and the desktop keeps the screen" "owner is desktop" "$(dev_run 'desktop status' 2>&1)"
+
+dev_push "$DESK_DIR/espix-icon.desktop" "$launch_desk/espix-icon.desktop" >/dev/null
+sleep 6
+icon=$(dev_desk_at icon "Test icon")
+assert_contains "an entry put in ~/Desktop becomes an icon" "," "$icon"
+windows=$(dev_run 'desktop ls' | grep -c '^window')
+"$PY" "$VK" "$ESPIX_HOST" "dbl:$icon" "sleep:3" >/dev/null 2>&1
+assert_eq "and a Terminal=true one opens a terminal to run in" "$((windows + 1))" \
+    "$(dev_run 'desktop ls' | grep -c '^window')"
+dev_run "rm $launch_desk/espix-icon.desktop" >/dev/null 2>&1
+sleep 6
+assert_not_contains "and the icon goes with the file" '"Test icon"' "$(dev_run 'desktop ls')"
+dev_run "desktop stop; rm $launch_apps/espix-test.desktop; rm $launch_apps/lvgl-demo.desktop" >/dev/null 2>&1
 
 dev_run "rm /home/$ESPIX_USER/desk-test.jpg" >/dev/null 2>&1
 case $desk_vnc_was in *stopped*) dev_run "vnc stop" >/dev/null ;; esac

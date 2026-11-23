@@ -1,10 +1,14 @@
 /*
- * The start menu: the desktop's own apps, a divider, then the two that end the session --
- * where every desktop keeps them, so a slip on "about" is not a slip on "power off".
+ * The start menu: the desktop's own apps, the applications installed as desktop entries
+ * (launchers.c), then the two that end the session -- where every desktop keeps them, so a slip
+ * on "about" is not a slip on "power off". The entries are read again when the menu opens, if
+ * their directories changed.
  */
 
 #include <stdio.h>
 #include <string.h>
+
+#include "esp_heap_caps.h"
 
 #include "espix_icons.h"
 
@@ -31,20 +35,37 @@ static const item_t s_items[] = {
     { "poweroff", "Power off", ESPIX_ICON_POWER },
 };
 #define ITEM_N ((int)(sizeof(s_items) / sizeof(s_items[0])))
+/* Where the entries go: after the desktop's own apps, before the divider above the session. */
+#define APPS_AT 4
+#define APPS_MAX 12
 
 static shell_layer_t s_menu;
 static lv_obj_t     *s_row[ITEM_N];
+static lv_obj_t     *s_app_row[APPS_MAX];
+static desk_entry_t *s_apps;            /* APPS_MAX of them, in PSRAM */
+static int           s_napps;
+static uint32_t      s_apps_stamp;
 static bool          s_open;
 
-/* The rows, the divider, the padding and the border: the layout LVGL will make. */
+/* The rows, the dividers, the padding and the border: the layout LVGL will make. */
 static int menu_h(void)
 {
-    int h = 2 * PAD + 2;
+    int h = 2 * PAD + 2 + s_napps * ROW_H + (s_napps > 0 ? DIVIDER_H : 0);
 
     for (int i = 0; i < ITEM_N; i++) {
         h += (s_items[i].name == NULL) ? DIVIDER_H : ROW_H;
     }
     return h;
+}
+
+static void app_clicked(lv_event_t *e)
+{
+    const int i = (int)(intptr_t)lv_event_get_user_data(e);
+
+    shell_menu_show(false);
+    if (i < s_napps) {
+        entry_launch(&s_apps[i]);
+    }
 }
 
 static void item_clicked(lv_event_t *e)
@@ -64,8 +85,79 @@ static void item_clicked(lv_event_t *e)
     }
 }
 
+static void divider(lv_obj_t *scr)
+{
+    lv_obj_t *d = lv_obj_create(scr);
+
+    lv_obj_remove_style_all(d);
+    lv_obj_set_size(d, LV_PCT(100), DIVIDER_H);
+    lv_obj_set_style_border_side(d, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(d, 1, 0);
+    lv_obj_set_style_border_color(d, desk_pal.edge, 0);
+}
+
+static lv_obj_t *row(lv_obj_t *scr, const char *icon, const char *label, lv_event_cb_t cb, void *arg)
+{
+    lv_obj_t *r = lv_obj_create(scr);
+
+    lv_obj_remove_style_all(r);
+    theme_item(r);
+    lv_obj_set_size(r, LV_PCT(100), ROW_H);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(r, 10, 0);
+    lv_obj_set_clickable(r, true);
+    lv_obj_set_scrollable(r, false);
+    lv_obj_add_event_cb(r, cb, LV_EVENT_CLICKED, arg);
+
+    theme_icon(r, icon, 16);
+    lv_obj_t *l = lv_label_create(r);
+    lv_label_set_text(l, label);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_flex_grow(l, 1);
+    return r;
+}
+
+static void menu_build(void)
+{
+    lv_obj_t *scr = shell_layer_screen(&s_menu);
+
+    lv_obj_clean(scr);
+    memset(s_row, 0, sizeof(s_row));
+    memset(s_app_row, 0, sizeof(s_app_row));
+    for (int i = 0; i < ITEM_N; i++) {
+        if (i == APPS_AT && s_napps > 0) {
+            divider(scr);
+            for (int k = 0; k < s_napps; k++) {
+                s_app_row[k] = row(scr, entry_glyph(&s_apps[k], false), s_apps[k].name, app_clicked,
+                                   (void *)(intptr_t)k);
+            }
+        }
+        if (s_items[i].name == NULL) {
+            divider(scr);
+            continue;
+        }
+        s_row[i] = row(scr, s_items[i].icon, s_items[i].label, item_clicked, (void *)&s_items[i]);
+    }
+}
+
+/* The entries as they are now, and the menu built and sized for them. */
+static void menu_refresh(void)
+{
+    s_apps_stamp = entries_apps_stamp();
+    s_napps      = (s_apps != NULL) ? entries_apps(s_apps, APPS_MAX) : 0;
+    (void)shell_layer_resize(&s_menu, 2, desk_canvas_h() - DESK_PANEL_H - menu_h(), MENU_W, menu_h());
+    menu_build();
+}
+
 bool menu_start(void)
 {
+    if (s_apps == NULL) {
+        s_apps = heap_caps_calloc(APPS_MAX, sizeof(*s_apps), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    s_apps_stamp = entries_apps_stamp();
+    s_napps      = (s_apps != NULL) ? entries_apps(s_apps, APPS_MAX) : 0;
+
     const int h = menu_h();
 
     if (!shell_layer_init(&s_menu, DESK_BAND_POPUP, 2, desk_canvas_h() - DESK_PANEL_H - h,
@@ -80,34 +172,7 @@ bool menu_start(void)
     lv_obj_set_style_pad_all(scr, PAD, 0);
     lv_obj_set_style_pad_row(scr, 0, 0);
     lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
-
-    for (int i = 0; i < ITEM_N; i++) {
-        if (s_items[i].name == NULL) {
-            lv_obj_t *d = lv_obj_create(scr);
-            lv_obj_remove_style_all(d);
-            lv_obj_set_size(d, LV_PCT(100), DIVIDER_H);
-            lv_obj_set_style_border_side(d, LV_BORDER_SIDE_BOTTOM, 0);
-            lv_obj_set_style_border_width(d, 1, 0);
-            lv_obj_set_style_border_color(d, desk_pal.edge, 0);
-            s_row[i] = NULL;
-            continue;
-        }
-        lv_obj_t *r = lv_obj_create(scr);
-        lv_obj_remove_style_all(r);
-        theme_item(r);
-        lv_obj_set_size(r, LV_PCT(100), ROW_H);
-        lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
-        lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_column(r, 10, 0);
-        lv_obj_set_clickable(r, true);
-        lv_obj_set_scrollable(r, false);
-        lv_obj_add_event_cb(r, item_clicked, LV_EVENT_CLICKED, (void *)&s_items[i]);
-
-        theme_icon(r, s_items[i].icon, 16);
-        lv_obj_t *l = lv_label_create(r);
-        lv_label_set_text_static(l, s_items[i].label);
-        s_row[i] = r;
-    }
+    menu_build();
     shell_layer_show(&s_menu, false);
     s_open = false;
     return true;
@@ -117,7 +182,11 @@ void menu_stop(void)
 {
     shell_layer_free(&s_menu);
     memset(s_row, 0, sizeof(s_row));
-    s_open = false;
+    memset(s_app_row, 0, sizeof(s_app_row));
+    heap_caps_free(s_apps);
+    s_apps  = NULL;
+    s_napps = 0;
+    s_open  = false;
 }
 
 void menu_resized(void)
@@ -134,6 +203,9 @@ void shell_menu_show(bool on)
 {
     if (s_menu.layer == NULL || s_open == on) {
         return;
+    }
+    if (on && entries_apps_stamp() != s_apps_stamp) {
+        menu_refresh();
     }
     s_open = on;
     if (on) {
@@ -161,6 +233,10 @@ size_t menu_describe(char *out, size_t len)
             n += (size_t)snprintf(out + n, len - n, "menu %s %d,%d %dx%d\n", s_items[i].name,
                                   r.x, r.y, r.w, r.h);
         }
+    }
+    for (int i = 0; i < s_napps && n < len; i++) {
+        const espix_rect_t r = shell_obj_rect(&s_menu, s_app_row[i]);
+        n += (size_t)snprintf(out + n, len - n, "menu %s %d,%d %dx%d\n", s_apps[i].id, r.x, r.y, r.w, r.h);
     }
     return (n < len) ? n : len;
 }

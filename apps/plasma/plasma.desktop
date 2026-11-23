@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=plasma
+Comment=The graphics and input ABI, full screen
+Exec=/bin/plasma
+Icon=sparkles
+Terminal=false
+X-Espix-StopDesktop=true
+X-Espix-Color=#8E44AD

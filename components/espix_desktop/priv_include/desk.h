@@ -58,8 +58,42 @@ bool desk_run_sync(espix_desktop_fn_t fn, void *arg);
 int desk_canvas_w(void);
 int desk_canvas_h(void);
 
-/* An app from the filesystem, full screen: the desktop goes, and comes back after. */
-void desk_launch(const char *path);
+/* An app from the filesystem, argv[0] its path. stop: the desktop goes for it and comes back
+ * after, for a full-screen app that needs its memory; else it runs beside the desktop. */
+void desk_launch(int argc, char *const argv[], bool stop);
+
+/* ------------------------------------------------------------------ */
+/* Launchers: desktop entries (launchers.c)                            */
+/* ------------------------------------------------------------------ */
+
+/* The desktop's user, as places.c has it. */
+#define DESK_HOME "/home/esp"
+
+typedef struct {
+    char       id[40];          /* the file's name less .desktop */
+    char       name[40];
+    char       exec[160];       /* its field codes dropped */
+    char       icon[24];        /* a Lucide name */
+    lv_color_t colour;          /* the icon's tile */
+    bool       terminal;        /* runs in the desktop's terminal */
+    bool       stop;            /* X-Espix-StopDesktop */
+    bool       nodisplay;
+} desk_entry_t;
+
+/* The applications the start menu lists, by name: the system's, the user's replacing theirs. */
+int         entries_apps(desk_entry_t *out, int max);
+/* The entries in ~/Desktop, by name. */
+int         entries_desktop(desk_entry_t *out, int max);
+/* Fingerprints of the two lists' directories: a change means reading them again. */
+uint32_t    entries_apps_stamp(void);
+uint32_t    entries_desktop_stamp(void);
+/* Is its program there to run? */
+bool        entry_installed(const desk_entry_t *e);
+void        entry_launch(const desk_entry_t *e);
+/* Its icon at a tile's size (large) or a menu's; a name without one is app-window. */
+const char *entry_glyph(const desk_entry_t *e, bool large);
+/* A .desktop file opened from Files or `desktop open`: started. */
+void        entry_open_file(const char *path);
 
 /* Apps' windows (appwin.c): offered to espix_gfx while the desktop runs, and their commits
  * taken each turn, before composing. */

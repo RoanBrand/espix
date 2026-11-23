@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=LVGL demo
+Comment=LVGL's widgets demo, in a window
+Exec=/bin/lvgl-demo widgets
+Icon=app-window
+Terminal=false

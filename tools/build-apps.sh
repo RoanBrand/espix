@@ -60,6 +60,22 @@ mkdir -p "$stage_dir"
 # the development fsroot/bin and a release's clean factory root alike.
 manifest_dir="$(dirname "$stage_dir")/etc/apps"
 
+# An app's desktop entry (apps/<name>/<name>.desktop) goes to usr/share/applications beside
+# this stage root, where the start menu reads it, and to the user's Desktop as well when the app
+# has a `desktop-icon` file. Copied every time, as the manifest is.
+entry_dir="$(dirname "$stage_dir")/usr/share/applications"
+icon_dir="$(dirname "$stage_dir")/home/esp/Desktop"
+stage_entry() {
+    rm -f "$entry_dir/$name.desktop" "$icon_dir/$name.desktop"
+    [ -f "$app/$name.desktop" ] || return 0
+    mkdir -p "$entry_dir"
+    cp "$app/$name.desktop" "$entry_dir/"
+    if [ -f "$app/desktop-icon" ]; then
+        mkdir -p "$icon_dir"
+        cp "$app/$name.desktop" "$icon_dir/"
+    fi
+}
+
 # Idempotent, and deliberately not part of the "is it newer" decision below: a
 # manifest edited without touching a source line is a cheap copy here, and a
 # rootfs whose etc/apps was deleted still gets one back.
@@ -143,6 +159,7 @@ for name in "${names[@]}"; do
     if [ -f "$app/targets" ] && ! grep -qx "$target" "$app/targets"; then
         rm -f "$stage_dir/$name" "$stage_dir/.espix-target-$name"
         stage_manifest
+        stage_entry
         echo "build-apps: $name: not for $target (apps/$name/targets)"
         continue
     fi
@@ -179,6 +196,7 @@ for name in "${names[@]}"; do
         fi
         if [ -z "$newer" ]; then
             stage_manifest
+            stage_entry
             echo "build-apps: $name is up to date"
             continue
         fi
@@ -216,6 +234,7 @@ for name in "${names[@]}"; do
     fi
     printf '%s\n' "$target" > "$stamp"
     stage_manifest
+    stage_entry
     echo "build-apps: staged $name ($(wc -c < "$staged" | tr -d ' ') bytes)"
 done
 
