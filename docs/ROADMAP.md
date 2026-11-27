@@ -1260,18 +1260,13 @@ through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
 elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
 unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
 help for an app's LVGL"). Each of these is an experiment for a number, not a
-decision. The first is what Bevel OS, a desktop on an S3 driving VGA from a
-PSRAM framebuffer, does about the same bandwidth
-([its write-up](https://betterstack.com/community/guides/ai/bevel-os-esp32-desktop/));
-our scan-out is the encoder reading the canvas, not a display. Two more of its
-lessons are done (DISPLAY.md): the encoder reads the canvas without a copy, and
-the pointer is drawn on the way out, or by the viewer:
-
-- **Damage composed in internal RAM, PSRAM written once.** Each layer's blit is
-  a PSRAM read and write, and where windows overlap a canvas pixel is written
-  once per layer. Composing a damaged region in an internal-RAM strip and
-  copying it out once is Bevel's way; the strip comes out of the ~110 KB the S3
-  has free, so `desktop bench` and `redraw` decide whether it pays.
+decision. What Bevel OS, a desktop on an S3 driving VGA from a PSRAM
+framebuffer, does about the same bandwidth
+([its write-up](https://betterstack.com/community/guides/ai/bevel-os-esp32-desktop/))
+is done here (DISPLAY.md), our scan-out being the encoder reading the canvas:
+the encoder reads the canvas without a copy, the pointer is drawn on the way
+out or by the viewer, and each damaged pixel is written once -- by composing
+top-down, which made an internal-RAM strip unnecessary. What is left:
 
 - **The S3's memory system: what is left.** 64-byte data-cache lines and a 32 KB
   instruction cache are its defaults now (`sdkconfig.defaults.esp32s3`, with

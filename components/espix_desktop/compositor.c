@@ -759,24 +759,59 @@ static void outline_draw(espix_canvas_t *c, espix_rect_t r)
     }
 }
 
+#define FRAG_MAX 32
+
+/* Layers below `top` over f, bottom first: for a region that could not be kept as a fragment. */
+static void paint_below(espix_canvas_t *c, int top, espix_rect_t f)
+{
+    espix_canvas_fill(c, f, lv_color_to_u16(desk_pal.desktop));
+    for (int j = 0; j < top; j++) {
+        if (!s_layers[j]->hidden) {
+            layer_compose(c, s_layers[j], f);
+        }
+    }
+}
+
+/*
+ * Top layer first, each given only what no layer above it covers: every layer is opaque, so each
+ * canvas pixel is written once, where drawing bottom-up wrote a pixel once per layer over it.
+ */
 static void repair(espix_canvas_t *c, espix_rect_t r)
 {
-    int first = 0;
+    espix_rect_t frag[FRAG_MAX], next[FRAG_MAX];
+    size_t       nf = 1;
 
-    /* A layer that covers the region hides everything under it. */
-    for (int i = s_n - 1; i >= 0; i--) {
-        if (!s_layers[i]->hidden && desk_rect_inside(r, comp_layer_rect(s_layers[i]))) {
-            first = i;
-            break;
+    frag[0] = r;
+    for (int i = s_n - 1; i >= 0 && nf > 0; i--) {
+        desk_layer_t      *l  = s_layers[i];
+        const espix_rect_t lr = comp_layer_rect(l);
+        size_t             nn = 0;
+
+        if (l->hidden) {
+            continue;
         }
-    }
-    if (s_n == 0 || !desk_rect_inside(r, comp_layer_rect(s_layers[first]))) {
-        espix_canvas_fill(c, r, lv_color_to_u16(desk_pal.desktop));
-    }
-    for (int i = first; i < s_n; i++) {
-        if (!s_layers[i]->hidden) {
-            layer_compose(c, s_layers[i], r);
+        for (size_t k = 0; k < nf; k++) {
+            espix_rect_t parts[4];
+            size_t       np = 1;
+
+            parts[0] = frag[k];
+            if (desk_rect_overlap(frag[k], lr)) {
+                layer_compose(c, l, desk_rect_meet(frag[k], lr));
+                np = desk_rect_cut(frag[k], lr, parts);
+            }
+            for (size_t j = 0; j < np; j++) {
+                if (nn < FRAG_MAX) {
+                    next[nn++] = parts[j];
+                } else {
+                    paint_below(c, i, parts[j]);
+                }
+            }
         }
+        memcpy(frag, next, nn * sizeof(frag[0]));
+        nf = nn;
+    }
+    for (size_t k = 0; k < nf; k++) {
+        espix_canvas_fill(c, frag[k], lv_color_to_u16(desk_pal.desktop));
     }
     outline_draw(c, r);
 }

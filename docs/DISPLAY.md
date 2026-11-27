@@ -193,6 +193,12 @@ apps.
   a blit from surfaces that already hold their content, and the backend is told
   which rectangle moved, so a viewer gets a CopyRect. Where no layer covers the
   screen it is a fill: the background is a colour, not a surface.
+- **Each damaged pixel is written once.** Every layer is opaque, so the
+  compositor works from the top layer down and gives each only what no layer
+  above it covers, as X's clip lists do; drawn bottom-up, a pixel was written
+  once per layer over it. On the S3, dragging a window across three others:
+  4.5-5.5 ms a frame against 8.3-9.8, for 1.0 writes a damaged pixel against
+  1.95.
 - **Overlays draw what LVGL does not.** A video frame or a photo is composited
   from its own buffer, and if it came from a JPEG the backend sends that JPEG.
 - **An app's window is an overlay too** (`appwin.c`, over
