@@ -131,6 +131,9 @@ struct espix_canvas {
     espix_rect_t     cursor;      /* where the pointer's sprite is drawn, or empty */
     uint32_t         seq;         /* one more for every change */
     uint32_t         taken;       /* the seq the backend has taken everything up to */
+    bool             reading;     /* the backend reads px without the lock */
+    espix_px_t      *read_px;     /* the pixels it reads */
+    espix_px_t      *retired;     /* those pixels, resized away while it reads */
 };
 
 /*
@@ -308,10 +311,13 @@ esp_err_t espix_canvas_resize(espix_canvas_t *c, int w, int h)
     c->photo_fn = NULL;
     espix_canvas_damage(c, (espix_rect_t){ 0, 0, w, h });
 
+    /* The backend's read goes on in the old pixels, freed when it ends. */
+    if (c->reading && old == c->read_px) {
+        c->retired = old;
+        old        = NULL;
+    }
     espix_canvas_unlock(c);
 
-    /* Nothing can still reference it: the swap was under the lock, and no
-     * caller holds a pixel pointer across an unlock. */
     buf_free(old);
     return ESP_OK;
 }
@@ -440,6 +446,22 @@ uint32_t espix_canvas_seq(const espix_canvas_t *c) { return c->seq; }
 
 void espix_canvas_mark_taken(espix_canvas_t *c) { c->taken = c->seq; }
 
+void espix_canvas_read_begin(espix_canvas_t *c)
+{
+    c->reading = true;
+    c->read_px = c->px;
+}
+
+void espix_canvas_read_end(espix_canvas_t *c)
+{
+    espix_px_t *old = c->retired;
+
+    c->reading = false;
+    c->read_px = NULL;
+    c->retired = NULL;
+    buf_free(old);
+}
+
 static espix_display_taken_hook_t s_taken_hook;
 
 void espix_display_set_taken_hook(espix_display_taken_hook_t fn)
@@ -528,6 +550,12 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy, 
 {
     c->seq++;
     damage_notify();
+
+    if (c->reading) {
+        c->move_follow = false;
+        espix_canvas_damage(c, r);
+        return;
+    }
 
     if (c->nmoves == 1 && follow && c->move_follow) {
         espix_move_t *m = &c->moves[0];

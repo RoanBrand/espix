@@ -237,8 +237,8 @@ resolver, calling the region-aware allocator.
 
 **Free PSRAM must stay above 256 KB**, the kernel's headroom; below it, an app's
 request to grow is refused. Nothing is reserved for the display. Its largest
-allocations -- a canvas and each viewer's staging copy, 940 KB each at 800x600 --
-already exist while an app draws at the display's size, and are only made anew
+allocation -- the canvas, 940 KB at 800x600 -- already exists while an app draws
+at the display's size, and are only made anew
 when an app that borrowed another size (Doom's 320x240) gives it back. That
 restore is tried when the app releases the screen and, if its memory is still
 held, kept pending and done when the app's memory returns at exit

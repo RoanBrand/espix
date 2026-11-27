@@ -1257,37 +1257,18 @@ order of what each unlocks:
 
 Where the time goes, measured with `lvgl-demo` at 800x600 over TigerVNC on the
 S3: LVGL renders a frame in 41 ms on average in a band, a whole-frame copy
-between two PSRAM buffers costs 16-20 ms (the encoder's staging copy, an app's
-band), and ZRLE encodes a full update in about 90 ms, so a viewer of the
+between two PSRAM buffers costs 16-20 ms (an app's band), and ZRLE encodes a full update in about 90 ms, so a viewer of the
 Analytics gauges gets 8.5 updates a second. The S31 renders in 22 ms, copies
 through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
 elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
 unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
 help for an app's LVGL"). Each of these is an experiment for a number, not a
-decision. The first three are what Bevel OS, a desktop on an S3 driving VGA from
+decision. The first two are what Bevel OS, a desktop on an S3 driving VGA from
 a PSRAM framebuffer, does about the same bandwidth
 ([its write-up](https://betterstack.com/community/guides/ai/bevel-os-esp32-desktop/));
-our scan-out is the encoder reading the canvas, not a display:
+our scan-out is the encoder reading the canvas, not a display, and a third, the
+encoder reading the canvas without a copy, is done (DISPLAY.md):
 
-- **Encode behind the compositor, not from a copy.** Bevel writes a region only
-  behind the line the display has already read, which keeps a frame from
-  tearing without a second framebuffer -- and its copies there ran 6.9 ms to
-  0.55, the rows still in the cache. The encoder copies the whole canvas into a
-  960 KB stage (16-20 ms on the S3) so the compositor may write while it
-  encodes. Encoding straight from the canvas a band at a time, the compositor
-  holding off the band being read (or writing it and marking it damaged
-  again), would drop both the copy and the buffer: the largest single win on
-  the S3, in time and in PSRAM, and cheaper than "flip, don't copy" below.
-  What it must keep: an update's damage, its move and its pixels are one
-  snapshot. Drawing mid-encode is harmless (its damage goes next time), but a
-  canvas move mid-encode is not -- the next CopyRect would copy pixels the
-  viewer was sent from after the move. So a move waits for the read to end, or
-  becomes damage while one is in flight; the desktop's drag can defer to its
-  next tick instead. The sink must never send while the canvas is held, and an
-  S3 app drawing in the canvas then shares rows with the encoder, not a copy:
-  measured on the S3 against today's parallel copy, since the S31's copy is
-  the PPA's. Today, full-screen damage there: 15.9 ms of copy in a 57.5 ms
-  update, beside 36.8 of encode and 3.5 on the wire.
 - **The pointer drawn on the way out.** The cursor is save-under in the canvas:
   every move writes the canvas twice, damages two boxes, and every copy is
   fixed up around it. Drawn into what the encoder sends instead, a move
@@ -1308,17 +1289,14 @@ our scan-out is the encoder reading the canvas, not a display:
   experimental and temperature-sensitive, so it is a board's choice, never a
   default; not on the board here, whose flash already loses bits at 80. The
   S31's caches are fixed and its PSRAM already at its top speed.
-- **Copies by DMA, not the CPU, on the S3.** The S31's staging copy is the
-  PPA's; the S3's is a `memcpy`. The S3's GDMA (`esp_async_memcpy`, which takes
-  PSRAM) could do it, and an LVGL app's band: drawing in a band rather than the
+- **Copies by DMA, not the CPU, on the S3.** The S3's GDMA (`esp_async_memcpy`,
+  which takes PSRAM) could do an LVGL app's band, which the S31's PPA does: drawing in a band rather than the
   canvas gave a viewer 6.3 updates a second rather than 4.3, but cost LVGL 22
   ms a frame of copying, 28 frames a second down to 19.
 - **Flip, don't copy.** A canvas of two buffers: the owner draws in the back one
-  and present swaps them, as DRM's page flip does, and the encoder reads the
-  front one with neither a staging copy nor a wait on the lock. One frame of
-  PSRAM more (940 KB at 800x600): easy on the S31, dear on the S3. A cheaper
-  half-way is a generation count: encode from the canvas itself and resend
-  what changed under it.
+  and present swaps them, as DRM's page flip does. The encoder already reads
+  the canvas itself without the lock, so a flip now buys only updates that never
+  mix two frames, at a frame of PSRAM (940 KB at 800x600).
 - **Encoding chosen by its cost, not the client's order.** The wire is 1-3 ms
   an update on a LAN and ZRLE's encode 120-200, its zlib already at level 1, so
   on the S3 the cheaper hextile may deliver more frames even when a client lists

@@ -429,11 +429,6 @@ static struct {
     uint64_t copy_us;
     /* ...and what the staging copy was carrying: the copy is the largest item
      * in the phase, and its size is the question. */
-    uint32_t stage_rects;
-    uint64_t stage_px;
-    uint32_t stage_big_px;
-    uint16_t stage_big_w;
-    uint16_t stage_big_h;
 } s_phase;
 
 /*
@@ -996,6 +991,15 @@ typedef struct {
 
 #define SUBRECT_MAX 255
 
+/* A tile's pixels, read once: the canvas may change under an encoder that reads a pixel twice. */
+static const espix_px_t *tile_take(espix_px_t *tile, const espix_px_t *px, int stride, int tw, int th)
+{
+    for (int y = 0; y < th; y++) {
+        memcpy(tile + (size_t)y * tw, px + (size_t)y * stride, (size_t)tw * sizeof(espix_px_t));
+    }
+    return tile;
+}
+
 static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
                              int tw, int th, const rfb_pf_t *pf, uint8_t *row)
 {
@@ -1220,13 +1224,15 @@ static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
 static void enc_hextile(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
                         const rfb_pf_t *pf, uint8_t *row)
 {
+    espix_px_t tile[16 * 16];       /* internal RAM: each pixel is read again as it is encoded */
+
     for (int ty = 0; ty < r.h && !s->bad; ty += 16) {
         const int th = (r.h - ty) < 16 ? (r.h - ty) : 16;
 
         for (int tx = 0; tx < r.w && !s->bad; tx += 16) {
             const int tw = (r.w - tx) < 16 ? (r.w - tx) : 16;
-            enc_hextile_tile(s, px + (size_t)(r.y + ty) * stride + (r.x + tx),
-                             stride, tw, th, pf, row);
+            enc_hextile_tile(s, tile_take(tile, px + (size_t)(r.y + ty) * stride + (r.x + tx), stride, tw, th),
+                             tw, tw, th, pf, row);
         }
     }
 }
@@ -1315,26 +1321,6 @@ static void tight_head(sink_t *s, uint8_t ctl, size_t n)
     sink_write(s, hdr, (size_t)k);
 }
 
-/*
- * The rectangle the encoder was handed, put back on the stage at canvas stride.
- *
- * Only for the update that has to fall back: nothing has announced the
- * rectangle as Tight yet, but its pixels are in the encoder's input rather than
- * in the stage, and Hextile reads the stage.
- */
-static void tight_restage(espix_rect_t r, espix_px_t *stage, int cw)
-{
-    const espix_px_t *in = espix_display_jpeg_input((size_t)r.w * (size_t)r.h);
-
-    if (in == NULL) {
-        return;
-    }
-    for (int y = 0; y < r.h; y++) {
-        memcpy(stage + (size_t)(r.y + y) * cw + r.x,
-               in + (size_t)y * r.w, (size_t)r.w * sizeof(espix_px_t));
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /* Connection state                                                    */
 /* ------------------------------------------------------------------ */
@@ -1356,8 +1342,8 @@ int64_t   last_rx_us;     /* when anything at all was last heard from it */
     bool      desksize;       /* ...or it takes the older DesktopSize instead */
     bool      logged_req;     /* the first request is worth one line */
     bool      logged_send;    /* and so is the first update */
-    int       stage_w, stage_h; /* the size stage and row were allocated for */
-    espix_px_t *stage;        /* canvas copy, so encoding is off the lock */
+    int       fb_w, fb_h;     /* the canvas size the client and row were set up for */
+    espix_px_t *tile;         /* one ZRLE tile, taken whole from the canvas to encode */
     espix_rect_t cursor_sent; /* where the pointer's sprite was in the last update */
     bool        zrle;         /* ...and it speaks ZRLE: palettes and runs, deflated */
     tdefl_compressor *zs;     /* the connection's one deflate stream */
@@ -1612,8 +1598,8 @@ static bool enc_zrle(sink_t *s, rfb_conn_t *c, const espix_px_t *px, int stride,
         const int th = (r.h - ty < ZRLE_TILE) ? r.h - ty : ZRLE_TILE;
         for (int tx = 0; tx < r.w; tx += ZRLE_TILE) {
             const int    tw   = (r.w - tx < ZRLE_TILE) ? r.w - tx : ZRLE_TILE;
-            const size_t n    = zrle_tile(c->zin, px + (size_t)(r.y + ty) * stride + r.x + tx, stride,
-                                          tw, th, &c->pf, cpb, coff);
+            const espix_px_t *t = tile_take(c->tile, px + (size_t)(r.y + ty) * stride + r.x + tx, stride, tw, th);
+            const size_t n    = zrle_tile(c->zin, t, tw, tw, th, &c->pf, cpb, coff);
             const bool   last = (ty + th >= r.h) && (tx + tw >= r.w);
             if (!zrle_deflate(c, c->zin, n, &zlen, last ? TDEFL_SYNC_FLUSH : TDEFL_NO_FLUSH)) {
                 return false;
@@ -1910,15 +1896,12 @@ static void send_stat(int64_t us, size_t rects)
 
     espix_klog(ESPIX_KLOG_INFO, TAG,
                "canvas: of %lld, wait %lld + take %lld + decide-pack %lld "
-               "+ stage %lld (of %u rects, %llu px, largest %ux%u)",
+               "+ jpeg in %lld",
                (long long)(s_phase.canvas_us / u),
                (long long)(s_phase.lock_us / u),
                (long long)(s_phase.pick_us / u),
                (long long)(s_phase.cls_us / u),
-               (long long)(s_phase.copy_us / u),
-               (unsigned)s_phase.stage_rects,
-               (unsigned long long)s_phase.stage_px,
-               (unsigned)s_phase.stage_big_w, (unsigned)s_phase.stage_big_h);
+               (long long)(s_phase.copy_us / u));
 
     const uint32_t tiles = s_enc.tiles ? s_enc.tiles : 1;
     /*
@@ -1978,11 +1961,6 @@ static void send_stat(int64_t us, size_t rects)
     s_phase.pick_us  = 0;
     s_phase.cls_us   = 0;
     s_phase.copy_us  = 0;
-    s_phase.stage_rects = 0;
-    s_phase.stage_px    = 0;
-    s_phase.stage_big_px = 0;
-    s_phase.stage_big_w  = 0;
-    s_phase.stage_big_h  = 0;
     s_send_stat.n     = 0;
     s_send_stat.us    = 0;
     s_send_stat.rects = 0;
@@ -2058,25 +2036,25 @@ static bool send_desktop_size_old(rfb_conn_t *c, int w, int h)
  */
 /* Cache-line aligned and sized, so the PPA can write it. */
 /*
- * A connection's buffers, kept for the next one rather than freed. The stage is one
- * canvas-sized block, and once apps have broken up an S3's PSRAM there may be no block that
- * size left for a viewer to reconnect with. Freed with the server, or when the canvas size changes.
+ * A connection's buffers, kept for the next one rather than freed: once apps have broken up an
+ * S3's PSRAM a viewer may find no block for them. Freed with the server, or when the canvas size
+ * changes.
  */
 static struct {
-    espix_px_t *stage;
+    espix_px_t *tile;
     uint8_t    *row, *out;
     int         w, h;
 } s_keep;
 
 static void keep_drop(void)
 {
-    heap_caps_free(s_keep.stage);
+    heap_caps_free(s_keep.tile);
     heap_caps_free(s_keep.row);
     heap_caps_free(s_keep.out);
     memset(&s_keep, 0, sizeof(s_keep));
 }
 
-static void *stage_alloc(size_t bytes)
+static void *conn_alloc(size_t bytes)
 {
     bytes = (bytes + RFB_ALIGN - 1) & ~(size_t)(RFB_ALIGN - 1);
 
@@ -2091,21 +2069,16 @@ static void *stage_alloc(size_t bytes)
 
 static bool connection_resize(rfb_conn_t *c, int w, int h)
 {
-    espix_px_t *stage = stage_alloc((size_t)w * h * sizeof(espix_px_t));
-    uint8_t    *row   = stage_alloc((size_t)w * 4);
+    uint8_t *row = conn_alloc((size_t)w * 4);
 
-    if (stage == NULL || row == NULL) {
-        heap_caps_free(stage);
-        heap_caps_free(row);
+    if (row == NULL) {
         return false;
     }
 
-    heap_caps_free(c->stage);
     heap_caps_free(c->row);
-    c->stage   = stage;
     c->row     = row;
-    c->stage_w = w;
-    c->stage_h = h;
+    c->fb_w = w;
+    c->fb_h = h;
 
     if (!c->eds && !c->desksize) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
@@ -2148,16 +2121,25 @@ static bool update_send_empty(rfb_conn_t *c)
     return write_full(c->fd, hdr, sizeof(hdr));
 }
 
+/* The encoder is done with the canvas's pixels: a move is a move again, and the frame is taken. */
+static void read_done(espix_canvas_t *cv)
+{
+    espix_canvas_lock(cv);
+    espix_canvas_read_end(cv);
+    espix_canvas_unlock(cv);
+    espix_display_taken();
+}
+
 static bool update_send(rfb_conn_t *c)
 {
-    vnc_state(VNC_CANVAS);              /* the lock and the copy out */
+    vnc_state(VNC_CANVAS);              /* the lock and the damage */
 
     const int64_t  t0 = esp_timer_get_time();
     int64_t        t_canvas;
     int64_t        t_sent;
     int64_t        t_lock = 0, t_pick = 0, t_cls = 0;
     espix_canvas_t *cv = espix_display_canvas();
-    if (cv == NULL || c->stage == NULL) {
+    if (cv == NULL || c->tile == NULL) {
         return false;
     }
 
@@ -2166,10 +2148,10 @@ static bool update_send(rfb_conn_t *c)
 
     /*
      * The screen can change size under a live connection. Reallocate to match
-     * before anything reads the stage, then tell the client; the frame itself
+     * before anything is read, then tell the client; the frame itself
      * follows on the request the client sends once it has resized.
      */
-    if (cw != c->stage_w || ch != c->stage_h) {
+    if (cw != c->fb_w || ch != c->fb_h) {
         if (!connection_resize(c, cw, ch)) {
             return false;
         }
@@ -2260,9 +2242,10 @@ static bool update_send(rfb_conn_t *c)
     c->cursor_sent = cur;
 
     /*
-     * Copy out under the lock, encode outside it. Holding it across the send
-     * would freeze the cursor for as long as the client takes to read a frame,
-     * which on a slow link is the difference between a desktop and a slideshow.
+     * Encode from the canvas itself, without the lock: drawing goes on, and what it
+     * changes under the encoder is damage the next update sends. Holding the lock
+     * across the send would freeze the cursor for as long as the client takes to
+     * read a frame.
      */
     const espix_px_t *px = espix_canvas_pixels(cv);
 
@@ -2350,32 +2333,9 @@ static bool update_send(rfb_conn_t *c)
         }
     }
 
-    for (size_t i = 0; i < n; i++) {
-        const espix_rect_t r = rects[i];
-
-        if ((int)i == jpeg_i) {
-            continue;                   /* in the encoder's input already */
-        }
-
-        s_phase.stage_rects++;
-        s_phase.stage_px += (uint32_t)r.w * (uint32_t)r.h;
-        if ((uint32_t)r.w * (uint32_t)r.h > s_phase.stage_big_px) {
-            s_phase.stage_big_px = (uint32_t)r.w * (uint32_t)r.h;
-            s_phase.stage_big_w  = (uint16_t)r.w;
-            s_phase.stage_big_h  = (uint16_t)r.h;
-        }
-
-        /*
-         * A full-width rectangle is one contiguous run of pixels, so the common
-         * case -- a game that damages the whole canvas every frame -- is one
-         * memcpy rather than one per row. Same bytes, a quarter of the calls.
-         */
-        /* The one copy that is not for a JPEG: hardware where the PPA takes
-         * it, the same rows in software where it does not. */
-        espix_canvas_copy_rect(cv, r, c->stage, cw, ch, cw, r.x, r.y);
-    }
+    /* The rest is read from the canvas itself, without the lock, until read_done(). */
+    espix_canvas_read_begin(cv);
     espix_canvas_unlock(cv);
-    espix_display_taken();
     vnc_state(VNC_SENDING);             /* now the encoding and the wire */
     t_canvas = esp_timer_get_time();
     if (t_cls == 0) {
@@ -2391,8 +2351,7 @@ static bool update_send(rfb_conn_t *c)
     /*
      * The JPEG next, and before any header is written: the encoder is the half
      * that can fail, and a rectangle announced as Tight cannot then be sent as
-     * Hextile. On failure the pixels go back on the stage -- they are still in
-     * the encoder's input -- and the rectangle goes losslessly instead.
+     * Hextile. On failure the rectangle goes losslessly instead, from the canvas.
      */
     size_t jpeg_len = 0;
 
@@ -2405,7 +2364,6 @@ static bool update_send(rfb_conn_t *c)
         jpeg_len = tight_jpeg(rects[jpeg_i], c->qlevel, &jpeg_buf);
 
         if (jpeg_len == 0) {
-            tight_restage(rects[jpeg_i], c->stage, cw);
             jpeg_i = -1;
         }
     }
@@ -2453,6 +2411,7 @@ static bool update_send(rfb_conn_t *c)
 
     if (ws < 0) {
         RFB_MARK_STOP(RFB_MARK_ENCODE);
+        read_done(cv);
         return false;                   /* gone: close rather than retry */
     }
     if (ws == 0) {
@@ -2468,9 +2427,11 @@ static bool update_send(rfb_conn_t *c)
                        DEFER_LIMIT);
             c->deferred = 0;
             RFB_MARK_STOP(RFB_MARK_ENCODE);
+            read_done(cv);
             return false;
         }
         RFB_MARK_STOP(RFB_MARK_ENCODE);
+        read_done(cv);
         return true;
     }
 
@@ -2501,12 +2462,9 @@ static bool update_send(rfb_conn_t *c)
         const bool         zrle  = !tight && c->zrle && c->zs != NULL;
         uint8_t            rh[12];
 
-        /* The observer counts what went out, and only for the rectangles it
-         * can still see: a JPEG rectangle's pixels are in the encoder's input,
-         * not in the stage, so classifying the stage for it would be reading
-         * whatever the last frame left there. */
+        /* The observer counts what went out; a JPEG rectangle's are counted as sent. */
         if (!tight) {
-            classify_note(c, c->stage, cw, r);
+            classify_note(c, px, cw, r);
         } else {
             s_cls.rects++;
             s_cls.px_all += (uint32_t)r.w * (uint32_t)r.h;
@@ -2525,21 +2483,23 @@ static bool update_send(rfb_conn_t *c)
             tight_head(&s, 0x90, jpeg_len);
             sink_write(&s, jpeg_buf, jpeg_len);
         } else if (zrle) {
-            if (!enc_zrle(&s, c, c->stage, cw, r)) {
+            if (!enc_zrle(&s, c, px, cw, r)) {
                 s.bad = true;
             }
         } else if (c->hextile) {
-            enc_hextile(&s, c->stage, cw, r, &c->pf, c->row);
+            enc_hextile(&s, px, cw, r, &c->pf, c->row);
         } else {
-            enc_raw(&s, c->stage, cw, r, &c->pf);
+            enc_raw(&s, px, cw, r, &c->pf);
         }
         if (s.bad) {
             RFB_MARK_STOP(RFB_MARK_PIXELS);
             RFB_MARK_STOP(RFB_MARK_ENCODE);
+            read_done(cv);
             return false;
         }
     }
     RFB_MARK_STOP(RFB_MARK_PIXELS);
+    read_done(cv);
     sink_flush(&s);
     t_sent = esp_timer_get_time();
     RFB_MARK_STOP(RFB_MARK_ENCODE);
@@ -3044,15 +3004,15 @@ static void rfb_serve(int fd)
     c.qlevel = -1;              /* nothing offered yet, and Tight is not assumed */
     c.pf = pf_default();
 
-    if (s_keep.stage != NULL && s_keep.w == cw && s_keep.h == ch) {
-        c.stage = s_keep.stage;
-        c.row   = s_keep.row;
-        c.out   = s_keep.out;
+    if (s_keep.tile != NULL && s_keep.w == cw && s_keep.h == ch) {
+        c.tile = s_keep.tile;
+        c.row  = s_keep.row;
+        c.out  = s_keep.out;
         memset(&s_keep, 0, sizeof(s_keep));
     } else {
         keep_drop();
-        c.stage = stage_alloc((size_t)cw * ch * sizeof(espix_px_t));
-        c.row   = stage_alloc((size_t)cw * 4);
+        c.tile = conn_alloc((size_t)ZRLE_TILE * ZRLE_TILE * sizeof(espix_px_t));
+        c.row  = conn_alloc((size_t)cw * 4);
     }
     if (c.out == NULL) {
         c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -3061,17 +3021,17 @@ static void rfb_serve(int fd)
         c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
 
-    if (c.stage == NULL || c.out == NULL || c.row == NULL) {
+    if (c.tile == NULL || c.out == NULL || c.row == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no memory for a connection");
-        heap_caps_free(c.stage);
+        heap_caps_free(c.tile);
         heap_caps_free(c.out);
         heap_caps_free(c.row);
         return;
     }
 
-    /* What stage and row were sized for; a change here is a live resize. */
-    c.stage_w = cw;
-    c.stage_h = ch;
+    /* What row and the client were set up for; a change here is a live resize. */
+    c.fb_w = cw;
+    c.fb_h = ch;
 
     /*
      * Timed, because it is what tells the two failures apart: a client that
@@ -3157,10 +3117,10 @@ static void rfb_serve(int fd)
 
 done:
     /* Internal RAM is not kept: there is too little of it to hold for a viewer to come back. */
-    if (esp_ptr_external_ram(c.stage) && esp_ptr_external_ram(c.row) && esp_ptr_external_ram(c.out)) {
-        s_keep = (typeof(s_keep)){ c.stage, c.row, c.out, c.stage_w, c.stage_h };
+    if (esp_ptr_external_ram(c.tile) && esp_ptr_external_ram(c.row) && esp_ptr_external_ram(c.out)) {
+        s_keep = (typeof(s_keep)){ c.tile, c.row, c.out, c.fb_w, c.fb_h };
     } else {
-        heap_caps_free(c.stage);
+        heap_caps_free(c.tile);
         heap_caps_free(c.out);
         heap_caps_free(c.row);
     }

@@ -75,12 +75,19 @@ Three pieces, and the seams between them are the point:
 - **The backend** (`rfb.c`) serves the canvas over TCP. It is a client of the
   canvas, not part of it, which is what lets a second backend (an RGB panel, an
   SPI display) be added without either owner knowing.
-- **A viewer's buffers outlive it.** A connection encodes from a copy of the
-  canvas, one canvas-sized block (960 KB at 800x600), plus a row and a 64 KB
-  output buffer. They stay allocated for the next viewer, and go with `vnc
-  stop` or a change of canvas size: on an S3 whose PSRAM an app has broken up
-  there may be no block that size left, and a viewer that dropped could not
-  come back.
+- **The encoder reads the canvas itself.** It takes the damage under the
+  canvas lock and encodes from the canvas without it: drawing goes on, and what
+  it changes under the encoder is damage the next update sends. A move while it
+  reads is noted as damage, since a client's copy would move pixels it was sent
+  from after it, and a resize keeps the pixels being read until it ends
+  (`espix_canvas_read_begin`). Each tile is taken whole before it is encoded,
+  so an encoder that reads a pixel twice sees one value. On the S3, sending an
+  800x600 desktop whole: 84 ms an update against 101 with the copy this
+  replaced (31 ms of it copying), and 930 KB less PSRAM while a viewer is on.
+- **A viewer's buffers outlive it:** a row, a ZRLE tile and a 64 KB output
+  buffer stay allocated for the next viewer, and go with `vnc stop` or a change
+  of canvas size, so a viewer that dropped finds them on an S3 whose PSRAM an
+  app has broken up.
 - **What drives an update, and why a local mouse used to feel slow.** A viewer
   keeps one `FramebufferUpdateRequest` outstanding, and the server holds it
   rather than answering with an empty update -- so the only thing that decides
@@ -450,9 +457,9 @@ Mpx/s. PPA loses below about 64x64 -- its per-transaction cost is fixed -- and
 wins 4-5x above it. It is **not** a drop-in: PPA expands 565 as `v << 3` where the
 software path replicates the top bits (`(v << 3) | (v >> 2)`), so it rounds by up
 to 7/255, and the bench says so rather than calling it verified-equal. Wiring it
-in also means the staging copy would hold the *client's* format, so the Hextile
-subrect scan would run on 32-bit pixels instead of RGB565 -- a second encoder
-path. After the subrect change the conversion only dominates for a full frame or
+in also means a copy of the canvas in the *client's* format, which the encoder
+no longer makes, and the Hextile subrect scan on 32-bit pixels instead of
+RGB565 -- a second encoder path. After the subrect change the conversion only dominates for a full frame or
 a photograph (the initial 800x600 frame's encode is ~66 ms, most of it this
 conversion), not for a drag. So it stays a measured option rather than a change:
 the number is here so the decision can be made with it.
@@ -914,12 +921,11 @@ present all in.
 ### The next lever: bands the client already has, and what it is worth
 
 Keep the canvas as last *sent* per connection (`c->prev`, one canvas-sized PSRAM
-buffer: 150 KiB at 320x240) and, after copying the damaged region into
-`c->stage`, drop every sixteen-row band of it whose rows are byte-identical in
-the two. Bands are emitted *whole* when anything in them changed, so nothing can
+buffer: 150 KiB at 320x240) and, before encoding the damaged region, drop every
+sixteen-row band of it whose rows are byte-identical in the two. Bands are emitted *whole* when anything in them changed, so nothing can
 be missed. Then update `prev` for the bands sent. If the band list would exceed
 `ESPIX_DISPLAY_DAMAGE_MAX`, fall back to the damage rects unchanged rather than
-merge them. `prev` wants the same treatment as `stage`: allocated in
+merge them. `prev` wants the same treatment as `row`: allocated in
 `connection_resize()` and in `rfb_serve()`, freed in the `done:` path, and
 cleared on a resize because the client's framebuffer is new.
 
@@ -965,16 +971,8 @@ none of them tried here:
 
 ### A PIE memcpy is not this lever
 
-The chip has the packed-SIMD unit (`CONFIG_SOC_CPU_HAS_PIE=y`) and this task is
-pinned to core 1 where it lives, so it is fair to ask. But there is exactly one
-bulk copy in the path -- the canvas-to-stage copy at the `stage` memcpy -- and it
-is 3.4 ms of a 70 ms frame at 320x240 and 14 of 212 at 640x480: **5-7% as a hard
-ceiling**, before the cost of vendoring PIE assembly and the vector-state care it
-needs across context switches. IDF ships no PIE memcpy for this part.
-
-Where PIE *would* pay is a pipeline whose per-frame work is a bulk conversion and
-copy rather than a per-pixel analysis -- if frames were ever sent raw, the
-320x200 surface becomes a 128 KiB pack per frame. Worth revisiting then, not now.
+There is no bulk copy left in the path to speed up: the encoder reads the
+canvas itself, a tile at a time.
 
 ## H.264, and what would reopen it
 

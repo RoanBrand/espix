@@ -1146,9 +1146,10 @@ Alone it passed 15 runs of 15.
   - Fullscreen, the frames go to a viewer as the file's own JPEGs, at
     23-24 fps.
   - In a window the picture is scaled, which needs a second frame-sized surface
-    and a re-encode. Next to a 2 MB canvas and the VNC stage, the encoder's
-    1.8 MB input buffer does not fit in PSRAM, so the picture goes as Hextile,
-    which is far too slow.
+    and a re-encode. Next to a 2 MB canvas and a 2 MB VNC staging copy, the
+    encoder's 1.8 MB input buffer did not fit in PSRAM, so the picture went as
+    Hextile, which is far too slow. The staging copy is gone (DISPLAY.md), and
+    whether that is room enough is not yet measured.
   - The player opens fullscreen when the picture does not fit a window.
   - With less memory it decodes in place rather than double-buffered.
 
