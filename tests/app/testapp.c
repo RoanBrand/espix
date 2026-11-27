@@ -2342,6 +2342,12 @@ static int cmd_gfx(int argc, char **argv)
             case ESPIX_INPUT_FRAME:
                 taken++;
                 break;
+            case ESPIX_INPUT_FOCUS:
+                printf("gfx: focus %d\n", ev.x);
+                break;
+            case ESPIX_INPUT_LEAVE:
+                printf("gfx: leave\n");
+                break;
             default:
                 break;
             }

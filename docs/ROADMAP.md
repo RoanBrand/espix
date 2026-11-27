@@ -1192,8 +1192,8 @@ order of what each unlocks:
   compositor already owns every pixel. What it lacks:
   - **Size hints:** a minimum and a maximum, as X's and Wayland's are, rather
     than only the desktop's minimum or `ESPIX_GFX_FIXED`'s one size.
-  - **Focus and pointer-leave events,** and more than one window per S31
-    process (its syscalls hold one screen or window).
+  - **More than one window per S31 process:** its syscalls hold one screen or
+    window.
   - **More of the desktop-entry format** (apps/README): an `Icon=` that is an
     image file, not only a built-in name; `Categories` as submenus of
     Applications, which scrolls past its 24 entries; `Path=`; and an app

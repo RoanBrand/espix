@@ -80,8 +80,9 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h);
  * ESPIX_INPUT_RESIZE with the new size, which its next lock has. Read the size from
  * every lock. espix_gfx_lock() gives the content's buffer and present says what
  * changed in it; the desktop composites it and sends POINTER events in content
- * coordinates while the pointer is over it, and keys while it has the focus. The
- * close button sends ESPIX_INPUT_CLOSE, and a second press SIGTERM.
+ * coordinates while the pointer is over it and ESPIX_INPUT_LEAVE when it goes, and
+ * keys while it has the focus, with ESPIX_INPUT_FOCUS (x 1 or 0) as that changes.
+ * The close button sends ESPIX_INPUT_CLOSE, and a second press SIGTERM.
  *
  * title NULL is the program's name. ESPIX_GFX_FIXED keeps the window at w x h, for a
  * UI laid out for one size. ESPIX_GFX_FULLSCREEN insists on the screen, as

@@ -441,6 +441,12 @@ typedef enum {
 
     /* What the app last presented has been taken: a good time to draw the next (espix_gfx). */
     ESPIX_INPUT_FRAME,
+
+    /* An app window gained (x 1) or lost (x 0) the keyboard (espix_gfx). */
+    ESPIX_INPUT_FOCUS,
+
+    /* The pointer left an app window's content (espix_gfx). */
+    ESPIX_INPUT_LEAVE,
 } espix_input_kind_t;
 
 typedef struct {

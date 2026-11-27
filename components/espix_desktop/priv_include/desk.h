@@ -249,6 +249,8 @@ typedef struct {
     /* The pointer over the content, or holding a press that began there (content coordinates,
      * RFB's buttons and wheel). Set, it takes the content's pointer from LVGL. */
     void (*pointer)(desk_win_t *w, int x, int y, uint8_t buttons, void *ctx);
+    /* The pointer left the content that `pointer` was getting. */
+    void (*leave)(desk_win_t *w, void *ctx);
 } desk_win_ops_t;
 
 /* A window whose content area is cw x ch, placed by the desktop. */
@@ -313,6 +315,7 @@ bool        desk_win_raw_key(desk_win_t *w, uint32_t keysym, bool down);
 bool        desk_win_takes_pointer(desk_win_t *w, int x, int y);
 /* The pointer for the owner, at window point (x, y). */
 void        desk_win_pointer(desk_win_t *w, int x, int y, uint8_t buttons);
+void        desk_win_leave(desk_win_t *w);
 void        desk_win_hover(desk_win_t *w, int x, int y);
 void        desk_win_close_all(void);
 /* The canvas changed size: windows follow it or stay reachable. */

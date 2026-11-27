@@ -93,6 +93,24 @@ static void on_pointer(desk_win_t *w, int x, int y, uint8_t buttons, void *ctx)
     espix_gfx_win_input(a->c, &ev);
 }
 
+static void on_focus(desk_win_t *w, bool on, void *ctx)
+{
+    (void)w;
+    appwin_t                 *a  = ctx;
+    const espix_input_event_t ev = { .kind = ESPIX_INPUT_FOCUS, .x = on };
+
+    espix_gfx_win_input(a->c, &ev);
+}
+
+static void on_leave(desk_win_t *w, void *ctx)
+{
+    (void)w;
+    appwin_t                 *a  = ctx;
+    const espix_input_event_t ev = { .kind = ESPIX_INPUT_LEAVE };
+
+    espix_gfx_win_input(a->c, &ev);
+}
+
 /* The user resizes it (an edge, maximise): the app gets a buffer the new size, or the window keeps its own. */
 static bool on_resizing(desk_win_t *w, int cw, int ch, void *ctx)
 {
@@ -136,6 +154,8 @@ static const desk_win_ops_t s_ops = {
     .resized       = on_resized,
     .close_request = on_close_request,
     .pointer       = on_pointer,
+    .focus         = on_focus,
+    .leave         = on_leave,
 };
 
 /* ------------------------------------------------------------------ */

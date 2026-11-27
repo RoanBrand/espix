@@ -201,7 +201,8 @@ apps.
   the app never waits on the desktop lock; the two flag who is drawing and who
   is copying under a spinlock, and the desktop fills a part the app is drawing
   with the window colour until the app's next present. The content takes the
-  pointer and keys from LVGL and sends them to the app's queue. A resize gives
+  pointer and keys from LVGL and sends them to the app's queue, with a LEAVE
+  when the pointer goes and a FOCUS when the keyboard comes or goes. A resize gives
   the app a new buffer with the old pixels in its corner -- at once when it is
   not drawing, else at its next present -- and an `ESPIX_INPUT_RESIZE`; past the
   buffer's edge the desktop fills until the app has drawn at the new size. The

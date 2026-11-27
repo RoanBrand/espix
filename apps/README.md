@@ -202,8 +202,9 @@ ways, and `espix_gfx_is_window()` says which it got. In a window the lock gives
 the content's own buffer, not the canvas, and present tells the desktop what
 changed in it. The desktop draws the frame and composites the content, as it
 does a video's frames; it sends the app pointer events in content coordinates
-while the pointer is over it and keys while it has the focus, and draws the
-pointer itself. Neither side waits on the other's drawing: the desktop skips a
+while the pointer is over it, `ESPIX_INPUT_LEAVE` when it goes, and keys while
+it has the focus, with `ESPIX_INPUT_FOCUS` as that comes and goes; and it draws
+the pointer itself. Neither side waits on the other's drawing: the desktop skips a
 part the app is drawing and repaints it at the next present. After it opens
 the size is the user's, as on any desktop -- its edges, its corners, maximise --
 and the app is sent `ESPIX_INPUT_RESIZE` with the new size, which its next lock

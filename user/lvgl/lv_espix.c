@@ -406,6 +406,19 @@ static void wheel(int notches)
  * Queued for LVGL's own read, as a polled mouse is: fed one event at a time, LVGL's timer
  * reads in between would see the pointer stand still, and a swipe never adds up to a gesture.
  */
+static void pq_push(int32_t x, int32_t y, bool down)
+{
+    if (s.pq_n == PQ_LEN) {
+        s.pq_head = (s.pq_head + 1) % PQ_LEN;
+        s.pq_n--;
+    }
+    const int i = (s.pq_head + s.pq_n++) % PQ_LEN;
+
+    s.pq[i].x    = (int16_t)x;
+    s.pq[i].y    = (int16_t)y;
+    s.pq[i].down = down;
+}
+
 static void pointer(int32_t x, int32_t y, uint8_t buttons)
 {
     const int32_t w = lv_display_get_horizontal_resolution(s.disp);
@@ -415,15 +428,7 @@ static void pointer(int32_t x, int32_t y, uint8_t buttons)
     s.qx      = LV_CLAMP(0, x, w - 1);
     s.qy      = LV_CLAMP(0, y, h - 1);
     s.buttons = buttons;
-    if (s.pq_n == PQ_LEN) {
-        s.pq_head = (s.pq_head + 1) % PQ_LEN;
-        s.pq_n--;
-    }
-    const int i = (s.pq_head + s.pq_n++) % PQ_LEN;
-
-    s.pq[i].x    = (int16_t)s.qx;
-    s.pq[i].y    = (int16_t)s.qy;
-    s.pq[i].down = (buttons & BTN_LEFT) != 0;
+    pq_push(s.qx, s.qy, (buttons & BTN_LEFT) != 0);
     if (pressed & BTN_WHEEL_UP) {
         wheel(1);
     }
@@ -552,6 +557,11 @@ static void input(void)
             break;
         case ESPIX_INPUT_FRAME:
             frame_taken();
+            break;
+        case ESPIX_INPUT_LEAVE:
+            pq_push(-1, -1, false);     /* off the display: nothing stays hovered */
+            break;
+        case ESPIX_INPUT_FOCUS:
             break;
         }
     }

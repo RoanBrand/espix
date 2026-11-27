@@ -751,6 +751,13 @@ void desk_win_pointer(desk_win_t *w, int x, int y, uint8_t buttons)
     }
 }
 
+void desk_win_leave(desk_win_t *w)
+{
+    if (w != NULL && !w->closing && w->ops != NULL && w->ops->leave != NULL) {
+        w->ops->leave(w, w->ctx);
+    }
+}
+
 void desk_win_hover(desk_win_t *w, int x, int y)
 {
     if (w != NULL && !w->closing && w->ops != NULL && w->ops->hover != NULL) {

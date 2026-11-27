@@ -24,6 +24,7 @@ static uint8_t       s_wheel;
 static desk_layer_t *s_press;           /* who took the press */
 static bool          s_press_owner;     /* the press is the window owner's, not LVGL's */
 static desk_layer_t *s_hover;           /* who the pointer is over */
+static desk_win_t   *s_in_owner;        /* the window whose owner's content it is over */
 static desk_win_t   *s_drag;
 static int           s_grab_x, s_grab_y;
 static desk_win_t   *s_title_win;       /* the last title press, for a double one */
@@ -39,6 +40,7 @@ void input_reset(void)
     s_press     = NULL;
     s_press_owner = false;
     s_hover     = NULL;
+    s_in_owner  = NULL;
     s_drag      = NULL;
     s_title_win = NULL;
     s_resize    = NULL;
@@ -51,6 +53,9 @@ void input_forget(desk_layer_t *l)
     }
     if (s_hover == l) {
         s_hover = NULL;
+    }
+    if (s_in_owner != NULL && desk_win_layer(s_in_owner) == l) {
+        s_in_owner = NULL;
     }
     if (s_drag != NULL && desk_win_layer(s_drag) == l) {
         s_drag = NULL;
@@ -103,6 +108,15 @@ static void to_owner(desk_layer_t *l, int x, int y, uint8_t buttons)
 {
     const espix_rect_t r = comp_layer_rect(l);
     desk_win_pointer(desk_win_of_layer(l), x - r.x, y - r.y, buttons);
+}
+
+/* The pointer is over w's owner's content, or none: the one it was over is told it left. */
+static void owner_hover(desk_win_t *w)
+{
+    if (w != s_in_owner && s_in_owner != NULL) {
+        desk_win_leave(s_in_owner);
+    }
+    s_in_owner = w;
 }
 
 /* Off the layer: what it hovered is left. */
@@ -284,12 +298,18 @@ static void pointer(int x, int y, uint8_t buttons)
         } else {
             feed(l, x, y, down);
         }
+        if (!down) {
+            desk_layer_t *at = comp_layer_at(x, y);
+            owner_hover((at != NULL) ? owner_at(at, x, y) : NULL);
+        }
         return;
     }
 
     desk_layer_t *l = comp_layer_at(x, y);
     int           e;
     desk_win_t   *ew = edge_at(x, y, &e);
+
+    owner_hover((l != NULL && e == 0) ? owner_at(l, x, y) : NULL);
 
     comp_cursor_shape(edge_cursor(e));
     if (ew != NULL && down && !was) {
@@ -375,6 +395,8 @@ void input_event(const espix_input_event_t *ev)
     case ESPIX_INPUT_CLOSE:
     case ESPIX_INPUT_RESIZE:
     case ESPIX_INPUT_FRAME:
+    case ESPIX_INPUT_FOCUS:
+    case ESPIX_INPUT_LEAVE:
         break;
     }
 }

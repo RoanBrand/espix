@@ -2,9 +2,9 @@
 # through a surface scaled to fill it, at the canvas it has or a video mode it names; a key from
 # the viewer, SIGTERM and SIGKILL each end it and give the screen, and its resolution, back.
 # Under the desktop the same calls get a window: content the size asked for, clicks in content
-# coordinates and keys while it has the focus, an edge dragged resizes it and the app draws again
-# at the new size, a fixed one keeps its size, the close button ends it, and a killed app's window
-# goes. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
+# coordinates and keys while it has the focus, word as the focus and the pointer come and go, an
+# edge dragged or maximise resizes it and the app draws again at the new size, a fixed one keeps
+# its size, the close button ends it, and a killed app's window goes. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
 # when the app ends however it ends; an audio stream is paced by its sink (docs/USER-MODE.md).
 #
 # RESOURCES: exclusive -- the one screen.
@@ -136,6 +136,9 @@ EOF
         espix_fail "the desktop shows what it draws" "left $left, right $right"
     fi
     "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((cx + 40)),$((cy + 50))" "key:0x61" >/dev/null 2>&1
+    # Minimised from the taskbar and brought back: the pointer leaves the content, and the focus goes and comes.
+    task=$(dev_desk_at task testapp)
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$task" "sleep:0.5" "click:$task" "sleep:0.5" >/dev/null 2>&1
 
     # Its right edge dragged in by 120: the app is told, and draws again at 360.
     "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "drag:$((wx + ww - 1)),$((wy + 100)),-20,0,6" >/dev/null 2>&1
@@ -167,6 +170,9 @@ EOF
     assert_contains "the window is the size it asked for" "gfx: window 480x320" "$out"
     assert_contains "a click reaches it in content coordinates" "gfx: click 40,50" "$out"
     assert_contains "and a key, while it has the focus" "gfx: key 0x61" "$out"
+    assert_eq "it is told as it gains, loses and regains the focus" "1 0 1" \
+        "$(printf '%s\n' "$out" | sed -n 's/^gfx: focus \([01]\).*/\1/p' | head -3 | tr '\n' ' ' | sed 's/ $//')"
+    assert_contains "and when the pointer leaves its content" "gfx: leave" "$out"
     assert_contains "dragging its edge resizes it, and the app is told" "gfx: resize 360x320" "$out"
     mw=$(printf '%s\n' "$maxed" | sed -E 's/.* [0-9]+,[0-9]+ ([0-9]+)x([0-9]+).*/\1/')
     mh=$(printf '%s\n' "$maxed" | sed -E 's/.* [0-9]+,[0-9]+ ([0-9]+)x([0-9]+).*/\2/')
