@@ -232,10 +232,33 @@ static void wm_close(void *win)
     (void)desk_run_sync(close_call, win);
 }
 
+typedef struct {
+    uint32_t id;
+    int      min_w, min_h, max_w, max_h;
+} hints_req_t;
+
+static void hints_call(void *arg)
+{
+    const hints_req_t *r = arg;
+    appwin_t          *a = find(r->id);
+
+    if (a != NULL) {
+        desk_win_set_limits(a->w, r->min_w, r->min_h, r->max_w, r->max_h);
+    }
+}
+
+static void wm_hints(void *win, int min_w, int min_h, int max_w, int max_h)
+{
+    hints_req_t r = { (uint32_t)(uintptr_t)win, min_w, min_h, max_w, max_h };
+
+    (void)desk_run_sync(hints_call, &r);
+}
+
 static const espix_gfx_wm_t s_wm = {
     .open  = wm_open,
     .wake  = wm_wake,
     .close = wm_close,
+    .hints = wm_hints,
 };
 
 /* ------------------------------------------------------------------ */

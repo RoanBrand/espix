@@ -259,6 +259,11 @@ lv_display_t *lv_espix_display_create(int32_t w, int32_t h)
     return lv_espix_window_create(NULL, w, h, 0);
 }
 
+void lv_espix_window_size_hints(int32_t min_w, int32_t min_h, int32_t max_w, int32_t max_h)
+{
+    espix_gfx_size_hints(s.g, (int)min_w, (int)min_h, (int)max_w, (int)max_h);
+}
+
 lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, uint32_t flags)
 {
     if (s.g != NULL) {

@@ -211,26 +211,30 @@ static int clampi(int v, int lo, int hi)
     return (v < lo) ? lo : (v > hi) ? hi : v;
 }
 
+static int mini(int a, int b) { return (a < b) ? a : b; }
+static int maxi(int a, int b) { return (a > b) ? a : b; }
+
 static void resize_to(int x, int y)
 {
     const espix_rect_t f  = s_rs_from;
     const int          dx = x - s_grab_x, dy = y - s_grab_y;
-    int                mw, mh;
+    int                mw, mh, xw, xh;
     int                x1 = f.x, y1 = f.y, x2 = f.x + f.w, y2 = f.y + f.h;
 
     desk_win_min_size(s_resize, &mw, &mh);
-    /* On screen, or no further off it than it already was. */
+    desk_win_max_size(s_resize, &xw, &xh);
+    /* Within its limits, and on screen or no further off it than it already was. */
     if (s_edges & DESK_EDGE_L) {
-        x1 = clampi(f.x + dx, (f.x < 0) ? f.x : 0, x2 - mw);
+        x1 = clampi(f.x + dx, maxi((f.x < 0) ? f.x : 0, x2 - xw), x2 - mw);
     }
     if (s_edges & DESK_EDGE_R) {
-        x2 = clampi(f.x + f.w + dx, x1 + mw, (x2 > desk_canvas_w()) ? x2 : desk_canvas_w());
+        x2 = clampi(f.x + f.w + dx, x1 + mw, mini((x2 > desk_canvas_w()) ? x2 : desk_canvas_w(), x1 + xw));
     }
     if (s_edges & DESK_EDGE_T) {
-        y1 = clampi(f.y + dy, (f.y < 0) ? f.y : 0, y2 - mh);
+        y1 = clampi(f.y + dy, maxi((f.y < 0) ? f.y : 0, y2 - xh), y2 - mh);
     }
     if (s_edges & DESK_EDGE_B) {
-        y2 = clampi(f.y + f.h + dy, y1 + mh, (y2 > shell_work_h()) ? y2 : shell_work_h());
+        y2 = clampi(f.y + f.h + dy, y1 + mh, mini((y2 > shell_work_h()) ? y2 : shell_work_h(), y1 + xh));
     }
     s_rs_to = (espix_rect_t){ x1, y1, x2 - x1, y2 - y1 };
     comp_outline(s_rs_to);

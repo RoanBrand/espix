@@ -1190,8 +1190,6 @@ order of what each unlocks:
   damage on present, pointer and keys while it has them, a size the user sets
   and a resize event, a close request -- the Wayland model, since this
   compositor already owns every pixel. What it lacks:
-  - **Size hints:** a minimum and a maximum, as X's and Wayland's are, rather
-    than only the desktop's minimum or `ESPIX_GFX_FIXED`'s one size.
   - **More than one window per S31 process:** its syscalls hold one screen or
     window.
   - **More of the desktop-entry format** (apps/README): an `Icon=` that is an

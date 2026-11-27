@@ -95,6 +95,13 @@ espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned fla
 /* A window rather than the screen: the desktop draws the pointer over it, so the app does not. */
 bool espix_gfx_is_window(const espix_gfx_t *g);
 
+/*
+ * The content sizes a window may take: at least min_w x min_h, at most max_w x max_h, 0 for no
+ * limit there. Its edges stop at them and maximise goes no further; a window outside them is
+ * resized into them. The screen ignores it.
+ */
+void espix_gfx_size_hints(espix_gfx_t *g, int min_w, int min_h, int max_w, int max_h);
+
 /* Release the screen. Idempotent; NULL is a no-op. */
 void         espix_gfx_close(espix_gfx_t *g);
 

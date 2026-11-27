@@ -2279,7 +2279,8 @@ static void gfx_wave(espix_gfx_t *g, espix_gfx_surface_t *s, int t)
 static int cmd_gfx(int argc, char **argv)
 {
     const char *how = argv[0];
-    const bool win = strcmp(how, "window") == 0 || strcmp(how, "fixed") == 0;
+    const bool hinted = strcmp(how, "hinted") == 0;
+    const bool win    = strcmp(how, "window") == 0 || strcmp(how, "fixed") == 0 || hinted;
     const bool mode = strcmp(how, "mode") == 0;
     if (!win && !mode && strcmp(how, "screen") != 0) {
         return 2;
@@ -2312,6 +2313,9 @@ static int cmd_gfx(int argc, char **argv)
     const espix_gfx_fb_t fb = espix_gfx_lock(g);
     espix_gfx_unlock(g);
     printf("gfx: %s %dx%d\n", espix_gfx_is_window(g) ? "window" : "screen", fb.w, fb.h);
+    if (hinted) {
+        espix_gfx_size_hints(g, w - 100, h - 100, w + 100, h + 100);
+    }
 
     const int end = now_ms() + secs * 1000;
     const char *why = "timeout";
@@ -2479,8 +2483,9 @@ static void usage(void)
            "  opts [-a x] [-s secs] [-b y]  getopt, sleeping at -s; prints what it parsed\n"
            "  tz <TZ> <secs>      set TZ, sleep, print noon UTC in it\n"
            "  atexit exit|return  two atexit handlers, then exit() or a return from main\n"
-           "  gfx screen [secs] | gfx mode|window|fixed <w> <h> [secs]\n"
-           "                      draw on the screen or in a window, printing each event\n"
+           "  gfx screen [secs] | gfx mode|window|fixed|hinted <w> <h> [secs]\n"
+           "                      draw on the screen or in a window, printing each event;\n"
+           "                      hinted limits the window to 100 either way of w x h\n"
            "  altscreen           the alternate screen, in colour, until a key\n"
            "  serve <port>        send back what each TCP client sends, until SIGTERM\n");
 }

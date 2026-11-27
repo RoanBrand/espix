@@ -23,6 +23,7 @@
 #define WIN_MIN_H (DESK_TITLE_H + 40)
 #define BTN_W     26
 #define FRAME_H   (DESK_BORDER + DESK_TITLE_H)  /* a frame-only window's surface */
+#define NO_LIMIT  (1 << 20)
 
 /* An edge's grab zone, inside the 1-pixel border; a corner's reaches this far along both edges. */
 #define EDGE_IN     3
@@ -45,6 +46,7 @@ struct desk_win {
     bool     fixed;             /* its size is the owner's */
     bool     frame_only;        /* its surface is the title bar; the content is the overlay */
     int      fw, fh;            /* a frame-only window's size */
+    int      min_cw, min_ch, max_cw, max_ch;    /* the owner's limits on the content, 0 for none */
     espix_rect_t rest, fs_rest;
 
     const desk_win_ops_t *ops;
@@ -597,10 +599,15 @@ bool desk_win_resize(desk_win_t *w, int x, int y, int width, int height)
     }
     const int cw = desk_canvas_w();
     const int ch = w->fs ? desk_canvas_h() : shell_work_h();
+    int       mw, mh, xw, xh;
 
+    desk_win_min_size(w, &mw, &mh);
+    desk_win_max_size(w, &xw, &xh);
+    if (width > xw)  { width = xw; }
+    if (height > xh) { height = xh; }
     if (width > cw)  { width = cw; }
     if (height > ch) { height = ch; }
-    if (width < WIN_MIN_W || height < WIN_MIN_H) {
+    if (width < mw || height < mh) {
         return false;
     }
     const espix_rect_t was = desk_win_rect(w);
@@ -723,9 +730,37 @@ int desk_win_edges_at(desk_win_t *w, int x, int y)
 
 void desk_win_min_size(const desk_win_t *w, int *mw, int *mh)
 {
-    (void)w;
-    *mw = WIN_MIN_W;
-    *mh = WIN_MIN_H;
+    const int lw = w->min_cw + 2 * DESK_BORDER;
+    const int lh = w->min_ch + FRAME_H + DESK_BORDER;
+
+    *mw = (w->min_cw > 0 && lw > WIN_MIN_W) ? lw : WIN_MIN_W;
+    *mh = (w->min_ch > 0 && lh > WIN_MIN_H) ? lh : WIN_MIN_H;
+}
+
+void desk_win_max_size(const desk_win_t *w, int *mw, int *mh)
+{
+    *mw = (w->max_cw > 0) ? w->max_cw + 2 * DESK_BORDER : NO_LIMIT;
+    *mh = (w->max_ch > 0) ? w->max_ch + FRAME_H + DESK_BORDER : NO_LIMIT;
+}
+
+void desk_win_set_limits(desk_win_t *w, int min_cw, int min_ch, int max_cw, int max_ch)
+{
+    w->min_cw = (min_cw > 0) ? min_cw : 0;
+    w->min_ch = (min_ch > 0) ? min_ch : 0;
+    w->max_cw = (max_cw > 0) ? ((max_cw > w->min_cw) ? max_cw : w->min_cw) : 0;
+    w->max_ch = (max_ch > 0) ? ((max_ch > w->min_ch) ? max_ch : w->min_ch) : 0;
+
+    const espix_rect_t r = desk_win_rect(w);
+    int mw, mh, xw, xh;
+    int nw = r.w, nh = r.h;
+
+    desk_win_min_size(w, &mw, &mh);
+    desk_win_max_size(w, &xw, &xh);
+    nw = (nw < mw) ? mw : (nw > xw) ? xw : nw;
+    nh = (nh < mh) ? mh : (nh > xh) ? xh : nh;
+    if (nw != r.w || nh != r.h) {
+        (void)desk_win_resize(w, r.x, r.y, nw, nh);
+    }
 }
 
 void desk_win_set_fixed(desk_win_t *w)

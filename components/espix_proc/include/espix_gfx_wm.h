@@ -33,6 +33,8 @@ typedef struct {
     void (*wake)(void);
     /* The app is done with the window. Returns once the WM no longer reads its pixels. */
     void (*close)(void *win);
+    /* The content's limits (espix_gfx_size_hints()). Never on the WM's task. */
+    void (*hints)(void *win, int min_w, int min_h, int max_w, int max_h);
 } espix_gfx_wm_t;
 
 /* The WM starting (ops) or stopping (NULL). A stopping WM first lets go of every window. */

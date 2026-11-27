@@ -45,6 +45,13 @@ espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned fla
     return &s_gfx;
 }
 
+void espix_gfx_size_hints(espix_gfx_t *g, int min_w, int min_h, int max_w, int max_h)
+{
+    if (espix_gfx_is_window(g)) {
+        (void)espix_sys4(ESPIX_SYS_GFX_HINTS, min_w, min_h, max_w, max_h);
+    }
+}
+
 bool espix_gfx_is_window(const espix_gfx_t *g)
 {
     return g != NULL && g->window;

@@ -210,7 +210,9 @@ the size is the user's, as on any desktop -- its edges, its corners, maximise --
 and the app is sent `ESPIX_INPUT_RESIZE` with the new size, which its next lock
 has; an app that reads the size from every lock, as it should, follows without
 knowing more. `ESPIX_GFX_FIXED` keeps the window at the size asked for, for a UI
-laid out for one size. The close button sends `ESPIX_INPUT_CLOSE`, a second
+laid out for one size, and `espix_gfx_size_hints()` gives a minimum and a
+maximum the edges and maximise keep to (`lv_espix_window_size_hints()` in
+LVGL). The close button sends `ESPIX_INPUT_CLOSE`, a second
 press SIGTERM, and `desktop stop` sends CLOSE to every window; a window goes
 with its process. `ESPIX_GFX_FULLSCREEN` insists on the screen, as a game would.
 

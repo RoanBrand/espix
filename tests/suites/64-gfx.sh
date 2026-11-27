@@ -4,7 +4,8 @@
 # Under the desktop the same calls get a window: content the size asked for, clicks in content
 # coordinates and keys while it has the focus, word as the focus and the pointer come and go, an
 # edge dragged or maximise resizes it and the app draws again at the new size, a fixed one keeps
-# its size, the close button ends it, and a killed app's window goes. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
+# its size and one with size hints keeps within them, the close button ends it, and a killed app's
+# window goes. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
 # when the app ends however it ends; an audio stream is paced by its sink (docs/USER-MODE.md).
 #
 # RESOURCES: exclusive -- the one screen.
@@ -205,6 +206,27 @@ EOF
     [ -n "$pid" ] && dev_run "kill -9 $pid" >/dev/null
     wait "$bg"
     assert_eq "a window goes with its killed process" "" "$(gfx_window)"
+
+    # Size hints, 100 either way of 400x300: an edge stops at the minimum, and maximise at the maximum.
+    dev_once "$APP gfx hinted 400 300 60; echo rc=\$?" > "$GFX_DIR/hinted" 2>&1 &
+    bg=$!
+    pid=$(gfx_pid testapp)
+    sleep 2
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "drag:$((wx + ww - 1)),$((wy + 100)),-40,0,5" >/dev/null 2>&1
+    sleep 1
+    assert_contains "an edge stops at the app's minimum" " 302x328" "$(gfx_window)"
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + ww - 44)),$((wy + 13))" "sleep:1" >/dev/null 2>&1
+    assert_contains "and maximise at its maximum" " 0,0 502x428" "$(gfx_window)"
+    [ -n "$pid" ] && dev_run "kill -TERM $pid" >/dev/null
+    wait "$bg"
+    assert_contains "and the app is told each size" "gfx: resize 300x300
+gfx: resize 500x400" "$(grep '^gfx: resize' "$GFX_DIR/hinted" | tr -d '\r')"
     dev_run "desktop stop" >/dev/null
 else
     espix_skip "this build has no desktop (CONFIG_ESPIX_DESKTOP): no windows to check"

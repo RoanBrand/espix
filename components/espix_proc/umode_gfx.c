@@ -153,6 +153,15 @@ int32_t um_sys_gfx_window(um_call_t *c)
     return espix_gfx_is_window(g) ? 1 : 0;
 }
 
+int32_t um_sys_gfx_hints(um_call_t *c)
+{
+    if (c->p->gfx == NULL) {
+        return -EBADF;
+    }
+    espix_gfx_size_hints(c->p->gfx, (int)c->a[0], (int)c->a[1], (int)c->a[2], (int)c->a[3]);
+    return 0;
+}
+
 int32_t um_sys_gfx_close(um_call_t *c)
 {
     espix_gfx_t *g = c->p->gfx;

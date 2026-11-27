@@ -287,6 +287,9 @@ void desk_win_set_fixed(desk_win_t *w);
 #define DESK_EDGE_OUT 4
 int  desk_win_edges_at(desk_win_t *w, int x, int y);
 void desk_win_min_size(const desk_win_t *w, int *mw, int *mh);
+void desk_win_max_size(const desk_win_t *w, int *mw, int *mh);
+/* The owner's limits on the content, 0 for none; a window outside them is resized into them. */
+void desk_win_set_limits(desk_win_t *w, int min_cw, int min_ch, int max_cw, int max_ch);
 bool desk_win_fullscreen(const desk_win_t *w);
 bool desk_win_hidden(const desk_win_t *w);
 bool desk_win_maxed(const desk_win_t *w);

@@ -37,6 +37,9 @@ lv_display_t *lv_espix_display_create(int32_t w, int32_t h);
 #define LV_ESPIX_FIXED      0x2u
 lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, uint32_t flags);
 
+/* The sizes the window may take, 0 for no limit there (espix_gfx_size_hints()). */
+void lv_espix_window_size_hints(int32_t min_w, int32_t min_h, int32_t max_w, int32_t max_h);
+
 /* The pointer: a viewer's absolute one, a local mouse's moves, and the wheel. */
 lv_indev_t *lv_espix_pointer_create(lv_display_t *d);
 

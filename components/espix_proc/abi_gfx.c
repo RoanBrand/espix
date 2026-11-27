@@ -498,6 +498,20 @@ espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned fla
     return espix_gfx_open_mode(w, h);
 }
 
+void espix_gfx_size_hints(espix_gfx_t *g, int min_w, int min_h, int max_w, int max_h)
+{
+    if (g == NULL || g->win == NULL) {
+        return;
+    }
+    win_lock();
+    void *const                 h  = g->win->wm;
+    const espix_gfx_wm_t *const wm = s_wm;
+    win_unlock();
+    if (h != NULL && wm != NULL && wm->hints != NULL) {
+        wm->hints(h, min_w, min_h, max_w, max_h);
+    }
+}
+
 bool espix_gfx_is_window(const espix_gfx_t *g)
 {
     return g != NULL && g->win != NULL;
@@ -900,6 +914,7 @@ static esp_elf_symbol_table_t s_gfx_syms[] = {
     ESP_ELFSYM_EXPORT(espix_gfx_open_mode),
     ESP_ELFSYM_EXPORT(espix_gfx_open_window),
     ESP_ELFSYM_EXPORT(espix_gfx_is_window),
+    ESP_ELFSYM_EXPORT(espix_gfx_size_hints),
     ESP_ELFSYM_EXPORT(espix_gfx_close),
     ESP_ELFSYM_EXPORT(espix_gfx_lock),
     ESP_ELFSYM_EXPORT(espix_gfx_present),
