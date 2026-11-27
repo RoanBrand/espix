@@ -286,15 +286,24 @@ apps.
 ### Drawing a window, measured
 
 `desktop bench` draws each open window whole, five times in each way there is
-to draw it, and prints the fastest. With a terminal full of text, Settings,
-About and Files on /bin open, 800x600:
+to draw it, and prints the fastest. With a terminal, Settings, About and Files
+on the home directory open, 800x600, two drawing threads, LVGL at `-O2`:
 
-| window | S31: one thread | + PPA fills | two threads | + PPA fills | partial | S3: one thread | two threads | partial |
-|---|---|---|---|---|---|---|---|---|
-| Terminal 654x444 | 40.6 ms | 35.2 | 26.9 | **25.2** | 81.9 | 79.2 | **70.9** | 106.7 |
-| Settings 602x468 | 25.3 | 21.3 | 17.2 | **15.4** | 63.3 | 58.2 | **48.4** | 92.8 |
-| Files 642x468 | 28.0 | 23.7 | 19.0 | **16.7** | 74.6 | 72.8 | **56.7** | 135.0 |
-| About 322x178 | 5.2 | 4.8 | 3.6 | **3.6** | 8.6 | 11.8 | **10.3** | 13.6 |
+| window | S31 | + PPA fills | partial | S3 | partial |
+|---|---|---|---|---|---|
+| Terminal 654x444 | 23.9 ms | **22.7** | 76.3 | **50.0** | 82.3 |
+| Settings 602x468 | 15.9 | **13.9** | 67.8 | **35.1** | 78.2 |
+| Files 642x468 | 18.9 | **17.0** | 103.8 | **37.8** | 90.6 |
+| About 322x178 | 3.1 | **3.1** | 9.3 | **6.8** | 10.3 |
+
+- **LVGL is built at `-O2`**, as an app's is, while the rest of the firmware
+  keeps IDF's `-Og`: 4-13% off a window on the S31, 1-3% on the S3, for 12 KB
+  of code. The S3's drawing waits on PSRAM more than on its CPU.
+- **SIMD does not pay on the S3.** esp_lvgl_port's PIE fill and image copy,
+  through `LV_DRAW_SW_ASM_CUSTOM`, made a window up to 8% slower with one
+  drawing thread, and 24% slower with two, since a task's first PIE
+  instruction pins it to that core and both threads landed on one. Those
+  routines are made for draw buffers in internal RAM; these draw into PSRAM.
 
 - **The PPA takes LVGL's large fills on the S31** (`components/espix_lvgl/draw_ppa.c`):
   opaque, square-cornered, 2048 pixels or more, in a display's own surface,

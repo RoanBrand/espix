@@ -1157,9 +1157,6 @@ order of what each unlocks:
     drawing. A window is the same: the app's surface and the kernel's buffer
     are two of the content's size, 600 KB of a 480x320 window's 630, and
     lending the kernel's buffer would keep one.
-  - **The kernel's LVGL at `-O2`.** The firmware is built at IDF's debug level
-    (`-Og`), LVGL with it; an app's LVGL is `-O2`. One component's level is a
-    cheap lever to measure on the desktop's own drawing.
   - **Offloading to the kernel.** A draw unit in the app's LVGL whose dispatch
     is a syscall on its surface, which the kernel runs on the PPA (S31) under
     the same threshold as the desktop's fills; batched, so a syscall's
@@ -1172,14 +1169,15 @@ order of what each unlocks:
   - **JPEG for apps:** an LVGL image decoder in the app that calls the kernel's
     `espix_image_jpeg` -- the codec on the S31, TJpgDec on the S3 -- which the
     desktop's photo viewer already uses.
-  - **SIMD for software drawing,** the kernel's LVGL and apps' alike. On the S3,
-    esp_lvgl_port's PIE routines (a fill and an RGB565 blend into RGB565;
-    Apache-2.0) through `LV_DRAW_SW_ASM_CUSTOM`, without the rest of
-    esp_lvgl_port, which is built around an `esp_lcd` panel. On the S31 the same
-    two written for its PIE, which only core 1 has: the draw thread pinned
-    there takes them and the one on core 0 keeps C; a U-mode app also needs PIE
-    enabled in U-mode and its registers saved per task. esp_lvgl_port has no
-    RISC-V versions to start from; esp-dsp's ESP32-P4 code is the closest.
+  - **SIMD for software drawing, on the S31.** On the S3 it lost (DISPLAY.md,
+    "Drawing a window, measured"): its drawing waits on PSRAM. The S31's is
+    more the CPU's -- `-O2` took 4-13% off a window there against 1-3% on the
+    S3 -- so its PIE may pay, but only core 1 has it: the draw thread pinned
+    there would take it and the one on core 0 keep C, and a U-mode app also
+    needs PIE enabled in U-mode and its registers saved per task. What to
+    write first is what costs most: text and anti-aliased edges are masked
+    blends, which esp_lvgl_port's opaque fill and copy do not cover; esp-dsp's
+    ESP32-P4 code is the closest start.
   - **Draw threads pinned to separate cores,** if a benchmark says it pays.
     LVGL starts its two unpinned (`xTaskCreate` in the kernel, `pthread_create`
     in an app), and IDF pins a task to the core it first uses the FPU on, so

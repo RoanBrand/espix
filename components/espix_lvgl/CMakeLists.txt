@@ -27,3 +27,5 @@ target_include_directories(${lvgl_lib} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/inclu
 target_link_libraries(${lvgl_lib} PUBLIC ${COMPONENT_LIB})
 # Its FreeRTOS layer includes IDF's atomic.h, whose unused static helpers warn.
 target_compile_options(${lvgl_lib} PRIVATE -Wno-unused-function)
+# The desktop's drawing: -O2, as an app's LVGL is, not the firmware's debug -Og.
+target_compile_options(${lvgl_lib} PRIVATE -O2)
