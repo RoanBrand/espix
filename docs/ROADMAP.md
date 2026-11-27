@@ -1286,7 +1286,8 @@ our scan-out is the encoder reading the canvas, not a display:
   next tick instead. The sink must never send while the canvas is held, and an
   S3 app drawing in the canvas then shares rows with the encoder, not a copy:
   measured on the S3 against today's parallel copy, since the S31's copy is
-  the PPA's.
+  the PPA's. Today, full-screen damage there: 15.9 ms of copy in a 57.5 ms
+  update, beside 36.8 of encode and 3.5 on the wire.
 - **The pointer drawn on the way out.** The cursor is save-under in the canvas:
   every move writes the canvas twice, damages two boxes, and every copy is
   fixed up around it. Drawn into what the encoder sends instead, a move
