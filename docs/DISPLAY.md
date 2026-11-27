@@ -193,6 +193,10 @@ apps.
   with a content size; the frame is a desktop window like any other, and its
   content an overlay drawn from a buffer the kernel holds for the app -- on the
   S3 the app draws in it, on the S31 present copies the app's own surface in.
+  The window's surface is its title bar alone: a layer can be bigger than its
+  surface, and what neither the surface nor the overlay covers -- the border
+  down the sides and along the bottom -- the compositor fills in the border's
+  colour, so the content is not kept twice.
   A present only wakes the desktop, which takes the damage on its own task, so
   the app never waits on the desktop lock; the two flag who is drawing and who
   is copying under a spinlock, and the desktop fills a part the app is drawing
@@ -200,7 +204,8 @@ apps.
   pointer and keys from LVGL and sends them to the app's queue. A resize gives
   the app a new buffer with the old pixels in its corner -- at once when it is
   not drawing, else at its next present -- and an `ESPIX_INPUT_RESIZE`; past the
-  buffer's edge the desktop fills until the app has drawn at the new size.
+  buffer's edge the desktop fills until the app has drawn at the new size. The
+  buffer comes first: with no room for it the window keeps its size.
   Without a desktop on screen the same call takes the screen.
 - **An app learns when its frame was taken.** The canvas counts its changes
   (`espix_canvas_seq()`) and the encoder marks how far it has taken them, which

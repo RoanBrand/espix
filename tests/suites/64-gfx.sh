@@ -147,6 +147,16 @@ EOF
     else
         espix_fail "narrowed by its edge, it draws again at the new width" "x 170: $now_left, x 190: $now_right"
     fi
+    # Maximised, then restored: the title bar's middle button, left of close.
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + ww - 44)),$((wy + 13))" "sleep:1" >/dev/null 2>&1
+    maxed=$(gfx_window)
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + ww - 44)),$((wy + 13))" "sleep:1" >/dev/null 2>&1
     read -r wx wy ww <<EOF
 $(gfx_geom)
 EOF
@@ -158,6 +168,12 @@ EOF
     assert_contains "a click reaches it in content coordinates" "gfx: click 40,50" "$out"
     assert_contains "and a key, while it has the focus" "gfx: key 0x61" "$out"
     assert_contains "dragging its edge resizes it, and the app is told" "gfx: resize 360x320" "$out"
+    mw=$(printf '%s\n' "$maxed" | sed -E 's/.* [0-9]+,[0-9]+ ([0-9]+)x([0-9]+).*/\1/')
+    mh=$(printf '%s\n' "$maxed" | sed -E 's/.* [0-9]+,[0-9]+ ([0-9]+)x([0-9]+).*/\2/')
+    assert_contains "maximised, it goes to the corner" " 0,0 " "$maxed"
+    assert_contains "and the app is told its new size" "gfx: resize $((mw - 2))x$((mh - 28))" "$out"
+    assert_contains "restored, it is the size it was" "gfx: resize 360x320
+gfx: end by close" "$(printf '%s\n' "$out" | grep -E '^gfx: (resize|end)' | tail -2 | tr -d '\r')"
     assert_contains "its close button ends it cleanly" "gfx: end by close" "$out"
     assert_contains "with 0" "rc=0" "$(cat "$GFX_DIR/window")"
     taken=$(sed -n 's/^gfx: end by .* \([0-9]*\) taken.*/\1/p' "$GFX_DIR/window" | tr -d '\r')

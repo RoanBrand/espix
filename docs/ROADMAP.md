@@ -1154,7 +1154,9 @@ order of what each unlocks:
     surface of its own, which present copies into the canvas -- 18 ms for a
     whole 1280x720 frame. Mapping the canvas into the app while it owns the
     screen would save it, against the encoder then reading what the app is
-    drawing.
+    drawing. A window is the same: the app's surface and the kernel's buffer
+    are two of the content's size, 600 KB of a 480x320 window's 630, and
+    lending the kernel's buffer would keep one.
   - **The kernel's LVGL at `-O2`.** The firmware is built at IDF's debug level
     (`-Og`), LVGL with it; an app's LVGL is `-O2`. One component's level is a
     cheap lever to measure on the desktop's own drawing.
@@ -1192,10 +1194,6 @@ order of what each unlocks:
     than only the desktop's minimum or `ESPIX_GFX_FIXED`'s one size.
   - **Focus and pointer-leave events,** and more than one window per S31
     process (its syscalls hold one screen or window).
-  - **A frame-only surface.** A window's desktop surface spans its content
-    too, which the overlay covers: 300 KB of PSRAM unused under a 480x320 app,
-    and on the S3 what refuses maximising `lvgl-demo` while a viewer is
-    connected (an 800x568 frame and an 800x541 content at once).
   - **More of the desktop-entry format** (apps/README): an `Icon=` that is an
     image file, not only a built-in name; `Categories` as submenus of
     Applications, which scrolls past its 24 entries; `Path=`; and an app

@@ -1,7 +1,7 @@
 /*
  * Apps' windows: an espix_gfx app's content in a desktop window (espix_gfx_wm.h). The
- * desktop draws the frame; the content is an overlay drawn from the app's buffer, as a
- * video's frames are, and its pointer and keys go to the app.
+ * desktop draws the frame, and keeps only that; the content is an overlay drawn from the
+ * app's buffer, as a video's frames are, and its pointer and keys go to the app.
  *
  * The app's handle is an id, not a pointer: a close the app asks for can reach the task
  * after the desktop has already closed the window itself.
@@ -93,15 +93,19 @@ static void on_pointer(desk_win_t *w, int x, int y, uint8_t buttons, void *ctx)
     espix_gfx_win_input(a->c, &ev);
 }
 
-/* The user resized it (an edge, maximise): the app gets a buffer the new size. */
+/* The user resizes it (an edge, maximise): the app gets a buffer the new size, or the window keeps its own. */
+static bool on_resizing(desk_win_t *w, int cw, int ch, void *ctx)
+{
+    (void)w;
+    appwin_t *a = ctx;
+
+    return espix_gfx_win_resize(a->c, cw, ch);
+}
+
 static void on_resized(desk_win_t *w, void *ctx)
 {
     (void)w;
-    appwin_t          *a  = ctx;
-    const espix_rect_t cr = desk_win_content_rect(a->w);
-
-    cover(a);
-    espix_gfx_win_resize(a->c, cr.w, cr.h);
+    cover(ctx);
 }
 
 static bool on_close_request(desk_win_t *w, void *ctx)
@@ -128,6 +132,7 @@ static void on_close(desk_win_t *w, void *ctx)
 static const desk_win_ops_t s_ops = {
     .key           = on_key,
     .close         = on_close,
+    .resizing      = on_resizing,
     .resized       = on_resized,
     .close_request = on_close_request,
     .pointer       = on_pointer,
@@ -157,7 +162,7 @@ static void open_call(void *arg)
         return;
     }
     a->c = r->c;
-    a->w = desk_win_new(r->title, r->w > 0 ? r->w : DEFAULT_W, r->h > 0 ? r->h : DEFAULT_H, &s_ops, a);
+    a->w = desk_win_new_frame(r->title, r->w > 0 ? r->w : DEFAULT_W, r->h > 0 ? r->h : DEFAULT_H, &s_ops, a);
     if (a->w == NULL) {
         free(a);
         return;

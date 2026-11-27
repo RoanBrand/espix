@@ -23,8 +23,10 @@
 
 struct desk_layer {
     desk_band_t      band;
-    int              x, y;
+    int              x, y, w, h;
     espix_surface_t *surf;
+    bool             sized;         /* w x h its own, not the surface's */
+    espix_px_t       rim;           /* what neither the surface nor the overlay covers */
     bool             hidden;
     void            *owner;
 
@@ -139,7 +141,7 @@ espix_rect_t comp_layer_rect(const desk_layer_t *l)
     if (l == NULL || l->surf == NULL) {
         return (espix_rect_t){ 0, 0, 0, 0 };
     }
-    return (espix_rect_t){ l->x, l->y, espix_surface_width(l->surf), espix_surface_height(l->surf) };
+    return (espix_rect_t){ l->x, l->y, l->w, l->h };
 }
 
 void            *comp_layer_owner(const desk_layer_t *l)    { return l->owner; }
@@ -181,6 +183,8 @@ desk_layer_t *comp_layer_new(desk_band_t band, int x, int y, espix_surface_t *s,
     l->x      = x;
     l->y      = y;
     l->surf   = s;
+    l->w      = espix_surface_width(s);
+    l->h      = espix_surface_height(s);
     l->owner  = owner;
     l->hidden = true;           /* shown by its owner once it has been drawn */
 
@@ -225,8 +229,36 @@ void comp_layer_set_surface(desk_layer_t *l, espix_surface_t *s, int x, int y)
     l->surf = s;
     l->x    = x;
     l->y    = y;
+    if (!l->sized) {
+        l->w = espix_surface_width(s);
+        l->h = espix_surface_height(s);
+    }
     if (!l->hidden) {
         comp_damage(was);
+        comp_damage(comp_layer_rect(l));
+    }
+    desk_unlock();
+}
+
+void comp_layer_set_extent(desk_layer_t *l, int w, int h)
+{
+    desk_lock();
+    const espix_rect_t was = comp_layer_rect(l);
+    l->sized = true;
+    l->w     = w;
+    l->h     = h;
+    if (!l->hidden) {
+        comp_damage(was);
+        comp_damage(comp_layer_rect(l));
+    }
+    desk_unlock();
+}
+
+void comp_layer_set_rim(desk_layer_t *l, espix_px_t rim)
+{
+    desk_lock();
+    l->rim = rim;
+    if (!l->hidden) {
         comp_damage(comp_layer_rect(l));
     }
     desk_unlock();
@@ -665,6 +697,22 @@ void comp_cursor_conceal(void)
 /* Composition                                                         */
 /* ------------------------------------------------------------------ */
 
+/* The layer's own pixels in `r`: its surface's, and its rim beyond them. */
+static void layer_pixels(espix_canvas_t *c, desk_layer_t *l, espix_rect_t r)
+{
+    const espix_rect_t sr = { l->x, l->y, espix_surface_width(l->surf), espix_surface_height(l->surf) };
+    const espix_rect_t in = desk_rect_meet(r, sr);
+    espix_rect_t       rest[4];
+
+    if (!desk_rect_empty(in)) {
+        espix_canvas_blit_surface_rect(c, l->x, l->y, l->surf,
+                                       (espix_rect_t){ in.x - l->x, in.y - l->y, in.w, in.h });
+    }
+    for (size_t i = desk_rect_inside(r, sr) ? 0 : desk_rect_cut(r, sr, rest); i > 0; i--) {
+        espix_canvas_fill(c, rest[i - 1], l->rim);
+    }
+}
+
 /* One layer's share of `r`: its pixels, its overlay over them, and what goes over that. */
 static void layer_compose(espix_canvas_t *c, desk_layer_t *l, espix_rect_t r)
 {
@@ -683,9 +731,7 @@ static void layer_compose(espix_canvas_t *c, desk_layer_t *l, espix_rect_t r)
         np = desk_rect_cut(lr, oc, parts);
     }
     for (size_t i = 0; i < np; i++) {
-        espix_canvas_blit_surface_rect(c, l->x, l->y, l->surf,
-                                       (espix_rect_t){ parts[i].x - l->x, parts[i].y - l->y,
-                                                       parts[i].w, parts[i].h });
+        layer_pixels(c, l, parts[i]);
     }
     if (desk_rect_empty(oc)) {
         return;
@@ -697,9 +743,7 @@ static void layer_compose(espix_canvas_t *c, desk_layer_t *l, espix_rect_t r)
                                                                  l->y + l->ov_over.y,
                                                                  l->ov_over.w, l->ov_over.h });
     if (!desk_rect_empty(over)) {
-        espix_canvas_blit_surface_rect(c, l->x, l->y, l->surf,
-                                       (espix_rect_t){ over.x - l->x, over.y - l->y,
-                                                       over.w, over.h });
+        layer_pixels(c, l, over);
     }
 }
 

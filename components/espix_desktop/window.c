@@ -22,6 +22,7 @@
 #define WIN_MIN_W 160
 #define WIN_MIN_H (DESK_TITLE_H + 40)
 #define BTN_W     26
+#define FRAME_H   (DESK_BORDER + DESK_TITLE_H)  /* a frame-only window's surface */
 
 /* An edge's grab zone, inside the 1-pixel border; a corner's reaches this far along both edges. */
 #define EDGE_IN     3
@@ -42,6 +43,8 @@ struct desk_win {
     bool     closing;
     bool     maxed, fs;
     bool     fixed;             /* its size is the owner's */
+    bool     frame_only;        /* its surface is the title bar; the content is the overlay */
+    int      fw, fh;            /* a frame-only window's size */
     espix_rect_t rest, fs_rest;
 
     const desk_win_ops_t *ops;
@@ -159,6 +162,10 @@ espix_rect_t desk_win_rect(const desk_win_t *w)
 espix_rect_t desk_win_content_rect(desk_win_t *w)
 {
     lv_area_t a;
+
+    if (w->frame_only) {
+        return (espix_rect_t){ DESK_BORDER, FRAME_H, w->fw - 2 * DESK_BORDER, w->fh - FRAME_H - DESK_BORDER };
+    }
 
     lv_obj_update_layout(w->content);
     lv_obj_get_coords(w->content, &a);
@@ -329,6 +336,9 @@ static void chrome_build(desk_win_t *w)
     w->frame = lv_display_get_screen_active(w->disp);
     lv_obj_set_style_border_width(w->frame, DESK_BORDER, 0);
     lv_obj_set_style_border_color(w->frame, desk_pal.edge, 0);
+    if (w->frame_only) {
+        lv_obj_set_style_border_side(w->frame, LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT | LV_BORDER_SIDE_RIGHT, 0);
+    }
     lv_obj_set_flex_flow(w->frame, LV_FLEX_FLOW_COLUMN);
 
     w->bar = lv_obj_create(w->frame);
@@ -370,6 +380,9 @@ static void win_style_focus(desk_win_t *w, bool on)
     lv_obj_set_style_text_color(w->title, on ? desk_pal.text : desk_pal.text_dim, 0);
     lv_obj_set_style_bg_color(w->bar, on ? lv_color_hex(0x31353E) : desk_pal.title, 0);
     lv_obj_set_style_border_color(w->frame, on ? desk_pal.title_focus : desk_pal.edge, 0);
+    if (w->frame_only && w->layer != NULL) {
+        comp_layer_set_rim(w->layer, lv_color_to_u16(on ? desk_pal.title_focus : desk_pal.edge));
+    }
 }
 
 bool desk_win_title_hit(desk_win_t *w, int x, int y)
@@ -402,7 +415,8 @@ static void place(int w, int h, int *x, int *y)
     if (*y < 0)      { *y = 0; }
 }
 
-desk_win_t *desk_win_new(const char *title, int cw, int ch, const desk_win_ops_t *ops, void *ctx)
+static desk_win_t *win_new(const char *title, int cw, int ch, const desk_win_ops_t *ops, void *ctx,
+                           bool frame_only)
 {
     int w = cw + 2 * DESK_BORDER;
     int h = ch + DESK_TITLE_H + 2 * DESK_BORDER;
@@ -416,7 +430,10 @@ desk_win_t *desk_win_new(const char *title, int cw, int ch, const desk_win_ops_t
     if (win == NULL) {
         return NULL;
     }
-    win->surf = espix_surface_new(w, h);
+    win->frame_only = frame_only;
+    win->fw         = w;
+    win->fh         = h;
+    win->surf       = espix_surface_new(w, frame_only ? FRAME_H : h);
     if (win->surf == NULL) {
         free(win);
         return NULL;
@@ -443,9 +460,23 @@ desk_win_t *desk_win_new(const char *title, int cw, int ch, const desk_win_ops_t
         free(win);
         return NULL;
     }
+    if (frame_only) {
+        comp_layer_set_extent(win->layer, w, h);
+        comp_layer_set_rim(win->layer, lv_color_to_u16(desk_pal.edge));
+    }
     list_append(win);
     desk_win_focus(win);
     return win;
+}
+
+desk_win_t *desk_win_new(const char *title, int cw, int ch, const desk_win_ops_t *ops, void *ctx)
+{
+    return win_new(title, cw, ch, ops, ctx, false);
+}
+
+desk_win_t *desk_win_new_frame(const char *title, int cw, int ch, const desk_win_ops_t *ops, void *ctx)
+{
+    return win_new(title, cw, ch, ops, ctx, true);
 }
 
 static void win_destroy(void *arg)
@@ -580,9 +611,17 @@ bool desk_win_resize(desk_win_t *w, int x, int y, int width, int height)
         comp_layer_move(w->layer, x, y);
         return true;
     }
-    espix_surface_t *s = espix_surface_new(width, height);
+    /* The owner's content first: a frame-only window's is the bigger part. */
+    const bool asks = w->frame_only && w->ops != NULL && w->ops->resizing != NULL;
+    if (asks && !w->ops->resizing(w, width - 2 * DESK_BORDER, height - FRAME_H - DESK_BORDER, w->ctx)) {
+        return false;
+    }
+    espix_surface_t *s = espix_surface_new(width, w->frame_only ? FRAME_H : height);
     if (s == NULL) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "no room for a %dx%d window", width, height);
+        if (asks) {
+            (void)w->ops->resizing(w, was.w - 2 * DESK_BORDER, was.h - FRAME_H - DESK_BORDER, w->ctx);
+        }
         return false;
     }
     espix_surface_t *old = w->surf;
@@ -590,11 +629,16 @@ bool desk_win_resize(desk_win_t *w, int x, int y, int width, int height)
     desk_lock();
     espix_lv_display_set_surface(w->disp, s);
     w->surf = s;
+    w->fw   = width;
+    w->fh   = height;
     if (w->ops != NULL && w->ops->resized != NULL) {
         w->ops->resized(w, w->ctx);
     }
     lv_refr_now(w->disp);
     comp_layer_set_surface(w->layer, s, x, y);
+    if (w->frame_only) {
+        comp_layer_set_extent(w->layer, width, height);
+    }
     win_apply_overlay(w);
     desk_unlock();
     espix_surface_free(old);
@@ -622,7 +666,7 @@ void desk_win_toggle_max(desk_win_t *w)
 
 void desk_win_set_fullscreen(desk_win_t *w, bool on)
 {
-    if (w == NULL || w->fs == on) {
+    if (w == NULL || w->fs == on || w->frame_only) {
         return;
     }
     if (on) {

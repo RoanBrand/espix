@@ -131,6 +131,9 @@ bool          comp_layer_hidden(const desk_layer_t *l);
 
 /* A new surface (a resize), at a new place. */
 void comp_layer_set_surface(desk_layer_t *l, espix_surface_t *s, int x, int y);
+/* Bigger than its surface: what neither the surface nor the overlay covers is the rim colour. */
+void comp_layer_set_extent(desk_layer_t *l, int w, int h);
+void comp_layer_set_rim(desk_layer_t *l, espix_px_t rim);
 void comp_layer_move(desk_layer_t *l, int x, int y);
 void comp_layer_show(desk_layer_t *l, bool on);
 /* To the top of its band; true when the order changed. */
@@ -233,6 +236,8 @@ typedef struct {
     bool (*key)(desk_win_t *w, uint32_t keysym, bool down, void *ctx);
     /* The window is going: let go of it. Its LVGL objects are deleted after this. */
     void (*close)(desk_win_t *w, void *ctx);
+    /* The content area is about to be cw x ch: false refuses, and the window stays as it is. */
+    bool (*resizing)(desk_win_t *w, int cw, int ch, void *ctx);
     /* The content area changed size. */
     void (*resized)(desk_win_t *w, void *ctx);
     /* It gained or lost the keyboard. */
@@ -248,6 +253,8 @@ typedef struct {
 
 /* A window whose content area is cw x ch, placed by the desktop. */
 desk_win_t *desk_win_new(const char *title, int cw, int ch, const desk_win_ops_t *ops, void *ctx);
+/* The same, its content all overlay: its surface holds only the title bar. */
+desk_win_t *desk_win_new_frame(const char *title, int cw, int ch, const desk_win_ops_t *ops, void *ctx);
 void        desk_win_close(desk_win_t *w);
 void        desk_win_set_title(desk_win_t *w, const char *title);
 const char *desk_win_title(const desk_win_t *w);

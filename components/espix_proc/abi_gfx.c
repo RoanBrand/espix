@@ -573,19 +573,22 @@ static void gfx_taken(void)
     win_unlock();
 }
 
-void espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
+bool espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
 {
     taskENTER_CRITICAL(&s_win_mux);
     const espix_surface_t *cur  = (c->next_buf != NULL) ? c->next_buf : c->buf;
     const bool             same = cur == NULL || (espix_surface_width(cur) == w && espix_surface_height(cur) == h);
     taskEXIT_CRITICAL(&s_win_mux);
-    if (w <= 0 || h <= 0 || same) {
-        return;
+    if (w <= 0 || h <= 0) {
+        return false;
+    }
+    if (same) {
+        return true;
     }
     espix_surface_t *nb = espix_surface_new(w, h);
     if (nb == NULL) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: no room for a %dx%d window", (int)c->g.owner, w, h);
-        return;
+        return false;
     }
     espix_surface_fill(nb, (espix_rect_t){ 0, 0, w, h }, 0);
 
@@ -614,6 +617,7 @@ void espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
 
     const espix_input_event_t ev = { .kind = ESPIX_INPUT_RESIZE, .x = (int16_t)w, .y = (int16_t)h };
     (void)xQueueSend(c->g.events, &ev, 0);
+    return true;
 }
 
 static void gfx_input(void *ctx, const espix_input_event_t *ev);

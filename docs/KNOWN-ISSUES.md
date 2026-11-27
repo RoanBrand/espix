@@ -1033,8 +1033,9 @@ Alone it passed 15 runs of 15.
   into. Started over SSH with no viewer connected yet, it loads and opens its
   window; the file's copy is freed once it is loaded. Loading sections from the
   file rather than from a copy of all of it would take 845 KB off the peak
-  (ROADMAP). Maximising its window there is refused the same way ("no room for
-  a 800x568 window"), and the window stays as it was.
+  (ROADMAP). Maximising its window there can be refused the same way, for its
+  798x540 content ("no room for a 798x540 window"), and the window stays as it
+  was.
 
 - **Doom cannot start twice in a row on the S3.** Not a
   leak: after the first run is killed less PSRAM is in use than before it,
