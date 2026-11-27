@@ -1,8 +1,8 @@
 # The desktop, driven over VNC: the pointer is sent as a shape or drawn into the pixels, never
 # kept in the canvas; its apps open by name, the start menu and the taskbar work, a
 # dragged window reaches a viewer as copies with nothing left behind and a corner resizes it,
-# its UI is never sent as a lossy JPEG, stopping it gives back what it held, and desktop
-# entries are its menu's programs and its icons.
+# its UI is never sent as a lossy JPEG, Hextile is chosen over ZRLE and both show one picture, stopping it
+# gives back what it held, and desktop entries are its menu's programs and its icons.
 #
 # RESOURCES: exclusive -- one screen, and memory measured across it.
 #
@@ -132,6 +132,28 @@ for _ in range(10):
 print(c.wire["tight"]["rects"])
 c.close()' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
 assert_eq "the desktop's own pixels are never sent as JPEG" "0" "$jpegs"
+
+# A viewer that offers ZRLE and Hextile, as TigerVNC's does, is sent Hextile, the cheaper to
+# encode; one that offers ZRLE alone is sent ZRLE, and the same picture: the text cursor and the
+# clock may change between the two.
+zr=$("$PY" -c '
+import sys
+sys.path.insert(0, sys.argv[2])
+from rfb import Rfb, count_differing
+both = Rfb(sys.argv[1], zrle=True); both.connect(); both.frame(full=True)
+e = both.wire["encodings"]; both.close()
+print("both: zrle %d, hextile %d" % (e.get(16, 0), e.get("hextile", 0)))
+a = Rfb(sys.argv[1], zrle=True, hextile=False); a.connect(); a.frame(full=True); fa = a.frame(full=True)
+n = a.wire["encodings"].get(16, 0); a.close()
+b = Rfb(sys.argv[1]); b.connect(); fb = b.frame(full=True); b.close()
+print("zrle rects %d, differing %d" % (n, count_differing(fa, fb)))' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
+assert_contains "a viewer offering ZRLE and Hextile is sent Hextile" "both: zrle 0, hextile" "$zr"
+zn=$(printf '%s\n' "$zr" | sed -n 's/^zrle rects \([0-9]*\), differing \([0-9]*\)$/\1 \2/p')
+if [ -n "$zn" ] && [ "${zn%% *}" -gt 0 ] && [ "${zn##* }" -lt 500 ]; then
+    espix_pass "and one offering ZRLE alone is sent the same picture in ZRLE ($(printf '%s\n' "$zr" | tail -1))"
+else
+    espix_fail "and one offering ZRLE alone is sent the same picture in ZRLE" "$zr"
+fi
 
 # The start menu brings an app forward.
 "$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1

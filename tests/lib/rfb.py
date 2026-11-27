@@ -130,7 +130,8 @@ class Reader:
 
 class Rfb:
     def __init__(self, host, port=5900, password=DEFAULT_PASSWORD, timeout=30.0,
-                 raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False):
+                 raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False,
+                 hextile=True):
         self.host = host
         self.port = port
         self.password = password
@@ -145,6 +146,7 @@ class Rfb:
         self.tight = tight
         # ZRLE: palettes and runs through one zlib stream, as TigerVNC and macOS ask for it.
         self.zrle = zrle
+        self.hextile = hextile
         self._zlib = None
         # Draw the pointer here, from the shape the server sends (Cursor, PointerPos).
         self.cursor = cursor
@@ -230,6 +232,8 @@ class Rfb:
             encodings = [ENC_HEXTILE, ENC_RAW]
         if self.zrle and not self.raw_only:
             encodings.insert(0, ENC_ZRLE)
+        if not self.hextile:
+            encodings = [e for e in encodings if e != ENC_HEXTILE]
         if self.eds:
             encodings.append(ENC_EXTENDED_DESKTOP_SIZE)
         if self.cursor:

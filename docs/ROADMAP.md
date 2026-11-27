@@ -1282,16 +1282,17 @@ top-down, which made an internal-RAM strip unnecessary. What is left:
   and present swaps them, as DRM's page flip does. The encoder already reads
   the canvas itself without the lock, so a flip now buys only updates that never
   mix two frames, at a frame of PSRAM (940 KB at 800x600).
-- **Encoding chosen by its cost, not the client's order.** The wire is 1-3 ms
-  an update on a LAN and ZRLE's encode 120-200, its zlib already at level 1, so
-  on the S3 the cheaper hextile may deliver more frames even when a client lists
-  ZRLE first; RFB lets the server pick any encoding the client offers.
+- **Encoding chosen by the link, not only the CPU.** Hextile is chosen over
+  ZRLE wherever a client offers both (DISPLAY.md, "The encoding ladder"): on a
+  LAN the encoder is the limit. Below about 10 Mbit/s ZRLE's fifth of the
+  bytes would win; measuring the link (how long a viewer takes to come back
+  for the next update) would let a connection pick for itself.
   Similarly the pixel format: the server offers 16 bpp, and a viewer that takes
   it (TigerVNC asks for 32) saves the conversion and half the bytes.
-- **The kernel's hot loops at `-O2`, and in IRAM where it pays.** Only the
-  encoder's files are `-O2` today. On the S3 the canvas operations, the
-  compositor and LVGL run `-Og` from PSRAM through the 16 KB instruction cache;
-  on the S31, count cache fills before moving anything, since it is
+- **The kernel's hot loops at `-O2`, and in IRAM where it pays.** The encoder,
+  the canvas operations (`rfb.c`, `display.c`) and LVGL are `-O2` today; the
+  compositor and the rest run `-Og` from PSRAM through the instruction cache.
+  On the S31, count cache fills before moving anything, since it is
   instruction-bound.
 
 ## Further out

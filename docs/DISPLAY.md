@@ -392,18 +392,20 @@ frame. Over WiFi that is a slideshow. So:
    reference the others are measured against.
 2. **CopyRect** (encoding 1) -- implemented. A rectangle the client already
    has, somewhere else: a dragged window, a scrolled terminal. Sixteen bytes.
-3. **Hextile** (encoding 5) -- implemented. A uniform 16x16 tile costs five
+3. **Hextile** (encoding 5) -- implemented, and chosen whenever a client
+   offers it, whatever the client's order. A uniform 16x16 tile costs five
    bytes instead of 512, and a tile that is flat plus an edge or a line of text
-   is a background and subrectangles. The lossless path for a client without
-   ZRLE.
-4. **ZRLE** (encoding 16) -- implemented, and preferred when a client offers it.
-   64x64 tiles, each a solid colour, a palette of up to 16 with packed indices,
-   a palette with runs, plain runs, or raw, then deflated by the ROM's miniz
-   with one zlib stream per connection, so the dictionary carries from one
-   update to the next. Anti-aliased text is why: a tile with a glyph edge in it
-   has a dozen shades, which costs Hextile a subrect each or the raw form. The
-   desktop's first frame is about 16 KiB, a keystroke in its terminal about 270
-   bytes.
+   is a background and subrectangles.
+4. **ZRLE** (encoding 16) -- implemented, for a client that offers it without
+   Hextile. 64x64 tiles, each a solid colour, a palette of up to 16 with packed
+   indices, a palette with runs, plain runs, or raw, then deflated by the ROM's
+   miniz with one zlib stream per connection, so the dictionary carries from
+   one update to the next. It is the smaller and the dearer: an 800x600 desktop
+   sent whole is 12-15 KB against Hextile's 58-69, but takes 119 ms against 66
+   on the S3 and 87 against 50 on the S31, which pays only on a link slower
+   than about 10 Mbit/s. Its tile scratch is in internal RAM where there is
+   room; deflate's 300 KB of state cannot be, and its RLE-only mode was slower
+   and larger.
 5. **JPEG via Tight** (encoding 7 with a quality level) -- implemented, for
    photographic content and only for a client that allowed a lossy level. A
    classifier picks per rectangle by colours and edges, the hardware codec
