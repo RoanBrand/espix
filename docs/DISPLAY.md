@@ -214,7 +214,7 @@ apps.
   composite of a window's commit, records the count it made; the app gets
   `ESPIX_INPUT_FRAME` once the encoder is past it, at once with no viewer, and
   a hidden window's waits until it is shown. That is a frame callback paced by
-  the viewer, which is what the LVGL driver waits on.
+  the viewer, which the LVGL driver waits on with `LV_ESPIX_PACE=1`.
 - **The cursor is save-under**, and the canvas knows where it is
   (`espix_canvas_set_cursor`). It has five shapes, each a black body with a white
   rim and its own hotspot: the arrow, and the four resize arrows (↔, ↕ and the

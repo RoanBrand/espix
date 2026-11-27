@@ -299,13 +299,12 @@ the lock and presented, so the encoder works while LVGL draws: a viewer of
 `lvgl-demo`'s gauges gets 8.5 updates a second against 4.9 when LVGL draws in
 the canvas, though LVGL's own rate falls from 34 frames a second to 25, the
 copy being 16 ms of a frame. `LV_ESPIX_BAND` in the environment sets the rows,
-0 drawing in the screen directly. The driver is paced: it keeps one frame ahead
-of what the display has taken (`ESPIX_INPUT_FRAME`) and no more, rather than
-rendering 60 a second nobody sees; `LV_ESPIX_PACE=0` turns that off, and
-`lvgl-demo benchmark` does so unless told otherwise. On the S31, where LVGL
-renders quickly and the encoder is the limit, it measured even: a window of the
-Analytics gauges gave a viewer 28 or 38 updates a second either way, the two
-rates coming with or without it. A viewer's
+0 drawing in the screen directly. With `LV_ESPIX_PACE=1` the driver is paced:
+it keeps one frame ahead of what the display has taken (`ESPIX_INPUT_FRAME`)
+and no more. It is off by default, because it measured no better: on the S31 a
+window of the Analytics gauges gave a viewer 28 or 38 updates a second either
+way, and on the S3 `lvgl-demo benchmark` used the same 65% of the CPU paced or
+not while a viewer got 6.4 updates a second paced against 8.5 unpaced. A viewer's
 pointer and keys and a local mouse arrive as LVGL input, and the wheel scrolls
 what is under the pointer. The pointer is queued for LVGL's own reads, as a
 polled mouse is, so a swipe adds up to a gesture: moves with the button state

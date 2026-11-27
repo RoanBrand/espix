@@ -1318,15 +1318,6 @@ our scan-out is the encoder reading the canvas, not a display:
   PSRAM more (940 KB at 800x600): easy on the S31, dear on the S3. A cheaper
   half-way is a generation count: encode from the canvas itself and resend
   what changed under it.
-- **Frame callbacks: what they buy on the S3.** An app is told when what it
-  presented has been taken (`ESPIX_INPUT_FRAME`, apps/README) and the LVGL
-  driver keeps one frame ahead of that. On the S31 it measured even -- LVGL
-  renders fast there and the encoder is the limit -- so the number that
-  decides it is the S3's, where renderer and encoder share two cores; with it,
-  the encoder on one core and LVGL's drawing on the other. Waiting for each
-  frame to be taken before drawing the next, with none ahead, cost a window a
-  quarter of its updates: the frame came a render late for the viewer's next
-  request.
 - **Encoding chosen by its cost, not the client's order.** The wire is 1-3 ms
   an update on a LAN and ZRLE's encode 120-200, its zlib already at level 1, so
   on the S3 the cheaper hextile may deliver more frames even when a client lists

@@ -15,11 +15,11 @@
  *
  * Keys are fed to LVGL as they arrive; the pointer is queued for LVGL's own reads (pointer()).
  *
- * Paced: LVGL keeps one frame ahead of what the kernel has taken (ESPIX_INPUT_FRAME) and no
- * more -- a viewer's pace, not 60 a second nobody sees. One ahead, not none: a frame drawn only
- * once the last was taken arrives a render late for the viewer's next request, which cost a
- * quarter of a window's updates. Only once a FRAME has been seen, so a kernel without them is
- * not waited on, and never longer than PACE_GIVE_UP_MS. LV_ESPIX_PACE=0 turns it off.
+ * Paced with LV_ESPIX_PACE=1: LVGL keeps one frame ahead of what the kernel has taken
+ * (ESPIX_INPUT_FRAME) and no more. One ahead, not none: a frame drawn only once the last was
+ * taken arrives a render late for the viewer's next request. Only once a FRAME has been seen,
+ * and never longer than PACE_GIVE_UP_MS. Off by default: it saved no CPU on either chip, and on
+ * the S3 a viewer got fewer updates with it.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -77,7 +77,7 @@ static struct {
     bool           closed;          /* the window's close button */
 
     bool           paced;           /* the kernel sends FRAME */
-    bool           pace_off;        /* LV_ESPIX_PACE=0 */
+    bool           pace_off;        /* not LV_ESPIX_PACE=1 */
     int            ahead;           /* frames presented since the last FRAME */
     bool           owed;            /* two ahead: rendering waits */
     uint32_t       owed_ms;
@@ -273,7 +273,7 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
     lv_delay_set_cb(delay_ms);
 
     const char *pace = getenv("LV_ESPIX_PACE");
-    s.pace_off = pace != NULL && strcmp(pace, "0") == 0;
+    s.pace_off = pace == NULL || strcmp(pace, "1") != 0;
     s.paced    = false;
     s.owed     = false;
     s.ahead    = 0;
