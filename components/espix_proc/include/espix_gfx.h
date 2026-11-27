@@ -102,7 +102,7 @@ bool espix_gfx_is_window(const espix_gfx_t *g);
  */
 void espix_gfx_size_hints(espix_gfx_t *g, int min_w, int min_h, int max_w, int max_h);
 
-/* Release the screen. Idempotent; NULL is a no-op. */
+/* Release the screen or the window; NULL is a no-op. A process may hold several windows. */
 void         espix_gfx_close(espix_gfx_t *g);
 
 /*

@@ -340,10 +340,10 @@ copied into a buffer the app passes.
 
 **The screen and audio are `espix_gfx.h` and `espix_audio.h` in both builds.** An
 M-mode app calls the kernel's functions; a U-mode app's `libespix` makes them
-syscalls on handles its process holds, eight at most, each a surface or a
-stream. A call using a handle holds a reference, so a handle one thread frees
-goes when another's call on it returns, and what a process ends holding is freed
-or closed at its teardown, however it ends.
+syscalls on handles its process holds, eight at most, each the screen, a
+window, a surface or a stream. A call using a handle holds a reference, so a
+handle one thread frees goes when another's call on it returns, and what a
+process ends or execs holding is freed or closed then, however it ends.
 
 - **A surface's pixels are lent to the app.** The kernel allocates them
   page-aligned in PSRAM, zeroed, and maps them whole below `0x70000000`, with

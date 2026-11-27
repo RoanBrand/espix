@@ -57,9 +57,9 @@ struct espix_um_text;
 /* The read-only segments a process shares: its image's with others running it, and libc.so's. */
 #define ESPIX_UM_TEXTS 3
 
-enum { ESPIX_UM_OBJ_FREE, ESPIX_UM_OBJ_SURFACE, ESPIX_UM_OBJ_AUDIO };
+enum { ESPIX_UM_OBJ_FREE, ESPIX_UM_OBJ_SURFACE, ESPIX_UM_OBJ_AUDIO, ESPIX_UM_OBJ_GFX };
 
-/* A gfx surface or an audio stream the process holds, by handle; a call using it holds a reference. */
+/* A screen or window, a gfx surface or an audio stream the process holds, by handle; a call using it holds a reference. */
 typedef struct {
     uint8_t  kind;
     bool     closed;    /* its handle is gone; the last reference ends it */
@@ -86,7 +86,6 @@ typedef struct {
     uint32_t           amo_count;
     struct espix_sigaction act[NSIG];   /* under lock */
     espix_um_obj_t     objs[ESPIX_UM_OBJS];     /* under lock */
-    void              *gfx;         /* the screen (espix_gfx_t), while it holds it */
     struct espix_um_text *text[ESPIX_UM_TEXTS];
     uint8_t            ntext;
 } espix_um_proc_t;

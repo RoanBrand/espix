@@ -9,7 +9,7 @@
 #include "sys.h"
 
 struct espix_gfx {
-    bool                 open;
+    long                 handle;
     bool                 window;
     bool                 resized;       /* the window's size changed: a new screen surface */
     espix_gfx_surface_t *screen;
@@ -21,34 +21,36 @@ struct espix_gfx_surface {
     pthread_mutex_t lock;
 };
 
-static struct espix_gfx s_gfx;
+static espix_gfx_t *gfx_new(long r)
+{
+    if (r < 0) {
+        return NULL;
+    }
+    espix_gfx_t *g = calloc(1, sizeof(*g));
+    if (g == NULL) {
+        espix_sys1(ESPIX_SYS_GFX_CLOSE, r & ~ESPIX_SYS_GFX_WINDOWED);
+        return NULL;
+    }
+    g->handle = r & ~ESPIX_SYS_GFX_WINDOWED;
+    g->window = (r & ESPIX_SYS_GFX_WINDOWED) != 0;
+    return g;
+}
 
 espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
 {
-    if (espix_ret(espix_sys2(ESPIX_SYS_GFX_OPEN, full_w, full_h)) < 0) {
-        return NULL;
-    }
-    s_gfx.open   = true;
-    s_gfx.window = false;
-    return &s_gfx;
+    return gfx_new(espix_ret(espix_sys2(ESPIX_SYS_GFX_OPEN, full_w, full_h)));
 }
 
 /* In a window the screen surface is the content's size, and present copies into the window. */
 espix_gfx_t *espix_gfx_open_window(const char *title, int w, int h, unsigned flags)
 {
-    const long r = espix_ret(espix_sys4(ESPIX_SYS_GFX_WINDOW, title, w, h, flags));
-    if (r < 0) {
-        return NULL;
-    }
-    s_gfx.open   = true;
-    s_gfx.window = r == 1;
-    return &s_gfx;
+    return gfx_new(espix_ret(espix_sys4(ESPIX_SYS_GFX_WINDOW, title, w, h, flags)));
 }
 
 void espix_gfx_size_hints(espix_gfx_t *g, int min_w, int min_h, int max_w, int max_h)
 {
     if (espix_gfx_is_window(g)) {
-        (void)espix_sys4(ESPIX_SYS_GFX_HINTS, min_w, min_h, max_w, max_h);
+        (void)espix_sys5(ESPIX_SYS_GFX_HINTS, g->handle, min_w, min_h, max_w, max_h);
     }
 }
 
@@ -64,23 +66,22 @@ espix_gfx_t *espix_gfx_open(void)
 
 void espix_gfx_close(espix_gfx_t *g)
 {
-    if (g == NULL || !g->open) {
+    if (g == NULL) {
         return;
     }
     espix_gfx_surface_free(g->screen);
-    g->screen = NULL;
-    espix_sys0(ESPIX_SYS_GFX_CLOSE);
-    g->open = false;
+    espix_sys1(ESPIX_SYS_GFX_CLOSE, g->handle);
+    free(g);
 }
 
-static espix_gfx_surface_t *surface_new(int w, int h)
+static espix_gfx_surface_t *surface_new(int w, int h, long gfx)
 {
     espix_gfx_surface_t *s = calloc(1, sizeof(*s));
     if (s == NULL) {
         return NULL;
     }
     struct espix_gfx_fb fb;
-    s->handle = espix_ret(espix_sys3(ESPIX_SYS_GFX_SURFACE, w, h, &fb));
+    s->handle = espix_ret(espix_sys4(ESPIX_SYS_GFX_SURFACE, w, h, &fb, gfx));
     if (s->handle < 0) {
         free(s);
         return NULL;
@@ -97,7 +98,7 @@ espix_gfx_fb_t espix_gfx_lock(espix_gfx_t *g)
         espix_gfx_surface_free(g->screen);
         g->screen = NULL;
     }
-    if (g == NULL || !g->open || (g->screen == NULL && (g->screen = surface_new(0, 0)) == NULL)) {
+    if (g == NULL || (g->screen == NULL && (g->screen = surface_new(0, 0, g->handle)) == NULL)) {
         return (espix_gfx_fb_t){ 0, 0, 0, NULL };
     }
     return espix_gfx_surface_lock(g->screen);
@@ -108,7 +109,7 @@ void espix_gfx_present_rect(espix_gfx_t *g, int x, int y, int w, int h)
     if (g == NULL || g->screen == NULL || w <= 0 || h <= 0) {
         return;
     }
-    espix_sys5(ESPIX_SYS_GFX_PRESENT, g->screen->handle, x, y, w, h);
+    espix_sys6(ESPIX_SYS_GFX_PRESENT, g->handle, g->screen->handle, x, y, w, h);
     pthread_mutex_unlock(&g->screen->lock);
 }
 
@@ -128,7 +129,7 @@ void espix_gfx_unlock(espix_gfx_t *g)
 
 espix_gfx_surface_t *espix_gfx_surface_new(int w, int h)
 {
-    return (w > 0 && h > 0) ? surface_new(w, h) : NULL;
+    return (w > 0 && h > 0) ? surface_new(w, h, -1) : NULL;
 }
 
 void espix_gfx_surface_free(espix_gfx_surface_t *s)
@@ -159,15 +160,15 @@ void espix_gfx_surface_unlock(espix_gfx_surface_t *s)
 
 void espix_gfx_present_surface(espix_gfx_t *g, const espix_gfx_surface_t *s)
 {
-    if (g != NULL && g->open && s != NULL) {
-        espix_sys5(ESPIX_SYS_GFX_PRESENT, s->handle, 0, 0, 0, 0);
+    if (g != NULL && s != NULL) {
+        espix_sys6(ESPIX_SYS_GFX_PRESENT, g->handle, s->handle, 0, 0, 0, 0);
     }
 }
 
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
 {
     struct espix_input u;
-    if (g == NULL || ev == NULL || espix_sys1(ESPIX_SYS_GFX_POLL, &u) <= 0) {
+    if (g == NULL || ev == NULL || espix_sys2(ESPIX_SYS_GFX_POLL, g->handle, &u) <= 0) {
         return false;
     }
     *ev = (espix_input_event_t){

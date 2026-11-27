@@ -2275,6 +2275,50 @@ static void gfx_wave(espix_gfx_t *g, espix_gfx_surface_t *s, int t)
     espix_gfx_present_surface(g, s);
 }
 
+/* Two windows from one process, each with its own events; a close button ends one. */
+static int gfx_two(int w, int h, int secs)
+{
+    espix_gfx_t *g[2] = { espix_gfx_open_window("one", w, h, 0), espix_gfx_open_window("two", w, h, 0) };
+    bool         dirty[2] = { true, true };
+    uint8_t      buttons[2] = { 0, 0 };
+    int          open = 0;
+
+    for (int i = 0; i < 2; i++) {
+        open += g[i] != NULL;
+        printf("gfx: %d %s\n", i + 1, g[i] == NULL ? "none" : espix_gfx_is_window(g[i]) ? "window" : "screen");
+    }
+    const int end = now_ms() + secs * 1000;
+    while (open > 0 && !s_stop && now_ms() - end < 0) {
+        for (int i = 0; i < 2; i++) {
+            espix_input_event_t ev;
+            while (g[i] != NULL && espix_gfx_poll_event(g[i], &ev)) {
+                if (ev.kind == ESPIX_INPUT_POINTER) {
+                    if (ev.buttons != 0 && buttons[i] == 0) {
+                        printf("gfx: %d click %d,%d\n", i + 1, ev.x, ev.y);
+                    }
+                    buttons[i] = ev.buttons;
+                } else if (ev.kind == ESPIX_INPUT_RESIZE) {
+                    dirty[i] = true;
+                } else if (ev.kind == ESPIX_INPUT_CLOSE) {
+                    printf("gfx: %d close\n", i + 1);
+                    espix_gfx_close(g[i]);
+                    g[i] = NULL;
+                    open--;
+                }
+            }
+            if (g[i] != NULL && dirty[i]) {
+                gfx_halves(g[i]);
+                dirty[i] = false;
+            }
+        }
+        usleep(5000);
+    }
+    printf("gfx: end with %d open\n", open);
+    espix_gfx_close(g[0]);
+    espix_gfx_close(g[1]);
+    return 0;
+}
+
 /* The screen, animated through a scaled surface, or a window drawn in halves; a line per event. */
 static int cmd_gfx(int argc, char **argv)
 {
@@ -2282,11 +2326,12 @@ static int cmd_gfx(int argc, char **argv)
     const bool hinted = strcmp(how, "hinted") == 0;
     const bool win    = strcmp(how, "window") == 0 || strcmp(how, "fixed") == 0 || hinted;
     const bool mode = strcmp(how, "mode") == 0;
-    if (!win && !mode && strcmp(how, "screen") != 0) {
+    const bool two  = strcmp(how, "two") == 0;
+    if (!win && !mode && !two && strcmp(how, "screen") != 0) {
         return 2;
     }
     int i = 1, w = 0, h = 0;
-    if (win || mode) {
+    if (win || mode || two) {
         if (argc < 3) {
             return 2;
         }
@@ -2298,6 +2343,9 @@ static int cmd_gfx(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGTERM, on_signal);
+    if (two) {
+        return gfx_two(w, h, secs);
+    }
     espix_gfx_t *g = win ? espix_gfx_open_window(NULL, w, h, strcmp(how, "fixed") == 0 ? ESPIX_GFX_FIXED : 0)
                    : mode ? espix_gfx_open_mode(w, h) : espix_gfx_open();
     if (g == NULL) {
@@ -2483,9 +2531,10 @@ static void usage(void)
            "  opts [-a x] [-s secs] [-b y]  getopt, sleeping at -s; prints what it parsed\n"
            "  tz <TZ> <secs>      set TZ, sleep, print noon UTC in it\n"
            "  atexit exit|return  two atexit handlers, then exit() or a return from main\n"
-           "  gfx screen [secs] | gfx mode|window|fixed|hinted <w> <h> [secs]\n"
+           "  gfx screen [secs] | gfx mode|window|fixed|hinted|two <w> <h> [secs]\n"
            "                      draw on the screen or in a window, printing each event;\n"
-           "                      hinted limits the window to 100 either way of w x h\n"
+           "                      hinted limits the window to 100 either way of w x h,\n"
+           "                      two opens windows \"one\" and \"two\"\n"
            "  altscreen           the alternate screen, in colour, until a key\n"
            "  serve <port>        send back what each TCP client sends, until SIGTERM\n");
 }

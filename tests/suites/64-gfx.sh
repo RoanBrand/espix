@@ -4,8 +4,8 @@
 # Under the desktop the same calls get a window: content the size asked for, clicks in content
 # coordinates and keys while it has the focus, word as the focus and the pointer come and go, an
 # edge dragged or maximise resizes it and the app draws again at the new size, a fixed one keeps
-# its size and one with size hints keeps within them, the close button ends it, and a killed app's
-# window goes. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
+# its size and one with size hints keeps within them, the close button ends it, a killed app's
+# window goes, and one process holds two windows. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
 # when the app ends however it ends; an audio stream is paced by its sink (docs/USER-MODE.md).
 #
 # RESOURCES: exclusive -- the one screen.
@@ -227,6 +227,39 @@ EOF
     wait "$bg"
     assert_contains "and the app is told each size" "gfx: resize 300x300
 gfx: resize 500x400" "$(grep '^gfx: resize' "$GFX_DIR/hinted" | tr -d '\r')"
+
+    # Two windows from one process: each its own clicks, and closing one leaves the other.
+    gfx_at() {   # <title>: x y w of that window
+        dev_run "desktop ls" | grep "^window \"$1\"" | sed -E 's/.* (-?[0-9]+),(-?[0-9]+) ([0-9]+)x[0-9]+.*/\1 \2 \3/'
+    }
+    dev_once "$APP gfx two 320 200 60; echo rc=\$?" > "$GFX_DIR/two" 2>&1 &
+    bg=$!
+    gfx_pid testapp >/dev/null
+    sleep 2
+    ls_two=$(dev_run "desktop ls")
+    assert_contains "one process opens two windows: the first" 'window "one"' "$ls_two"
+    assert_contains "and the second" 'window "two"' "$ls_two"
+    read -r wx wy ww <<EOF
+$(gfx_at one)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + 11)),$((wy + 37))" >/dev/null 2>&1
+    read -r wx wy ww <<EOF
+$(gfx_at two)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + ww - 16)),$((wy + 13))" "sleep:1" >/dev/null 2>&1
+    ls_two=$(dev_run "desktop ls")
+    assert_not_contains "closing one window" 'window "two"' "$ls_two"
+    assert_contains "leaves the other" 'window "one"' "$ls_two"
+    read -r wx wy ww <<EOF
+$(gfx_at one)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + ww - 16)),$((wy + 13))" >/dev/null 2>&1
+    wait "$bg"
+    out=$(tr -d '\r' < "$GFX_DIR/two")
+    assert_contains "each window gets its own clicks" "gfx: 1 click 10,10" "$out"
+    assert_contains "and its own close" "gfx: 2 close
+gfx: 1 close
+gfx: end with 0 open" "$out"
     dev_run "desktop stop" >/dev/null
 else
     espix_skip "this build has no desktop (CONFIG_ESPIX_DESKTOP): no windows to check"
