@@ -1,4 +1,5 @@
-# The desktop, driven over VNC: its apps open by name, the start menu and the taskbar work, a
+# The desktop, driven over VNC: the pointer is sent as a shape or drawn into the pixels, never
+# kept in the canvas; its apps open by name, the start menu and the taskbar work, a
 # dragged window reaches a viewer as copies with nothing left behind and a corner resizes it,
 # its UI is never sent as a lossy JPEG, stopping it gives back what it held, and desktop
 # entries are its menu's programs and its icons.
@@ -35,6 +36,40 @@ ps_before=$(desk_free psram)
 
 dev_run "desktop start" >/dev/null
 assert_contains "the desktop shows its start button" "start " "$(dev_run 'desktop ls')"
+
+# The pointer is never in the canvas: a viewer that draws it is sent its shape, and its own moves
+# send no pixels; one that does not has it drawn into what it is sent.
+ptr=$("$PY" -c '
+import sys, time
+sys.path.insert(0, sys.argv[2])
+from rfb import Rfb, pixel
+px = lambda f, c, x, y: "%02x%02x%02x" % pixel(f, c.width, x, y)
+pixels = lambda c: sum(v for k, v in c.wire["encodings"].items() if k in ("raw", "hextile"))
+a = Rfb(sys.argv[1], cursor=True); a.connect(); a.frame(full=True)
+a.pointer(600, 300); time.sleep(0.5); a.frame()
+n0 = pixels(a)
+for i in range(1, 11):
+    a.pointer(600 + 4 * i, 300); time.sleep(0.05)
+time.sleep(0.5)
+a.frame()
+print("moves sent %d pixel rects" % (pixels(a) - n0))
+f = a.frame(full=True)
+print("shape", a.cursor_shape)
+print("under", px(f, a, 640, 300), px(f, a, 680, 340))
+a.close()
+b = Rfb(sys.argv[1]); b.connect(); f = b.frame(full=True)
+print("drawn", px(f, b, 640, 300))
+b.close()' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
+assert_contains "a viewer that draws the pointer is sent its shape" "shape (" "$ptr"
+assert_contains "and its own moves send no pixels" "moves sent 0 pixel rects" "$ptr"
+under=$(printf '%s\n' "$ptr" | sed -n 's/^under \([0-9a-f]*\) \([0-9a-f]*\)$/\1 \2/p')
+assert_eq "the canvas under the pointer is the desktop, not the sprite" "${under##* } ${under##* }" "$under"
+drawn=$(printf '%s\n' "$ptr" | sed -n 's/^drawn //p')
+if [ -n "$drawn" ] && [ "$drawn" != "${under##* }" ]; then
+    espix_pass "and a viewer that does not draw it has it drawn in ($drawn over ${under##* })"
+else
+    espix_fail "and a viewer that does not draw it has it drawn in" "$ptr"
+fi
 
 # Every app the desktop ships, by name, and a picture by its path.
 for app in files terminal settings about; do

@@ -128,7 +128,8 @@ struct espix_canvas {
     espix_rect_t     photo;       /* where the owner says a picture is, or empty */
     espix_canvas_photo_jpeg_fn photo_fn;
     void            *photo_ctx;
-    espix_rect_t     cursor;      /* where the pointer's sprite is drawn, or empty */
+    espix_cursor_t   cursor;
+    bool             cursor_remote;   /* the viewer draws it */
     uint32_t         seq;         /* one more for every change */
     uint32_t         taken;       /* the seq the backend has taken everything up to */
     bool             reading;     /* the backend reads px without the lock */
@@ -707,12 +708,92 @@ void espix_canvas_set_photo(espix_canvas_t *c, espix_rect_t r,
 
 espix_rect_t espix_canvas_photo(const espix_canvas_t *c) { return c->photo; }
 
-void espix_canvas_set_cursor(espix_canvas_t *c, espix_rect_t r)
+static espix_rect_t cursor_box(const espix_cursor_t *k)
 {
-    c->cursor = rect_clip(c, r);
+    return k->shown ? (espix_rect_t){ k->x - k->hx, k->y - k->hy, k->w, k->h } : (espix_rect_t){ 0, 0, 0, 0 };
 }
 
-espix_rect_t espix_canvas_cursor(const espix_canvas_t *c) { return c->cursor; }
+espix_rect_t espix_canvas_cursor(const espix_canvas_t *c) { return rect_clip(c, cursor_box(&c->cursor)); }
+
+const espix_cursor_t *espix_canvas_cursor_get(const espix_canvas_t *c) { return &c->cursor; }
+
+/* Where it was and where it is, for a backend that draws it into what it sends. */
+static void cursor_changed(espix_canvas_t *c, espix_rect_t was)
+{
+    if (c->cursor_remote) {
+        c->seq++;
+        damage_notify();
+        return;
+    }
+    const espix_rect_t now = espix_canvas_cursor(c);
+    if (was.w > 0) {
+        espix_canvas_damage(c, was);
+    }
+    if (now.w > 0) {
+        espix_canvas_damage(c, now);
+    }
+}
+
+void espix_canvas_cursor_shape(espix_canvas_t *c, int w, int h, int hx, int hy,
+                               const espix_px_t *px, const uint8_t *mask)
+{
+    espix_cursor_t    *k   = &c->cursor;
+    const espix_rect_t was = espix_canvas_cursor(c);
+
+    k->w  = (w > ESPIX_CURSOR_W) ? ESPIX_CURSOR_W : w;
+    k->h  = (h > ESPIX_CURSOR_H) ? ESPIX_CURSOR_H : h;
+    k->hx = hx;
+    k->hy = hy;
+    for (int y = 0; y < k->h; y++) {
+        memcpy(&k->px[y * k->w], &px[y * w], (size_t)k->w * sizeof(espix_px_t));
+        memcpy(&k->mask[y * k->w], &mask[y * w], (size_t)k->w);
+    }
+    k->gen++;
+    cursor_changed(c, was);
+}
+
+void espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bool shown)
+{
+    espix_cursor_t    *k   = &c->cursor;
+    const espix_rect_t was = espix_canvas_cursor(c);
+
+    if (k->x == x && k->y == y && k->shown == shown) {
+        return;
+    }
+    k->gen  += (k->shown != shown);
+    k->x     = x;
+    k->y     = y;
+    k->shown = shown;
+    cursor_changed(c, was);
+}
+
+void espix_canvas_cursor_remote(espix_canvas_t *c, bool on)
+{
+    if (c->cursor_remote != on) {
+        c->cursor_remote = on;
+        const espix_rect_t box = espix_canvas_cursor(c);
+        if (box.w > 0) {
+            espix_canvas_damage(c, box);
+        }
+    }
+}
+
+void espix_cursor_draw(const espix_cursor_t *k, espix_px_t *px, int stride, int x0, int y0, int w, int h)
+{
+    const espix_rect_t b = cursor_box(k);
+    const int          xa = (b.x > x0) ? b.x : x0, xb = (b.x + b.w < x0 + w) ? b.x + b.w : x0 + w;
+    const int          ya = (b.y > y0) ? b.y : y0, yb = (b.y + b.h < y0 + h) ? b.y + b.h : y0 + h;
+
+    for (int y = ya; y < yb; y++) {
+        const int sy = y - b.y;
+        for (int x = xa; x < xb; x++) {
+            const int i = sy * k->w + (x - b.x);
+            if (k->mask[i]) {
+                px[(size_t)(y - y0) * stride + (x - x0)] = k->px[i];
+            }
+        }
+    }
+}
 
 size_t espix_canvas_photo_jpeg(const espix_canvas_t *c, uint8_t *out, size_t cap)
 {
@@ -2618,6 +2699,12 @@ esp_err_t espix_display_claim(const espix_screen_t *screen)
         espix_klog(ESPIX_KLOG_INFO, TAG, "screen owner: %s", screen->name);
     }
 
+    /* The pointer is its owner's: a new one shows its own, or none. */
+    if (s_owner != screen && s_canvas != NULL) {
+        espix_canvas_lock(s_canvas);
+        espix_canvas_cursor_at(s_canvas, 0, 0, false);
+        espix_canvas_unlock(s_canvas);
+    }
     s_owner = screen;
     display_owner_mode(screen);
     if (screen->repaint != NULL) {
@@ -2648,6 +2735,11 @@ void espix_display_release(const espix_screen_t *screen)
     }
 
     s_owner = NULL;
+    if (s_canvas != NULL) {
+        espix_canvas_lock(s_canvas);
+        espix_canvas_cursor_at(s_canvas, 0, 0, false);
+        espix_canvas_unlock(s_canvas);
+    }
 
     /*
      * And the canvas goes back to the size the app borrowed it at -- before

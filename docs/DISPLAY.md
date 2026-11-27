@@ -222,12 +222,19 @@ apps.
   `ESPIX_INPUT_FRAME` once the encoder is past it, at once with no viewer, and
   a hidden window's waits until it is shown. That is a frame callback paced by
   the viewer, which the LVGL driver waits on with `LV_ESPIX_PACE=1`.
-- **The cursor is save-under**, and the canvas knows where it is
-  (`espix_canvas_set_cursor`). It has five shapes, each a black body with a white
-  rim and its own hotspot: the arrow, and the four resize arrows (↔, ↕ and the
-  two diagonals) over a window's edges and corners. A viewer moves its copy of the cursor along with
-  a CopyRect, so the backend sends the boxes where the cursor was and is again
-  after any copy it did not move with.
+- **The pointer is never in the canvas.** The canvas holds it as a sprite and
+  a place (`espix_canvas_cursor_shape`, `_at`), and each backend draws it. A
+  viewer that offers RFB's Cursor pseudo-encoding is sent the shape whenever
+  it changes and draws the pointer itself, so its own moves send nothing (a
+  50-move sweep: 1 KB against 24 KB drawn in), and PointerPos tells it where
+  a local mouse put it; for any other viewer the encoder draws the sprite into
+  each tile it sends, and a move is damage where the pointer was and is. A
+  viewer moves the sprite it was sent along with a CopyRect, so the backend
+  sends those two boxes again after a copy the pointer did not move with. A
+  new owner of the screen starts with the pointer hidden. It has five shapes,
+  each a black body with a white rim and its own hotspot: the arrow, and the
+  four resize arrows (↔, ↕ and the two diagonals) over a window's edges and
+  corners.
 - **One task calls LVGL.** `espix:desktop` owns every LVGL object. Input,
   timers and requests from other tasks arrive on the task's queue
   (`espix_desktop_post()`); each turn drains the queue, runs LVGL's timers, and
@@ -624,7 +631,7 @@ type None and VNC authentication, `SetPixelFormat` / `SetEncodings` /
 raw and Hextile encoders, dirty-rectangle updates.
 
 **M1 -- a desktop worth looking at.** *Done.* A solid background, a cursor
-drawn server-side with save-under, a placeholder desktop, and an embedded 8x8
+drawn server-side, a placeholder desktop, and an embedded 8x8
 bitmap font (no freetype). One thing sits beside this milestone rather than in
 it, because it was not obvious it came first: the **on-screen console** above.
 It is what makes the screen useful before there is any GUI at all, and it is

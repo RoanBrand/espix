@@ -1228,9 +1228,6 @@ order of what each unlocks:
   colour avoids.
 - **A clipboard.** RFB carries cut text both ways -- the server reads a
   viewer's `ClientCutText` and drops it -- and LVGL's text areas would take it.
-- **The cursor as a pseudo-encoding.** RFB's Cursor pseudo-encoding gives the
-  viewer the sprite once and lets it draw it: no cursor pixels per move, and no
-  fix-up after a CopyRect.
 - **Notifications**, in the popup band above windows, for a finished download
   or a paired device.
 - **Load the desktop when it starts, not at boot.** Both chips run their image
@@ -1263,18 +1260,13 @@ through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
 elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
 unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
 help for an app's LVGL"). Each of these is an experiment for a number, not a
-decision. The first two are what Bevel OS, a desktop on an S3 driving VGA from
-a PSRAM framebuffer, does about the same bandwidth
+decision. The first is what Bevel OS, a desktop on an S3 driving VGA from a
+PSRAM framebuffer, does about the same bandwidth
 ([its write-up](https://betterstack.com/community/guides/ai/bevel-os-esp32-desktop/));
-our scan-out is the encoder reading the canvas, not a display, and a third, the
-encoder reading the canvas without a copy, is done (DISPLAY.md):
+our scan-out is the encoder reading the canvas, not a display. Two more of its
+lessons are done (DISPLAY.md): the encoder reads the canvas without a copy, and
+the pointer is drawn on the way out, or by the viewer:
 
-- **The pointer drawn on the way out.** The cursor is save-under in the canvas:
-  every move writes the canvas twice, damages two boxes, and every copy is
-  fixed up around it. Drawn into what the encoder sends instead, a move
-  rewrites nothing; the Cursor pseudo-encoding (The desktop, further) then lets
-  the viewer draw it, and for a panel backend it is drawn into the scan-out's
-  bounce buffers, as Bevel does.
 - **Damage composed in internal RAM, PSRAM written once.** Each layer's blit is
   a PSRAM read and write, and where windows overlap a canvas pixel is written
   once per layer. Composing a damaged region in an internal-RAM strip and

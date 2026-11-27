@@ -50,6 +50,8 @@ ENC_TIGHT_QUALITY = list(range(-32, -22))
 # under a live connection with it. The value is TigerVNC's, so the test client
 # and the real one agree.
 ENC_EXTENDED_DESKTOP_SIZE = -308
+ENC_CURSOR = -239
+ENC_POINTER_POS = -232
 
 # The VNC authentication challenge: DES with the password left-justified and the
 # *bits of each byte* reversed, which is the one detail of this that is not
@@ -128,7 +130,7 @@ class Reader:
 
 class Rfb:
     def __init__(self, host, port=5900, password=DEFAULT_PASSWORD, timeout=30.0,
-                 raw_only=False, copyrect=True, eds=False, tight=False, zrle=False):
+                 raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False):
         self.host = host
         self.port = port
         self.password = password
@@ -144,6 +146,10 @@ class Rfb:
         # ZRLE: palettes and runs through one zlib stream, as TigerVNC and macOS ask for it.
         self.zrle = zrle
         self._zlib = None
+        # Draw the pointer here, from the shape the server sends (Cursor, PointerPos).
+        self.cursor = cursor
+        self.cursor_shape = None        # (w, h, hotspot x, hotspot y, opaque pixels)
+        self.pointer_pos = None
         # Write each Tight JPEG out where a real decoder can be pointed at it.
         # The server's bytes are the one thing a client that skips payloads
         # cannot judge, and a JPEG a viewer cannot decode is a frozen screen.
@@ -226,6 +232,8 @@ class Rfb:
             encodings.insert(0, ENC_ZRLE)
         if self.eds:
             encodings.append(ENC_EXTENDED_DESKTOP_SIZE)
+        if self.cursor:
+            encodings += [ENC_CURSOR, ENC_POINTER_POS]
         self.sock.sendall(bytes([2, 0]) + struct.pack(">H", len(encodings)) +
                           b"".join(struct.pack(">i", e) for e in encodings))
         return self
@@ -334,6 +342,12 @@ class Rfb:
                         self._tight(r, w, h)
                     elif enc == ENC_EXTENDED_DESKTOP_SIZE:
                         self._extended_desktop_size(r)
+                    elif enc == ENC_CURSOR:
+                        r.take(w * h * 4)
+                        mask = r.take(((w + 7) // 8) * h)
+                        self.cursor_shape = (w, h, x, y, sum(bin(b).count("1") for b in mask))
+                    elif enc == ENC_POINTER_POS:
+                        self.pointer_pos = (x, y)
                     else:
                         raise RfbError("server sent encoding %d, unasked" % enc)
                 self.wire["bytes"] += r.consumed - start

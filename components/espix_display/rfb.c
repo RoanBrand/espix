@@ -130,7 +130,7 @@ static espix_task_exit_t s_exit;
 static uint16_t      s_port;
 static int           s_clients;
 static char          s_peer[32];
-static char          s_encodings[48];
+static char          s_encodings[72];
 
 /*
  * What the radio was doing before a viewer asked it to stay awake.
@@ -255,6 +255,8 @@ enum {
  * which is why the server also logs what a client offered.
  */
 #define RFB_ENC_DESKTOP_SIZE           ((uint32_t)-223)
+#define RFB_ENC_CURSOR                 ((uint32_t)-239)   /* the viewer draws the pointer */
+#define RFB_ENC_POINTER_POS            ((uint32_t)-232)   /* and is told where a local mouse put it */
 
 /* ------------------------------------------------------------------ */
 /* Byte order helpers                                                  */
@@ -892,8 +894,22 @@ static void row_to_pf(const espix_px_t *src, uint8_t *dst, int n, const rfb_pf_t
 /* Encoders                                                            */
 /* ------------------------------------------------------------------ */
 
+/* A tile's pixels, read once -- the canvas may change under an encoder that reads a pixel twice --
+ * with the pointer drawn in for a viewer that does not draw it (ov), the tile at x0,y0. */
+static const espix_px_t *tile_take(espix_px_t *tile, const espix_px_t *px, int stride, int tw, int th,
+                                   const espix_cursor_t *ov, int x0, int y0)
+{
+    for (int y = 0; y < th; y++) {
+        memcpy(tile + (size_t)y * tw, px + (size_t)y * stride, (size_t)tw * sizeof(espix_px_t));
+    }
+    if (ov != NULL) {
+        espix_cursor_draw(ov, tile, tw, x0, y0, tw, th);
+    }
+    return tile;
+}
+
 static void enc_raw(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
-                    const rfb_pf_t *pf)
+                    const rfb_pf_t *pf, espix_px_t *tmp, const espix_cursor_t *ov)
 {
     const size_t rb = (size_t)r.w * (pf->bpp / 8);
 
@@ -908,7 +924,11 @@ static void enc_raw(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
         if (o == NULL) {
             break;
         }
-        row_to_pf(px + (size_t)(r.y + y) * stride + r.x, o, r.w, pf);
+        const espix_px_t *row = px + (size_t)(r.y + y) * stride + r.x;
+        if (ov != NULL && ov->shown && r.y + y >= ov->y - ov->hy && r.y + y < ov->y - ov->hy + ov->h) {
+            row = tile_take(tmp, row, stride, r.w, 1, ov, r.x, r.y + y);
+        }
+        row_to_pf(row, o, r.w, pf);
         sink_commit(s, o + rb);
     }
 }
@@ -990,15 +1010,6 @@ typedef struct {
 } subrect_t;
 
 #define SUBRECT_MAX 255
-
-/* A tile's pixels, read once: the canvas may change under an encoder that reads a pixel twice. */
-static const espix_px_t *tile_take(espix_px_t *tile, const espix_px_t *px, int stride, int tw, int th)
-{
-    for (int y = 0; y < th; y++) {
-        memcpy(tile + (size_t)y * tw, px + (size_t)y * stride, (size_t)tw * sizeof(espix_px_t));
-    }
-    return tile;
-}
 
 static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
                              int tw, int th, const rfb_pf_t *pf, uint8_t *row)
@@ -1222,7 +1233,7 @@ static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
 }
 
 static void enc_hextile(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
-                        const rfb_pf_t *pf, uint8_t *row)
+                        const rfb_pf_t *pf, uint8_t *row, const espix_cursor_t *ov)
 {
     espix_px_t tile[16 * 16];       /* internal RAM: each pixel is read again as it is encoded */
 
@@ -1231,7 +1242,8 @@ static void enc_hextile(sink_t *s, const espix_px_t *px, int stride, espix_rect_
 
         for (int tx = 0; tx < r.w && !s->bad; tx += 16) {
             const int tw = (r.w - tx) < 16 ? (r.w - tx) : 16;
-            enc_hextile_tile(s, tile_take(tile, px + (size_t)(r.y + ty) * stride + (r.x + tx), stride, tw, th),
+            enc_hextile_tile(s, tile_take(tile, px + (size_t)(r.y + ty) * stride + (r.x + tx), stride, tw, th,
+                                          ov, r.x + tx, r.y + ty),
                              tw, tw, th, pf, row);
         }
     }
@@ -1345,6 +1357,12 @@ int64_t   last_rx_us;     /* when anything at all was last heard from it */
     int       fb_w, fb_h;     /* the canvas size the client and row were set up for */
     espix_px_t *tile;         /* one ZRLE tile, taken whole from the canvas to encode */
     espix_rect_t cursor_sent; /* where the pointer's sprite was in the last update */
+    bool        cursor_enc;   /* ...and it draws the pointer itself, from its shape */
+    bool        pointer_pos;  /* ...and takes where the pointer is */
+    uint32_t    cursor_gen;   /* the shape it was last sent */
+    int         ptr_x, ptr_y; /* where its own pointer last was */
+    int         pos_x, pos_y; /* where it was last told the pointer is */
+    espix_cursor_t cur;       /* the pointer, as this update draws it */
     bool        zrle;         /* ...and it speaks ZRLE: palettes and runs, deflated */
     tdefl_compressor *zs;     /* the connection's one deflate stream */
     uint8_t    *zin;          /* one tile, before deflating */
@@ -1588,7 +1606,8 @@ static void zrle_free(rfb_conn_t *c)
 }
 
 /* One rectangle: its tiles deflated, then its length and the deflated bytes. */
-static bool enc_zrle(sink_t *s, rfb_conn_t *c, const espix_px_t *px, int stride, espix_rect_t r)
+static bool enc_zrle(sink_t *s, rfb_conn_t *c, const espix_px_t *px, int stride, espix_rect_t r,
+                     const espix_cursor_t *ov)
 {
     int       coff;
     const int cpb  = zrle_cpixel(&c->pf, &coff);
@@ -1598,7 +1617,8 @@ static bool enc_zrle(sink_t *s, rfb_conn_t *c, const espix_px_t *px, int stride,
         const int th = (r.h - ty < ZRLE_TILE) ? r.h - ty : ZRLE_TILE;
         for (int tx = 0; tx < r.w; tx += ZRLE_TILE) {
             const int    tw   = (r.w - tx < ZRLE_TILE) ? r.w - tx : ZRLE_TILE;
-            const espix_px_t *t = tile_take(c->tile, px + (size_t)(r.y + ty) * stride + r.x + tx, stride, tw, th);
+            const espix_px_t *t = tile_take(c->tile, px + (size_t)(r.y + ty) * stride + r.x + tx, stride, tw, th,
+                                            ov, r.x + tx, r.y + ty);
             const size_t n    = zrle_tile(c->zin, t, tw, tw, th, &c->pf, cpb, coff);
             const bool   last = (ty + th >= r.h) && (tx + tw >= r.w);
             if (!zrle_deflate(c, c->zin, n, &zlen, last ? TDEFL_SYNC_FLUSH : TDEFL_NO_FLUSH)) {
@@ -2121,6 +2141,37 @@ static bool update_send_empty(rfb_conn_t *c)
     return write_full(c->fd, hdr, sizeof(hdr));
 }
 
+/* The pointer's shape for a viewer that draws it (RFB's Cursor): pixels, then a bitmask, MSB first;
+ * a hidden pointer is one clear pixel. */
+static void cursor_send(sink_t *s, const rfb_conn_t *c)
+{
+    const espix_cursor_t *k     = &c->cur;
+    const bool            shown = k->shown && k->w > 0 && k->h > 0;
+    const int             w     = shown ? k->w : 1, h = shown ? k->h : 1;
+    const espix_px_t      clear = 0;
+    uint8_t               hdr[12], pix[4 * ESPIX_CURSOR_W], bits[(ESPIX_CURSOR_W + 7) / 8];
+
+    wr16(hdr + 0, (uint16_t)(shown ? k->hx : 0));
+    wr16(hdr + 2, (uint16_t)(shown ? k->hy : 0));
+    wr16(hdr + 4, (uint16_t)w);
+    wr16(hdr + 6, (uint16_t)h);
+    wr32(hdr + 8, RFB_ENC_CURSOR);
+    sink_write(s, hdr, sizeof(hdr));
+    for (int y = 0; y < h; y++) {
+        row_to_pf(shown ? &k->px[y * k->w] : &clear, pix, w, &c->pf);
+        sink_write(s, pix, (size_t)w * (c->pf.bpp / 8));
+    }
+    for (int y = 0; y < h; y++) {
+        memset(bits, 0, sizeof(bits));
+        for (int x = 0; shown && x < w; x++) {
+            if (k->mask[y * k->w + x]) {
+                bits[x / 8] |= (uint8_t)(0x80 >> (x % 8));
+            }
+        }
+        sink_write(s, bits, (size_t)(w + 7) / 8);
+    }
+}
+
 /* The encoder is done with the canvas's pixels: a move is a move again, and the frame is taken. */
 static void read_done(espix_canvas_t *cv)
 {
@@ -2178,7 +2229,15 @@ static bool update_send(rfb_conn_t *c)
     }
     espix_canvas_mark_taken(cv);
 
-    if (n == 0 && nmove == 0) {
+    /* The pointer: its shape and where a local mouse put it for a viewer that draws it, else drawn in. */
+    c->cur = *espix_canvas_cursor_get(cv);
+    const bool shape_news = c->cursor_enc && c->cur.gen != c->cursor_gen;
+    const bool pos_news   = c->cursor_enc && c->pointer_pos && c->cur.shown
+                            && (c->cur.x != c->ptr_x || c->cur.y != c->ptr_y)
+                            && (c->cur.x != c->pos_x || c->cur.y != c->pos_y);
+    const espix_cursor_t *spr = c->cursor_enc ? NULL : &c->cur;
+
+    if (n == 0 && nmove == 0 && !shape_news && !pos_news) {
         espix_canvas_unlock(cv);
         return update_send_empty(c);
     }
@@ -2225,7 +2284,7 @@ static bool update_send(rfb_conn_t *c)
      * moved with them, where that ghost lands and where it really is go as pixels after the copy.
      */
     const espix_rect_t cur = espix_canvas_cursor(cv);
-    if (copy && !(c->cursor_sent.x + moves[0].r.x - moves[0].sx == cur.x
+    if (copy && !c->cursor_enc && !(c->cursor_sent.x + moves[0].r.x - moves[0].sx == cur.x
                   && c->cursor_sent.y + moves[0].r.y - moves[0].sy == cur.y
                   && c->cursor_sent.w == cur.w && c->cursor_sent.h == cur.h)) {
         const espix_rect_t ghost = { c->cursor_sent.x + moves[0].r.x - moves[0].sx,
@@ -2328,6 +2387,9 @@ static bool update_send(rfb_conn_t *c)
             if (in != NULL) {
                 /* Packed, so the picture is the rectangle itself. */
                 espix_canvas_copy_rect(cv, r, in, r.w, r.h, r.w, 0, 0);
+                if (spr != NULL) {
+                    espix_cursor_draw(spr, in, r.w, r.x, r.y, r.w, r.h);
+                }
                 jpeg_i = (int)best;
             }
         }
@@ -2401,7 +2463,7 @@ static bool update_send(rfb_conn_t *c)
         jpeg_i = bj;
     }
 
-    const size_t total = ln + (copy ? 1 : 0);
+    const size_t total = ln + (copy ? 1 : 0) + shape_news + pos_news;
 
     uint8_t hdr[4];
     hdr[0] = 0;                             /* FramebufferUpdate */
@@ -2455,6 +2517,22 @@ static bool update_send(rfb_conn_t *c)
         RFB_MARK_STOP(RFB_MARK_COPY);
     }
 
+    if (shape_news) {
+        cursor_send(&s, c);
+        c->cursor_gen = c->cur.gen;
+    }
+    if (pos_news) {
+        uint8_t ph[12];
+        wr16(ph + 0, (uint16_t)c->cur.x);
+        wr16(ph + 2, (uint16_t)c->cur.y);
+        wr16(ph + 4, 0);
+        wr16(ph + 6, 0);
+        wr32(ph + 8, RFB_ENC_POINTER_POS);
+        sink_write(&s, ph, sizeof(ph));
+        c->pos_x = c->cur.x;
+        c->pos_y = c->cur.y;
+    }
+
     RFB_MARK_START(RFB_MARK_PIXELS);
     for (size_t i = 0; i < ln; i++) {
         const espix_rect_t r     = list[i];
@@ -2483,13 +2561,13 @@ static bool update_send(rfb_conn_t *c)
             tight_head(&s, 0x90, jpeg_len);
             sink_write(&s, jpeg_buf, jpeg_len);
         } else if (zrle) {
-            if (!enc_zrle(&s, c, px, cw, r)) {
+            if (!enc_zrle(&s, c, px, cw, r, spr)) {
                 s.bad = true;
             }
         } else if (c->hextile) {
-            enc_hextile(&s, px, cw, r, &c->pf, c->row);
+            enc_hextile(&s, px, cw, r, &c->pf, c->row, spr);
         } else {
-            enc_raw(&s, px, cw, r, &c->pf);
+            enc_raw(&s, px, cw, r, &c->pf, c->tile, spr);
         }
         if (s.bad) {
             RFB_MARK_STOP(RFB_MARK_PIXELS);
@@ -2519,6 +2597,18 @@ static bool update_send(rfb_conn_t *c)
     c->pending_full = false;
     send_stat(esp_timer_get_time() - t0, n + (copy ? 1 : 0));
     return true;
+}
+
+/* Whether the viewer draws the pointer, so the canvas knows if a move is damage. */
+static void cursor_remote(bool on)
+{
+    espix_canvas_t *cv = espix_display_canvas();
+
+    if (cv != NULL) {
+        espix_canvas_lock(cv);
+        espix_canvas_cursor_remote(cv, on);
+        espix_canvas_unlock(cv);
+    }
 }
 
 static bool rfb_handle(rfb_conn_t *c, uint8_t type)
@@ -2561,6 +2651,8 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         bool           eds      = false;
         bool           desksize = false;
         bool           tight    = false;
+        bool           cursor   = false;
+        bool           ptrpos   = false;
         int            qmin     = -1;       /* quality levels offered, 0-9 */
         int            qmax     = -1;
         char           offered[192];
@@ -2588,6 +2680,10 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
                 eds = true;
             } else if (enc == RFB_ENC_DESKTOP_SIZE) {
                 desksize = true;
+            } else if (enc == RFB_ENC_CURSOR) {
+                cursor = true;
+            } else if (enc == RFB_ENC_POINTER_POS) {
+                ptrpos = true;
             } else if (senc >= RFB_ENC_TIGHT_Q_MIN && senc <= RFB_ENC_TIGHT_Q_MAX) {
                 /*
                  * A quality level: -32 is level 0 and means lossless, -23 is
@@ -2620,6 +2716,10 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         c->eds      = eds;
         c->desksize = desksize;
         c->tight    = tight;
+        c->cursor_enc  = cursor;
+        c->pointer_pos = ptrpos;
+        c->cursor_gen  = 0;
+        cursor_remote(cursor);
         c->lossy    = (qmax >= 1);          /* level 0 is lossless, so 1 is the flag */
         /*
          * Which level to use is the client's bounds and our choice between
@@ -2629,8 +2729,8 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         c->qlevel   = c->lossy ? ((qmax >= 6) ? 6 : qmax) : 0;
 
         snprintf(s_encodings, sizeof(s_encodings), "%u offered: hextile %s, "
-                 "copyrect %s", n, hextile ? "yes" : "no",
-                 copyrect ? "yes" : "no");
+                 "copyrect %s, cursor %s", n, hextile ? "yes" : "no",
+                 copyrect ? "yes" : "no", cursor ? "yes" : "no");
         /*
          * At INFO rather than DEBUG, and it is the line that decides whether a
          * drag is 8 KB or 300 KB and whether a resize is a blink or a
@@ -2702,6 +2802,8 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             .x       = (int16_t)rd16(buf + 1),
             .y       = (int16_t)rd16(buf + 3),
         };
+        c->ptr_x = ev.x;
+        c->ptr_y = ev.y;
         espix_display_input(&ev);
         return true;                        /* its damage wakes the loop */
     }
@@ -3116,6 +3218,9 @@ static void rfb_serve(int fd)
     latency_want(false);
 
 done:
+    if (c.cursor_enc) {
+        cursor_remote(false);
+    }
     /* Internal RAM is not kept: there is too little of it to hold for a viewer to come back. */
     if (esp_ptr_external_ram(c.tile) && esp_ptr_external_ram(c.row) && esp_ptr_external_ram(c.out)) {
         s_keep = (typeof(s_keep)){ c.tile, c.row, c.out, c.fb_w, c.fb_h };

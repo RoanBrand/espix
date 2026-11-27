@@ -161,12 +161,33 @@ espix_rect_t espix_canvas_photo(const espix_canvas_t *c);
 size_t       espix_canvas_photo_jpeg(const espix_canvas_t *c, uint8_t *out, size_t cap);
 
 /*
- * Where the owner drew the pointer's sprite (empty: nowhere), under the canvas lock. A backend
- * that tells a viewer to copy pixels uses it: the viewer's copy carries the sprite along, and
- * where it was and where it is must be sent as pixels.
+ * The pointer, which the canvas holds as a sprite and a place, never as pixels: a backend draws
+ * it into what it sends, or has the viewer draw it (RFB's Cursor pseudo-encoding). Its owner
+ * sets the shape -- w x h, the hotspot at hx,hy, mask 1 where px is drawn -- and moves it; the
+ * box it leaves and the one it takes are damage, unless the viewer draws it. gen counts every
+ * new shape and every show or hide. All under the canvas lock.
  */
-void         espix_canvas_set_cursor(espix_canvas_t *c, espix_rect_t r);
-espix_rect_t espix_canvas_cursor(const espix_canvas_t *c);
+#define ESPIX_CURSOR_W 16
+#define ESPIX_CURSOR_H 24
+typedef struct {
+    bool       shown;
+    int        x, y;                /* the hotspot on the canvas */
+    int        w, h, hx, hy;
+    uint32_t   gen;
+    espix_px_t px[ESPIX_CURSOR_W * ESPIX_CURSOR_H];
+    uint8_t    mask[ESPIX_CURSOR_W * ESPIX_CURSOR_H];
+} espix_cursor_t;
+void                  espix_canvas_cursor_shape(espix_canvas_t *c, int w, int h, int hx, int hy,
+                                                const espix_px_t *px, const uint8_t *mask);
+void                  espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bool shown);
+const espix_cursor_t *espix_canvas_cursor_get(const espix_canvas_t *c);
+/* Its box on the canvas, empty when hidden. */
+espix_rect_t          espix_canvas_cursor(const espix_canvas_t *c);
+/* The viewer draws it: a move is not damage. */
+void                  espix_canvas_cursor_remote(espix_canvas_t *c, bool on);
+/* The sprite drawn over px (stride in pixels), which holds w x h of the canvas from x0,y0. */
+void                  espix_cursor_draw(const espix_cursor_t *k, espix_px_t *px, int stride,
+                                        int x0, int y0, int w, int h);
 
 void   espix_display_set_damage_hook(espix_display_damage_hook_t fn);
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max);

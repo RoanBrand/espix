@@ -518,10 +518,9 @@ static const cur_shape_t s_shapes[DESK_CUR_N] = {
 
 static uint16_t      s_fill[CUR_BH];
 static uint16_t      s_edge[CUR_BH];
-static espix_px_t    s_under[CUR_BW * CUR_BH];
 static desk_cursor_t s_shape;
 static bool          s_cur_built;
-static bool          s_cur_on;
+static bool          s_cur_on;          /* placed, and the canvas has its shape */
 static bool          s_cur_hidden;      /* concealed until the pointer next moves */
 static int           s_cx, s_cy;
 
@@ -568,64 +567,33 @@ static espix_rect_t cursor_box(void)
     return (espix_rect_t){ s_cx - sh->hx - 1, s_cy - sh->hy - 1, sh->w + 2, sh->h + 2 };
 }
 
-/* Put back what was under it. Canvas lock held. */
-static void cursor_off(espix_canvas_t *c)
+/* The shape as the canvas holds it: 'X' white, its neighbours black, the rest clear. Canvas lock held. */
+static void cursor_shape_put(espix_canvas_t *c)
 {
-    if (!s_cur_on) {
-        return;
-    }
-    const int          cw = espix_canvas_width(c);
-    const int          ch = espix_canvas_height(c);
-    espix_px_t        *px = espix_canvas_pixels(c);
-    const espix_rect_t b  = cursor_box();
+    const cur_shape_t *sh = &s_shapes[s_shape];
+    const int          w  = sh->w + 2, h = sh->h + 2;
+    espix_px_t         px[CUR_BW * CUR_BH];
+    uint8_t            mask[CUR_BW * CUR_BH];
 
-    for (int by = 0; by < b.h; by++) {
-        for (int bx = 0; bx < b.w; bx++) {
-            const int x = b.x + bx, y = b.y + by;
-            if (x >= 0 && x < cw && y >= 0 && y < ch) {
-                px[(size_t)y * cw + x] = s_under[by * CUR_BW + bx];
-            }
-        }
-    }
-    espix_canvas_damage(c, b);
-    espix_canvas_set_cursor(c, (espix_rect_t){ 0, 0, 0, 0 });
-    s_cur_on = false;
-}
-
-/* Save what is under it, then draw it. Canvas lock held. */
-static void cursor_on(espix_canvas_t *c)
-{
-    if (s_cur_hidden) {
-        return;
-    }
     if (!s_cur_built) {
         cursor_build();
     }
-    const int          cw = espix_canvas_width(c);
-    const int          ch = espix_canvas_height(c);
-    espix_px_t        *px = espix_canvas_pixels(c);
-    const espix_rect_t b  = cursor_box();
-
-    for (int by = 0; by < b.h; by++) {
-        for (int bx = 0; bx < b.w; bx++) {
-            const int x = b.x + bx, y = b.y + by;
-            if (x < 0 || x >= cw || y < 0 || y >= ch) {
-                continue;
-            }
-            espix_px_t    *p   = &px[(size_t)y * cw + x];
+    for (int by = 0; by < h; by++) {
+        for (int bx = 0; bx < w; bx++) {
             const uint16_t bit = 1u << (CUR_BW - 1 - bx);
-
-            s_under[by * CUR_BW + bx] = *p;
-            if (s_fill[by] & bit) {
-                *p = 0xFFFF;
-            } else if (s_edge[by] & bit) {
-                *p = 0x0000;
-            }
+            px[by * w + bx]   = (s_fill[by] & bit) ? 0xFFFF : 0x0000;
+            mask[by * w + bx] = ((s_fill[by] | s_edge[by]) & bit) != 0;
         }
     }
-    espix_canvas_damage(c, b);
-    espix_canvas_set_cursor(c, b);
-    s_cur_on = true;
+    espix_canvas_cursor_shape(c, w, h, sh->hx + 1, sh->hy + 1, px, mask);
+}
+
+/* The canvas told where the pointer is and whether it shows; each backend draws it. Canvas lock held. */
+static void cursor_put(espix_canvas_t *c)
+{
+    if (s_cur_on) {
+        espix_canvas_cursor_at(c, s_cx, s_cy, !s_cur_hidden);
+    }
 }
 
 void comp_cursor_move(int x, int y)
@@ -640,15 +608,18 @@ void comp_cursor_move(int x, int y)
 
     x = (x < 0) ? 0 : (x >= cw) ? cw - 1 : x;
     y = (y < 0) ? 0 : (y >= ch) ? ch - 1 : y;
-    if (x == s_cx && y == s_cy && s_cur_on) {
+    if (x == s_cx && y == s_cy && s_cur_on && !s_cur_hidden) {
         return;
     }
     espix_canvas_lock(c);
-    cursor_off(c);
+    if (!s_cur_on) {
+        cursor_shape_put(c);
+        s_cur_on = true;
+    }
     s_cx         = x;
     s_cy         = y;
     s_cur_hidden = false;
-    cursor_on(c);
+    cursor_put(c);
     espix_canvas_unlock(c);
 }
 
@@ -659,16 +630,13 @@ void comp_cursor_shape(desk_cursor_t shape)
     if (shape == s_shape || shape >= DESK_CUR_N) {
         return;
     }
+    s_shape     = shape;
+    s_cur_built = false;
     if (c == NULL || !s_cur_on) {
-        s_shape     = shape;
-        s_cur_built = false;
         return;
     }
     espix_canvas_lock(c);
-    cursor_off(c);
-    s_shape     = shape;
-    s_cur_built = false;
-    cursor_on(c);
+    cursor_shape_put(c);
     espix_canvas_unlock(c);
 }
 
@@ -688,7 +656,7 @@ void comp_cursor_conceal(void)
     desk_lock();
     espix_canvas_lock(c);
     s_cur_hidden = true;
-    cursor_off(c);
+    cursor_put(c);
     espix_canvas_unlock(c);
     desk_unlock();
 }
@@ -820,7 +788,7 @@ static size_t photo_jpeg(void *ctx, uint8_t *out, size_t cap)
     const espix_rect_t cb = cursor_box();
 
     if (l->ov_jpeg == NULL || !desk_rect_empty(l->ov_over)
-        || (s_cur_on && desk_rect_overlap(cb, layer_ov(l)))) {
+        || (s_cur_on && !s_cur_hidden && desk_rect_overlap(cb, layer_ov(l)))) {
         return 0;
     }
     return l->ov_jpeg(l->ov_ctx, out, cap);
@@ -859,12 +827,11 @@ void comp_flush(void)
     s_ndmg = 0;
 
     espix_canvas_lock(c);
-    cursor_off(c);
     for (int i = 0; i < n; i++) {
         repair(c, dmg[i]);
     }
     photo_publish(c);
-    cursor_on(c);
+    cursor_put(c);                      /* again, after another owner had the screen */
     espix_canvas_unlock(c);
     desk_unlock();
 }
@@ -879,7 +846,6 @@ void comp_repaint(void)
 
 void comp_resized(void)
 {
-    s_cur_on = false;
     s_cx     = (s_cx >= desk_canvas_w()) ? desk_canvas_w() - 1 : s_cx;
     s_cy     = (s_cy >= desk_canvas_h()) ? desk_canvas_h() - 1 : s_cy;
     comp_repaint();
@@ -892,6 +858,7 @@ void comp_reset(void)
     if (c != NULL) {
         espix_canvas_lock(c);
         espix_canvas_set_photo(c, (espix_rect_t){ 0, 0, 0, 0 }, NULL, NULL);
+        espix_canvas_cursor_at(c, s_cx, s_cy, false);
         espix_canvas_unlock(c);
     }
     s_n          = 0;
@@ -931,9 +898,7 @@ void comp_layer_scrolled(desk_layer_t *l, espix_rect_t r, int dy)
         return;
     }
     espix_canvas_lock(c);
-    cursor_off(c);
     espix_canvas_move(c, dst, src.x, src.y);
-    cursor_on(c);
     espix_canvas_unlock(c);
     desk_unlock();
 }
