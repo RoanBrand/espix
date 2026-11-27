@@ -1147,7 +1147,7 @@ order of what each unlocks:
   one hardware unit is the S31's PPA for opaque fills of 64k pixels or more
   (`components/espix_lvgl/draw_ppa.c`), and the S3 has no PPA. What
   `lv_demo_benchmark` as an app shows is what decides these (`lvgl-demo
-  benchmark`, printed by `68-lvgl-app`). At 800x600, all scenes averaged:
+  benchmark`). At 800x600, all scenes averaged:
   the S31 36 FPS, 22 ms to render and 5 to present; the S3 27 FPS, 46 ms to
   render and none to present, since it draws in the canvas itself.
   - **The S31's present is a copy:** a full-screen U-mode app draws into a

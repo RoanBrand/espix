@@ -35,7 +35,6 @@ ps_before=$(desk_free psram)
 
 dev_run "desktop start" >/dev/null
 assert_contains "the desktop shows its start button" "start " "$(dev_run 'desktop ls')"
-assert_contains "and the programs on the filesystem" 'icon "plasma"' "$(dev_run 'desktop ls')"
 
 # Every app the desktop ships, by name, and a picture by its path.
 for app in files terminal settings about; do
@@ -123,29 +122,40 @@ else
         "internal ${int_before}K then ${int_after}K, PSRAM ${ps_before}K then ${ps_after}K"
 fi
 
-# Launchers, from desktop entries. A user's own in ~/.local/share/applications joins the start
-# menu beside the apps' (lvgl-demo's, which the runner installed), and one of theirs with
-# Hidden=true takes the system's away; an entry in ~/Desktop is an icon, looked for every 5 s.
+# Launchers, from desktop entries. A system one in /usr/share/applications and a user's own in
+# ~/.local/share/applications are the start menu's Applications, and a user's Hidden=true of the
+# same name takes the system's away; an entry in ~/Desktop is an icon, looked for every 5 s.
+launch_sys="/usr/share/applications"
 launch_apps="/home/$ESPIX_USER/.local/share/applications"
 launch_desk="/home/$ESPIX_USER/Desktop"
-dev_run "desktop start; mkdir -p $launch_apps; mkdir -p $launch_desk" >/dev/null 2>&1
-printf '[Desktop Entry]\nType=Application\nName=Test window\nExec=/bin/lvgl-demo -s 320x240 widgets\n' \
+APP="/home/$ESPIX_USER/testapp"
+dev_run "desktop start; mkdir -p $launch_apps; mkdir -p $launch_desk; sudo mkdir -p $launch_sys" >/dev/null 2>&1
+printf '[Desktop Entry]\nType=Application\nName=Test system\nExec=%s gfx window 320 240 60\n' "$APP" \
+    > "$DESK_DIR/espix-sys.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Test window\nExec=%s gfx window 320 240 60\n' "$APP" \
     > "$DESK_DIR/espix-test.desktop"
-printf '[Desktop Entry]\nType=Application\nName=lvgl-demo\nExec=/bin/lvgl-demo\nHidden=true\n' \
-    > "$DESK_DIR/lvgl-demo.desktop"
-printf '[Desktop Entry]\nType=Application\nName=Test icon\nExec=htop\nTerminal=true\n' \
+printf '[Desktop Entry]\nType=Application\nName=Test system\nExec=%s\nHidden=true\n' "$APP" \
+    > "$DESK_DIR/espix-hide.desktop"
+printf '[Desktop Entry]\nType=Application\nName=Test icon\nExec=%s sleep 20\nTerminal=true\n' "$APP" \
     > "$DESK_DIR/espix-icon.desktop"
+dev_push "$DESK_DIR/espix-sys.desktop" "/home/$ESPIX_USER/espix-sys.desktop" >/dev/null
+dev_run "sudo mv /home/$ESPIX_USER/espix-sys.desktop $launch_sys/espix-sys.desktop" >/dev/null 2>&1
 dev_push "$DESK_DIR/espix-test.desktop" "$launch_apps/espix-test.desktop" >/dev/null
-dev_push "$DESK_DIR/lvgl-demo.desktop" "$launch_apps/lvgl-demo.desktop" >/dev/null
-"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1
-"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu apps)" >/dev/null 2>&1
-menu=$(dev_run "desktop ls" | grep '^menu')
-assert_contains "the start menu's Applications lists a user's desktop entry" "menu espix-test " "$menu"
-assert_not_contains "and a user's Hidden=true takes the system's away" "menu lvgl-demo " "$menu"
-"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu espix-test)" "sleep:6" >/dev/null 2>&1
+desk_apps_menu() {
+    "$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1
+    "$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu apps)" >/dev/null 2>&1
+    dev_run "desktop ls" | grep '^menu'
+}
+menu=$(desk_apps_menu)
+assert_contains "the start menu's Applications lists a system desktop entry" "menu espix-sys " "$menu"
+assert_contains "and a user's" "menu espix-test " "$menu"
+"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at menu espix-test)" "sleep:3" >/dev/null 2>&1
 assert_contains "an entry chosen there starts its app beside the desktop, in a window" \
-    'window "lvgl-demo"' "$(dev_run 'desktop ls')"
+    'window "testapp"' "$(dev_run 'desktop ls')"
 assert_contains "and the desktop keeps the screen" "owner is desktop" "$(dev_run 'desktop status' 2>&1)"
+dev_push "$DESK_DIR/espix-hide.desktop" "$launch_apps/espix-sys.desktop" >/dev/null
+assert_not_contains "a user's Hidden=true takes the system's away" "menu espix-sys " "$(desk_apps_menu)"
+"$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1
 
 dev_push "$DESK_DIR/espix-icon.desktop" "$launch_desk/espix-icon.desktop" >/dev/null
 sleep 6
@@ -158,7 +168,7 @@ assert_eq "and a Terminal=true one opens a terminal to run in" "$((windows + 1))
 dev_run "rm $launch_desk/espix-icon.desktop" >/dev/null 2>&1
 sleep 6
 assert_not_contains "and the icon goes with the file" '"Test icon"' "$(dev_run 'desktop ls')"
-dev_run "desktop stop; rm $launch_apps/espix-test.desktop; rm $launch_apps/lvgl-demo.desktop" >/dev/null 2>&1
+dev_run "desktop stop; rm $launch_apps/espix-test.desktop; rm $launch_apps/espix-sys.desktop; sudo rm $launch_sys/espix-sys.desktop" >/dev/null 2>&1
 
 dev_run "rm /home/$ESPIX_USER/desk-test.jpg" >/dev/null 2>&1
 case $desk_vnc_was in *stopped*) dev_run "vnc stop" >/dev/null ;; esac

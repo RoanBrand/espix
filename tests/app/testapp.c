@@ -43,6 +43,8 @@
 #include <unistd.h>
 #include <utime.h>
 
+#include "espix_gfx.h"
+
 /* errno by name where a test would otherwise be asserting on a number, and the
  * distinction between "not there" and "not allowed" is the whole point of
  * several of them. */
@@ -57,6 +59,7 @@ static const char *errno_name(int e)
     case ENOTDIR: return "ENOTDIR";
     case EINVAL:  return "EINVAL";
     case ENOMEM:  return "ENOMEM";
+    case EINTR:   return "EINTR";
     default:      break;
     }
 
@@ -1649,7 +1652,7 @@ static int cmd_keyburst(int argc, char **argv)
     tcsetattr(0, TCSANOW, &raw);
     printf("%skeyburst: ready\r\n", app ? "\x1b[?1h" : "");
     fflush(stdout);
-    unsigned char first = 0, rest[8];
+    unsigned char first = 0, rest[16];
     const ssize_t n1 = read(0, &first, 1);
     struct pollfd p = { .fd = 0, .events = POLLIN };
     const int ready = poll(&p, 1, 300);
@@ -1658,7 +1661,7 @@ static int cmd_keyburst(int argc, char **argv)
         n2 = read(0, rest, sizeof(rest));
     }
     tcsetattr(0, TCSANOW, &t);
-    char line[96];
+    char line[128];
     int len = snprintf(line, sizeof(line), "keyburst: first %zd %02x, then poll %d, rest", n1, first, ready);
     for (ssize_t i = 0; i < n2 && len < (int)sizeof(line) - 4; i++) {
         len += snprintf(line + len, sizeof(line) - (size_t)len, " %02x", rest[i]);
@@ -2238,6 +2241,189 @@ static int cmd_atexit(const char *how)
     return 0;
 }
 
+static int now_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+}
+
+/* Two halves, so a pixel either side of the middle shows what width the app last drew at. */
+static void gfx_halves(espix_gfx_t *g)
+{
+    const espix_gfx_fb_t fb = espix_gfx_lock(g);
+    for (int y = 0; y < fb.h; y++) {
+        uint16_t *row = fb.pixels + y * fb.stride;
+        for (int x = 0; x < fb.w; x++) {
+            row[x] = (x < fb.w / 2) ? 0x041F : 0xFD20;
+        }
+    }
+    espix_gfx_present(g);
+}
+
+/* Every pixel changes from one frame to the next, in many colours. */
+static void gfx_wave(espix_gfx_t *g, espix_gfx_surface_t *s, int t)
+{
+    const espix_gfx_fb_t fb = espix_gfx_surface_lock(s);
+    for (int y = 0; y < fb.h; y++) {
+        uint16_t *row = fb.pixels + y * fb.stride;
+        for (int x = 0; x < fb.w; x++) {
+            row[x] = (uint16_t)((((x + t) & 31) << 11) | (((y + 2 * t) & 63) << 5) | (((x + y) / 2 + t) & 31));
+        }
+    }
+    espix_gfx_surface_unlock(s);
+    espix_gfx_present_surface(g, s);
+}
+
+/* The screen, animated through a scaled surface, or a window drawn in halves; a line per event. */
+static int cmd_gfx(int argc, char **argv)
+{
+    const char *how = argv[0];
+    const bool win = strcmp(how, "window") == 0 || strcmp(how, "fixed") == 0;
+    const bool mode = strcmp(how, "mode") == 0;
+    if (!win && !mode && strcmp(how, "screen") != 0) {
+        return 2;
+    }
+    int i = 1, w = 0, h = 0;
+    if (win || mode) {
+        if (argc < 3) {
+            return 2;
+        }
+        w = atoi(argv[1]);
+        h = atoi(argv[2]);
+        i = 3;
+    }
+    const int secs = (argc > i) ? atoi(argv[i]) : 60;
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGTERM, on_signal);
+    espix_gfx_t *g = win ? espix_gfx_open_window(NULL, w, h, strcmp(how, "fixed") == 0 ? ESPIX_GFX_FIXED : 0)
+                   : mode ? espix_gfx_open_mode(w, h) : espix_gfx_open();
+    if (g == NULL) {
+        printf("gfx: no display\n");
+        return 1;
+    }
+    espix_gfx_surface_t *s = win ? NULL : espix_gfx_surface_new(160, 120);
+    if (!win && s == NULL) {
+        printf("gfx: no surface\n");
+        espix_gfx_close(g);
+        return 1;
+    }
+    const espix_gfx_fb_t fb = espix_gfx_lock(g);
+    espix_gfx_unlock(g);
+    printf("gfx: %s %dx%d\n", espix_gfx_is_window(g) ? "window" : "screen", fb.w, fb.h);
+
+    const int end = now_ms() + secs * 1000;
+    const char *why = "timeout";
+    int frames = 0, taken = 0, last = 0;
+    bool dirty = true;
+    uint8_t buttons = 0;
+    while (why[0] == 't' && !s_stop && now_ms() - end < 0) {
+        espix_input_event_t ev;
+        while (why[0] == 't' && espix_gfx_poll_event(g, &ev)) {
+            switch (ev.kind) {
+            case ESPIX_INPUT_KEY:
+                printf("gfx: key 0x%x\n", (unsigned)ev.keysym);
+                why = (ev.keysym == 'q') ? "q" : why;
+                break;
+            case ESPIX_INPUT_POINTER:
+                if (ev.buttons != 0 && buttons == 0) {
+                    printf("gfx: click %d,%d\n", ev.x, ev.y);
+                }
+                buttons = ev.buttons;
+                break;
+            case ESPIX_INPUT_RESIZE:
+                printf("gfx: resize %dx%d\n", ev.x, ev.y);
+                dirty = true;
+                break;
+            case ESPIX_INPUT_CLOSE:
+                why = "close";
+                break;
+            case ESPIX_INPUT_FRAME:
+                taken++;
+                break;
+            default:
+                break;
+            }
+        }
+        if (win && dirty) {
+            gfx_halves(g);
+            frames++;
+            dirty = false;
+        } else if (!win && now_ms() - last >= 20) {
+            gfx_wave(g, s, frames++);
+            last = now_ms();
+        }
+        usleep(5000);
+    }
+    printf("gfx: end by %s, %d frames, %d taken\n", s_stop ? "SIGTERM" : why, frames, taken);
+    espix_gfx_surface_free(s);
+    espix_gfx_close(g);
+    return 0;
+}
+
+/* A full-screen terminal app's way in and out: the alternate screen, colour, one key raw. */
+static int cmd_altscreen(void)
+{
+    struct termios t, raw;
+    if (tcgetattr(0, &t) != 0) {
+        printf("altscreen: not a terminal\n");
+        return 1;
+    }
+    raw = t;
+    cfmakeraw(&raw);
+    tcsetattr(0, TCSANOW, &raw);
+    printf("\x1b[?1049h\x1b[2J\x1b[H\x1b[33maltscreen: drawn\x1b[0m\r\n");
+    fflush(stdout);
+    unsigned char k = 0;
+    const ssize_t n = read(0, &k, 1);
+    tcsetattr(0, TCSANOW, &t);
+    printf("\x1b[?1049laltscreen: key %zd %02x\n", n, k);
+    return 0;
+}
+
+/* A server as one runs: what a client sends comes back, and SIGTERM ends its poll with 0. */
+static int cmd_serve(const char *port)
+{
+    const int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    const int one = 1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof(a));
+    a.sin_family      = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    a.sin_port        = htons((uint16_t)atoi(port));
+    if (lfd < 0 || setsockopt(lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one)) != 0 ||
+        bind(lfd, (struct sockaddr *)&a, sizeof(a)) != 0 || listen(lfd, 2) != 0) {
+        printf("serve: %s\n", errno_name(errno));
+        return 1;
+    }
+    signal(SIGTERM, on_signal);
+    printf("serve: pid %d listening on %s\n", (int)getpid(), port);
+    fflush(stdout);
+    int served = 0, err = 0;
+    while (!s_stop) {
+        struct pollfd p = { .fd = lfd, .events = POLLIN };
+        if (poll(&p, 1, -1) < 0) {
+            err = errno;
+            continue;
+        }
+        const int c = accept(lfd, NULL, NULL);
+        if (c < 0) {
+            continue;
+        }
+        char buf[128];
+        const ssize_t n = recv(c, buf, sizeof(buf), 0);
+        if (n > 0) {
+            send(c, buf, (size_t)n, 0);
+        }
+        close(c);
+        served++;
+    }
+    close(lfd);
+    printf("serve: %s after %d, poll %s\n", signame(s_last), served, errno_name(err));
+    return 0;
+}
+
 static void usage(void)
 {
     printf("usage: testapp <command> [args]\n"
@@ -2286,7 +2472,11 @@ static void usage(void)
            "  vforkhold <s> <file>  a vfork's child kills its parent, sleeps, then writes file\n"
            "  opts [-a x] [-s secs] [-b y]  getopt, sleeping at -s; prints what it parsed\n"
            "  tz <TZ> <secs>      set TZ, sleep, print noon UTC in it\n"
-           "  atexit exit|return  two atexit handlers, then exit() or a return from main\n");
+           "  atexit exit|return  two atexit handlers, then exit() or a return from main\n"
+           "  gfx screen [secs] | gfx mode|window|fixed <w> <h> [secs]\n"
+           "                      draw on the screen or in a window, printing each event\n"
+           "  altscreen           the alternate screen, in colour, until a key\n"
+           "  serve <port>        send back what each TCP client sends, until SIGTERM\n");
 }
 
 int main(int argc, char **argv)
@@ -2473,6 +2663,15 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "truncate") == 0 && argc > 3) {
         return cmd_truncate(argv[2], argv[3]);
+    }
+    if (strcmp(cmd, "gfx") == 0 && argc > 2) {
+        return cmd_gfx(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "altscreen") == 0) {
+        return cmd_altscreen();
+    }
+    if (strcmp(cmd, "serve") == 0 && argc > 2) {
+        return cmd_serve(argv[2]);
     }
 
     printf("testapp: unknown command '%s'\n", cmd);

@@ -265,6 +265,9 @@ if dev_testapp_present; then
     out=$(dev_keys "$APP keyburst" "expect:keyburst: ready" "send:1b4f50")
     assert_contains "a key's bytes are each there for the next read, as poll says" \
         "first 1 1b, then poll 1, rest 4f 50" "$out"
+    # Three arrows and a q in one write, as a fast typist's keys come: none is lost.
+    out=$(dev_keys "$APP keyburst" "expect:keyburst: ready" "send:1b4f421b4f421b4f4271")
+    assert_contains "a burst of keys lands whole" "first 1 1b, then poll 1, rest 4f 42 1b 4f 42 1b 4f 42 71" "$out"
     assert_contains "over an exec without a pty, stdin is not a terminal" "isatty 0 0, termios none" \
         "$(dev_once "$APP tty")"
 else

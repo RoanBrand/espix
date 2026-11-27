@@ -164,8 +164,8 @@ their statuses unclaimed.
 
 **`setsid()` leaves the shell's session.** The process's streams become its
 terminal's own, or `/dev/null` without one, which outlive the session, and the
-session's hangup no longer reaches it. That is how `mosquitto -d` serves on
-after the `ssh` command that started it (`62-mqtt`). `setpgid`, `getpgid` and
+session's hangup no longer reaches it. That is how a `daemon()` serves on
+after the `ssh` command that started it (`32-umode`). `setpgid`, `getpgid` and
 `umask` work as on Linux. The umask is per process, inherited, and applied by
 every create.
 
@@ -571,7 +571,7 @@ copy-on-write; tests that need them skip there. An app's fault ends only the app
 on both (`37-faults`).
 
 mosquitto, plasma and Doom build for the S3 from the same projects as for the S31
-(`mosquitto` is 230 KB); `64-gfx` and `62-mqtt` run them on both chips. `mosquitto
+(`mosquitto` is 230 KB). `mosquitto
 -d` fails on the S3 with "Error in fork: Function not implemented", as it would on
 a Linux without an MMU.
 An app built by IDF (`project_elf`, neopixel) links the same libc through
@@ -589,10 +589,10 @@ Each leaves `make test` green on both targets.
 | M2 | files, time, identity; `brk` and pages mapped on touch; testapp relinked; the kernel stack measured | done: `32-umode` |
 | M3 | threads, futex wait and wake, TLS; shared tables flushed on both cores | done: `32-umode`, and the thread checks of `30-proc` pass in U-mode |
 | M4 | asynchronous signals, SIGSTOP and Ctrl-Z anywhere, faults to handlers | done: `32-umode`, and `35-signals` in U-mode |
-| M5 | gfx surfaces mapped into the app; audio writes | done: `64-gfx` runs plasma and Doom |
-| M6 | sockets, select, poll | done: `32-umode`, and `62-mqtt` runs mosquitto |
+| M5 | gfx surfaces mapped into the app; audio writes | done: `64-gfx` |
+| M6 | sockets, select, poll | done: `32-umode`, and `60-net`'s test app serves TCP |
 | M7 | growable stacks; `mmap`; shared text between instances | done: `32-umode`; Doom grows its stack and maps its zone |
-| M8 | `fork()` on copy-on-write, `vfork()`, `exec()` in place, `wait`, pipes, sessions | done: `32-umode`, and `62-mqtt` daemonises `mosquitto -d` |
+| M8 | `fork()` on copy-on-write, `vfork()`, `exec()` in place, `wait`, pipes, sessions | done: `32-umode` |
 
 Open:
 - **A null syscall costs 920 cycles (2.9 µs)** round trip (`uapp bench`), about

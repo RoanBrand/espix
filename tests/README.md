@@ -271,21 +271,22 @@ matches the positive form, `core dump: N bytes at flash`, and reports an
 unanswered query as an unanswered query. A check that invents findings is worse
 than no check, because the next real one gets waved away with it.
 
-## App suites, and why they are not in the default run
+## Screen suites, and why they are not in the default run
 
 ```bash
-make test-apps              # mqtt, desktop, vnc-console, lvgl-app, gfx and htop, each alone
+make test-apps              # desktop, vnc-console and gfx, each alone
 ./tests/run.sh --apps --suite gfx
 ```
 
-The default run reaches the kernel through the shell, over SSH and the serial
-console, and through the test app. `62-mqtt` and `64-gfx` run programs from
-`apps/` (mosquitto, plasma, Doom, and their POSIX builds), which hold megabytes
-and the screen; beside the kernel's suites they make those fail for want of
-memory. They run with `--apps`, one at a time, and so do the suites that take
-the screen and VNC: the desktop's, `61-desktop` and `63-desktop-term`,
-`67-vnc-console`, the console a viewer gets with the desktop stopped, and
-`68-lvgl-app`, an app with LVGL linked in, which also prints LVGL's benchmark.
+The suites test the kernel, over SSH, the serial console and VNC, and through
+the test app. None runs a program from `apps/`: those run one at a time, or
+only until memory has fragmented so far, so they fail for reasons that are not
+the kernel's. What an app shows up goes into the test app and a suite instead.
+
+The suites that take the screen and start VNC run with `--apps`, one at a time:
+the desktop's, `61-desktop` and `63-desktop-term`; `64-gfx`, the screen and
+windows from the test app; and `67-vnc-console`, the console a viewer gets with
+the desktop stopped.
 
 The desktop suites click what `desktop ls` says is there: `dev_desk_at start`,
 `dev_desk_at menu terminal` or `dev_desk_at window About` gives the centre of

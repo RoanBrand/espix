@@ -28,13 +28,13 @@ target="${target:-esp32s3}"
 mkdir -p "$stage_dir"
 
 # A POSIX app, as every app is: U-mode on the S31, libespix's syscalls without an MMU on the S3.
-"$root/tools/espix-cc" --target="$target" -Os -I"$root/components/espix_proc/include" \
+"$root/tools/espix-cc" --target="$target" -Os -I"$root/components/espix_proc/include" -I"$root/components/espix_display/include" \
     -o "$app/testapp" "$app/testapp.c" > "$app/build-test-app.log" 2>&1 \
     || { echo "build-test-app: build failed; see $app/build-test-app.log" >&2; exit 1; }
 "$root/tools/espix-cc" --target="$target" --strip "$app/testapp" "$stage"
 echo "build-test-app: staged $(basename "$stage") ($(wc -c < "$stage" | tr -d ' ') bytes)"
 # And with all of libc linked in, the path an app takes without /lib/libc.so.
-"$root/tools/espix-cc" --target="$target" -static -Os -I"$root/components/espix_proc/include" \
+"$root/tools/espix-cc" --target="$target" -static -Os -I"$root/components/espix_proc/include" -I"$root/components/espix_display/include" \
     -o "$app/testapp-static" "$app/testapp.c" >> "$app/build-test-app.log" 2>&1 \
     || { echo "build-test-app: -static build failed; see $app/build-test-app.log" >&2; exit 1; }
 "$root/tools/espix-cc" --target="$target" --strip "$app/testapp-static" "$stage-static"

@@ -32,6 +32,6 @@ macOS's does not: `build.sh` takes Homebrew's (`brew install ncurses`).
 
 Staged, htop is 394 KB on the S31 and 369 KB on the S3, sharing `/lib/libc.so`.
 
-`tests/suites/66-htop.sh` drives it on a pty as a person would: the process
-table, Setup still open three seconds after F2, a burst of keys landing whole,
-and twenty launches and quits.
+What it needed of a terminal is checked through the test app: a burst of keys
+landing whole (`15-streams`), keypad-mode arrows (`63-desktop-term`) and the
+alternate screen (`67-vnc-console`).

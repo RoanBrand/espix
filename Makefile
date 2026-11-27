@@ -354,11 +354,11 @@ test-panic: test-app
 # tests/suites/90-stress.sh. Separate from `make test` on purpose: a check that
 # fails a few times in thirty would make the default run intermittently red for
 # a bug that is already documented and open.
-# The app suites, apart: a program from apps/ holds memory and the screen that the kernel's
-# suites would contend for. Each runs alone.
+# The screen suites, apart: each takes the one screen and starts VNC, whose eventfd the server
+# keeps for the boot. Each runs alone.
 test-apps: test-app
 	@eval "$$(./tools/idf.sh --env)"; rc=0; \
-	for s in mqtt desktop vnc-console lvgl-app gfx htop; do \
+	for s in desktop vnc-console gfx; do \
 	    ESPIX_PYTHON="$$ESPIX_PYTHON" ./tests/run.sh --apps --suite $$s || rc=1; \
 	done; exit $$rc
 

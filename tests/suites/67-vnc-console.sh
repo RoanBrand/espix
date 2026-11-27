@@ -1,7 +1,7 @@
 # The console a VNC viewer gets when no desktop is running: libvterm, drawn in Terminus 8x16.
 # Read back through its own font, it prints what ran; box drawing joins, so the motd's antenna
-# is whole; scrolling output reaches a viewer exactly; keys reach an app in its own mode; and
-# htop draws, and gives the screen back when it quits (the alternate screen).
+# is whole; scrolling output reaches a viewer exactly; keys reach an app in its own mode; and an
+# app on the alternate screen draws, and gives the screen back when it quits.
 #
 # RESOURCES: exclusive -- the one screen, and the console is the viewer's.
 #
@@ -31,7 +31,7 @@ MARK="vc-$ESPIX_WORKER-ok"
 out=$("$PY" "$VK" "$ESPIX_HOST" "pump:1.5" "type:echo $MARK" "type:motd" "type:ls -l /bin" check \
     "say:== shell" screen \
     "type:$APP keyburst app $KB" "key:0xFF52" "pump:1" \
-    "type:htop" "pump:3" "say:== htop" screen \
+    "type:$APP altscreen" "pump:1" "say:== alt" screen \
     "key:0x71" "pump:2" "say:== after" screen 2>&1)
 block() {   # <name>: the screen dump that follows "== name"
     printf '%s\n' "$out" | awk -v n="== $1" '$0 == n { on = 1; next } /^== / { on = 0 } on && /^screen\|/'
@@ -42,9 +42,9 @@ assert_contains "scrolling output reaches a viewer exactly" "check stale=0" "$ou
 assert_contains "box drawing joins: the motd's antenna is whole" "┗━━┛" "$(block shell)"
 assert_contains "the console sends Up as ESC O A to an app in keypad mode" \
     "first 1 1b, then poll 1, rest 4f 41" "$(dev_run "cat $KB")"
-assert_contains "htop draws on the console" "Load average:" "$(block htop)"
-assert_not_contains "and quitting it gives the screen back" "Load average:" "$(block after)"
-assert_contains "with what was there before it" "esp:~\$ htop" "$(block after)"
+assert_contains "an app draws on the alternate screen" "screen| altscreen: drawn" "$(block alt)"
+assert_not_contains "and quitting it gives the screen back" "altscreen: drawn" "$(block after)"
+assert_contains "with what was there before it" "esp:~\$ $APP altscreen" "$(block after)"
 
 dev_run "rm $KB" >/dev/null 2>&1
 case $con_desk_was in *"owner is desktop"*) dev_run "desktop start" >/dev/null ;; esac

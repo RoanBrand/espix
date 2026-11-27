@@ -10,7 +10,7 @@
 #   tests/run.sh --host 10.0.0.5     a different device
 #   tests/run.sh --port /dev/ttyUSB0 enable the console suites
 #   tests/run.sh --stress [--stress-n 50]   include the stress suites
-#   tests/run.sh --apps              include the suites that run apps/ (62-mqtt, 64-gfx)
+#   tests/run.sh --apps              include the screen suites, which start VNC (61, 63, 64, 67)
 #   tests/run.sh --overlap-transfers        let transfers run concurrently
 #
 # bash 3.2 throughout -- macOS ships it and always will (GPLv3), so a bash-4-ism

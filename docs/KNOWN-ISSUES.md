@@ -475,8 +475,8 @@ rules out (`fork`, isolation, `MAP_FIXED`), it cannot yet:
 - **Count on one large block after a long run**: PSRAM's largest free block is
   4352 KB after a boot and 3520 KB after the full suite, with libc.so unloaded,
   so small blocks left behind split it. Doom's 3 MiB zone then sometimes fails
-  ("Unable to allocate 3 MiB of RAM for zone"), as 64-gfx's second Doom did in
-  two of three runs after `make test`; alone it passes.
+  ("Unable to allocate 3 MiB of RAM for zone"), as a second Doom did in two of
+  three runs after `make test`; alone it starts.
 - **`exec` from a thread other than the process's first**: it fails with
   `ENOTSUP`, because the new program loads on the frame the first thread keeps.
   A `vfork()`'s child may `exec` from any thread.
@@ -1036,7 +1036,7 @@ Alone it passed 15 runs of 15.
   (ROADMAP). Maximising its window there is refused the same way ("no room for
   a 800x568 window"), and the window stays as it was.
 
-- **Doom cannot start twice in a row on the S3** (64-gfx fails there). Not a
+- **Doom cannot start twice in a row on the S3.** Not a
   leak: after the first run is killed less PSRAM is in use than before it,
   because its 320x240 canvas replaced the console's 800x600 one. But Doom sizes
   its zone as the largest free block in whole MiB (`apps/doom/main/main.c`), so
