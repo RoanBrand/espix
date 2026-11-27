@@ -1278,6 +1278,15 @@ our scan-out is the encoder reading the canvas, not a display:
   holding off the band being read (or writing it and marking it damaged
   again), would drop both the copy and the buffer: the largest single win on
   the S3, in time and in PSRAM, and cheaper than "flip, don't copy" below.
+  What it must keep: an update's damage, its move and its pixels are one
+  snapshot. Drawing mid-encode is harmless (its damage goes next time), but a
+  canvas move mid-encode is not -- the next CopyRect would copy pixels the
+  viewer was sent from after the move. So a move waits for the read to end, or
+  becomes damage while one is in flight; the desktop's drag can defer to its
+  next tick instead. The sink must never send while the canvas is held, and an
+  S3 app drawing in the canvas then shares rows with the encoder, not a copy:
+  measured on the S3 against today's parallel copy, since the S31's copy is
+  the PPA's.
 - **The pointer drawn on the way out.** The cursor is save-under in the canvas:
   every move writes the canvas twice, damages two boxes, and every copy is
   fixed up around it. Drawn into what the encoder sends instead, a move
