@@ -447,22 +447,25 @@ bool ssh_rx_wait(ssh_conn_t *c, uint32_t timeout_ms)
 
 void ssh_rx_stop(ssh_conn_t *c)
 {
-    if (c->rx_exit.task != NULL) {
+    const TaskHandle_t reader = c->rx_exit.task;
+
+    if (reader != NULL) {
         /*
          * Both ways out of the reader: the shutdown ends recv(), and the flag
          * with a notify ends a wait for room in a full ring, which the shutdown
          * cannot reach.
          */
         c->rx_stop = true;
-        (void)xTaskNotifyGive(c->rx_exit.task);
+        (void)xTaskNotifyGive(reader);
         (void)shutdown(c->fd, SHUT_RD);     /* the reader's recv() returns 0 */
+    }
 
-        if (!espix_task_exit_wait(&c->rx_exit, 2000)) {
-            /* It did not come back. Leaking the ring is better than freeing
-             * memory a live task is still reading from. */
-            espix_klog(ESPIX_KLOG_WARN, TAG, "connection reader did not stop");
-            return;
-        }
+    /* Even with no handle: a reader on its way out has cleared it before its give. */
+    if (!espix_task_exit_wait(&c->rx_exit, 2000)) {
+        /* It did not come back. Leaking the ring is better than freeing
+         * memory a live task is still reading from. */
+        espix_klog(ESPIX_KLOG_WARN, TAG, "connection reader did not stop");
+        return;
     }
 
     espix_task_exit_deinit(&c->rx_exit);

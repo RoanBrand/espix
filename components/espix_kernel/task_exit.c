@@ -19,7 +19,8 @@ bool espix_task_exit_init(espix_task_exit_t *t)
         (void)xSemaphoreTake(t->done, 0);
     }
 
-    t->task = NULL;
+    t->task    = NULL;
+    t->exiting = false;
     return true;
 }
 
@@ -29,24 +30,37 @@ void espix_task_exit_deinit(espix_task_exit_t *t)
         vSemaphoreDelete(t->done);
         t->done = NULL;
     }
-    t->task = NULL;
+    t->task    = NULL;
+    t->exiting = false;
 }
 
 void espix_task_exited(espix_task_exit_t *t)
 {
-    t->task = NULL;
-    if (t->done != NULL) {
-        (void)xSemaphoreGive(t->done);
+    SemaphoreHandle_t done = t->done;
+
+    __atomic_store_n(&t->exiting, true, __ATOMIC_RELAXED);
+    __atomic_store_n(&t->task, NULL, __ATOMIC_RELEASE);
+    if (done != NULL) {
+        (void)xSemaphoreGive(done);
     }
 }
 
 bool espix_task_exit_wait(espix_task_exit_t *t, uint32_t timeout_ms)
 {
-    if (t->done == NULL || t->task == NULL) {
-        return true;                    /* nothing is running */
+    if (t->done == NULL) {
+        return true;
+    }
+    /* No handle and no give owed: never started, or an earlier wait took its exit. */
+    if (__atomic_load_n(&t->task, __ATOMIC_ACQUIRE) == NULL &&
+        !__atomic_load_n(&t->exiting, __ATOMIC_RELAXED)) {
+        return true;
     }
 
     const TickType_t ticks = (timeout_ms == 0) ? portMAX_DELAY
                                                : pdMS_TO_TICKS(timeout_ms);
-    return xSemaphoreTake(t->done, ticks) == pdTRUE;
+    if (xSemaphoreTake(t->done, ticks) != pdTRUE) {
+        return false;
+    }
+    t->exiting = false;
+    return true;
 }
