@@ -1357,6 +1357,7 @@ int64_t   last_rx_us;     /* when anything at all was last heard from it */
     int       fb_w, fb_h;     /* the canvas size the client and row were set up for */
     espix_px_t *tile;         /* one ZRLE tile, taken whole from the canvas to encode */
     espix_rect_t cursor_sent; /* where the pointer's sprite was in the last update */
+    uint32_t    offer;        /* what it offered, quality levels aside, to log only a change */
     bool        cursor_enc;   /* ...and it draws the pointer itself, from its shape */
     bool        pointer_pos;  /* ...and takes where the pointer is */
     uint32_t    cursor_gen;   /* the shape it was last sent */
@@ -2620,6 +2621,7 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         int            qmax     = -1;
         char           offered[192];
         size_t         off = 0;
+        uint32_t       sig = 2166136261u;
 
         offered[0] = '\0';
 
@@ -2630,6 +2632,10 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             }
             const uint32_t enc  = rd32(e);
             const int32_t  senc = (int32_t)enc;
+
+            if (senc < RFB_ENC_TIGHT_Q_MIN || senc > RFB_ENC_TIGHT_Q_MAX) {
+                sig = (sig ^ enc) * 16777619u;
+            }
 
             if (enc == RFB_ENC_HEXTILE) {
                 hextile = true;
@@ -2684,10 +2690,12 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         c->eds      = eds;
         c->desksize = desksize;
         c->tight    = tight;
-        c->cursor_enc  = cursor;
         c->pointer_pos = ptrpos;
-        c->cursor_gen  = 0;
-        cursor_remote(cursor);
+        if (cursor != c->cursor_enc) {
+            c->cursor_enc = cursor;
+            c->cursor_gen = 0;
+            cursor_remote(cursor);
+        }
         c->lossy    = (qmax >= 1);          /* level 0 is lossless, so 1 is the flag */
         /*
          * Which level to use is the client's bounds and our choice between
@@ -2699,6 +2707,12 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         snprintf(s_encodings, sizeof(s_encodings), "%u offered: hextile %s, "
                  "copyrect %s, cursor %s", n, hextile ? "yes" : "no",
                  copyrect ? "yes" : "no", cursor ? "yes" : "no");
+        /* TigerVNC's auto-select re-sends its list as it moves the JPEG quality: that alone is no news. */
+        if (sig == c->offer) {
+            espix_klog(ESPIX_KLOG_DEBUG, TAG, "client moved its JPEG quality to %d-%d", qmin, qmax);
+            return true;
+        }
+        c->offer = sig;
         /*
          * At INFO rather than DEBUG, and it is the line that decides whether a
          * drag is 8 KB or 300 KB and whether a resize is a blink or a
