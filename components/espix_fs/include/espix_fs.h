@@ -61,6 +61,10 @@ esp_err_t espix_fs_stat_root(espix_fs_info_t *out);
 
 bool espix_fs_is_mounted(void);
 
+/* One more for every change the VFS makes to a name or a file's contents: a poller that sees
+ * the number it saw last knows nothing it could look for has changed. */
+uint32_t espix_fs_changes(void);
+
 /*
  * Mount table shape: the root plus three, from components/espix_fs/vfs.c. A
  * caller keeping its own per-mount records sizes them with this, so the two

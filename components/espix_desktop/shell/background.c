@@ -11,6 +11,7 @@
 #include "esp_heap_caps.h"
 
 #include "espix_fonts.h"
+#include "espix_fs.h"
 #include "espix_icons.h"
 #include "espix_places.h"
 
@@ -32,6 +33,7 @@ static lv_obj_t     *s_column;
 static desk_entry_t *s_ent;             /* ICON_MAX of them, in PSRAM */
 static int           s_nent;
 static uint32_t      s_ent_stamp;
+static uint32_t      s_fs_changes;      /* espix_fs_changes() when the column was last checked */
 static lv_obj_t     *s_icon[ICON_MAX];
 static bool          s_avail[ICON_MAX];
 static espix_place_t s_vols[ESPIX_PLACES_MAX];
@@ -207,7 +209,8 @@ bool background_start(void)
     if (s_ent == NULL) {
         s_ent = heap_caps_calloc(ICON_MAX, sizeof(*s_ent), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
-    s_ent_stamp = entries_desktop_stamp();
+    s_fs_changes = espix_fs_changes();
+    s_ent_stamp  = entries_desktop_stamp();
     column_build();
     return true;
 }
@@ -229,8 +232,17 @@ void background_resized(void)
     (void)shell_layer_resize(&s_bg, 0, 0, COL_W, shell_work_h());
 }
 
+/* Nothing written anywhere since the last look, nothing to look for: the checks open files. */
 void background_tick(void)
 {
+    const uint32_t changes = espix_fs_changes();
+
+    vols_refresh();
+    if (changes == s_fs_changes) {
+        return;
+    }
+    s_fs_changes = changes;
+
     const uint32_t stamp = entries_desktop_stamp();
 
     if (stamp != s_ent_stamp) {
@@ -250,7 +262,6 @@ void background_tick(void)
             }
         }
     }
-    vols_refresh();
 }
 
 size_t background_describe(char *out, size_t len)

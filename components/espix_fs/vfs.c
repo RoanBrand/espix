@@ -872,6 +872,19 @@ static const char *resolve(const char *path, char *buf, size_t len)
 /* File operations                                                     */
 /* ------------------------------------------------------------------ */
 
+/* Every change the VFS makes to a name or a file's contents, counted (espix_fs_changes()). */
+static uint32_t s_changes;
+
+static void changed(void)
+{
+    __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAXED);
+}
+
+uint32_t espix_fs_changes(void)
+{
+    return __atomic_load_n(&s_changes, __ATOMIC_RELAXED);
+}
+
 static int vfs_open(void *ctx, const char *path, int flags, int mode)
 {
     RESOLVE_OR_FAIL(path, -1);
@@ -968,6 +981,9 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
     if (creating) {
         espix_fs_claim(p, (mode_t)mode);
     }
+    if (flags & (O_CREAT | O_TRUNC)) {
+        changed();
+    }
     return key;
 }
 
@@ -1015,6 +1031,7 @@ static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
     if (espix_synth_fd(fd)) {
         return espix_synth_write(fd, data, size);
     }
+    changed();
     fd_slot_t slot;
     if (!fd_slot_get(fd, &slot)) {
         return ebadf();
@@ -1047,6 +1064,7 @@ static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
         (void)off;
         return espix_synth_write(fd, src, size);
     }
+    changed();
     fd_slot_t slot;
     if (!fd_slot_get(fd, &slot)) {
         return ebadf();
@@ -1207,8 +1225,11 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
          * computed 0644 from the very same rule: what stat() reported and what
          * espix enforced disagreed.
          */
-        st->st_mode = (st->st_mode & ~(mode_t)ESPIX_MODE_BITS) |
-                      (espix_fs_mode(p, st) & ESPIX_MODE_BITS);
+        mode_t   mode = 0;
+        uint16_t uid  = 0;
+        uint16_t gid  = 0;
+        espix_fs_mode_owner(p, st, &mode, &uid, &gid);
+        st->st_mode = (st->st_mode & ~(mode_t)ESPIX_MODE_BITS) | (mode & ESPIX_MODE_BITS);
 
         /*
          * And the owner, from the same rule the mode came from. Nothing ever
@@ -1221,9 +1242,6 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
          * A device node is not this path: espix_synth_stat() above leaves them at 0,
          * which is right, because a device is the kernel's.
          */
-        uint16_t uid = 0;
-        uint16_t gid = 0;
-        espix_fs_owner(p, st, &uid, &gid);
         st->st_uid = uid;
         st->st_gid = gid;
     }
@@ -1233,6 +1251,7 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
 static int vfs_unlink(void *ctx, const char *path)
 {
     RESOLVE_OR_FAIL(path, -1);
+    changed();
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         /* Nothing in /dev is a name espix will edit. */
@@ -1252,6 +1271,7 @@ static int vfs_unlink(void *ctx, const char *path)
 
 static int vfs_rename(void *ctx, const char *src, const char *dst)
 {
+    changed();
     char abs_src[ESPIX_PATH_MAX];
     char abs_dst[ESPIX_PATH_MAX];
 
@@ -1403,6 +1423,7 @@ static int vfs_closedir(void *ctx, DIR *pdir)
 static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 {
     RESOLVE_OR_FAIL(name, -1);
+    changed();
 
     /*
      * A synthetic tree's mount point (/dev, /proc) is a real littlefs
@@ -1436,6 +1457,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 static int vfs_rmdir(void *ctx, const char *name)
 {
     RESOLVE_OR_FAIL(name, -1);
+    changed();
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         /* The mount point stays, and nothing inside it is a real directory. */
@@ -1455,6 +1477,7 @@ static int vfs_rmdir(void *ctx, const char *name)
 static int vfs_truncate(void *ctx, const char *path, off_t length)
 {
     RESOLVE_OR_FAIL(path, -1);
+    changed();
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         errno = EROFS;
@@ -1479,6 +1502,7 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
         errno = EINVAL;
         return -1;
     }
+    changed();
     fd_slot_t slot;
     if (!fd_slot_get(fd, &slot)) {
         return ebadf();
@@ -1491,6 +1515,7 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
 {
     RESOLVE_OR_FAIL(path, -1);
+    changed();
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         errno = EROFS;

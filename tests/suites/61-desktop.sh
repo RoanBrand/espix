@@ -181,7 +181,7 @@ fi
 
 # Launchers, from desktop entries. A system one in /usr/share/applications and a user's own in
 # ~/.local/share/applications are the start menu's Applications, and a user's Hidden=true of the
-# same name takes the system's away; an entry in ~/Desktop is an icon, looked for every 5 s.
+# same name takes the system's away; an entry in ~/Desktop is an icon, looked for within 5 s.
 launch_sys="/usr/share/applications"
 launch_apps="/home/$ESPIX_USER/.local/share/applications"
 launch_desk="/home/$ESPIX_USER/Desktop"

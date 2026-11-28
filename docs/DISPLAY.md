@@ -269,9 +269,12 @@ apps.
   apps/README): the start menu's Applications, a menu that flies out to the
   right when pointed at, lists `/usr/share/applications` and
   `~/.local/share/applications`, read again when the start menu opens if either
-  changed, and the icon column shows `~/Desktop`'s entries,
-  looked for every 5 seconds, then the volumes mounted for esp under `/mnt` or
-  `/media`.
+  changed, and the icon column shows `~/Desktop`'s entries, then the volumes
+  mounted for esp under `/mnt` or `/media`. The column looks again every 5
+  seconds, but at files only when something has been written since it last
+  did (`espix_fs_changes()`): a `stat` there opens the file to read the mode
+  rule's ELF magic, and the look cost an idle desktop 60-90 ms of its task
+  every 5 seconds.
 - **Fonts and icons are generated.** Inter for the interface (12 to 20 px),
   DejaVu Sans Mono for the terminal (an 8x17 cell), Lucide for icons, rendered
   at 4 bits per pixel by `lv_font_conv` (`tools/gen-fonts.sh`) and committed
