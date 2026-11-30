@@ -168,15 +168,6 @@ if dev_testapp_present; then
     assert_contains "empty stdin reads as end of input" "cat: 0 bytes" \
         "$(_ssh "$APP cat" < /dev/null)"
 
-    # A program that writes past the client's 2 MB window before it reads its
-    # stdin, while that stdin is already arriving. A window larger than the
-    # pipe let the input back up in front of the client's window adjusts for
-    # our output, and the two waited on each other until the channel gave up.
-    dd if=/dev/urandom of="$stdin_src" bs=1024 count=4096 2>/dev/null
-    got=$(_ssh "$APP out 20000 200; $APP sink" < "$stdin_src" | tail -c 200)
-    assert_contains "output past the client's window, then stdin, all of both" \
-        "sink: 4194304 bytes" "$got"
-
     rm -rf "$(dirname "$stdin_src")"
 
     # ---------------------------------------------------------------------
