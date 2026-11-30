@@ -238,9 +238,11 @@ for name in "${names[@]}"; do
     echo "build-apps: staged $name ($(wc -c < "$staged" | tr -d ' ') bytes)"
 done
 
-# Every app shares one /lib/libc.so (tools/build-libc.sh), this target's.
+# Every app shares one /lib/libc.so (tools/build-libc.sh), this target's, beside /bin as the
+# manifests are: a release's root without it runs no app.
+lib_dir="$(dirname "$stage_dir")/lib"
 if [ -f "$root/build-libc-$target/split/libc.so.staged" ]; then
-    mkdir -p "$root/fsroot/lib"
-    cp "$root/build-libc-$target/split/libc.so.staged" "$root/fsroot/lib/libc.so"
-    printf '%s\n' "$target" > "$root/fsroot/lib/.espix-target-libc.so"
+    mkdir -p "$lib_dir"
+    cp "$root/build-libc-$target/split/libc.so.staged" "$lib_dir/libc.so"
+    printf '%s\n' "$target" > "$lib_dir/.espix-target-libc.so"
 fi
