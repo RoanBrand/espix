@@ -510,6 +510,15 @@ it that:
   up even if the pointer stopped.
 - Damage folds only when the box around two rectangles adds little: a diagonal
   motion uncovers an L of strips whose box is the whole window.
+- For a viewer that draws the pointer itself, the window's body is not
+  composited at all until the drop: the viewer has it by the copies and the
+  encoder reads only damage, so a motion costs the strips, where a CPU
+  compositing the whole window is most of it. The canvas holds the body as a
+  hole (`espix_canvas_set_hole()`) that damage never folds into, and what a
+  note carries into it is composited there. At the drop the body goes into the
+  canvas once, quietly -- or is sent, if a whole frame or a collapsed damage
+  list read the hole meanwhile. Where the encoder draws the pointer it reads
+  the canvas under it, so that viewer's drags composite the body each motion.
 - Hextile's subrect form (RFC 6143 7.7.4): a strip's tiles are flat plus a
   window edge or a line of text, a background and a few subrectangles rather
   than 1024 bytes raw, falling back to raw where that is smaller.

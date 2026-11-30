@@ -375,7 +375,10 @@ class Rfb:
         this framebuffer, which is the whole point -- a dragged window costs a
         header instead of a rectangle of pixels."""
         sx, sy = r.u16(), r.u16()
-        for row in range(h):
+        # Overlapping, as a dragged window is: moving down, the last row first, or a row is
+        # written before it has been read. Within a row the slice is copied before it lands.
+        rows = range(h - 1, -1, -1) if y > sy else range(h)
+        for row in rows:
             src = ((sy + row) * self.width + sx) * 4
             dst = ((y + row) * self.width + x) * 4
             fb[dst:dst + w * 4] = fb[src:src + w * 4]

@@ -185,6 +185,15 @@ const espix_cursor_t *espix_canvas_cursor_get(const espix_canvas_t *c);
 espix_rect_t          espix_canvas_cursor(const espix_canvas_t *c);
 /* The viewer draws it: a move is not damage. */
 void                  espix_canvas_cursor_remote(espix_canvas_t *c, bool on);
+bool                  espix_canvas_cursor_is_remote(const espix_canvas_t *c);
+/* The backend took (or will take) pixels beyond the damage -- a whole frame, or a moved rectangle
+ * put back as damage -- for an owner that left part of the canvas stale while a viewer had it by
+ * copies, and the count of those. Both under the lock. */
+void                  espix_canvas_mark_full(espix_canvas_t *c);
+uint32_t              espix_canvas_full_reads(const espix_canvas_t *c);
+/* Pixels the owner has left undrawn while a viewer has them by copies (empty: none). Damage never
+ * folds into them, and a damage list that collapses over them counts as a full read. Under the lock. */
+void                  espix_canvas_set_hole(espix_canvas_t *c, espix_rect_t r);
 /* The sprite drawn over px (stride in pixels), which holds w x h of the canvas from x0,y0. */
 void                  espix_cursor_draw(const espix_cursor_t *k, espix_px_t *px, int stride,
                                         int x0, int y0, int w, int h);

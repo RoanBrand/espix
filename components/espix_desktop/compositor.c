@@ -48,6 +48,9 @@ static desk_layer_t *s_drag;
 static int64_t       s_drag_at;
 static bool          s_drag_owed;       /* a motion the screen has not caught up with, to here */
 static int           s_drag_x, s_drag_y;
+static bool          s_body_stale;      /* a lazy drag left the dragged window out of the canvas, here */
+static espix_rect_t  s_body;
+static uint32_t      s_body_full;       /* the canvas's full reads when it went stale */
 
 /* ------------------------------------------------------------------ */
 /* Rectangles                                                          */
@@ -894,12 +897,15 @@ void comp_reset(void)
     if (c != NULL) {
         espix_canvas_lock(c);
         espix_canvas_set_photo(c, (espix_rect_t){ 0, 0, 0, 0 }, NULL, NULL);
+        espix_canvas_set_hole(c, (espix_rect_t){ 0, 0, 0, 0 });
         espix_canvas_cursor_at(c, s_cx, s_cy, false);
         espix_canvas_unlock(c);
     }
     s_n          = 0;
     s_ndmg       = 0;
     s_drag       = NULL;
+    s_drag_owed  = false;
+    s_body_stale = false;
     s_outline    = (espix_rect_t){ 0, 0, 0, 0 };
     s_shape      = DESK_CUR_ARROW;
     s_cur_built  = false;
@@ -950,15 +956,64 @@ void comp_drag_begin(desk_layer_t *l)
     s_drag_owed = false;
 }
 
+/*
+ * What a lazy drag left out of the canvas, once it is over: quietly, as the viewer has it by its
+ * copies -- unless a whole canvas went out meanwhile, stale there, which it then has to be sent.
+ */
+static void body_settle(void)
+{
+    espix_canvas_t *c = espix_display_canvas();
+
+    if (!s_body_stale) {
+        return;
+    }
+    s_body_stale = false;
+    if (c == NULL || !desk_on_screen()) {
+        return;
+    }
+    desk_lock();
+    espix_canvas_lock(c);
+    const bool sent_stale = espix_canvas_full_reads(c) != s_body_full;
+    espix_canvas_set_hole(c, (espix_rect_t){ 0, 0, 0, 0 });
+    espix_canvas_unlock(c);
+    if (sent_stale) {
+        comp_damage(s_body);
+        comp_flush();
+        desk_unlock();
+        return;
+    }
+    espix_rect_t owed[ESPIX_DISPLAY_DAMAGE_MAX], fresh[ESPIX_DISPLAY_DAMAGE_MAX];
+
+    espix_canvas_lock(c);
+    const size_t no = espix_canvas_damage_take(c, owed, ESPIX_DISPLAY_DAMAGE_MAX);
+    repair(c, s_body);
+    const size_t nf = espix_canvas_damage_take(c, fresh, ESPIX_DISPLAY_DAMAGE_MAX);
+    for (size_t i = 0; i < no; i++) {
+        espix_canvas_damage(c, owed[i]);
+    }
+    for (size_t i = 0; i < nf; i++) {
+        espix_rect_t parts[4];
+
+        for (size_t k = desk_rect_cut(fresh[i], s_body, parts); k > 0; k--) {
+            espix_canvas_damage(c, parts[k - 1]);
+        }
+    }
+    espix_canvas_unlock(c);
+    desk_unlock();
+}
+
 void comp_drag_end(void)
 {
     desk_layer_t *l = s_drag;
 
-    s_drag = NULL;
+    /* The last motion, now and still as a drag's, so what it leaves stale is where the drag ended. */
     if (l != NULL && s_drag_owed) {
-        s_drag_owed = false;
+        s_drag_at = 0;
         comp_layer_move(l, s_drag_x, s_drag_y);
     }
+    s_drag      = NULL;
+    s_drag_owed = false;
+    body_settle();
 }
 
 uint32_t comp_drag_tick(void)
@@ -1025,8 +1080,13 @@ static bool move_copy(const desk_layer_t *l, espix_rect_t from, int x, int y,
  * The move's note first, carrying what the viewer was owed under the source; then both places
  * composited, damaged everywhere but the copy's destination, which the copy brings. One hold of
  * the canvas lock, so the encoder never takes the pixels without the note.
+ *
+ * `lazy`, for a drag whose viewer draws the pointer: the destination is not composited either.
+ * The viewer has those pixels by the copy and the encoder reads only damage, so the window's body
+ * -- most of a motion's cost where a CPU composites -- waits for the drop (body_settle()). Where
+ * the encoder draws the pointer it reads the canvas under it, which would be stale there.
  */
-static void flush_moved(espix_canvas_t *c, espix_rect_t src, espix_rect_t dst)
+static void flush_moved(espix_canvas_t *c, espix_rect_t src, espix_rect_t dst, bool lazy)
 {
     espix_rect_t owed[ESPIX_DISPLAY_DAMAGE_MAX], fresh[ESPIX_DISPLAY_DAMAGE_MAX], dmg[DAMAGE_MAX];
     const int    n = s_ndmg;
@@ -1037,8 +1097,32 @@ static void flush_moved(espix_canvas_t *c, espix_rect_t src, espix_rect_t dst)
     espix_canvas_lock(c);
     espix_canvas_moved(c, dst, src.x, src.y);
     const size_t no = espix_canvas_damage_take(c, owed, ESPIX_DISPLAY_DAMAGE_MAX);
+    espix_canvas_set_hole(c, lazy ? dst : (espix_rect_t){ 0, 0, 0, 0 });
     for (int i = 0; i < n; i++) {
-        repair(c, dmg[i]);
+        espix_rect_t parts[4];
+        size_t       np = 1;
+
+        parts[0] = dmg[i];
+        if (lazy) {
+            np = desk_rect_cut(dmg[i], dst, parts);
+        }
+        for (size_t k = 0; k < np; k++) {
+            repair(c, parts[k]);
+        }
+    }
+    if (lazy) {
+        /* What is owed inside it -- carried there by the note -- the encoder reads from the canvas. */
+        for (size_t i = 0; i < no; i++) {
+            const espix_rect_t in = desk_rect_meet(owed[i], dst);
+            if (!desk_rect_empty(in)) {
+                repair(c, in);
+            }
+        }
+        if (!s_body_stale) {
+            s_body_full = espix_canvas_full_reads(c);
+        }
+        s_body_stale = true;
+        s_body       = dst;
     }
     const size_t nf = espix_canvas_damage_take(c, fresh, ESPIX_DISPLAY_DAMAGE_MAX);
     for (size_t i = 0; i < no; i++) {
@@ -1102,7 +1186,7 @@ void comp_layer_move(desk_layer_t *l, int x, int y)
 
     espix_canvas_t *c = espix_display_canvas();
     if (copy && c != NULL && desk_on_screen()) {
-        flush_moved(c, src, dst);
+        flush_moved(c, src, dst, dragged && espix_canvas_cursor_is_remote(c));
     } else {
         comp_flush();
     }

@@ -130,6 +130,8 @@ struct espix_canvas {
     void            *photo_ctx;
     espix_cursor_t   cursor;
     bool             cursor_remote;   /* the viewer draws it */
+    uint32_t         full_reads;      /* whole canvases the backend has taken */
+    espix_rect_t     hole;            /* pixels the owner has not drawn; damage does not grow into them */
     uint32_t         seq;         /* one more for every change */
     uint32_t         taken;       /* the seq the backend has taken everything up to */
     bool             reading;     /* the backend reads px without the lock */
@@ -320,6 +322,7 @@ esp_err_t espix_canvas_resize(espix_canvas_t *c, int w, int h)
     c->h       = h;
     c->ndamage = 0;
     c->nmoves  = 0;
+    c->hole    = (espix_rect_t){ 0, 0, 0, 0 };
     c->photo   = (espix_rect_t){ 0, 0, 0, 0 };
     c->photo_fn = NULL;
     espix_canvas_damage(c, (espix_rect_t){ 0, 0, w, h });
@@ -408,6 +411,22 @@ static int64_t rect_area(espix_rect_t r) { return (int64_t)r.w * r.h; }
 /* What a fold may add and still be one rectangle rather than two: a few tiles. */
 #define DAMAGE_SLACK (32 * 32)
 
+static bool rect_inside(espix_rect_t in, espix_rect_t out)
+{
+    return in.x >= out.x && in.y >= out.y && in.x + in.w <= out.x + out.w && in.y + in.h <= out.y + out.h;
+}
+
+/* A fold whose box takes in hole pixels neither half had: pixels the owner has not drawn. */
+static bool grows_into_hole(const espix_canvas_t *c, espix_rect_t a, espix_rect_t b, espix_rect_t u)
+{
+    const espix_rect_t uh = rect_meet(u, c->hole);
+
+    if (uh.w <= 0 || uh.h <= 0) {
+        return false;
+    }
+    return !rect_inside(uh, a) && !rect_inside(uh, b);
+}
+
 /*
  * Fold into what it touches when the box around both adds little, and keep folding: growing can
  * bring it into contact with another. A fold that would add a lot stays two rectangles -- the
@@ -427,7 +446,8 @@ void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
         const espix_rect_t d = c->damage[i];
         const espix_rect_t u = rect_union(d, r);
 
-        if (rect_touches(d, r) && rect_area(u) <= rect_area(d) + rect_area(r) + DAMAGE_SLACK) {
+        if (rect_touches(d, r) && rect_area(u) <= rect_area(d) + rect_area(r) + DAMAGE_SLACK &&
+            !grows_into_hole(c, d, r, u)) {
             r            = u;
             c->damage[i] = c->damage[--c->ndamage];
             i            = -1;          /* grown: look again */
@@ -445,7 +465,12 @@ void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
     }
     c->damage[0] = r;
     c->ndamage   = 1;
+    if (rect_meet(r, c->hole).w > 0 && rect_meet(r, c->hole).h > 0) {
+        c->full_reads++;                /* the hole will be read: its owner has to send it again */
+    }
 }
+
+void espix_canvas_set_hole(espix_canvas_t *c, espix_rect_t r) { c->hole = r; }
 
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max)
 {
@@ -801,6 +826,11 @@ void espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bool shown)
     k->shown = shown;
     cursor_changed(c, was);
 }
+
+bool espix_canvas_cursor_is_remote(const espix_canvas_t *c) { return c->cursor_remote; }
+
+void     espix_canvas_mark_full(espix_canvas_t *c)          { c->full_reads++; }
+uint32_t espix_canvas_full_reads(const espix_canvas_t *c)   { return c->full_reads; }
 
 void espix_canvas_cursor_remote(espix_canvas_t *c, bool on)
 {

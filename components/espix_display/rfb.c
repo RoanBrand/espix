@@ -2170,6 +2170,9 @@ static void update_untake(espix_canvas_t *cv, const espix_rect_t *rects, size_t 
     for (size_t i = 0; i < n; i++) {
         espix_canvas_damage(cv, rects[i]);
     }
+    if (ns + nmove > 0) {
+        espix_canvas_mark_full(cv);     /* moved pixels, read from the canvas rather than copied */
+    }
     if (cursor_was.w > 0 && cursor_was.h > 0) {
         espix_canvas_damage(cv, cursor_was);
     }
@@ -2218,6 +2221,7 @@ static bool update_send(rfb_conn_t *c)
         n = 1;
         espix_canvas_damage_clear(cv);
         espix_canvas_move_clear(cv);        /* a whole frame needs no copies */
+        espix_canvas_mark_full(cv);
     } else {
         nmove = espix_canvas_move_take(cv, moves, ESPIX_DISPLAY_MOVE_MAX);
         n     = espix_canvas_damage_take(cv, rects, ESPIX_DISPLAY_DAMAGE_MAX);

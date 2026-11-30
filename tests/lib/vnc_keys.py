@@ -13,6 +13,9 @@ Each STEP, in order:
                         then print "drag copies=C stale=S bytes=B": the CopyRects sent, the
                         pixels where the viewer's picture differs from a fresh full frame,
                         and the median bytes per motion
+    dragx:X,Y,DX,DY,N   the same, asking for a whole frame halfway through, as a viewer that
+                        connects mid-drag does
+    cursor              (first step only) a viewer that draws the pointer itself
     jpeg:PATH           write a small test JPEG to PATH on this machine (no host needed)
     pump:S              take updates for S seconds, as a viewer does while it waits
     check               take updates until the screen is still, then print "check stale=S": the
@@ -66,7 +69,7 @@ def point(s):
     return [int(v) for v in s.split(",")]
 
 
-def drag(c, x, y, dx, dy, n):
+def drag(c, x, y, dx, dy, n, full_at=0):
     c.pointer(x, y, 0)
     c.frame()
     c.pointer(x, y, 1)
@@ -76,8 +79,9 @@ def drag(c, x, y, dx, dy, n):
     for i in range(1, n + 1):
         b0 = c.wire["bytes"]
         c.pointer(max(0, x + dx * i), max(0, y + dy * i), 1)
-        c.frame()
-        sizes.append(c.wire["bytes"] - b0)
+        c.frame(full=(i == full_at))
+        if i != full_at:
+            sizes.append(c.wire["bytes"] - b0)
         time.sleep(0.02)                # a mouse's pace: the desktop composites a drag every 16 ms
     c.pointer(max(0, x + dx * n), max(0, y + dy * n), 0)
     c.frame()
@@ -89,10 +93,15 @@ def drag(c, x, y, dx, dy, n):
         c.frame()
     seen = bytes(c.fb)
     full = bytes(c.frame(full=True))
-    stale = sum(1 for i in range(0, len(seen), 4) if seen[i:i + 3] != full[i:i + 3])
+    bad = [i // 4 for i in range(0, len(seen), 4) if seen[i:i + 3] != full[i:i + 3]]
+    box = ""
+    if bad:
+        xs = [p % c.width for p in bad]
+        ys = [p // c.width for p in bad]
+        box = " box=%d,%d-%d,%d" % (min(xs), min(ys), max(xs), max(ys))
     sizes.sort()
-    print("drag copies=%d stale=%d bytes=%d" % (c.wire["encodings"].get(1, 0) - copies0, stale,
-                                                sizes[len(sizes) // 2]))
+    print("drag copies=%d stale=%d bytes=%d%s" % (c.wire["encodings"].get(1, 0) - copies0, len(bad),
+                                                  sizes[len(sizes) // 2], box))
 
 
 def pump(c, secs):
@@ -115,7 +124,10 @@ def main():
         with open(steps[0][5:], "wb") as f:
             f.write(base64.b64decode("".join(TEST_JPEG)))
         return
-    c = Rfb(sys.argv[1])
+    cursor = bool(steps) and steps[0] == "cursor"
+    if cursor:
+        steps = steps[1:]
+    c = Rfb(sys.argv[1], cursor=cursor)
     c.connect()
     c.frame(full=True)
     for step in steps:
@@ -144,6 +156,9 @@ def main():
             time.sleep(float(arg))
         elif kind == "drag":
             drag(c, *point(arg))
+        elif kind == "dragx":
+            p = point(arg)
+            drag(c, *p, full_at=max(1, p[4] // 2))
         elif kind == "pump":
             pump(c, float(arg))
         elif kind == "check":

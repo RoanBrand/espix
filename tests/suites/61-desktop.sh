@@ -116,6 +116,22 @@ else
     espix_fail "and a motion sends the strips it uncovers, not the window" "$drag"
 fi
 
+# A viewer that draws the pointer itself: the desktop leaves the dragged window's body out of
+# the canvas until the drop. Nothing may be stale after it -- nor after a whole frame taken
+# mid-drag, which went out with the body stale and has to be sent it again.
+title=$(dev_desk_at window About)
+drag=$("$PY" "$VK" "$ESPIX_HOST" cursor "drag:$title,5,3,16" 2>&1)
+case $drag in
+    *"stale=0 "*) espix_pass "a window dragged under a viewer's own pointer leaves nothing behind ($drag)" ;;
+    *)            espix_fail "a window dragged under a viewer's own pointer leaves nothing behind" "$drag" ;;
+esac
+title=$(dev_desk_at window About)
+drag=$("$PY" "$VK" "$ESPIX_HOST" cursor "dragx:$title,-5,3,16" 2>&1)
+case $drag in
+    *"stale=0 "*) espix_pass "nor with a whole frame taken mid-drag ($drag)" ;;
+    *)            espix_fail "nor with a whole frame taken mid-drag" "$drag" ;;
+esac
+
 # A window's corner dragged up and left: it is resized to where the pointer let go.
 desk_settings() {
     dev_run 'desktop ls' | grep '^window "Settings"' | sed -E 's/.* (-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+).*/\1 \2 \3 \4/'
