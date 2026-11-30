@@ -1010,6 +1010,28 @@ static bool mac_equal(const uint8_t *a, const uint8_t *b, size_t len)
     return diff == 0;
 }
 
+/*
+ * CTR over a cache-line-aligned buffer in place, in two calls: the run of whole lines by DMA
+ * straight from PSRAM, the rest -- under a line, so under IDF's 128-byte DMA threshold -- by the
+ * CPU. One call over a length that is not whole lines makes IDF allocate an internal bounce
+ * buffer and copy through it 1600 bytes at a time, every packet. Packets are whole AES blocks,
+ * so the keystream starts each call on a block boundary and the DMA run stays aligned.
+ */
+static bool ctr_in_place(psa_cipher_operation_t *op, uint8_t *buf, size_t len)
+{
+    const size_t body = len & ~(size_t)(SSH_DMA_ALIGN - 1);
+    size_t       got  = 0;
+
+    if (body > 0 && (psa_cipher_update(op, buf, body, buf, body, &got) != PSA_SUCCESS || got != body)) {
+        return false;
+    }
+    if (len > body && (psa_cipher_update(op, buf + body, len - body, buf + body, len - body, &got) != PSA_SUCCESS ||
+                       got != len - body)) {
+        return false;
+    }
+    return true;
+}
+
 esp_err_t ssh_packet_read(ssh_conn_t *c)
 {
     uint8_t header[4];
@@ -1054,7 +1076,7 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
          *
          * The assembled version used tx_frame as its scratch space -- and the
          * transmit path keeps tx_frame live across its write_all(), because the
-         * ciphertext it is sending *is* tx_frame + 8. Receive runs under
+         * ciphertext it is sending lives there. Receive runs under
          * rx_lock and transmit under tx_lock, so the two never excluded each
          * other: an inbound packet arriving mid-send overwrote ciphertext that
          * had already been MAC'd, and the peer reported a corrupt MAC an
@@ -1077,11 +1099,7 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
         }
 
         /* Authenticated: only now is it safe to decrypt in place. */
-        size_t produced = 0;
-        if (psa_cipher_update(&c->rx.cipher, c->in_buf, packet_len,
-                              c->in_buf, packet_len,
-                              &produced) != PSA_SUCCESS ||
-            produced != packet_len) {
+        if (!ctr_in_place(&c->rx.cipher, c->in_buf, packet_len)) {
             return ESP_FAIL;
         }
     }
@@ -1163,11 +1181,11 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
      * The tx_frame bound is load-bearing, not merely a sanity check: the whole
      * packet is assembled contiguously in tx_frame and sent in one call, so
      * this is what guarantees the MAC has somewhere to go at
-     * tx_frame + 8 + packet_len.
+     * tx_frame + SSH_DMA_ALIGN + packet_len.
      */
     const size_t aligned = aligned_len(&c->tx, packet_len);
     if ((aligned % blk) != 0 || padding > 255 ||
-        packet_len + SSH_MAC_LEN + 8 > sizeof(c->tx_frame)) {
+        SSH_DMA_ALIGN + packet_len + SSH_MAC_LEN > sizeof(c->tx_frame)) {
         espix_klog(ESPIX_KLOG_ERROR, TAG,
                    "framing bug: payload %u padding %u aligned %u blk %u",
                    (unsigned)b->len, (unsigned)padding, (unsigned)aligned,
@@ -1203,33 +1221,32 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
      * MAC over seq ‖ length ‖ ciphertext. Padding must be random now — it is
      * the only unpredictable material in a short packet.
      */
-    uint8_t *plain = c->tx_frame + 8;
+    /* On a cache line, so the cipher's DMA takes it in place; see ctr_in_place(). */
+    uint8_t *plain = c->tx_frame + SSH_DMA_ALIGN;
+    uint8_t *frame = plain - 8;         /* seq ‖ length ‖ ciphertext ‖ mac */
     plain[0] = (uint8_t)padding;
     memcpy(plain + 1, b->buf, b->len);
     if (psa_generate_random(plain + 1 + b->len, padding) != PSA_SUCCESS) {
         return ESP_FAIL;
     }
 
-    size_t produced = 0;
-    if (psa_cipher_update(&c->tx.cipher, plain, packet_len, plain, packet_len,
-                          &produced) != PSA_SUCCESS || produced != packet_len) {
+    if (!ctr_in_place(&c->tx.cipher, plain, packet_len)) {
         return ESP_FAIL;
     }
 
-    c->tx_frame[0] = (uint8_t)(c->seq_out >> 24);
-    c->tx_frame[1] = (uint8_t)(c->seq_out >> 16);
-    c->tx_frame[2] = (uint8_t)(c->seq_out >> 8);
-    c->tx_frame[3] = (uint8_t)c->seq_out;
-    memcpy(c->tx_frame + 4, len_be, 4);
+    frame[0] = (uint8_t)(c->seq_out >> 24);
+    frame[1] = (uint8_t)(c->seq_out >> 16);
+    frame[2] = (uint8_t)(c->seq_out >> 8);
+    frame[3] = (uint8_t)c->seq_out;
+    memcpy(frame + 4, len_be, 4);
 
     /*
      * The MAC goes straight after the ciphertext, which is where the wire wants
-     * it: tx_frame now holds seq ‖ length ‖ ciphertext ‖ mac, and everything
-     * from offset 4 onwards is the packet exactly as it is sent. The framing
+     * it: the frame now holds seq ‖ length ‖ ciphertext ‖ mac, and everything
+     * from its offset 4 onwards is the packet exactly as it is sent. The framing
      * check above reserved this room.
      */
-    mac_parts(&c->tx, c->tx_frame, 8 + packet_len, NULL, 0, NULL, 0,
-              c->tx_frame + 8 + packet_len);
+    mac_parts(&c->tx, frame, 8 + packet_len, NULL, 0, NULL, 0, plain + packet_len);
 
     /*
      * One send, not three. Each is a mailbox round-trip and a context switch
@@ -1237,8 +1254,7 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
      * ciphertext and MAC separately could put a 60-byte line of app output on
      * the wire as three segments carrying 4, 80 and 32 bytes.
      */
-    if (write_all(c, c->tx_frame + 4,
-                  4 + packet_len + SSH_MAC_LEN) != ESP_OK) {
+    if (write_all(c, frame + 4, 4 + packet_len + SSH_MAC_LEN) != ESP_OK) {
         return ESP_FAIL;
     }
 

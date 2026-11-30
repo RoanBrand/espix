@@ -241,12 +241,13 @@ typedef struct {
      * Transmit only, and the name says so because the alternative cost a long
      * hunt: this held the outbound frame *and* was borrowed as scratch by the
      * inbound MAC check. The send path keeps it live across write_all() -- the
-     * ciphertext on the wire is tx_frame + 8 -- so an inbound packet landing
+     * ciphertext on the wire is tx_frame + SSH_DMA_ALIGN, with the sequence
+     * number and length in the 8 bytes before it -- so an inbound packet landing
      * mid-send rewrote bytes that had already been MAC'd. tx_lock did not help,
      * because the other party held rx_lock. The receive path now streams its
      * MAC and touches nothing here; keep it that way.
      */
-    uint8_t  tx_frame[SSH_MAX_PACKET + SSH_MAC_LEN + 8]
+    uint8_t  tx_frame[SSH_DMA_ALIGN + SSH_MAX_PACKET + SSH_MAC_LEN]
         __attribute__((aligned(SSH_DMA_ALIGN)));
 
     /*
