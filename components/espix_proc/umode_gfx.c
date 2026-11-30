@@ -18,6 +18,9 @@
 #include "espix_audio.h"
 #include "espix_display.h"
 #include "espix_gfx.h"
+#include "espix_gfx_wm.h"
+#include "espix_posix.h"
+#include "espix_proc_priv.h"
 #include "espix_umode.h"
 #include "umode_sys.h"
 
@@ -44,6 +47,8 @@ static void obj_end(espix_um_proc_t *p, const espix_um_obj_t *o)
         espix_um_unmap_lent(p->as, o->va, surface_release, o->obj);
     } else if (o->kind == ESPIX_UM_OBJ_AUDIO) {
         (void)espix_audio_stream_close(o->obj);
+    } else if (o->kind == ESPIX_UM_OBJ_GFX) {
+        espix_gfx_close(o->obj);
     }
 }
 
@@ -120,37 +125,67 @@ void espix_um_objs_release(espix_um_proc_t *p)
 }
 
 /* ------------------------------------------------------------------ */
-/* The screen                                                          */
+/* Screens and windows                                                 */
 /* ------------------------------------------------------------------ */
 
-int32_t um_sys_gfx_open(um_call_t *c)
+static int32_t gfx_add(espix_um_proc_t *p, espix_gfx_t *g)
 {
-    espix_gfx_t *g = espix_gfx_open_mode((int)c->a[0], (int)c->a[1]);
     if (g == NULL) {
         return (espix_display_canvas() == NULL) ? -ENODEV : -EBUSY;
     }
-    c->p->gfx = g;
+    const int32_t h = obj_add(p, ESPIX_UM_OBJ_GFX, g, 0);
+    if (h < 0) {
+        espix_gfx_close(g);
+    }
+    return h;
+}
+
+int32_t um_sys_gfx_open(um_call_t *c)
+{
+    return gfx_add(c->p, espix_gfx_open_mode((int)c->a[0], (int)c->a[1]));
+}
+
+int32_t um_sys_gfx_window(um_call_t *c)
+{
+    char title[ESPIX_GFX_TITLE_MAX];
+    if (c->a[0] != 0 && espix_um_strin(c->p->as, title, c->a[0], sizeof(title)) < 0) {
+        return -EFAULT;
+    }
+    espix_gfx_t  *g = espix_gfx_open_window((c->a[0] != 0) ? title : NULL, (int)c->a[1], (int)c->a[2], c->a[3]);
+    const bool    w = espix_gfx_is_window(g);
+    const int32_t h = gfx_add(c->p, g);
+    return (h >= 0 && w) ? (h | ESPIX_SYS_GFX_WINDOWED) : h;
+}
+
+int32_t um_sys_gfx_hints(um_call_t *c)
+{
+    espix_um_obj_t *o = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
+    if (o == NULL) {
+        return -EBADF;
+    }
+    espix_gfx_size_hints(o->obj, (int)c->a[1], (int)c->a[2], (int)c->a[3], (int)c->a[4]);
+    obj_put(c->p, o);
     return 0;
 }
 
 int32_t um_sys_gfx_close(um_call_t *c)
 {
-    espix_gfx_t *g = c->p->gfx;
-    c->p->gfx = NULL;
-    espix_gfx_close(g);
-    return 0;
+    return obj_close(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
 }
 
 int32_t um_sys_gfx_surface(um_call_t *c)
 {
     int w = (int)c->a[0], h = (int)c->a[1];
     if (w == 0 && h == 0) {
-        espix_canvas_t *cv = espix_display_canvas();
-        if (cv == NULL) {
+        espix_um_obj_t *o = obj_get(c->p, c->a[3], ESPIX_UM_OBJ_GFX);
+        if (o == NULL) {
+            return -EBADF;
+        }
+        espix_gfx_size(o->obj, &w, &h);
+        obj_put(c->p, o);
+        if (w == 0) {
             return -ENODEV;
         }
-        w = espix_canvas_width(cv);
-        h = espix_canvas_height(cv);
     }
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
         return -EINVAL;
@@ -186,28 +221,36 @@ int32_t um_sys_gfx_free(um_call_t *c)
 
 int32_t um_sys_gfx_present(um_call_t *c)
 {
-    if (c->p->gfx == NULL) {
-        return -ENODEV;
-    }
-    espix_um_obj_t *o = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_SURFACE);
-    if (o == NULL) {
+    espix_um_obj_t *g = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
+    if (g == NULL) {
         return -EBADF;
     }
-    const bool ok = espix_gfx_present_rect_of(o->obj, (int)c->a[1], (int)c->a[2], (int)c->a[3], (int)c->a[4]);
+    espix_um_obj_t *o = obj_get(c->p, c->a[1], ESPIX_UM_OBJ_SURFACE);
+    if (o == NULL) {
+        obj_put(c->p, g);
+        return -EBADF;
+    }
+    const bool ok = espix_gfx_present_rect_of(g->obj, o->obj, (int)c->a[2], (int)c->a[3], (int)c->a[4], (int)c->a[5]);
     obj_put(c->p, o);
+    obj_put(c->p, g);
     return ok ? 0 : -ENODEV;
 }
 
 int32_t um_sys_gfx_poll(um_call_t *c)
 {
+    espix_um_obj_t     *g = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
     espix_input_event_t ev;
-    if (c->p->gfx == NULL || !espix_gfx_poll_event(c->p->gfx, &ev)) {
-        return 0;
+    const bool          got = g != NULL && espix_gfx_poll_event(g->obj, &ev);
+    if (g != NULL) {
+        obj_put(c->p, g);
+    }
+    if (!got) {
+        return (g == NULL) ? -EBADF : 0;
     }
     const struct espix_input u = {
         .kind = ev.kind, .x = ev.x, .y = ev.y, .buttons = ev.buttons, .keysym = ev.keysym, .down = ev.down,
     };
-    const int32_t r = espix_um_copyout(c->p->as, c->a[0], &u, sizeof(u));
+    const int32_t r = espix_um_copyout(c->p->as, c->a[1], &u, sizeof(u));
     return (r < 0) ? r : 1;
 }
 

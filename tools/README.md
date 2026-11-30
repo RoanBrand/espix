@@ -158,7 +158,8 @@ build its shared part comes from; `-static` links all of libc instead.
 without debug info on the S31, and on the S3 without anything the loader does
 not read, which leaves it the size of the same app built by IDF.
 `cmake/espix-uapp.cmake` is the CMake toolchain file over it, its chip chosen
-with `-DESPIX_TARGET`.
+with `-DESPIX_TARGET`; it takes the archiver from `espix-cc --tool=ar` (and
+`--tool=ranlib`), since the host's cannot index the target's objects.
 
 `libespix.a` is built into `user/build/` (or `user/build-<target>/`) when a
 source is newer; `espix-cc --target=<t> --build-lib` builds only that and prints
@@ -322,6 +323,52 @@ change to the list.
 
 ```bash
 python3 tools/syscalls.py --write
+```
+
+## gen-fonts.sh
+
+Regenerates the desktop's fonts and icons in `components/espix_lvgl/fonts/`:
+Inter for the interface, DejaVu Sans Mono and Terminus for the terminal, Lucide
+for icons, and LVGL's FontAwesome subset merged into the interface sizes so
+`LV_SYMBOL_*` keeps working. Every download is pinned by version and sha256 and
+cached in the work directory, and `lv_font_conv` is pinned too. The output is
+committed with each font's licence, so only a change of font or size needs it,
+and it needs Node (`npx`).
+
+```bash
+./tools/gen-fonts.sh             # cache in $TMPDIR/espix-gen-fonts
+```
+
+## gen-console-font.py
+
+The on-screen console's font: Terminus 8x16, regular and bold, as plain 1-bpp
+bitmaps it draws without LVGL, in `components/espix_display/font_console.c`.
+It reads the committed Terminus fonts that `gen-fonts.sh` makes, so it needs
+only Python; `gen-fonts.sh` runs it last.
+
+```bash
+python3 tools/gen-console-font.py
+```
+
+## fetch-libvterm.py
+
+Fetches libvterm's release tarball, pinned by sha256, into the gitignored
+`external/libvterm`, and applies `libvterm-screen-ring.patch` and
+`libvterm-cell-chars.patch` with `git apply`, checking each landed;
+`components/libvterm` builds it (its README says what the patches do). The
+firmware build runs it before `project()`, and a stamp naming the tarball and
+each patch makes every later configure a no-op until one of them changes.
+
+## desktop-bench.py
+
+What the desktop costs a viewer, measured on the socket by `tests/lib/rfb.py`:
+first paint, a window drag (bytes and CopyRects per motion), a keystroke in the
+terminal (bytes and round trip), and a long listing (seconds and bytes). The
+desktop must be up with a terminal focused; coordinates come from `desktop ls`.
+ZRLE unless `--hextile`.
+
+```bash
+./tools/desktop-bench.py <host> --title 400,112 --type-at 400,300
 ```
 
 ## Deploying an app

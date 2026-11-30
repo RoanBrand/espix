@@ -475,8 +475,8 @@ rules out (`fork`, isolation, `MAP_FIXED`), it cannot yet:
 - **Count on one large block after a long run**: PSRAM's largest free block is
   4352 KB after a boot and 3520 KB after the full suite, with libc.so unloaded,
   so small blocks left behind split it. Doom's 3 MiB zone then sometimes fails
-  ("Unable to allocate 3 MiB of RAM for zone"), as 64-gfx's second Doom did in
-  two of three runs after `make test`; alone it passes.
+  ("Unable to allocate 3 MiB of RAM for zone"), as a second Doom did in two of
+  three runs after `make test`; alone it starts.
 - **`exec` from a thread other than the process's first**: it fails with
   `ENOTSUP`, because the new program loads on the frame the first thread keeps.
   A `vfork()`'s child may `exec` from any thread.
@@ -815,14 +815,12 @@ Alone it passed 15 runs of 15.
   file over 4 GiB reports its real size in `stat` and in the long listing, because
   those read the same widened `struct stat`.
 
-- **A client that decides to rekey hangs the session.** espix reads
-  `SSH_MSG_KEXINIT` exactly once, during the handshake; one arriving mid-session
-  falls through to the channel dispatcher's `default:` case and is ignored. The client
-  has by then stopped sending ordinary traffic and is waiting for the server's
-  KEXINIT, so the connection stalls and dies. Rarely reached rather than
-  harmless: OpenSSH's default is 2^32 blocks, which for `aes256-ctr` is 64 GiB,
-  with no time-based limit — but `RekeyLimit 1G 1h` in a client's config gets
-  there in an hour. See [ROADMAP.md](ROADMAP.md#ssh).
+- **A client that decides to rekey is disconnected.** espix runs the key
+  exchange once, during the handshake; a `SSH_MSG_KEXINIT` mid-session gets a
+  DISCONNECT ("rekeying is not supported") rather than a session the client
+  waits on for ever. Rarely reached: OpenSSH's default is 2^32 blocks, which for
+  `aes256-ctr` is 64 GiB, with no time-based limit — but `RekeyLimit 1G 1h` in a
+  client's config gets there in an hour. See [ROADMAP.md](ROADMAP.md#ssh).
 
 - **Only one host key algorithm is offered**, `ecdsa-sha2-nistp256`. It works
   with current OpenSSH. See [ROADMAP.md](ROADMAP.md#ssh) for why that is worth
@@ -1008,18 +1006,75 @@ Alone it passed 15 runs of 15.
   320x240 canvas ends in a row of stray pixels, so the PPA's
   scale reads or writes past its last row.
 
-- **On a freshly created 320x240 desktop the icons cannot be clicked.** The
-  terminal window is 76 columns wide, which is 616 pixels, and
-  `espix_window_new()` keeps a window in the work area by moving it — `x = ww - w`,
-  then `x = 0` when that comes out negative. On a 320-pixel canvas the terminal
-  therefore lands at x = 0 and covers the whole launcher column, so the icons are
-  behind it and unpressable until it is minimised from the taskbar. A desktop
-  created at 640x480 has the terminal at x = 120, beside them — and one that is
-  *resized* down keeps that position, because `desktop_resized()` only pulls a
-  window back when it has left the work area entirely. So the same board behaves
-  differently depending on the resolution the desktop happened to start at, which
-  is why it is easy to miss. Nothing in the app launch depends on it, but
-  "launch it from the desktop icon" does.
+- **The desktop costs about 290 KB of PSRAM, running or not.** Both chips run
+  their image from PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`, which is what lets a
+  flash write leave the cache on), so what is linked is PSRAM spent for good:
+  LVGL 166 KB, its fonts 121 and the desktop 52, less the old desktop they
+  replaced; libvterm's 30 is linked either way, for the console. On the S3 a
+  fresh boot's MemTotal is 6075 KB with the desktop and 6405 KB without.
+  `CONFIG_ESPIX_DESKTOP=n` (and `CONFIG_ESPIX_LVGL=n`) gives it back.
+
+- **A terminal's scrollback does not rewrap.** libvterm's reflow rewraps the
+  screen; a line already in the scrollback keeps the shape it left with. A
+  line pushed there while the window was narrow is stored as its wrapped rows,
+  nothing marking them as one line, so after widening, scrolled-back text can
+  show those rows apart, with blank rows between. Nothing is lost: widened
+  back, the text is all there. libvterm 0.3.3's `sb_pushline` carries no
+  continuation flag to keep them together with.
+
+- **An 800 KB app may not load beside the S3's desktop.** `lvgl-demo` typed
+  into the desktop's Terminal with a viewer connected fails ("relocation
+  failed", exit 126; `ELF: Failed to malloc 404060 bytes for text section`).
+  The viewer's encoder takes about 1 MB of PSRAM and the Terminal's window
+  0.6 MB, leaving a 1.5 MB largest block, and the loader holds the whole file
+  (845 KB) while it allocates the 400 KB of text and 400 KB of data it copies
+  into. Started over SSH with no viewer connected yet, it loads and opens its
+  window; the file's copy is freed once it is loaded. Loading sections from the
+  file rather than from a copy of all of it would take 845 KB off the peak
+  (ROADMAP). Maximising its window there can be refused the same way, for its
+  798x540 content ("no room for a 798x540 window"), and the window stays as it
+  was.
+
+- **Doom cannot start twice in a row on the S3.** Not a
+  leak: after the first run is killed less PSRAM is in use than before it,
+  because its 320x240 canvas replaced the console's 800x600 one. But Doom sizes
+  its zone as the largest free block in whole MiB (`apps/doom/main/main.c`), so
+  where the first run found 2 MiB the second finds 3, takes it, and leaves 266
+  KB -- too little for the VNC connection the suite opens next. The desktop's
+  PSRAM was the slack that used to absorb it; a zone that leaves the system a
+  margin would end it. The floor does not: Doom's zone, refused a region at
+  it, is taken from the global heap as an escape (`abi_alloc.c`).
+
+- **An S3 app killed while it holds the canvas lock orphans it.** An S3 LVGL app
+  holds the lock only to copy each band in (`lv_espix.c`), and a plain gfx app
+  while it draws a frame, so a SIGKILL or a fault rarely lands inside it -- but
+  when one does, `espix_gfx_recover()` can only orphan the lock, and the canvas
+  has no mutual exclusion for the rest of the boot. SIGTERM, which `kill` sends
+  first, ends an app between frames. A lock its dead holder's process can give
+  back -- not a FreeRTOS mutex, which walks the freed holder -- would end it.
+
+- **Once, the S3's network died under `lvgl-demo` and a TigerVNC viewer.**
+  About a minute of clicking and scrolling, then the viewer went silent and the
+  board dropped the SSH session that ran the app (the hang-up ended it cleanly).
+  The board stayed up with nothing spinning in `ps` and 121 KB of internal RAM
+  free, but answered nothing over WiFi, and later not on its serial console
+  either, until an EN reset. Not reproduced since: twelve minutes of scripted
+  clicking with hextile and with ZRLE/Tight viewers, and the user's own retries.
+  If it comes back, ask the serial console `wifi`, `ip`, a ping to the router,
+  `free` and `ps`, then `crash` for a core dump of every task.
+
+- **The S3 here (a GOOUUU V3 clone, Boya flash) loses bits in files.** About
+  one 846 KB `scp` upload in six stores 0x00 bytes as 0x10, 0x02 and the like
+  -- single bits gone 0 to 1 -- and the kernel's copy of its own image into
+  `/boot` once failed its CRC at boot. Neither RAM nor the flash clock: a 2 MB
+  pattern test in PSRAM ran 400 passes clean under the same load, and the flash
+  at 40 MHz rather than 80 lost bits as often. Writes verify
+  (`CONFIG_SPI_FLASH_VERIFY_WRITE`, on for the S3, logged nothing), yet a file
+  that read back right forty times later had two bits flipped in storage --
+  surviving a reboot -- while other files were being uploaded. Cells losing
+  charge after programming, on a part or a supply that is marginal under WiFi
+  and flash writes, fits; a better 3.3 V supply or another board would tell.
+  The S31 lost nothing in eight uploads of the same file.
 
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,
@@ -1040,18 +1095,6 @@ Alone it passed 15 runs of 15.
   across that reported the whole distance since the last click as one delta, and
   a click after a turn snapped the view to a new direction.
 
-- **Nothing releases the screen when a process exits.** `espix_display_release()`
-  is reached only through `espix_gfx_close()`, and an app that exits without
-  calling it -- the game does, deliberately: its quit path `longjmp`s out of the
-  engine's teardown -- leaves the display's owner pointing at a screen record
-  whose process no longer exists. It survives because the next owner *takes* the
-  screen rather than waiting to be given it, which is how the desktop comes back
-  after a game, and because the canvas size an app asked for is put back by
-  whoever claims next. What it costs is the console: an app run from a shell
-  never gives the screen back to it, so the canvas stays at the app's size with
-  nobody owning it until something claims. `espix_gfx.h` and apps/README used to
-  say the process teardown released the screen, which is not true and is now
-  corrected there.
 - **The S31's 2D-DMA engine has wedged twice, and nothing reproduces it.** On
   this board (chip revision v0.0), two coredumps caught it:
   - A PPA SRM blit never completed.
@@ -1068,22 +1111,28 @@ Alone it passed 15 runs of 15.
   What is in place:
   - Every PPA operation and every JPEG encode and decode goes through one
     arbiter (`espix_dma2d.h`).
-  - PPA waits are bounded. A lost transaction switches the PPA off for the boot
-    (`display status` names it) and quarantines its output buffer.
+  - PPA waits are bounded. A transaction past 250 ms sends the PPA's work to
+    software until it completes, and its output buffer is kept until then;
+    `display status` names it, and says how many there were this boot. One
+    that never completes keeps the PPA in software for the boot.
   - The JPEG path's reset spin is inside IDF and cannot be bounded: a recurrence
     there is a watchdog reset with a core dump.
 
-  Recheck: IDF's `release/v6.1` at f011425 decides PPA idleness under the engine
-  lock, closing a race that could strand a last transaction (1e90de680), and
-  aborts the AXI and 2D-DMA channels before a software reset (9b4b3a1ae, whose
-  new reset waits are unbounded). Either may be these wedges.
+  The likeliest cause of the stuck blit is fixed upstream, and espix now builds
+  on the fix: IDF's `release/v6.1` at f011425 decides PPA idleness under the
+  engine lock (1e90de680). Before it, a transaction submitted from one core while
+  the completion interrupt ran on the other could be left at the head of an idle
+  engine's queue for good -- and the stuck blit predates espix serialising PPA
+  use. The same tree aborts the AXI and 2D-DMA channels before a software reset
+  (9b4b3a1ae, whose new reset waits are unbounded), which may be the JPEG one.
 - **1280x720 video plays only fullscreen on a 1280x800 canvas.**
   - Fullscreen, the frames go to a viewer as the file's own JPEGs, at
     23-24 fps.
   - In a window the picture is scaled, which needs a second frame-sized surface
-    and a re-encode. Next to a 2 MB canvas and the VNC stage, the encoder's
-    1.8 MB input buffer does not fit in PSRAM, so the picture goes as Hextile,
-    which is far too slow.
+    and a re-encode. Next to a 2 MB canvas and a 2 MB VNC staging copy, the
+    encoder's 1.8 MB input buffer did not fit in PSRAM, so the picture went as
+    Hextile, which is far too slow. The staging copy is gone (DISPLAY.md), and
+    whether that is room enough is not yet measured.
   - The player opens fullscreen when the picture does not fit a window.
   - With less memory it decodes in place rather than double-buffered.
 

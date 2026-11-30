@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "sdkconfig.h"
+
 #include "espix_cmds_priv.h"
 #include "espix_desktop.h"
 #include "espix_display.h"
@@ -184,7 +186,7 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
 
         const char *fault = espix_display_accel_fault();
         if (fault != NULL) {
-            espix_printf(s, "accelerator: off -- %s\n", fault);
+            espix_printf(s, "accelerator: %s\n", fault);
         }
         return 0;
     }
@@ -467,11 +469,8 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
     return 1;
 }
 
-/*
- * The placeholder desktop, claimed and released. It is what the display draws
- * when nothing owns the screen, so this puts it in front of a viewer -- which
- * is the only way to see the pointer until a real desktop program exists.
- */
+#if CONFIG_ESPIX_DESKTOP
+/* The desktop, claimed and released; `ls` says what is on it and where. */
 static int cmd_desktop(espix_session_t *s, int argc, char **argv)
 {
     const char *sub = (argc > 1) ? argv[1] : NULL;
@@ -516,9 +515,45 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    espix_eprintf(s, "usage: desktop [start | stop | status | open <path>]\n");
+    if (strcmp(sub, "redraw") == 0) {
+        if (!espix_desktop_redraw(!(argc >= 3 && strcmp(argv[2], "comp") == 0))) {
+            espix_eprintf(s, "desktop: not running\n");
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strcmp(sub, "ls") == 0 || strcmp(sub, "bench") == 0) {
+        char *out = malloc(4096);
+
+        if (out == NULL) {
+            return 1;
+        }
+        const bool   bench = sub[0] == 'b';
+        const size_t got   = bench ? espix_desktop_bench(out, 4096) : espix_desktop_describe(out, 4096);
+
+        if (got == 0) {
+            espix_eprintf(s, "desktop: not running\n");
+            free(out);
+            return 1;
+        }
+        for (char *line = out, *nl; *line != '\0'; line = nl + 1) {
+            nl = strchr(line, '\n');
+            if (nl == NULL) {
+                espix_printf(s, "%s\n", line);
+                break;
+            }
+            *nl = '\0';
+            espix_printf(s, "%s\n", line);
+        }
+        free(out);
+        return 0;
+    }
+
+    espix_eprintf(s, "usage: desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]\n");
     return 1;
 }
+#endif
 
 static espix_cmd_t s_display_cmds[] = {
     { .name = "vnc", .fn = cmd_vnc,
@@ -527,9 +562,11 @@ static espix_cmd_t s_display_cmds[] = {
     { .name = "display", .fn = cmd_display,
       .help = "the desktop on its own: the canvas a panel or local input uses",
       .usage = "display [start | stop | status | size <w>x<h> | bench [jpeg]]" },
+#if CONFIG_ESPIX_DESKTOP
     { .name = "desktop", .fn = cmd_desktop,
-      .help = "the placeholder desktop, so the pointer has something to draw on",
-      .usage = "desktop [start | stop | status]" },
+      .help = "the desktop: windows, a taskbar and the apps it ships with",
+      .usage = "desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]" },
+#endif
 };
 
 void espix_cmds_register_display(void)

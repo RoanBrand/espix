@@ -19,5 +19,12 @@ endif()
 get_filename_component(ESPIX_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(CMAKE_C_COMPILER "${ESPIX_ROOT}/tools/espix-cc")
 set(CMAKE_C_FLAGS_INIT "--target=${ESPIX_TARGET}")
+# The toolchain's own archiver: the host's cannot index the target's objects.
+foreach(tool ar ranlib)
+    string(TOUPPER "${tool}" var)
+    execute_process(COMMAND "${CMAKE_C_COMPILER}" --target=${ESPIX_TARGET} --tool=${tool}
+                    OUTPUT_VARIABLE path OUTPUT_STRIP_TRAILING_WHITESPACE)
+    set(CMAKE_${var} "${path}" CACHE FILEPATH "" FORCE)
+endforeach()
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 set(ESPIX_UAPP ON)

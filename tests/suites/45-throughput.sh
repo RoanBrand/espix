@@ -181,4 +181,16 @@ else
     espix_skip "ssh stdin: not measured -- the $([ "$small_ok" = 1 ] && echo 2048K || echo 512K) leg did not deliver its bytes"
 fi
 
+# ---------------------------------------------------------------------------
+# A program that writes past the client's 2 MB window before it reads its
+# stdin, while that stdin is already arriving. A window larger than the pipe
+# let the input back up in front of the client's window adjusts for our
+# output, and the two waited on each other until the channel gave up -- the
+# output cut at 2 MB, and ssh exiting 0. Here because it moves megabytes.
+# ---------------------------------------------------------------------------
+
+dd if=/dev/urandom of="$TMP/hol" bs=1024 count=1024 2>/dev/null
+got=$(ESPIX_SSH_TIMEOUT=60 _ssh_in "$APP out 12500 200; $APP sink" < "$TMP/hol" 2>/dev/null | tail -c 200)
+assert_contains "output past the client's window, then stdin: all of both" "sink: 1048576 bytes" "$got"
+
 rm -rf "$TMP"

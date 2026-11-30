@@ -43,6 +43,15 @@ if(NOT espix_libsmb2_fetch_result EQUAL 0)
     message(FATAL_ERROR "tools/fetch-libsmb2.py failed; see the message above")
 endif()
 
+# Fetch libvterm (tools/fetch-libvterm.py) for components/libvterm: the desktop terminal's emulator.
+execute_process(
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-libvterm.py"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    RESULT_VARIABLE espix_libvterm_fetch_result)
+if(NOT espix_libvterm_fetch_result EQUAL 0)
+    message(FATAL_ERROR "tools/fetch-libvterm.py failed; see the message above")
+endif()
+
 project(espix)
 
 # Make off_t 64 bits, for every translation unit in the firmware. Before the

@@ -1,0 +1,37 @@
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -715,11 +715,13 @@
+       screen->callbacks && screen->callbacks->sb_popline) {
+     /* Try to backfill rows by popping scrollback buffer */
+     while(new_row >= 0) {
+-      if(!(screen->callbacks->sb_popline(old_cols, screen->sb_buffer, screen->cbdata)))
++      /* At the new width, so a line pushed while the screen was wider comes back whole;
++       * resize() has sized sb_buffer for the wider of the two */
++      if(!(screen->callbacks->sb_popline(new_cols, screen->sb_buffer, screen->cbdata)))
+         break;
+ 
+       VTermPos pos = { .row = new_row };
+-      for(pos.col = 0; pos.col < old_cols && pos.col < new_cols; pos.col += screen->sb_buffer[pos.col].width) {
++      for(pos.col = 0; pos.col < new_cols; pos.col += screen->sb_buffer[pos.col].width) {
+         VTermScreenCell *src = &screen->sb_buffer[pos.col];
+         ScreenCell *dst = &new_buffer[pos.row * new_cols + pos.col];
+ 
+--- /dev/null
++++ b/t/72screen_sb_pop_width.test
+@@ -0,0 +1,16 @@
++INIT
++WANTSTATE
++WANTSCREEN rb
++
++!Lines popped back at a resize come at its new width
++RESET
++RESIZE 5,10
++PUSH "1\r\n2\r\n3\r\n4\r\n5\r\n6"
++  sb_pushline 10 = 31
++RESIZE 7,15
++  sb_popline 15
++  sb_popline 15
++  ?screen_row 0 = "ABCDE"
++  ?screen_row 1 = "ABCDE"
++  ?screen_row 2 = "2"
++  ?screen_row 6 = "6"

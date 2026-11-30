@@ -1,6 +1,6 @@
 # Interfaces and routing.
 #
-# RESOURCES: none -- read-only, touches no shared state.
+# RESOURCES: none -- read-only, but for a TCP port per worker, 18830 + the worker number.
 
 link_out=$(dev_run 'ip link')
 
@@ -96,3 +96,40 @@ case "$route_out" in
         espix_skip "no default route to check"
         ;;
 esac
+
+# ---------------------------------------------------------------------------
+# An app serves TCP: what a client sends comes back, and SIGTERM ends it in its
+# poll, through its handler, with 0.
+# ---------------------------------------------------------------------------
+
+# Under a name of its own, for ps: an exec's output comes back only when it ends.
+if dev_testapp_present; then
+    NET_PORT=$((18830 + ${ESPIX_WORKER:-0}))
+    NET_NAME="tserve-$ESPIX_WORKER"
+    NET_APP="/home/$ESPIX_USER/$NET_NAME"
+    NET_OUT=$(mktemp)
+    dev_run "cp /home/$ESPIX_USER/testapp $NET_APP" >/dev/null
+    dev_once "$NET_APP serve $NET_PORT; echo rc=\$?" > "$NET_OUT" 2>&1 &
+    net_bg=$!
+    got=""
+    for _ in 1 2 3 4 5 6 7 8; do
+        sleep 1
+        got=$("${ESPIX_PYTHON:-python3}" -c '
+import socket, sys
+s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5)
+s.sendall(b"hello\n")
+print(s.recv(64).decode().strip())' "$ESPIX_HOST" "$NET_PORT" 2>/dev/null)
+        [ "$got" = hello ] && break
+    done
+    assert_eq "an app serves TCP: what a client sends comes back" "hello" "$got"
+    pid=$(dev_run ps | sed -n '1,/^finished:/p' | awk -v n="$NET_NAME" '$2 == n { print $1; exit }')
+    [ -n "$pid" ] && dev_run "kill $pid" >/dev/null
+    wait "$net_bg"
+    assert_contains "SIGTERM ends it in its poll, through its handler" "serve: SIGTERM after 1, poll EINTR" \
+        "$(cat "$NET_OUT")"
+    assert_contains "with 0" "rc=0" "$(cat "$NET_OUT")"
+    dev_run "rm $NET_APP" >/dev/null
+    rm -f "$NET_OUT"
+else
+    espix_skip "an app serves TCP: test app not built -- run 'make test-app'"
+fi

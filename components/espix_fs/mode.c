@@ -368,6 +368,31 @@ void espix_fs_owner(const char *abs_path, const struct stat *st,
     }
 }
 
+void espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mode,
+                         uint16_t *uid, uint16_t *gid)
+{
+    struct stat           own;
+    espix_fs_posix_attr_t attr = { 0 };
+    mode_t                dev_mode;
+
+    *mode = 0;
+    *uid  = 0;
+    *gid  = 0;
+    if (abs_path == NULL) {
+        return;
+    }
+    if (st == NULL) {
+        if (stat(abs_path, &own) != 0) {
+            return;
+        }
+        st = &own;
+    }
+    (void)attr_effective(abs_path, st, &attr);
+    *mode = espix_synth_mode(abs_path, &dev_mode) ? dev_mode : (mode_t)(attr.mode & ESPIX_MODE_BITS);
+    *uid  = attr.uid;
+    *gid  = attr.gid;
+}
+
 bool espix_fs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid)
 {
     if (abs_path == NULL) {

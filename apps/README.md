@@ -11,12 +11,17 @@ worked example for building an app that way.
 | [plasma](plasma/) | the graphics/input ABI: a full-screen app the desktop launches from an icon |
 | [doom](doom/) | a large C program from upstream, with sound, input and a video mode of its own |
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
+| [lvgl-demo](lvgl-demo/) | LVGL in an app: its own copy linked in, LVGL's widgets demo and benchmark; the template for an LVGL app |
+| [c3mini](c3mini/) | a third-party LVGL UI from source: fbiego's esp32-c3-mini watch (MIT, a SquareLine export), unchanged over espix's board layer; built only when named |
 | [htop](htop/) | a full-screen terminal program from upstream: htop over ncurses, both autotools projects, built by the app's own `build.sh` |
 | [neopixel](neopixel/) | an Arduino sketch and a real Arduino library, as an ESP-IDF project |
 
 The firmware build builds and stages these for you: `idf.py build` runs
 `tools/build-apps.sh`, which drops each one into `fsroot/bin/` so
 `make flash-fs` carries it. Skip it with `idf.py -DESPIX_BUILD_APPS=OFF build`.
+An app with a `manual` file (the LVGL apps, lvgl-demo and c3mini, which cost
+flash) is left out of that and of a release: `tools/build-apps.sh lvgl-demo`
+builds it into `apps/lvgl-demo/build-<target>/`, and copying it over is yours.
 The staged binaries are build artifacts and are not committed; the sources here
 are.
 
@@ -173,7 +178,7 @@ An app that ignores it is deleted a few hundred milliseconds later.
 
 ## Graphics and input
 
-`espix_gfx.h` is the app-facing graphics ABI: the whole screen, an optional
+`espix_gfx.h` is the app-facing graphics ABI: the whole screen or a window, an optional
 render surface, and a queue of input events. An app claims the screen with
 `espix_gfx_open()`, draws into the framebuffer from
 `espix_gfx_lock()` -- or into a surface and `espix_gfx_present_surface()`,
@@ -190,6 +195,28 @@ renders, because that is the size that puts Doom's non-square pixels back at
 4:3. The desktop's resolution is restored when the app closes, and the mode is
 never written to `/etc/display.conf`.
 
+**Under a desktop an app can have a window instead.**
+`espix_gfx_open_window(title, w, h, flags)` asks for one that opens with its
+content w x h (NULL title: the program's name); where no desktop is on screen it is the screen
+at that size, as `espix_gfx_open_mode(w, h)` gives, so one binary runs both
+ways, and `espix_gfx_is_window()` says which it got. In a window the lock gives
+the content's own buffer, not the canvas, and present tells the desktop what
+changed in it. The desktop draws the frame and composites the content, as it
+does a video's frames; it sends the app pointer events in content coordinates
+while the pointer is over it, `ESPIX_INPUT_LEAVE` when it goes, and keys while
+it has the focus, with `ESPIX_INPUT_FOCUS` as that comes and goes; and it draws
+the pointer itself. Neither side waits on the other's drawing: the desktop skips a
+part the app is drawing and repaints it at the next present. After it opens
+the size is the user's, as on any desktop -- its edges, its corners, maximise --
+and the app is sent `ESPIX_INPUT_RESIZE` with the new size, which its next lock
+has; an app that reads the size from every lock, as it should, follows without
+knowing more. `ESPIX_GFX_FIXED` keeps the window at the size asked for, for a UI
+laid out for one size, and `espix_gfx_size_hints()` gives a minimum and a
+maximum the edges and maximise keep to (`lv_espix_window_size_hints()` in
+LVGL). The close button sends `ESPIX_INPUT_CLOSE`, a second
+press SIGTERM, and `desktop stop` sends CLOSE to every window; a window goes
+with its process. `ESPIX_GFX_FULLSCREEN` insists on the screen, as a game would.
+
 The canvas is RGB565 and shared with the desktop and the VNC encoder, so the
 lock is real: draw inside it and present promptly. A process killed while
 holding it is the one case it cannot survive -- the holder's TCB is gone, and
@@ -197,10 +224,104 @@ handing a FreeRTOS mutex back walks it -- so the process layer **orphans** the
 lock instead. The canvas loses mutual exclusion for the rest of the boot, which
 is the price of not taking a watchdog reset.
 
-**The desktop launches apps from an icon.** Double-clicking a desktop icon runs
-the program full-screen: it claims the screen, and the desktop reclaims it when
-the app exits or is killed. Adding a program is one row in the `s_icons` table
-in `components/espix_desktop/desktop.c` plus its ELF in `/bin`; the launcher and
-its waiter live in the same file. The desktop also resets its pointer state on
-reclaim, because the click that started the app sent its *release* to the app --
-without that, the first click after every app would be swallowed.
+**Ctrl+C follows the terminal the app was started from.** The app owns the
+keyboard while it owns the screen or its window has the focus, so a key its
+terminal would signal on --
+^C, ^\ and ^Z -- goes to that terminal while `ISIG` is on there, as if typed
+into it: SIGINT (SIGQUIT, SIGTSTP) to its foreground group, and a third ^C
+insists. An app that clears `ISIG` with `tcsetattr`, as raw-mode programs do,
+gets Ctrl+C as a key, and so does one started without a terminal, from a
+desktop icon. The LVGL apps handle SIGINT by giving the screen back.
+
+**The desktop launches apps from desktop entries**, the freedesktop.org
+`.desktop` files Linux desktops read. An app ships one as
+`apps/<name>/<name>.desktop`, which `tools/build-apps.sh` stages into
+`/usr/share/applications`, where the start menu's Applications lists it; with a `desktop-icon`
+file beside it, it goes to `~/Desktop` too and is an icon on the desktop. A
+user's own go in `~/.local/share/applications` (one of the same name replaces
+the system's; `Hidden=true` takes it away) and `~/Desktop`.
+
+    [Desktop Entry]
+    Type=Application
+    Name=doom
+    Exec=/bin/doom
+    Icon=gamepad-2
+    X-Espix-StopDesktop=true
+    X-Espix-Color=#C0392B
+
+`Exec` is a program on `/bin` or a path, and its arguments; `Icon` is a Lucide
+name (`terminal`, `folder`, `settings`, `hard-drive`, `gamepad-2`, `sparkles`
+and `app-window` are drawn at an icon's size, the rest only in the menu).
+How an entry starts:
+
+- `Terminal=true` runs the command in the desktop's terminal, as htop's does.
+- By default the app starts beside the desktop, with no terminal, and opens a
+  window or takes the screen as it runs, as `lvgl-demo` does.
+- `X-Espix-StopDesktop=true` stops the desktop first and starts it again when
+  the app ends: for a full-screen app that needs the desktop's PSRAM before it
+  loads, as doom does, which sizes its zone from what is free when it starts.
+  The desktop resets its pointer state on coming back, because the click that
+  started the app sent its *release* to the app.
+
+Files and `desktop open <path>` start a `.desktop` file they are given. The
+reader is `components/espix_desktop/launchers.c`.
+
+## LVGL apps
+
+An app can draw with LVGL, its own copy linked in: the desktop's LVGL is the
+kernel's, configured for the desktop, and is not offered to apps. `lvgl-demo`
+is the template:
+
+- `CMakeLists.txt` calls `espix_lvgl(<target> CONF_DIR <dir> [DEMOS ...])` from
+  `cmake/espix-lvgl.cmake`, which compiles the LVGL tree the firmware build
+  fetched (`managed_components/lvgl__lvgl`, so build the firmware once first)
+  with the app's own `lv_conf.h`, at `-O2`, and links it in with espix's driver.
+- `lv_conf.h` sets only what differs from LVGL's defaults: RGB565, libc's
+  allocator, LVGL's pthread layer with two drawing threads, the fonts.
+- `main.c` is LVGL's usual start, over the driver in `user/lvgl/lv_espix.h`:
+
+```c
+lv_init();
+lv_display_t *d = lv_espix_display_create(0, 0);   /* a window, or the screen */
+lv_espix_pointer_create(d);
+lv_espix_keypad_create(d);
+ui_init();                                          /* a SquareLine export, say */
+lv_espix_run(&stop);                                /* until a signal or the close button */
+lv_deinit();                                        /* closes the window, or gives the screen back */
+```
+
+The driver asks `espix_gfx` for a window, which is the screen where no desktop
+runs, and draws the same way in both. On the S31 LVGL draws straight into a
+surface mapped into the app that present copies in, with the lock held while
+LVGL runs so a resize never lands mid-render. On the S3, where the screen is
+the canvas the VNC encoder reads, LVGL draws a 100-row band
+(160 KB at 800 wide) in the app's own memory, and each band is copied in under
+the lock and presented, so the encoder works while LVGL draws: a viewer of
+`lvgl-demo`'s gauges gets 8.5 updates a second against 4.9 when LVGL draws in
+the canvas, though LVGL's own rate falls from 34 frames a second to 25, the
+copy being 16 ms of a frame. `LV_ESPIX_BAND` in the environment sets the rows,
+0 drawing in the screen directly. With `LV_ESPIX_PACE=1` the driver is paced:
+it keeps one frame ahead of what the display has taken (`ESPIX_INPUT_FRAME`)
+and no more. It is off by default, because it measured no better: on the S31 a
+window of the Analytics gauges gave a viewer 28 or 38 updates a second either
+way, and on the S3 `lvgl-demo benchmark` used the same 65% of the CPU paced or
+not while a viewer got 6.4 updates a second paced against 8.5 unpaced. A viewer's
+pointer and keys and a local mouse arrive as LVGL input, and the wheel scrolls
+what is under the pointer. The pointer is queued for LVGL's own reads, as a
+polled mouse is, so a swipe adds up to a gesture: moves with the button state
+unchanged are one read, and every press and release a read of its own. Once a
+mouse is seen the driver draws the desktop's
+arrow on the screen -- in a window the desktop draws it; a touch screen sends
+none, so shows none. A window resized by the user is drawn at its new size, LVGL
+laying it out again; `lv_espix_window_create(title, w, h, LV_ESPIX_FIXED)` keeps
+one the size a UI was laid out for, as c3mini's watch is. The window's close
+button ends `lv_espix_run()`. Handle
+`SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop. A process that ends
+without `lv_deinit()` still gives the screen back as it goes, but on the S3 one
+killed while it copies a band in orphans the canvas lock (KNOWN-ISSUES).
+
+`lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is built only when named
+(above), 900 KB staged, about 400 KB of it LVGL and the rest the demos' images
+and fonts; `lvgl-demo
+benchmark` prints LVGL's per-scene numbers and quits. On the S3 it may not load
+beside the desktop's Terminal while a viewer is connected (KNOWN-ISSUES).

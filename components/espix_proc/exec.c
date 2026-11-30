@@ -45,9 +45,8 @@
 
 static void app_task_shape(const char *abs_path, uint32_t *app_stack, BaseType_t *core);
 
-/* Largest app image we will read into RAM. Guards against running something
- * that is not an app at all. */
-#define EXEC_IMAGE_MAX (2 * 1024 * 1024)
+/* Largest app file read into RAM: a bound for a file that is not an app; past it, the allocation decides. */
+#define EXEC_IMAGE_MAX (8 * 1024 * 1024)
 
 static void *image_alloc(size_t size)
 {
@@ -809,6 +808,9 @@ umode:
     espix_klog(ESPIX_KLOG_DEBUG, TAG, "pid %d: %s relocated (%u bytes)",
                (int)slot->info.pid, slot->info.name,
                (unsigned)slot->info.image_bytes);
+    /* The program runs from the loader's copies, which hold nothing of the file's buffer. */
+    free(slot->app->image);
+    slot->app->image = NULL;
 
     if (slot->app->elf.entry == NULL) {
         espix_eprintf(slot->info.session, "espix: %s: no entry point\n",

@@ -41,6 +41,7 @@ extern "C" {
 typedef struct {
     TaskHandle_t      task;
     SemaphoreHandle_t done;
+    bool              exiting;      /* set before task is cleared: a give is owed */
 } espix_task_exit_t;
 
 /*
@@ -54,13 +55,20 @@ bool espix_task_exit_init(espix_task_exit_t *t);
 /* Its semaphore freed, once the task has exited and nothing will wait again: the owner's teardown. */
 void espix_task_exit_deinit(espix_task_exit_t *t);
 
-/* The exiting task's last act: clear the handle, then wake the waiter. */
+/*
+ * The exiting task's last act: clear the handle, so nothing notifies a task
+ * about to be deleted, then wake the waiter. The give is its last touch of t.
+ */
 void espix_task_exited(espix_task_exit_t *t);
+
+/* Notify the task (index 0) while it has not cleared its handle; false when it has, or never ran. */
+bool espix_task_exit_notify(espix_task_exit_t *t);
 
 /*
  * Block until the task has exited, or timeout_ms passes. Zero waits forever.
  * True when it has exited -- including when nothing was running, which is not a
- * wait at all.
+ * wait at all. A task between clearing its handle and its give is still waited
+ * for, so the caller may free t's memory once this returns true.
  */
 bool espix_task_exit_wait(espix_task_exit_t *t, uint32_t timeout_ms);
 

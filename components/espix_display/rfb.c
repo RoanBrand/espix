@@ -8,12 +8,12 @@
  * sockets.
  *
  * What this speaks: RFB 3.3 and 3.7/3.8, security type None or VNC
- * authentication (type 2, on by default only when a password is set), and two
- * encodings -- Raw and Hextile. Hextile matters more than it looks: it encodes
- * a uniform 16x16 tile in five bytes instead of 512, so a flat desktop costs
- * about 10 KiB for its first frame rather than 1.9 MiB. It is also the lossless
- * path that will sit beside the JPEG encoder rather than being replaced by it
- * -- photographs want JPEG, text and UI edges want this.
+ * authentication (type 2, on by default only when a password is set), and the
+ * encodings Raw, CopyRect, Hextile, ZRLE and Tight (lossless or JPEG). ZRLE is
+ * the lossless path for anti-aliased UI: palette tiles deflated by the ROM's
+ * miniz, about 16 KiB for the desktop's first frame rather than 1.9 MiB. Tight
+ * JPEG sits beside it for photographic content -- photographs want JPEG, text
+ * and UI edges want the lossless path.
  *
  * One connection at a time, like sshd: memory and failure isolation are worth
  * proving with a single session before multiplying them.
@@ -35,11 +35,14 @@
 #include "freertos/task.h"
 
 #include "esp_cpu.h"
+#include "esp_memory_utils.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
+
+#include "miniz.h"
 
 #include "espix_display.h"
 #include "espix_kernel.h"
@@ -127,7 +130,7 @@ static espix_task_exit_t s_exit;
 static uint16_t      s_port;
 static int           s_clients;
 static char          s_peer[32];
-static char          s_encodings[48];
+static char          s_encodings[72];
 
 /*
  * What the radio was doing before a viewer asked it to stay awake.
@@ -207,6 +210,7 @@ enum {
     RFB_ENC_COPYRECT = 1,
     RFB_ENC_HEXTILE  = 5,
     RFB_ENC_TIGHT    = 7,
+    RFB_ENC_ZRLE     = 16,
 };
 
 /*
@@ -251,6 +255,8 @@ enum {
  * which is why the server also logs what a client offered.
  */
 #define RFB_ENC_DESKTOP_SIZE           ((uint32_t)-223)
+#define RFB_ENC_CURSOR                 ((uint32_t)-239)   /* the viewer draws the pointer */
+#define RFB_ENC_POINTER_POS            ((uint32_t)-232)   /* and is told where a local mouse put it */
 
 /* ------------------------------------------------------------------ */
 /* Byte order helpers                                                  */
@@ -425,11 +431,6 @@ static struct {
     uint64_t copy_us;
     /* ...and what the staging copy was carrying: the copy is the largest item
      * in the phase, and its size is the question. */
-    uint32_t stage_rects;
-    uint64_t stage_px;
-    uint32_t stage_big_px;
-    uint16_t stage_big_w;
-    uint16_t stage_big_h;
 } s_phase;
 
 /*
@@ -893,8 +894,22 @@ static void row_to_pf(const espix_px_t *src, uint8_t *dst, int n, const rfb_pf_t
 /* Encoders                                                            */
 /* ------------------------------------------------------------------ */
 
+/* A tile's pixels, read once -- the canvas may change under an encoder that reads a pixel twice --
+ * with the pointer drawn in for a viewer that does not draw it (ov), the tile at x0,y0. */
+static const espix_px_t *tile_take(espix_px_t *tile, const espix_px_t *px, int stride, int tw, int th,
+                                   const espix_cursor_t *ov, int x0, int y0)
+{
+    for (int y = 0; y < th; y++) {
+        memcpy(tile + (size_t)y * tw, px + (size_t)y * stride, (size_t)tw * sizeof(espix_px_t));
+    }
+    if (ov != NULL) {
+        espix_cursor_draw(ov, tile, tw, x0, y0, tw, th);
+    }
+    return tile;
+}
+
 static void enc_raw(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
-                    const rfb_pf_t *pf)
+                    const rfb_pf_t *pf, espix_px_t *tmp, const espix_cursor_t *ov)
 {
     const size_t rb = (size_t)r.w * (pf->bpp / 8);
 
@@ -909,7 +924,11 @@ static void enc_raw(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
         if (o == NULL) {
             break;
         }
-        row_to_pf(px + (size_t)(r.y + y) * stride + r.x, o, r.w, pf);
+        const espix_px_t *row = px + (size_t)(r.y + y) * stride + r.x;
+        if (ov != NULL && ov->shown && r.y + y >= ov->y - ov->hy && r.y + y < ov->y - ov->hy + ov->h) {
+            row = tile_take(tmp, row, stride, r.w, 1, ov, r.x, r.y + y);
+        }
+        row_to_pf(row, o, r.w, pf);
         sink_commit(s, o + rb);
     }
 }
@@ -1214,15 +1233,18 @@ static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
 }
 
 static void enc_hextile(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
-                        const rfb_pf_t *pf, uint8_t *row)
+                        const rfb_pf_t *pf, uint8_t *row, const espix_cursor_t *ov)
 {
+    espix_px_t tile[16 * 16];       /* internal RAM: each pixel is read again as it is encoded */
+
     for (int ty = 0; ty < r.h && !s->bad; ty += 16) {
         const int th = (r.h - ty) < 16 ? (r.h - ty) : 16;
 
         for (int tx = 0; tx < r.w && !s->bad; tx += 16) {
             const int tw = (r.w - tx) < 16 ? (r.w - tx) : 16;
-            enc_hextile_tile(s, px + (size_t)(r.y + ty) * stride + (r.x + tx),
-                             stride, tw, th, pf, row);
+            enc_hextile_tile(s, tile_take(tile, px + (size_t)(r.y + ty) * stride + (r.x + tx), stride, tw, th,
+                                          ov, r.x + tx, r.y + ty),
+                             tw, tw, th, pf, row);
         }
     }
 }
@@ -1311,26 +1333,6 @@ static void tight_head(sink_t *s, uint8_t ctl, size_t n)
     sink_write(s, hdr, (size_t)k);
 }
 
-/*
- * The rectangle the encoder was handed, put back on the stage at canvas stride.
- *
- * Only for the update that has to fall back: nothing has announced the
- * rectangle as Tight yet, but its pixels are in the encoder's input rather than
- * in the stage, and Hextile reads the stage.
- */
-static void tight_restage(espix_rect_t r, espix_px_t *stage, int cw)
-{
-    const espix_px_t *in = espix_display_jpeg_input((size_t)r.w * (size_t)r.h);
-
-    if (in == NULL) {
-        return;
-    }
-    for (int y = 0; y < r.h; y++) {
-        memcpy(stage + (size_t)(r.y + y) * cw + r.x,
-               in + (size_t)y * r.w, (size_t)r.w * sizeof(espix_px_t));
-    }
-}
-
 /* ------------------------------------------------------------------ */
 /* Connection state                                                    */
 /* ------------------------------------------------------------------ */
@@ -1352,11 +1354,302 @@ int64_t   last_rx_us;     /* when anything at all was last heard from it */
     bool      desksize;       /* ...or it takes the older DesktopSize instead */
     bool      logged_req;     /* the first request is worth one line */
     bool      logged_send;    /* and so is the first update */
-    int       stage_w, stage_h; /* the size stage and row were allocated for */
-    espix_px_t *stage;        /* canvas copy, so encoding is off the lock */
+    int       fb_w, fb_h;     /* the canvas size the client and row were set up for */
+    espix_px_t *tile;         /* one ZRLE tile, taken whole from the canvas to encode */
+    espix_rect_t cursor_sent; /* where the pointer's sprite was in the last update */
+    uint32_t    offer;        /* what it offered, quality levels aside, to log only a change */
+    bool        cursor_enc;   /* ...and it draws the pointer itself, from its shape */
+    bool        pointer_pos;  /* ...and takes where the pointer is */
+    uint32_t    cursor_gen;   /* the shape it was last sent */
+    int         ptr_x, ptr_y; /* where its own pointer last was */
+    int         pos_x, pos_y; /* where it was last told the pointer is */
+    espix_cursor_t *cur;      /* the pointer, as this update draws it (off the task's stack) */
+    bool        zrle;         /* ...and it speaks ZRLE: palettes and runs, deflated */
+    tdefl_compressor *zs;     /* the connection's one deflate stream */
+    uint8_t    *zin;          /* one tile, before deflating */
+    uint8_t    *zidx;         /* one tile's palette indices */
+    uint8_t    *zout;         /* one rectangle, deflated */
+    size_t      zout_cap;
     uint8_t    *out;
     uint8_t    *row;
 } rfb_conn_t;
+
+/*
+ * ZRLE (RFC 6143 7.7.6): 64x64 tiles, each a solid colour, a packed palette, palette runs,
+ * plain runs or raw pixels -- whichever is smallest -- all through one deflate stream for the
+ * connection. Anti-aliased text is a background run and a few shades, which is exactly a
+ * palette with runs; Hextile can only send it raw.
+ */
+#define ZRLE_TILE    64
+#define ZRLE_PAL_MAX 127
+#define ZRLE_ZIN_CAP (ZRLE_TILE * ZRLE_TILE * 4 + ZRLE_PAL_MAX * 4 + 16)
+
+/* A compressed pixel: three bytes when the colour fits in three of a 32-bit pixel's four. */
+static int zrle_cpixel(const rfb_pf_t *pf, int *coff)
+{
+    *coff = 0;
+    if (pf->bpp == 32 && pf->true_color && pf->depth <= 24) {
+        const uint32_t mask = ((uint32_t)pf->rmax << pf->rshift) | ((uint32_t)pf->gmax << pf->gshift)
+                              | ((uint32_t)pf->bmax << pf->bshift);
+        if ((mask & 0xFF000000u) == 0) {
+            *coff = pf->big_endian ? 1 : 0;
+            return 3;
+        }
+        if ((mask & 0xFFu) == 0) {
+            *coff = pf->big_endian ? 0 : 1;
+            return 3;
+        }
+    }
+    return pf->bpp / 8;
+}
+
+static uint8_t *zrle_put(uint8_t *o, espix_px_t v, const rfb_pf_t *pf, int cpb, int coff)
+{
+    uint8_t b[4];
+
+    (void)pix_to_pf(v, b, pf);
+    memcpy(o, b + coff, (size_t)cpb);
+    return o + cpb;
+}
+
+static uint8_t *zrle_run(uint8_t *o, int len)
+{
+    for (len -= 1; len >= 255; len -= 255) {
+        *o++ = 255;
+    }
+    *o++ = (uint8_t)len;
+    return o;
+}
+
+/* One tile into `o`; returns its length. A colour's palette index is found by a small hash. */
+static size_t zrle_tile(uint8_t *o, uint8_t *idx, const espix_px_t *px, int tw, int th,
+                        const rfb_pf_t *pf, int cpb, int coff)
+{
+    espix_px_t pal[ZRLE_PAL_MAX];
+    uint8_t    hash[256];                   /* index + 1 of a colour whose hash this is, or 0 */
+    int        np = 0, runs = 0;
+    bool       over = false;
+    espix_px_t prev = 0;
+
+    memset(hash, 0, sizeof(hash));
+    for (int y = 0, k = 0; y < th; y++) {
+        const espix_px_t *row = px + (size_t)y * tw;
+        for (int x = 0; x < tw; x++, k++) {
+            const espix_px_t v = row[x];
+            if (k == 0 || v != prev) {
+                runs++;
+                prev = v;
+                if (over) {
+                    continue;
+                }
+                const uint8_t h = (uint8_t)(v ^ (v >> 7) ^ (v >> 13));
+                int           i = hash[h] - 1;
+                if (i < 0 || pal[i] != v) {
+                    for (i = 0; i < np && pal[i] != v; i++) {
+                    }
+                    if (i == np) {
+                        if (np == ZRLE_PAL_MAX) {
+                            over = true;
+                            continue;
+                        }
+                        pal[np++] = v;
+                    }
+                    hash[h] = (uint8_t)(i + 1);
+                }
+                idx[k] = (uint8_t)i;
+            } else {
+                idx[k] = idx[k - 1];
+            }
+        }
+    }
+
+    uint8_t *const start = o;
+    const int      n     = tw * th;
+    const size_t   raw   = (size_t)n * cpb;
+    size_t         best  = raw;
+    int            mode  = 0;               /* 0 raw, 2 packed, 3 palette runs, 4 plain runs */
+    const int      bits  = np <= 2 ? 1 : np <= 4 ? 2 : 4;
+
+    if (np == 1) {
+        *o++ = 1;
+        return (size_t)(zrle_put(o, pal[0], pf, cpb, coff) - start);
+    }
+    if (!over && np <= 16 && (size_t)np * cpb + (size_t)th * ((tw * bits + 7) / 8) < best) {
+        best = (size_t)np * cpb + (size_t)th * ((tw * bits + 7) / 8);
+        mode = 2;
+    }
+    if (!over && (size_t)np * cpb + (size_t)runs * 2 < best) {
+        best = (size_t)np * cpb + (size_t)runs * 2;
+        mode = 3;
+    }
+    if ((size_t)runs * (cpb + 2) < best) {
+        mode = 4;
+    }
+
+    if (mode == 2 || mode == 3) {
+        *o++ = (uint8_t)(mode == 2 ? np : 128 + np);
+        for (int i = 0; i < np; i++) {
+            o = zrle_put(o, pal[i], pf, cpb, coff);
+        }
+    } else {
+        *o++ = (uint8_t)(mode == 4 ? 128 : 0);
+    }
+
+    if (mode == 2) {
+        for (int y = 0; y < th; y++) {
+            const uint8_t *row = idx + y * tw;
+            unsigned       acc = 0, nbits = 0;
+            for (int x = 0; x < tw; x++) {
+                acc = (acc << bits) | row[x];
+                nbits += (unsigned)bits;
+                if (nbits == 8) {
+                    *o++ = (uint8_t)acc;
+                    acc = nbits = 0;
+                }
+            }
+            if (nbits > 0) {
+                *o++ = (uint8_t)(acc << (8 - nbits));
+            }
+        }
+        return (size_t)(o - start);
+    }
+    if (mode == 0) {
+        for (int k = 0; k < n; k++) {
+            o = zrle_put(o, px[k], pf, cpb, coff);
+        }
+        return (size_t)(o - start);
+    }
+
+    /* Runs, in raster order across the tile's rows: the tile is packed, so one index. */
+    for (int k = 0; k < n; ) {
+        const espix_px_t v = px[k];
+        int len = 1;
+        for (k++; k < n && px[k] == v; k++) {
+            len++;
+        }
+        if (mode == 3) {
+            const uint8_t i = idx[k - 1];
+            if (len == 1) {
+                *o++ = i;
+            } else {
+                *o++ = (uint8_t)(i | 0x80);
+                o = zrle_run(o, len);
+            }
+        } else {
+            o = zrle_run(zrle_put(o, v, pf, cpb, coff), len);
+        }
+    }
+    return (size_t)(o - start);
+}
+
+/* Through the connection's deflate stream, into zout (grown as needed). */
+static bool zrle_deflate(rfb_conn_t *c, const uint8_t *in, size_t n, size_t *zlen, tdefl_flush flush)
+{
+    for (;;) {
+        if (c->zout_cap - *zlen < 4096) {
+            const size_t cap = c->zout_cap * 2;
+            uint8_t     *z   = heap_caps_realloc(c->zout, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (z == NULL) {
+                return false;
+            }
+            c->zout     = z;
+            c->zout_cap = cap;
+        }
+        size_t       in_sz  = n;
+        size_t       out_sz = c->zout_cap - *zlen;
+        const size_t avail  = out_sz;
+
+        if (tdefl_compress(c->zs, in, &in_sz, c->zout + *zlen, &out_sz, flush) < 0) {
+            return false;
+        }
+        in    += in_sz;
+        n     -= in_sz;
+        *zlen += out_sz;
+        if (n == 0 && (flush == TDEFL_NO_FLUSH || out_sz < avail)) {
+            return true;
+        }
+    }
+}
+
+static bool zrle_ready(rfb_conn_t *c)
+{
+    if (c->zs != NULL) {
+        return true;
+    }
+    c->zs       = heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    c->zin      = heap_caps_malloc(ZRLE_ZIN_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    c->zidx     = heap_caps_malloc(ZRLE_TILE * ZRLE_TILE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (c->zidx == NULL) {
+        c->zidx = heap_caps_malloc(ZRLE_TILE * ZRLE_TILE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    c->zout_cap = 64 * 1024;
+    c->zout     = heap_caps_malloc(c->zout_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (c->zs == NULL || c->zin == NULL || c->zidx == NULL || c->zout == NULL) {
+        heap_caps_free(c->zs);
+        heap_caps_free(c->zin);
+        heap_caps_free(c->zidx);
+        heap_caps_free(c->zout);
+        c->zs = NULL;
+        c->zin = c->zidx = c->zout = NULL;
+        return false;
+    }
+    /* Fastest settings: one probe, greedy. The zlib header goes out once, with the first rectangle. */
+    return tdefl_init(c->zs, NULL, NULL, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 1)
+           == TDEFL_STATUS_OKAY;
+}
+
+static void zrle_free(rfb_conn_t *c)
+{
+    heap_caps_free(c->zs);
+    heap_caps_free(c->zin);
+    heap_caps_free(c->zidx);
+    heap_caps_free(c->zout);
+    c->zs = NULL;
+    c->zin = c->zidx = c->zout = NULL;
+    c->zout_cap = 0;
+}
+
+/* What ZRLE costs, reported with the encoder's other counts: its tiles and its deflate. */
+static struct {
+    uint64_t tile_cyc, defl_cyc;
+    uint64_t in, out;
+} s_zrle;
+
+/* One rectangle: its tiles deflated, then its length and the deflated bytes. */
+static bool enc_zrle(sink_t *s, rfb_conn_t *c, const espix_px_t *px, int stride, espix_rect_t r,
+                     const espix_cursor_t *ov)
+{
+    int       coff;
+    const int cpb  = zrle_cpixel(&c->pf, &coff);
+    size_t    zlen = 0;
+
+    for (int ty = 0; ty < r.h; ty += ZRLE_TILE) {
+        const int th = (r.h - ty < ZRLE_TILE) ? r.h - ty : ZRLE_TILE;
+        for (int tx = 0; tx < r.w; tx += ZRLE_TILE) {
+            const int    tw   = (r.w - tx < ZRLE_TILE) ? r.w - tx : ZRLE_TILE;
+            const espix_px_t *t = tile_take(c->tile, px + (size_t)(r.y + ty) * stride + r.x + tx, stride, tw, th,
+                                            ov, r.x + tx, r.y + ty);
+            const uint32_t c0   = esp_cpu_get_cycle_count();
+            const size_t n    = zrle_tile(c->zin, c->zidx, t, tw, th, &c->pf, cpb, coff);
+            const bool   last = (ty + th >= r.h) && (tx + tw >= r.w);
+            const uint32_t c1   = esp_cpu_get_cycle_count();
+            const size_t   z0   = zlen;
+            if (!zrle_deflate(c, c->zin, n, &zlen, last ? TDEFL_SYNC_FLUSH : TDEFL_NO_FLUSH)) {
+                return false;
+            }
+            s_zrle.tile_cyc += c1 - c0;
+            s_zrle.defl_cyc += esp_cpu_get_cycle_count() - c1;
+            s_zrle.in  += n;
+            s_zrle.out += zlen - z0;
+        }
+    }
+    uint8_t len[4];
+    wr32(len, (uint32_t)zlen);
+    sink_write(s, len, sizeof(len));
+    sink_write(s, c->zout, zlen);
+    return !s->bad;
+}
+
 
 /*
  * What a frame costs to put on the wire, reported every hundred.
@@ -1532,59 +1825,13 @@ void espix_display_classify(const espix_px_t *px, int stride, int rx, int ry,
         && (pairs == 0 || (uint64_t)edges * 100 / pairs <= CLS_JPEG_MAX_EDGE);
 }
 
-/* What the classifier has seen since the last line, and the client's answer. */
+/* What went out since the last line: rectangles, Tight ones, and the client's answer. */
 static struct {
     uint32_t rects;
-    uint32_t jpeg;
-    uint32_t px_all;
-    uint32_t px_jpeg;
-    uint64_t colours;
-    uint64_t edges;
-    uint64_t pairs;
     bool     lossy;
     uint32_t sent_jpeg;     /* rectangles actually put on the wire as Tight */
     uint32_t passed;        /* ...of which the picture's own JPEG, not encoded */
-    /* And the largest rectangle, whole, because an average over a hundred
-     * rectangles hides the one the question is about. */
-    uint32_t big_px;
-    uint32_t big_colours;
-    uint32_t big_edges;
-    uint32_t big_pairs;
-    bool     big_jpeg;
 } s_cls;
-
-static void classify_note(const rfb_conn_t *c, const espix_px_t *px, int stride,
-                          espix_rect_t r)
-{
-    espix_display_class_t cl;
-    espix_display_classify(px, stride, r.x, r.y, r.w, r.h, &cl);
-
-    const uint32_t colours = cl.colours;
-    const uint32_t edges   = cl.edges;
-    const uint32_t pairs   = cl.pairs;
-    const bool     jpeg    = cl.jpeg;
-    const uint32_t area    = (uint32_t)r.w * (uint32_t)r.h;
-
-    s_cls.rects++;
-    s_cls.px_all  += area;
-    s_cls.colours += colours;
-    s_cls.edges   += edges;
-    s_cls.pairs   += pairs;
-    s_cls.lossy    = c->lossy;
-
-    if (jpeg) {
-        s_cls.jpeg++;
-        s_cls.px_jpeg += area;
-    }
-
-    if (area > s_cls.big_px) {
-        s_cls.big_px      = area;
-        s_cls.big_colours = colours;
-        s_cls.big_edges   = edges;
-        s_cls.big_pairs   = pairs;
-        s_cls.big_jpeg    = jpeg;
-    }
-}
 
 static void send_stat(int64_t us, size_t rects)
 {
@@ -1640,15 +1887,12 @@ static void send_stat(int64_t us, size_t rects)
 
     espix_klog(ESPIX_KLOG_INFO, TAG,
                "canvas: of %lld, wait %lld + take %lld + decide-pack %lld "
-               "+ stage %lld (of %u rects, %llu px, largest %ux%u)",
+               "+ jpeg in %lld",
                (long long)(s_phase.canvas_us / u),
                (long long)(s_phase.lock_us / u),
                (long long)(s_phase.pick_us / u),
                (long long)(s_phase.cls_us / u),
-               (long long)(s_phase.copy_us / u),
-               (unsigned)s_phase.stage_rects,
-               (unsigned long long)s_phase.stage_px,
-               (unsigned)s_phase.stage_big_w, (unsigned)s_phase.stage_big_h);
+               (long long)(s_phase.copy_us / u));
 
     const uint32_t tiles = s_enc.tiles ? s_enc.tiles : 1;
     /*
@@ -1673,21 +1917,19 @@ static void send_stat(int64_t us, size_t rects)
                (long long)(analyse_us / tiles),
                (long long)(emit_us / tiles));
 
+    if (s_zrle.in > 0) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "zrle: %llu us tiling + %llu us deflating an update, %llu bytes -> %llu",
+                   (unsigned long long)(cyc_to_us(s_zrle.tile_cyc) / u), (unsigned long long)(cyc_to_us(s_zrle.defl_cyc) / u),
+                   (unsigned long long)(s_zrle.in / u), (unsigned long long)(s_zrle.out / u));
+        memset(&s_zrle, 0, sizeof(s_zrle));
+    }
+
     if (s_cls.rects > 0) {
         espix_klog(ESPIX_KLOG_INFO, TAG,
-                   "classify: %u rects, %u sent as Tight, %u passed through "
+                   "sent: %u rects, %u as Tight, %u of them passed through "
                    "(client takes lossy: %s)",
                    (unsigned)s_cls.rects, (unsigned)s_cls.sent_jpeg,
                    (unsigned)s_cls.passed, s_cls.lossy ? "yes" : "no");
-        if (s_cls.big_px > 0) {
-            const uint32_t big_edge = s_cls.big_pairs
-                ? (uint32_t)((uint64_t)s_cls.big_edges * 100 / s_cls.big_pairs) : 0;
-
-            espix_klog(ESPIX_KLOG_INFO, TAG,
-                       "classify: largest was %u px: %u colours, %u%% edges -> %s",
-                       (unsigned)s_cls.big_px, (unsigned)s_cls.big_colours,
-                       (unsigned)big_edge, s_cls.big_jpeg ? "JPEG" : "Hextile");
-        }
         memset(&s_cls, 0, sizeof(s_cls));
     }
 
@@ -1708,11 +1950,6 @@ static void send_stat(int64_t us, size_t rects)
     s_phase.pick_us  = 0;
     s_phase.cls_us   = 0;
     s_phase.copy_us  = 0;
-    s_phase.stage_rects = 0;
-    s_phase.stage_px    = 0;
-    s_phase.stage_big_px = 0;
-    s_phase.stage_big_w  = 0;
-    s_phase.stage_big_h  = 0;
     s_send_stat.n     = 0;
     s_send_stat.us    = 0;
     s_send_stat.rects = 0;
@@ -1787,7 +2024,26 @@ static bool send_desktop_size_old(rfb_conn_t *c, int w, int h)
  * reconnects at the new size -- ServerInit is only ever sent once.
  */
 /* Cache-line aligned and sized, so the PPA can write it. */
-static void *stage_alloc(size_t bytes)
+/*
+ * A connection's buffers, kept for the next one rather than freed: once apps have broken up an
+ * S3's PSRAM a viewer may find no block for them. Freed with the server, or when the canvas size
+ * changes.
+ */
+static struct {
+    espix_px_t *tile;
+    uint8_t    *row, *out;
+    int         w, h;
+} s_keep;
+
+static void keep_drop(void)
+{
+    heap_caps_free(s_keep.tile);
+    heap_caps_free(s_keep.row);
+    heap_caps_free(s_keep.out);
+    memset(&s_keep, 0, sizeof(s_keep));
+}
+
+static void *conn_alloc(size_t bytes)
 {
     bytes = (bytes + RFB_ALIGN - 1) & ~(size_t)(RFB_ALIGN - 1);
 
@@ -1802,21 +2058,16 @@ static void *stage_alloc(size_t bytes)
 
 static bool connection_resize(rfb_conn_t *c, int w, int h)
 {
-    espix_px_t *stage = stage_alloc((size_t)w * h * sizeof(espix_px_t));
-    uint8_t    *row   = stage_alloc((size_t)w * 4);
+    uint8_t *row = conn_alloc((size_t)w * 4);
 
-    if (stage == NULL || row == NULL) {
-        heap_caps_free(stage);
-        heap_caps_free(row);
+    if (row == NULL) {
         return false;
     }
 
-    heap_caps_free(c->stage);
     heap_caps_free(c->row);
-    c->stage   = stage;
     c->row     = row;
-    c->stage_w = w;
-    c->stage_h = h;
+    c->fb_w = w;
+    c->fb_h = h;
 
     if (!c->eds && !c->desksize) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
@@ -1859,16 +2110,85 @@ static bool update_send_empty(rfb_conn_t *c)
     return write_full(c->fd, hdr, sizeof(hdr));
 }
 
+/* The pointer's shape for a viewer that draws it (RFB's Cursor): pixels, then a bitmask, MSB first;
+ * a hidden pointer is one clear pixel. */
+static void cursor_send(sink_t *s, const rfb_conn_t *c)
+{
+    const espix_cursor_t *k     = c->cur;
+    const bool            shown = k->shown && k->w > 0 && k->h > 0;
+    const int             w     = shown ? k->w : 1, h = shown ? k->h : 1;
+    const espix_px_t      clear = 0;
+    uint8_t               hdr[12], pix[4 * ESPIX_CURSOR_W], bits[(ESPIX_CURSOR_W + 7) / 8];
+
+    wr16(hdr + 0, (uint16_t)(shown ? k->hx : 0));
+    wr16(hdr + 2, (uint16_t)(shown ? k->hy : 0));
+    wr16(hdr + 4, (uint16_t)w);
+    wr16(hdr + 6, (uint16_t)h);
+    wr32(hdr + 8, RFB_ENC_CURSOR);
+    sink_write(s, hdr, sizeof(hdr));
+    for (int y = 0; y < h; y++) {
+        row_to_pf(shown ? &k->px[y * k->w] : &clear, pix, w, &c->pf);
+        sink_write(s, pix, (size_t)w * (c->pf.bpp / 8));
+    }
+    for (int y = 0; y < h; y++) {
+        memset(bits, 0, sizeof(bits));
+        for (int x = 0; shown && x < w; x++) {
+            if (k->mask[y * k->w + x]) {
+                bits[x / 8] |= (uint8_t)(0x80 >> (x % 8));
+            }
+        }
+        sink_write(s, bits, (size_t)(w + 7) / 8);
+    }
+}
+
+/* The encoder is done with the canvas's pixels: a move is a move again, and the frame is taken. */
+static void read_done(espix_canvas_t *cv)
+{
+    espix_canvas_lock(cv);
+    espix_canvas_read_end(cv);
+    espix_canvas_unlock(cv);
+    espix_display_taken();
+}
+
+/*
+ * Nothing of a taken update went out: what it took is damage again, and so is a move noted since,
+ * whose source the client was to get from this update.
+ */
+static void update_untake(espix_canvas_t *cv, const espix_rect_t *rects, size_t n,
+                          const espix_move_t *moves, size_t nmove, espix_rect_t cursor_was)
+{
+    espix_move_t since[ESPIX_DISPLAY_MOVE_MAX];
+
+    espix_canvas_lock(cv);
+    const size_t ns = espix_canvas_move_take(cv, since, ESPIX_DISPLAY_MOVE_MAX);
+    for (size_t i = 0; i < ns; i++) {
+        espix_canvas_damage(cv, since[i].r);
+    }
+    for (size_t i = 0; i < nmove; i++) {
+        espix_canvas_damage(cv, moves[i].r);
+    }
+    for (size_t i = 0; i < n; i++) {
+        espix_canvas_damage(cv, rects[i]);
+    }
+    if (ns + nmove > 0) {
+        espix_canvas_mark_full(cv);     /* moved pixels, read from the canvas rather than copied */
+    }
+    if (cursor_was.w > 0 && cursor_was.h > 0) {
+        espix_canvas_damage(cv, cursor_was);
+    }
+    espix_canvas_unlock(cv);
+}
+
 static bool update_send(rfb_conn_t *c)
 {
-    vnc_state(VNC_CANVAS);              /* the lock and the copy out */
+    vnc_state(VNC_CANVAS);              /* the lock and the damage */
 
     const int64_t  t0 = esp_timer_get_time();
     int64_t        t_canvas;
     int64_t        t_sent;
     int64_t        t_lock = 0, t_pick = 0, t_cls = 0;
     espix_canvas_t *cv = espix_display_canvas();
-    if (cv == NULL || c->stage == NULL) {
+    if (cv == NULL || c->tile == NULL) {
         return false;
     }
 
@@ -1877,10 +2197,10 @@ static bool update_send(rfb_conn_t *c)
 
     /*
      * The screen can change size under a live connection. Reallocate to match
-     * before anything reads the stage, then tell the client; the frame itself
+     * before anything is read, then tell the client; the frame itself
      * follows on the request the client sends once it has resized.
      */
-    if (cw != c->stage_w || ch != c->stage_h) {
+    if (cw != c->fb_w || ch != c->fb_h) {
         if (!connection_resize(c, cw, ch)) {
             return false;
         }
@@ -1889,7 +2209,6 @@ static bool update_send(rfb_conn_t *c)
     }
 
     espix_rect_t rects[ESPIX_DISPLAY_DAMAGE_MAX];
-    espix_rect_t keep[ESPIX_DISPLAY_DAMAGE_MAX];
     espix_move_t moves[ESPIX_DISPLAY_MOVE_MAX];
     const bool   full = c->pending_full;
     size_t       nmove = 0;
@@ -1902,12 +2221,22 @@ static bool update_send(rfb_conn_t *c)
         n = 1;
         espix_canvas_damage_clear(cv);
         espix_canvas_move_clear(cv);        /* a whole frame needs no copies */
+        espix_canvas_mark_full(cv);
     } else {
         nmove = espix_canvas_move_take(cv, moves, ESPIX_DISPLAY_MOVE_MAX);
         n     = espix_canvas_damage_take(cv, rects, ESPIX_DISPLAY_DAMAGE_MAX);
     }
+    espix_canvas_mark_taken(cv);
 
-    if (n == 0 && nmove == 0) {
+    /* The pointer: its shape and where a local mouse put it for a viewer that draws it, else drawn in. */
+    *c->cur = *espix_canvas_cursor_get(cv);
+    const bool shape_news = c->cursor_enc && c->cur->gen != c->cursor_gen;
+    const bool pos_news   = c->cursor_enc && c->pointer_pos && c->cur->shown
+                            && (c->cur->x != c->ptr_x || c->cur->y != c->ptr_y)
+                            && (c->cur->x != c->pos_x || c->cur->y != c->pos_y);
+    const espix_cursor_t *spr = c->cursor_enc ? NULL : c->cur;
+
+    if (n == 0 && nmove == 0 && !shape_news && !pos_news) {
         espix_canvas_unlock(cv);
         return update_send_empty(c);
     }
@@ -1927,32 +2256,9 @@ static bool update_send(rfb_conn_t *c)
     bool copy = c->copyrect && !full && nmove == 1;
 
     /*
-     * And the moved pixels come out of the damage, because sending both would
-     * send the same rectangle twice -- once as a copy and once as itself.
+     * The damage already left the moved pixels out when the move was noted (and carried what
+     * was under the source along); what is in the copy's destination now was drawn after it.
      */
-    if (copy) {
-        size_t k = 0;
-
-        for (size_t i = 0; i < n; i++) {
-            espix_rect_t parts[4];
-            const size_t np = rect_subtract(rects[i], moves[0].r, parts);
-
-            for (size_t j = 0; j < np; j++) {
-                if (k >= ESPIX_DISPLAY_DAMAGE_MAX) {
-                    copy = false;           /* no room: send everything */
-                    break;
-                }
-                keep[k++] = parts[j];
-            }
-            if (!copy) {
-                break;
-            }
-        }
-        if (copy) {
-            memcpy(rects, keep, k * sizeof(keep[0]));
-            n = k;
-        }
-    }
 
     /*
      * And when there is no copy -- more than one move since the last update, or
@@ -1973,9 +2279,32 @@ static bool update_send(rfb_conn_t *c)
     }
 
     /*
-     * Copy out under the lock, encode outside it. Holding it across the send
-     * would freeze the cursor for as long as the client takes to read a frame,
-     * which on a slow link is the difference between a desktop and a slideshow.
+     * The viewer's copy moves the sprite it last drew along with the pixels: unless the sprite
+     * moved with them, where that ghost lands and where it really is go as pixels after the copy.
+     */
+    const espix_rect_t cur        = espix_canvas_cursor(cv);
+    const espix_rect_t cursor_was = c->cursor_sent;
+    if (copy && !c->cursor_enc && !(c->cursor_sent.x + moves[0].r.x - moves[0].sx == cur.x
+                  && c->cursor_sent.y + moves[0].r.y - moves[0].sy == cur.y
+                  && c->cursor_sent.w == cur.w && c->cursor_sent.h == cur.h)) {
+        const espix_rect_t ghost = { c->cursor_sent.x + moves[0].r.x - moves[0].sx,
+                                     c->cursor_sent.y + moves[0].r.y - moves[0].sy,
+                                     c->cursor_sent.w, c->cursor_sent.h };
+        const espix_rect_t fix[2] = { rect_meet(ghost, moves[0].r), rect_meet(cur, moves[0].r) };
+
+        for (size_t i = 0; i < 2; i++) {
+            if (fix[i].w > 0 && fix[i].h > 0 && n < ESPIX_DISPLAY_DAMAGE_MAX) {
+                rects[n++] = fix[i];
+            }
+        }
+    }
+    c->cursor_sent = cur;
+
+    /*
+     * Encode from the canvas itself, without the lock: drawing goes on, and what it
+     * changes under the encoder is damage the next update sends. Holding the lock
+     * across the send would freeze the cursor for as long as the client takes to
+     * read a frame.
      */
     const espix_px_t *px = espix_canvas_pixels(cv);
 
@@ -2047,7 +2376,7 @@ static bool update_send(rfb_conn_t *c)
         if (pass_len > 0) {
             jpeg_i  = (int)best;
             cl.jpeg = false;            /* nothing to copy or encode */
-        } else if (!hint && enc) {
+        } else if (!hint && enc && !espix_display_lossless()) {
             espix_display_classify(px, cw, r.x, r.y, r.w, r.h, &cl);
         }
         t_cls = esp_timer_get_time();
@@ -2058,35 +2387,16 @@ static bool update_send(rfb_conn_t *c)
             if (in != NULL) {
                 /* Packed, so the picture is the rectangle itself. */
                 espix_canvas_copy_rect(cv, r, in, r.w, r.h, r.w, 0, 0);
+                if (spr != NULL) {
+                    espix_cursor_draw(spr, in, r.w, r.x, r.y, r.w, r.h);
+                }
                 jpeg_i = (int)best;
             }
         }
     }
 
-    for (size_t i = 0; i < n; i++) {
-        const espix_rect_t r = rects[i];
-
-        if ((int)i == jpeg_i) {
-            continue;                   /* in the encoder's input already */
-        }
-
-        s_phase.stage_rects++;
-        s_phase.stage_px += (uint32_t)r.w * (uint32_t)r.h;
-        if ((uint32_t)r.w * (uint32_t)r.h > s_phase.stage_big_px) {
-            s_phase.stage_big_px = (uint32_t)r.w * (uint32_t)r.h;
-            s_phase.stage_big_w  = (uint16_t)r.w;
-            s_phase.stage_big_h  = (uint16_t)r.h;
-        }
-
-        /*
-         * A full-width rectangle is one contiguous run of pixels, so the common
-         * case -- a game that damages the whole canvas every frame -- is one
-         * memcpy rather than one per row. Same bytes, a quarter of the calls.
-         */
-        /* The one copy that is not for a JPEG: hardware where the PPA takes
-         * it, the same rows in software where it does not. */
-        espix_canvas_copy_rect(cv, r, c->stage, cw, ch, cw, r.x, r.y);
-    }
+    /* The rest is read from the canvas itself, without the lock, until read_done(). */
+    espix_canvas_read_begin(cv, rects, n);
     espix_canvas_unlock(cv);
     vnc_state(VNC_SENDING);             /* now the encoding and the wire */
     t_canvas = esp_timer_get_time();
@@ -2103,8 +2413,7 @@ static bool update_send(rfb_conn_t *c)
     /*
      * The JPEG next, and before any header is written: the encoder is the half
      * that can fail, and a rectangle announced as Tight cannot then be sent as
-     * Hextile. On failure the pixels go back on the stage -- they are still in
-     * the encoder's input -- and the rectangle goes losslessly instead.
+     * Hextile. On failure the rectangle goes losslessly instead, from the canvas.
      */
     size_t jpeg_len = 0;
 
@@ -2117,7 +2426,6 @@ static bool update_send(rfb_conn_t *c)
         jpeg_len = tight_jpeg(rects[jpeg_i], c->qlevel, &jpeg_buf);
 
         if (jpeg_len == 0) {
-            tight_restage(rects[jpeg_i], c->stage, cw);
             jpeg_i = -1;
         }
     }
@@ -2125,10 +2433,37 @@ static bool update_send(rfb_conn_t *c)
     if (!c->logged_send) {
         c->logged_send = true;
         espix_klog(ESPIX_KLOG_INFO, TAG, "sending %dx%d at %u bpp, %s",
-                   cw, ch, c->pf.bpp, c->hextile ? "hextile" : "raw");
+                   cw, ch, c->pf.bpp, c->zrle ? "zrle" : c->hextile ? "hextile" : "raw");
     }
 
-    const size_t total = n + (copy ? 1 : 0);
+    /* ZRLE goes in bands a tile high: each is deflated whole, which bounds the buffer. */
+    espix_rect_t  bands[96];
+    espix_rect_t *list = rects;
+    size_t        ln   = n;
+
+    if (c->zrle && zrle_ready(c)) {
+        size_t bn = 0;
+        int    bj = -1;
+
+        for (size_t i = 0; i < n; i++) {
+            const espix_rect_t r = rects[i];
+            if ((int)i == jpeg_i || bn + (size_t)((r.h + ZRLE_TILE - 1) / ZRLE_TILE) > 96 - (n - i)) {
+                if ((int)i == jpeg_i) {
+                    bj = (int)bn;
+                }
+                bands[bn++] = r;
+                continue;
+            }
+            for (int y = 0; y < r.h; y += ZRLE_TILE) {
+                bands[bn++] = (espix_rect_t){ r.x, r.y + y, r.w, (r.h - y < ZRLE_TILE) ? r.h - y : ZRLE_TILE };
+            }
+        }
+        list   = bands;
+        ln     = bn;
+        jpeg_i = bj;
+    }
+
+    const size_t total = ln + (copy ? 1 : 0) + shape_news + pos_news;
 
     uint8_t hdr[4];
     hdr[0] = 0;                             /* FramebufferUpdate */
@@ -2138,6 +2473,7 @@ static bool update_send(rfb_conn_t *c)
 
     if (ws < 0) {
         RFB_MARK_STOP(RFB_MARK_ENCODE);
+        read_done(cv);
         return false;                   /* gone: close rather than retry */
     }
     if (ws == 0) {
@@ -2153,9 +2489,12 @@ static bool update_send(rfb_conn_t *c)
                        DEFER_LIMIT);
             c->deferred = 0;
             RFB_MARK_STOP(RFB_MARK_ENCODE);
+            read_done(cv);
             return false;
         }
         RFB_MARK_STOP(RFB_MARK_ENCODE);
+        read_done(cv);
+        update_untake(cv, rects, n, moves, nmove, c->cursor_enc ? (espix_rect_t){ 0 } : cursor_was);
         return true;
     }
 
@@ -2179,47 +2518,62 @@ static bool update_send(rfb_conn_t *c)
         RFB_MARK_STOP(RFB_MARK_COPY);
     }
 
+    if (shape_news) {
+        cursor_send(&s, c);
+        c->cursor_gen = c->cur->gen;
+    }
+    if (pos_news) {
+        uint8_t ph[12];
+        wr16(ph + 0, (uint16_t)c->cur->x);
+        wr16(ph + 2, (uint16_t)c->cur->y);
+        wr16(ph + 4, 0);
+        wr16(ph + 6, 0);
+        wr32(ph + 8, RFB_ENC_POINTER_POS);
+        sink_write(&s, ph, sizeof(ph));
+        c->pos_x = c->cur->x;
+        c->pos_y = c->cur->y;
+    }
+
     RFB_MARK_START(RFB_MARK_PIXELS);
-    for (size_t i = 0; i < n; i++) {
-        const espix_rect_t r     = rects[i];
+    for (size_t i = 0; i < ln; i++) {
+        const espix_rect_t r     = list[i];
         const bool         tight = ((int)i == jpeg_i);
+        const bool         zrle  = !tight && c->zrle && c->zs != NULL;
         uint8_t            rh[12];
 
-        /* The observer counts what went out, and only for the rectangles it
-         * can still see: a JPEG rectangle's pixels are in the encoder's input,
-         * not in the stage, so classifying the stage for it would be reading
-         * whatever the last frame left there. */
-        if (!tight) {
-            classify_note(c, c->stage, cw, r);
-        } else {
-            s_cls.rects++;
-            s_cls.px_all += (uint32_t)r.w * (uint32_t)r.h;
-            s_cls.sent_jpeg++;
-        }
+        s_cls.rects++;
+        s_cls.lossy = c->lossy;
+        s_cls.sent_jpeg += tight;
 
         wr16(rh + 0, (uint16_t)r.x);
         wr16(rh + 2, (uint16_t)r.y);
         wr16(rh + 4, (uint16_t)r.w);
         wr16(rh + 6, (uint16_t)r.h);
-        wr32(rh + 8, tight ? RFB_ENC_TIGHT
+        wr32(rh + 8, tight ? RFB_ENC_TIGHT : zrle ? RFB_ENC_ZRLE
                            : (c->hextile ? RFB_ENC_HEXTILE : RFB_ENC_RAW));
         sink_write(&s, rh, sizeof(rh));
 
         if (tight) {
             tight_head(&s, 0x90, jpeg_len);
             sink_write(&s, jpeg_buf, jpeg_len);
+        } else if (zrle) {
+            if (!enc_zrle(&s, c, px, cw, r, spr)) {
+                s.bad = true;
+            }
         } else if (c->hextile) {
-            enc_hextile(&s, c->stage, cw, r, &c->pf, c->row);
+            enc_hextile(&s, px, cw, r, &c->pf, c->row, spr);
         } else {
-            enc_raw(&s, c->stage, cw, r, &c->pf);
+            enc_raw(&s, px, cw, r, &c->pf, c->tile, spr);
         }
         if (s.bad) {
             RFB_MARK_STOP(RFB_MARK_PIXELS);
             RFB_MARK_STOP(RFB_MARK_ENCODE);
+            read_done(cv);
             return false;
         }
     }
     RFB_MARK_STOP(RFB_MARK_PIXELS);
+    read_done(cv);
     sink_flush(&s);
     t_sent = esp_timer_get_time();
     RFB_MARK_STOP(RFB_MARK_ENCODE);
@@ -2239,6 +2593,18 @@ static bool update_send(rfb_conn_t *c)
     c->pending_full = false;
     send_stat(esp_timer_get_time() - t0, n + (copy ? 1 : 0));
     return true;
+}
+
+/* Whether the viewer draws the pointer, so the canvas knows if a move is damage. */
+static void cursor_remote(bool on)
+{
+    espix_canvas_t *cv = espix_display_canvas();
+
+    if (cv != NULL) {
+        espix_canvas_lock(cv);
+        espix_canvas_cursor_remote(cv, on);
+        espix_canvas_unlock(cv);
+    }
 }
 
 static bool rfb_handle(rfb_conn_t *c, uint8_t type)
@@ -2276,14 +2642,18 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         }
         const uint16_t n = rd16(buf + 1);
         bool           hextile  = false;
+        bool           zrle     = false;
         bool           copyrect = false;
         bool           eds      = false;
         bool           desksize = false;
         bool           tight    = false;
+        bool           cursor   = false;
+        bool           ptrpos   = false;
         int            qmin     = -1;       /* quality levels offered, 0-9 */
         int            qmax     = -1;
         char           offered[192];
         size_t         off = 0;
+        uint32_t       sig = 2166136261u;
 
         offered[0] = '\0';
 
@@ -2295,8 +2665,14 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             const uint32_t enc  = rd32(e);
             const int32_t  senc = (int32_t)enc;
 
+            if (senc < RFB_ENC_TIGHT_Q_MIN || senc > RFB_ENC_TIGHT_Q_MAX) {
+                sig = (sig ^ enc) * 16777619u;
+            }
+
             if (enc == RFB_ENC_HEXTILE) {
                 hextile = true;
+            } else if (enc == RFB_ENC_ZRLE) {
+                zrle = true;
             } else if (enc == RFB_ENC_TIGHT) {
                 tight = true;
             } else if (enc == RFB_ENC_COPYRECT) {
@@ -2305,6 +2681,10 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
                 eds = true;
             } else if (enc == RFB_ENC_DESKTOP_SIZE) {
                 desksize = true;
+            } else if (enc == RFB_ENC_CURSOR) {
+                cursor = true;
+            } else if (enc == RFB_ENC_POINTER_POS) {
+                ptrpos = true;
             } else if (senc >= RFB_ENC_TIGHT_Q_MIN && senc <= RFB_ENC_TIGHT_Q_MAX) {
                 /*
                  * A quality level: -32 is level 0 and means lossless, -23 is
@@ -2332,10 +2712,22 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             }
         }
         c->hextile  = hextile;
+        /*
+         * Hextile wherever the client takes it, whatever its order: ZRLE costs about 1.75 times
+         * the encode for a fifth of the bytes (an 800x600 desktop whole: S3 119 against 66 ms,
+         * S31 87 against 50), which pays only on a link slower than about 10 Mbit/s.
+         */
+        c->zrle     = zrle && !hextile;
         c->copyrect = copyrect;
         c->eds      = eds;
         c->desksize = desksize;
         c->tight    = tight;
+        c->pointer_pos = ptrpos;
+        if (cursor != c->cursor_enc) {
+            c->cursor_enc = cursor;
+            c->cursor_gen = 0;
+            cursor_remote(cursor);
+        }
         c->lossy    = (qmax >= 1);          /* level 0 is lossless, so 1 is the flag */
         /*
          * Which level to use is the client's bounds and our choice between
@@ -2345,16 +2737,22 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         c->qlevel   = c->lossy ? ((qmax >= 6) ? 6 : qmax) : 0;
 
         snprintf(s_encodings, sizeof(s_encodings), "%u offered: hextile %s, "
-                 "copyrect %s", n, hextile ? "yes" : "no",
-                 copyrect ? "yes" : "no");
+                 "copyrect %s, cursor %s", n, hextile ? "yes" : "no",
+                 copyrect ? "yes" : "no", cursor ? "yes" : "no");
+        /* TigerVNC's auto-select re-sends its list as it moves the JPEG quality: that alone is no news. */
+        if (sig == c->offer) {
+            espix_klog(ESPIX_KLOG_DEBUG, TAG, "client moved its JPEG quality to %d-%d", qmin, qmax);
+            return true;
+        }
+        c->offer = sig;
         /*
          * At INFO rather than DEBUG, and it is the line that decides whether a
          * drag is 8 KB or 300 KB and whether a resize is a blink or a
          * reconnect: both are *client* capabilities, and a client that offers
          * neither gives no other way to tell from the outside.
          */
-        espix_klog(ESPIX_KLOG_INFO, TAG, "client offered %u encodings: hextile "
-                   "%s, copyrect %s, tight %s, lossy %s (levels %d-%d)", n,
+        espix_klog(ESPIX_KLOG_INFO, TAG, "client offered %u encodings: zrle %s, hextile "
+                   "%s, copyrect %s, tight %s, lossy %s (levels %d-%d)", n, zrle ? "yes" : "no",
                    hextile ? "yes" : "no", copyrect ? "yes" : "no",
                    tight ? "yes" : "no", c->lossy ? "yes" : "no", qmin, qmax);
         /* The list separately, so neither line is long enough to be cut. */
@@ -2418,6 +2816,8 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             .x       = (int16_t)rd16(buf + 1),
             .y       = (int16_t)rd16(buf + 3),
         };
+        c->ptr_x = ev.x;
+        c->ptr_y = ev.y;
         espix_display_input(&ev);
         return true;                        /* its damage wakes the loop */
     }
@@ -2720,24 +3120,39 @@ static void rfb_serve(int fd)
     c.qlevel = -1;              /* nothing offered yet, and Tight is not assumed */
     c.pf = pf_default();
 
-    c.stage = stage_alloc((size_t)cw * ch * sizeof(espix_px_t));
-    c.row   = stage_alloc((size_t)cw * 4);
-    c.out   = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (s_keep.tile != NULL && s_keep.w == cw && s_keep.h == ch) {
+        c.tile = s_keep.tile;
+        c.row  = s_keep.row;
+        c.out  = s_keep.out;
+        memset(&s_keep, 0, sizeof(s_keep));
+    } else {
+        keep_drop();
+        c.tile = heap_caps_malloc((size_t)ZRLE_TILE * ZRLE_TILE * sizeof(espix_px_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (c.tile == NULL) {
+            c.tile = conn_alloc((size_t)ZRLE_TILE * ZRLE_TILE * sizeof(espix_px_t));
+        }
+        c.row  = conn_alloc((size_t)cw * 4);
+    }
+    if (c.out == NULL) {
+        c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     if (c.out == NULL) {
         c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     }
 
-    if (c.stage == NULL || c.out == NULL || c.row == NULL) {
+    c.cur = heap_caps_calloc(1, sizeof(*c.cur), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (c.tile == NULL || c.out == NULL || c.row == NULL || c.cur == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no memory for a connection");
-        heap_caps_free(c.stage);
+        heap_caps_free(c.cur);
+        heap_caps_free(c.tile);
         heap_caps_free(c.out);
         heap_caps_free(c.row);
         return;
     }
 
-    /* What stage and row were sized for; a change here is a live resize. */
-    c.stage_w = cw;
-    c.stage_h = ch;
+    /* What row and the client were set up for; a change here is a live resize. */
+    c.fb_w = cw;
+    c.fb_h = ch;
 
     /*
      * Timed, because it is what tells the two failures apart: a client that
@@ -2822,9 +3237,19 @@ static void rfb_serve(int fd)
     latency_want(false);
 
 done:
-    heap_caps_free(c.stage);
-    heap_caps_free(c.out);
-    heap_caps_free(c.row);
+    if (c.cursor_enc) {
+        cursor_remote(false);
+    }
+    heap_caps_free(c.cur);
+    /* Internal RAM is not kept: there is too little of it to hold for a viewer to come back. */
+    if (esp_ptr_external_ram(c.tile) && esp_ptr_external_ram(c.row) && esp_ptr_external_ram(c.out)) {
+        s_keep = (typeof(s_keep)){ c.tile, c.row, c.out, c.fb_w, c.fb_h };
+    } else {
+        heap_caps_free(c.tile);
+        heap_caps_free(c.out);
+        heap_caps_free(c.row);
+    }
+    zrle_free(&c);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2940,6 +3365,19 @@ static void rfb_task(void *arg)
 
     close(s_listen_fd);
     s_listen_fd = -1;
+    keep_drop();
+
+    /* The wake eventfd too, once no damage can poke it: the hook is cleared, and runs only under the lock. */
+    espix_display_set_damage_hook(NULL);
+    espix_canvas_t *cv = espix_display_canvas();
+    if (cv != NULL) {
+        espix_canvas_lock(cv);
+        espix_canvas_unlock(cv);
+    }
+    if (s_wake_fd >= 0) {
+        close(s_wake_fd);
+        s_wake_fd = -1;
+    }
     espix_task_exited(&s_exit);
 }
 
@@ -3041,7 +3479,7 @@ esp_err_t espix_display_rfb_listen(uint16_t port)
      * next to a core that is a third idle.
      */
     (void)espix_kthread_start(&(const espix_kthread_t){
-        .name = "espix:vnc", .fn = rfb_task, .stack = 8192, .priority = 4,
+        .name = "espix:vnc", .fn = rfb_task, .stack = 16384, .priority = 4,
         .core = 1 }, &s_exit.task);
     if (s_exit.task == NULL) {
         s_run = false;

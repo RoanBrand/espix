@@ -111,28 +111,35 @@ void espix_canvas_fill(espix_canvas_t *c, espix_rect_t r, espix_px_t px);
 void espix_canvas_blit(espix_canvas_t *c, int dst_x, int dst_y,
                        const espix_px_t *src, int src_w, int src_h, int src_stride);
 void espix_canvas_outline(espix_canvas_t *c, espix_rect_t r, espix_px_t px);
+/* The console's 8x16 font (Terminus): a glyph's sixteen rows, leftmost pixel the top bit; NULL: none. */
+const uint8_t *espix_font16(uint32_t cp, bool bold);
+
+/* n 8x16 cells from x, y, glyphs[i] in fg[i] on bg[i] (a NULL glyph is background); damaged as one. */
+void espix_canvas_cells16(espix_canvas_t *c, int x, int y, int n, const uint8_t *const *glyphs,
+                          const espix_px_t *fg, const espix_px_t *bg);
+
 void espix_canvas_text(espix_canvas_t *c, int x, int y, const char *s,
                        espix_px_t fg, espix_px_t bg);
 
 /* Damage: the rectangles changed since the last drain. */
 /*
- * Move the pixels that are in `r` from (sx, sy), and note that they moved.
- *
- * The move is the point and the note is the second half of it. A dragged window
- * is the same pixels somewhere else, so the canvas should slide them rather than
- * repaint them -- which measured 5.7 ms a motion as a fill and a blit, and is
- * well under one as a row-wise memmove. And a *client* that already has those
+ * Move the pixels that are in `r` from (sx, sy), and note that they moved: a scroll. The
+ * canvas slides them rather than repainting them, and a *client* that already has those
  * pixels can be told to move them too, which is CopyRect.
  *
- * The destination is not marked as damaged: an accelerated backend sends the
- * copy as the update for those pixels and must not also send them. So a caller
- * has to repair whatever this did *not* cover -- the strips it left behind.
+ * The destination is not marked as damaged: the copy is the update for those pixels. Damage
+ * not yet sent goes with it -- what was under the source is carried to the destination -- so
+ * a caller repairs only what the move did *not* cover: the rows it uncovered.
  *
  * The source and the destination must both be inside the canvas.
  */
 void   espix_canvas_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy);
 
-/* The note without the move, for a caller that has already painted the pixels. */
+/*
+ * The note without the move, for a caller that has already painted the pixels: a dragged
+ * rectangle. Its next motion before an update continues the same note, so a fast drag is
+ * still one copy from where the client last saw it.
+ */
 void   espix_canvas_moved(espix_canvas_t *c, espix_rect_t r, int sx, int sy);
 size_t espix_canvas_move_take(espix_canvas_t *c, espix_move_t *out, size_t max);
 void   espix_canvas_move_clear(espix_canvas_t *c);
@@ -153,19 +160,69 @@ void         espix_canvas_set_photo(espix_canvas_t *c, espix_rect_t r,
 espix_rect_t espix_canvas_photo(const espix_canvas_t *c);
 size_t       espix_canvas_photo_jpeg(const espix_canvas_t *c, uint8_t *out, size_t cap);
 
+/*
+ * The pointer, which the canvas holds as a sprite and a place, never as pixels: a backend draws
+ * it into what it sends, or has the viewer draw it (RFB's Cursor pseudo-encoding). Its owner
+ * sets the shape -- w x h, the hotspot at hx,hy, mask 1 where px is drawn -- and moves it; the
+ * box it leaves and the one it takes are damage, unless the viewer draws it. gen counts every
+ * new shape and every show or hide. All under the canvas lock.
+ */
+#define ESPIX_CURSOR_W 16
+#define ESPIX_CURSOR_H 24
+typedef struct {
+    bool       shown;
+    int        x, y;                /* the hotspot on the canvas */
+    int        w, h, hx, hy;
+    uint32_t   gen;
+    espix_px_t px[ESPIX_CURSOR_W * ESPIX_CURSOR_H];
+    uint8_t    mask[ESPIX_CURSOR_W * ESPIX_CURSOR_H];
+} espix_cursor_t;
+void                  espix_canvas_cursor_shape(espix_canvas_t *c, int w, int h, int hx, int hy,
+                                                const espix_px_t *px, const uint8_t *mask);
+void                  espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bool shown);
+const espix_cursor_t *espix_canvas_cursor_get(const espix_canvas_t *c);
+/* Its box on the canvas, empty when hidden. */
+espix_rect_t          espix_canvas_cursor(const espix_canvas_t *c);
+/* The viewer draws it: a move is not damage. */
+void                  espix_canvas_cursor_remote(espix_canvas_t *c, bool on);
+bool                  espix_canvas_cursor_is_remote(const espix_canvas_t *c);
+/* The backend took (or will take) pixels beyond the damage -- a whole frame, or a moved rectangle
+ * put back as damage -- for an owner that left part of the canvas stale while a viewer had it by
+ * copies, and the count of those. Both under the lock. */
+void                  espix_canvas_mark_full(espix_canvas_t *c);
+uint32_t              espix_canvas_full_reads(const espix_canvas_t *c);
+/* Pixels the owner has left undrawn while a viewer has them by copies (empty: none). Damage never
+ * folds into them, and a damage list that collapses over them counts as a full read. Under the lock. */
+void                  espix_canvas_set_hole(espix_canvas_t *c, espix_rect_t r);
+/* The sprite drawn over px (stride in pixels), which holds w x h of the canvas from x0,y0. */
+void                  espix_cursor_draw(const espix_cursor_t *k, espix_px_t *px, int stride,
+                                        int x0, int y0, int w, int h);
+
 void   espix_display_set_damage_hook(espix_display_damage_hook_t fn);
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max);
 void   espix_canvas_damage_clear(espix_canvas_t *c);
-bool   espix_canvas_damaged(const espix_canvas_t *c);
 
 /*
- * The sixteen ANSI colours as RGB565, for the terminal's SGR.
- *
- * Here rather than in the terminal or in each renderer because a colour is a
- * pixel and this service is what owns pixels -- and because two renderers, the
- * console and a desktop window, have to agree about what colour 4 is.
+ * Frames, for pacing: every change to the canvas counts one, and the backend marks what it has
+ * taken (under the lock) and says so (after it). A drawer that waits for its change to be taken
+ * draws no faster than a viewer asks, which is a frame callback.
  */
-espix_px_t espix_ansi_colour(uint8_t index);
+typedef void (*espix_display_taken_hook_t)(void);
+/*
+ * The backend reading the pixels of `r` (what it took), between these, with the lock let go:
+ * drawing goes on, and its damage goes next time. A move meanwhile is still a copy, but where its
+ * source meets `r` the client may get torn pixels, so that part is damage at the destination; and
+ * a resize keeps the pixels being read until the end. Both under the lock.
+ */
+void     espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_t n);
+void     espix_canvas_read_end(espix_canvas_t *c);
+uint32_t espix_canvas_seq(const espix_canvas_t *c);
+void     espix_canvas_mark_taken(espix_canvas_t *c);
+void     espix_display_set_taken_hook(espix_display_taken_hook_t fn);
+void     espix_display_taken(void);
+/* Has the backend taken the canvas up to seq? True with no viewer: nobody is waiting for it. */
+bool     espix_display_frame_taken(uint32_t seq);
+bool   espix_canvas_damaged(const espix_canvas_t *c);
 
 /* ------------------------------------------------------------------ */
 /* Benchmark                                                           */
@@ -196,8 +253,18 @@ typedef struct {
 /* Fills up to `max` rows and returns how many. Allocates its own buffers. */
 size_t espix_display_bench(espix_display_bench_t *out, size_t max);
 
-/* Why the accelerator was retired (a lost transaction, with its geometry), or NULL. */
+/* A late PPA transaction the accelerator is waiting for, or how many there were this boot; NULL: none. */
 const char *espix_display_accel_fault(void);
+
+/* Below this many pixels the CPU beats the accelerator (measured: see docs/DISPLAY.md). */
+#define ESPIX_DISPLAY_ACCEL_MIN_PX 2048
+
+/*
+ * A fill of the caller's own w x h picture (stride w, cache-line aligned, buf_size bytes as a
+ * surface has), by the accelerator when it pays and is free. False: it was not done, so draw
+ * it in software. For a renderer's own draw unit; everything else fills a surface.
+ */
+bool espix_display_accel_fill(espix_px_t *px, int w, int h, espix_rect_t r, espix_px_t v);
 
 /* PPA blits checked pixel by pixel: the recorded hang's geometry, then `iters` random; failures or -1. */
 int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len);
@@ -384,8 +451,8 @@ bool espix_image_bench(espix_display_bench_t *row, const uint8_t *jpg, size_t le
 /* ------------------------------------------------------------------ */
 
 /*
- * One event queue, many sources: today the RFB connection, later USB HID and
- * touch. The desktop consumes the queue and knows nothing about where an
+ * One event queue, many sources: the RFB connection and USB HID, later touch.
+ * The desktop consumes the queue and knows nothing about where an
  * event came from -- which is the whole reason a remote mouse works before a
  * local one exists.
  */
@@ -403,6 +470,21 @@ typedef enum {
     ESPIX_INPUT_MOTION,
 
     ESPIX_INPUT_KEY,
+
+    /* An app window's close button (espix_gfx); no source posts it. */
+    ESPIX_INPUT_CLOSE,
+
+    /* An app window's content resized to x by y (espix_gfx); the next lock has it. */
+    ESPIX_INPUT_RESIZE,
+
+    /* What the app last presented has been taken: a good time to draw the next (espix_gfx). */
+    ESPIX_INPUT_FRAME,
+
+    /* An app window gained (x 1) or lost (x 0) the keyboard (espix_gfx). */
+    ESPIX_INPUT_FOCUS,
+
+    /* The pointer left an app window's content (espix_gfx). */
+    ESPIX_INPUT_LEAVE,
 } espix_input_kind_t;
 
 typedef struct {
@@ -476,12 +558,20 @@ typedef struct {
      * is refused and logged, and the canvas stays as it was.
      */
     int full_w, full_h;
+    /*
+     * Drawn, not photographed: a viewer gets these pixels exactly, never as a lossy JPEG
+     * guessed from their colours. Where the owner names a picture (espix_canvas_set_photo),
+     * that picture may still go as its own JPEG.
+     */
+    bool lossless;
     void *ctx;
 } espix_screen_t;
 
 esp_err_t   espix_display_claim(const espix_screen_t *screen);
 void        espix_display_release(const espix_screen_t *screen);
 const char *espix_display_owner(void);   /* "" when the default content is up */
+/* Whether the screen's owner asked for its pixels exactly; see espix_screen_t. */
+bool        espix_display_lossless(void);
 
 /*
  * Is this screen the one being rendered?
@@ -520,6 +610,14 @@ void espix_display_set_default(const espix_display_default_t *def);
  * a general "keep the console down".
  */
 void espix_display_hold(bool on);
+
+/*
+ * Put back a size an app borrowed (espix_gfx_open_mode()) that its release
+ * could not, for want of memory: the process layer calls it once an app's
+ * memory is returned.
+ */
+void espix_display_settle(void);
+
 void espix_display_viewer_attached(void);
 void espix_display_viewer_detached(void);
 

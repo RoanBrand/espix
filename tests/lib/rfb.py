@@ -33,12 +33,14 @@ red.
 import socket
 import struct
 import time
+import zlib
 
 # RFB encoding numbers, and the pixel format asked for at handshake.
 ENC_RAW = 0
 ENC_COPYRECT = 1
 ENC_HEXTILE = 5
 ENC_TIGHT = 7
+ENC_ZRLE = 16
 
 # Tight's ten quality levels, as pseudo-encodings: -32 is level 0 (lossless) and
 # -23 is level 9. Sending them is a client saying it will take a lossy update,
@@ -48,6 +50,8 @@ ENC_TIGHT_QUALITY = list(range(-32, -22))
 # under a live connection with it. The value is TigerVNC's, so the test client
 # and the real one agree.
 ENC_EXTENDED_DESKTOP_SIZE = -308
+ENC_CURSOR = -239
+ENC_POINTER_POS = -232
 
 # The VNC authentication challenge: DES with the password left-justified and the
 # *bits of each byte* reversed, which is the one detail of this that is not
@@ -126,7 +130,8 @@ class Reader:
 
 class Rfb:
     def __init__(self, host, port=5900, password=DEFAULT_PASSWORD, timeout=30.0,
-                 raw_only=False, copyrect=True, eds=False, tight=False):
+                 raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False,
+                 hextile=True):
         self.host = host
         self.port = port
         self.password = password
@@ -139,6 +144,14 @@ class Rfb:
         # rectangle landed -- which is fine for the question this mode exists to
         # answer, which is what Tight costs the *server* in bytes and updates.
         self.tight = tight
+        # ZRLE: palettes and runs through one zlib stream, as TigerVNC and macOS ask for it.
+        self.zrle = zrle
+        self.hextile = hextile
+        self._zlib = None
+        # Draw the pointer here, from the shape the server sends (Cursor, PointerPos).
+        self.cursor = cursor
+        self.cursor_shape = None        # (w, h, hotspot x, hotspot y, opaque pixels)
+        self.pointer_pos = None
         # Write each Tight JPEG out where a real decoder can be pointed at it.
         # The server's bytes are the one thing a client that skips payloads
         # cannot judge, and a JPEG a viewer cannot decode is a frozen screen.
@@ -217,8 +230,14 @@ class Rfb:
             encodings = [ENC_HEXTILE, ENC_COPYRECT, ENC_RAW]
         else:
             encodings = [ENC_HEXTILE, ENC_RAW]
+        if self.zrle and not self.raw_only:
+            encodings.insert(0, ENC_ZRLE)
+        if not self.hextile:
+            encodings = [e for e in encodings if e != ENC_HEXTILE]
         if self.eds:
             encodings.append(ENC_EXTENDED_DESKTOP_SIZE)
+        if self.cursor:
+            encodings += [ENC_CURSOR, ENC_POINTER_POS]
         self.sock.sendall(bytes([2, 0]) + struct.pack(">H", len(encodings)) +
                           b"".join(struct.pack(">i", e) for e in encodings))
         return self
@@ -321,10 +340,18 @@ class Rfb:
                         self._hextile(fb, x, y, w, h, r)
                     elif enc == ENC_COPYRECT:
                         self._copyrect(fb, x, y, w, h, r)
+                    elif enc == ENC_ZRLE:
+                        self._zrle(fb, x, y, w, h, r)
                     elif enc == ENC_TIGHT:
                         self._tight(r, w, h)
                     elif enc == ENC_EXTENDED_DESKTOP_SIZE:
                         self._extended_desktop_size(r)
+                    elif enc == ENC_CURSOR:
+                        r.take(w * h * 4)
+                        mask = r.take(((w + 7) // 8) * h)
+                        self.cursor_shape = (w, h, x, y, sum(bin(b).count("1") for b in mask))
+                    elif enc == ENC_POINTER_POS:
+                        self.pointer_pos = (x, y)
                     else:
                         raise RfbError("server sent encoding %d, unasked" % enc)
                 self.wire["bytes"] += r.consumed - start
@@ -348,7 +375,10 @@ class Rfb:
         this framebuffer, which is the whole point -- a dragged window costs a
         header instead of a rectangle of pixels."""
         sx, sy = r.u16(), r.u16()
-        for row in range(h):
+        # Overlapping, as a dragged window is: moving down, the last row first, or a row is
+        # written before it has been read. Within a row the slice is copied before it lands.
+        rows = range(h - 1, -1, -1) if y > sy else range(h)
+        for row in rows:
             src = ((sy + row) * self.width + sx) * 4
             dst = ((y + row) * self.width + x) * 4
             fb[dst:dst + w * 4] = fb[src:src + w * 4]
@@ -419,6 +449,70 @@ class Rfb:
             if b & 0x80:
                 n |= r.byte() << 14
         return n
+
+    def _zrle(self, fb, x, y, w, h, r):
+        """RFC 6143 7.7.6: a length, then zlib data that continues one stream per connection.
+        Pixels are 3-byte CPIXELs for this 32bpp, depth-24 format."""
+        n = r.u32()
+        if self._zlib is None:
+            self._zlib = zlib.decompressobj()
+        data = self._zlib.decompress(r.take(n))
+        p = 0
+
+        def cpix():
+            nonlocal p
+            v = data[p:p + 3] + b"\x00"
+            p += 3
+            return v
+
+        def run():
+            nonlocal p
+            total = 1
+            while True:
+                b = data[p]
+                p += 1
+                total += b
+                if b != 255:
+                    return total
+
+        for ty in range(0, h, 64):
+            th = min(64, h - ty)
+            for tx in range(0, w, 64):
+                tw = min(64, w - tx)
+                sub = data[p]
+                p += 1
+                tile = []
+                if sub == 0:
+                    tile = [cpix() for _ in range(tw * th)]
+                elif sub == 1:
+                    tile = [cpix()] * (tw * th)
+                elif 2 <= sub <= 16:
+                    pal = [cpix() for _ in range(sub)]
+                    bits = 1 if sub == 2 else 2 if sub <= 4 else 4
+                    for _ in range(th):
+                        acc, nb, row = 0, 0, []
+                        while len(row) < tw:
+                            if nb == 0:
+                                acc, nb = data[p], 8
+                                p += 1
+                            nb -= bits
+                            row.append(pal[(acc >> nb) & ((1 << bits) - 1)])
+                        tile += row
+                elif sub == 128:
+                    while len(tile) < tw * th:
+                        c = cpix()
+                        tile += [c] * run()
+                elif sub >= 130:
+                    pal = [cpix() for _ in range(sub - 128)]
+                    while len(tile) < tw * th:
+                        i = data[p]
+                        p += 1
+                        tile += [pal[i & 0x7F]] * (run() if i & 0x80 else 1)
+                else:
+                    raise RfbError("ZRLE subencoding %d" % sub)
+                for row in range(th):
+                    o = ((y + ty + row) * self.width + x + tx) * 4
+                    fb[o:o + tw * 4] = b"".join(tile[row * tw:(row + 1) * tw])
 
     def _raw(self, fb, x, y, w, h, r):
         data = r.take(w * h * 4)
@@ -499,59 +593,47 @@ def count_differing(a, b):
     return sum(1 for i in range(0, len(a), 4) if a[i:i + 4] != b[i:i + 4])
 
 
-def load_font(path="components/espix_display/font8x8.c"):
-    """The 8x8 font, read out of the C table it lives in.
+def load_font(path="components/espix_display/font_console.c"):
+    """The console's 8x16 font (Terminus, regular), read out of the C table it lives in.
 
-    `espix_font8x8[128][8]`, one byte a row, bit 0 the leftmost pixel -- which is
-    the only thing about it that cannot be guessed and is worth the comment it
-    has in the source.
+    A dict from sixteen row bytes, the leftmost pixel in the top bit, to the
+    character -- what `read_screen` matches a cell against.
     """
     import re
 
-    glyphs = []
     with open(path) as f:
-        for line in f:
-            found = re.findall(r"0x([0-9A-Fa-f]{2})", line)
-            if len(found) == 8:
-                glyphs.append(tuple(int(v, 16) for v in found))
-    if len(glyphs) < 128:
-        raise RfbError("font table looks wrong: %d glyphs" % len(glyphs))
-    return glyphs
+        src = f.read()
+    cps = [int(v, 16) for v in re.findall(r"0x([0-9A-F]{4,5})",
+                                          re.search(r"espix_font16_cps\[.*?\] = \{(.*?)\};", src, re.S).group(1))]
+    table = re.search(r"espix_font16_regular\[.*?\] = \{(.*?)\n\};", src, re.S).group(1)
+    rows = [tuple(int(v, 16) for v in re.findall(r"0x([0-9a-f]{2})", line))
+            for line in table.strip().split("\n")]
+    if len(rows) != len(cps) or any(len(r) != 16 for r in rows):
+        raise RfbError("font table looks wrong: %d code points, %d glyphs" % (len(cps), len(rows)))
+    font = {}
+    for cp, bits in zip(cps, rows):
+        if any(bits):
+            font.setdefault(bits, chr(cp))     # where two glyphs are one bitmap, the lower code point: '-' over '–'
+    return font
 
 
-def _cell_bits(fb, w, x, y, fg):
-    fgs = (fg,) if isinstance(fg[0], int) else tuple(fg)
-    rows = []
-    for r in range(8):
-        bits = 0
-        for c in range(8):
-            if pixel(fb, w, x + c, y + r) in fgs:
-                bits |= 1 << c
-        rows.append(bits)
-    return tuple(rows)
-
-
-def read_screen(fb, w, cols, rows, origin, fg, font):
-    """`fg` is a colour, or several: a panel uses a bright one for the text, a
-    brighter one for headings and a dim one for what is disabled, and all three
-    are the same glyphs."""
-    fgs = (fg,) if isinstance(fg[0], int) else tuple(fg)
-    """Decode a grid of cells back into text.
+def read_screen(fb, w, cols, rows, origin, bg, font):
+    """Decode a grid of 8x16 cells back into text.
 
     This is what makes "the console printed the command" a test rather than a
     count of lit pixels that happened to go up: the screen is read the same way
-    it was written, through the font, and the result is a string.
+    it was written, through the font. A pixel is ink when it is not the
+    background colour `bg`; bold and coloured text read the same as plain only
+    where the glyphs agree, which for a check of plain output is the point.
     """
-    lookup = {bits: i for i, bits in enumerate(font)}
     lines = []
     for r in range(rows):
         line = ""
         for c in range(cols):
-            bits = _cell_bits(fb, w, origin[0] + c * 8, origin[1] + r * 8, fgs)
-            if bits == (0,) * 8:
-                line += " "
-            else:
-                line += chr(lookup.get(bits, ord("?")))
+            x0, y0 = origin[0] + c * 8, origin[1] + r * 16
+            bits = tuple(sum((0x80 >> x) for x in range(8) if pixel(fb, w, x0 + x, y0 + y) != bg)
+                         for y in range(16))
+            line += " " if not any(bits) else font.get(bits, "?")
         lines.append(line.rstrip())
     return lines
 

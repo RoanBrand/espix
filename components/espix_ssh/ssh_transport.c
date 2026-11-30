@@ -204,6 +204,9 @@ void ssh_skip(ssh_buf_t *b, size_t len)
  */
 #define PARTIAL_READ_TIMEOUT_MS 5000
 
+/* How long teardown lets the client hang up first, as close_gracefully()'s drain does. */
+#define RX_LINGER_MS 600
+
 /*
  * How long a peer may refuse to drain before a send is given up on. Longer than
  * the read side's patience because the causes differ: a stalled read is a peer
@@ -222,17 +225,22 @@ void ssh_skip(ssh_buf_t *b, size_t len)
  * task, which is what keeps the crypto single threaded.
  */
 
+/* The counters are each one side's, released after its bytes and acquired before the other side's. */
 static size_t rx_used(const ssh_conn_t *c)
 {
-    return (size_t)(c->rx_head - c->rx_tail);
+    return (size_t)(__atomic_load_n(&c->rx_head, __ATOMIC_ACQUIRE) -
+                    __atomic_load_n(&c->rx_tail, __ATOMIC_ACQUIRE));
 }
 
 static void rx_push(ssh_conn_t *c, const uint8_t *src, size_t n)
 {
-    for (size_t i = 0; i < n; i++) {
-        c->rx_buf[(c->rx_head + (uint32_t)i) % SSH_RX_RING] = src[i];
-    }
-    c->rx_head += (uint32_t)n;
+    const uint32_t head  = c->rx_head;
+    const size_t   at    = head % SSH_RX_RING;
+    const size_t   first = (n < SSH_RX_RING - at) ? n : SSH_RX_RING - at;
+
+    memcpy(c->rx_buf + at, src, first);
+    memcpy(c->rx_buf, src + first, n - first);
+    __atomic_store_n(&c->rx_head, head + (uint32_t)n, __ATOMIC_RELEASE);
 }
 
 static size_t rx_pop(ssh_conn_t *c, uint8_t *dst, size_t n)
@@ -241,10 +249,13 @@ static size_t rx_pop(ssh_conn_t *c, uint8_t *dst, size_t n)
     if (n > have) {
         n = have;
     }
-    for (size_t i = 0; i < n; i++) {
-        dst[i] = c->rx_buf[(c->rx_tail + (uint32_t)i) % SSH_RX_RING];
-    }
-    c->rx_tail += (uint32_t)n;
+    const uint32_t tail  = c->rx_tail;
+    const size_t   at    = tail % SSH_RX_RING;
+    const size_t   first = (n < SSH_RX_RING - at) ? n : SSH_RX_RING - at;
+
+    memcpy(dst, c->rx_buf + at, first);
+    memcpy(dst + first, c->rx_buf, n - first);
+    __atomic_store_n(&c->rx_tail, tail + (uint32_t)n, __ATOMIC_RELEASE);
     return n;
 }
 
@@ -287,7 +298,10 @@ static void ssh_reader_task(void *arg)
     uint8_t     tmp[512];
 
     while (!c->rx_stop) {
-        if (c->rx_dispatch != NULL) {
+        /* Lingering: what the client still sends on its way out is taken and dropped, unread. */
+        const bool linger = c->rx_linger;
+
+        if (c->rx_dispatch != NULL && !linger) {
             xSemaphoreTake(c->rx_parse, portMAX_DELAY);
             if (c->rx_held && c->rx_dispatch != NULL &&
                 c->rx_dispatch(c->rx_ctx, NULL, SSH_RX_RESUME) != SSH_RX_HOLD) {
@@ -302,20 +316,22 @@ static void ssh_reader_task(void *arg)
          * task before the handoff, or a held dispatcher after it. Both wake this
          * when there is room, and so does teardown.
          */
-        if (rx_used(c) >= SSH_RX_RING || (c->rx_held && c->rx_dispatch != NULL)) {
+        if (!linger && (rx_used(c) >= SSH_RX_RING || (c->rx_held && c->rx_dispatch != NULL))) {
             (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
             continue;
         }
 
-        size_t want = SSH_RX_RING - rx_used(c);
+        size_t want = linger ? sizeof(tmp) : SSH_RX_RING - rx_used(c);
         if (want > sizeof(tmp)) {
             want = sizeof(tmp);
         }
 
         const ssize_t n = recv(c->fd, tmp, want, 0);
         if (n > 0) {
-            rx_push(c, tmp, (size_t)n);
-            rx_arrived(c);
+            if (!linger) {
+                rx_push(c, tmp, (size_t)n);
+                rx_arrived(c);
+            }
             continue;
         }
         if (n < 0 && errno == EINTR) {
@@ -352,6 +368,7 @@ void ssh_rx_handoff(ssh_conn_t *c, int (*fn)(void *ctx, const uint8_t *payload, 
 {
     /* What is already whole in the ring is dispatched here: the reader may be in recv() with nothing new to come. */
     xSemaphoreTake(c->rx_parse, portMAX_DELAY);
+    c->rx_wake     = NULL;              /* the dispatcher has the input now, not the connection task */
     c->rx_ctx      = ctx;
     c->rx_dispatch = fn;
     dispatch_ready(c);
@@ -365,9 +382,7 @@ void ssh_rx_handoff(ssh_conn_t *c, int (*fn)(void *ctx, const uint8_t *payload, 
 
 void ssh_rx_resume(ssh_conn_t *c)
 {
-    if (c->rx_exit.task != NULL) {
-        (void)xTaskNotifyGive(c->rx_exit.task);
-    }
+    (void)espix_task_exit_notify(&c->rx_exit);
 }
 
 esp_err_t ssh_rx_start(ssh_conn_t *c)
@@ -445,26 +460,42 @@ bool ssh_rx_wait(ssh_conn_t *c, uint32_t timeout_ms)
     return rx_used(c) > 0;
 }
 
-void ssh_rx_stop(ssh_conn_t *c)
+bool ssh_rx_stop(ssh_conn_t *c)
 {
-    if (c->rx_exit.task != NULL) {
-        /*
-         * Both ways out of the reader: the shutdown ends recv(), and the flag
-         * with a notify ends a wait for room in a full ring, which the shutdown
-         * cannot reach.
-         */
-        c->rx_stop = true;
-        (void)xTaskNotifyGive(c->rx_exit.task);
-        (void)shutdown(c->fd, SHUT_RD);     /* the reader's recv() returns 0 */
+    /*
+     * The client hangs up first: having had our close, it sends its own and goes, and the reader
+     * takes that and sees the end. Shutting the read side instead answers those last packets
+     * with a reset, and the client says "closed by remote host" -- which is what
+     * close_gracefully() was written to stop, before the reader had the socket.
+     */
+    c->rx_linger = true;
+    (void)espix_task_exit_notify(&c->rx_exit);     /* out of a wait for room */
+    if (espix_task_exit_wait(&c->rx_exit, RX_LINGER_MS)) {
+        goto stopped;
+    }
 
-        if (!espix_task_exit_wait(&c->rx_exit, 2000)) {
-            /* It did not come back. Leaking the ring is better than freeing
-             * memory a live task is still reading from. */
-            espix_klog(ESPIX_KLOG_WARN, TAG, "connection reader did not stop");
-            return;
+    /*
+     * Every way out of the reader: the shutdown ends recv(), the flag with a notify ends a wait
+     * for room in a full ring, which the shutdown cannot reach, and the flag ends write_all()'s
+     * wait on a peer that stopped reading.
+     */
+    c->rx_stop = true;
+    if (espix_task_exit_notify(&c->rx_exit)) {
+        (void)shutdown(c->fd, SHUT_RD);     /* the reader's recv() returns 0 */
+    }
+
+    /* Even with no handle: a reader on its way out has cleared it before its give. */
+    if (!espix_task_exit_wait(&c->rx_exit, 2000)) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "connection reader slow to stop; shutting the socket");
+        (void)shutdown(c->fd, SHUT_RDWR);  /* a send of its own, too */
+        if (!espix_task_exit_wait(&c->rx_exit, 30000)) {
+            /* Leaking is better than freeing memory a live task still uses: the callers too. */
+            espix_klog(ESPIX_KLOG_WARN, TAG, "connection reader did not stop; leaking the connection");
+            return false;
         }
     }
 
+stopped:
     espix_task_exit_deinit(&c->rx_exit);
     if (c->rx_data != NULL) {
         vSemaphoreDelete(c->rx_data);
@@ -478,6 +509,7 @@ void ssh_rx_stop(ssh_conn_t *c)
         heap_caps_free(c->rx_buf);
         c->rx_buf = NULL;
     }
+    return true;
 }
 
 static esp_err_t read_exact(ssh_conn_t *c, void *dst, size_t len)
@@ -489,10 +521,7 @@ static esp_err_t read_exact(ssh_conn_t *c, void *dst, size_t len)
         const size_t n = rx_pop(c, p + got, len - got);
         if (n > 0) {
             got += n;
-            /* Room again: wake the reader if it is waiting on space. */
-            if (c->rx_exit.task != NULL) {
-                (void)xTaskNotifyGive(c->rx_exit.task);
-            }
+            (void)espix_task_exit_notify(&c->rx_exit);     /* room again, for a reader waiting on it */
             continue;
         }
 
@@ -509,10 +538,21 @@ static esp_err_t read_exact(ssh_conn_t *c, void *dst, size_t len)
          * peer that stopped mid-message is broken or gone. Progress resets the
          * patience on the next time round.
          */
-        const TickType_t wait = (got == 0)
-                                    ? portMAX_DELAY
-                                    : pdMS_TO_TICKS(PARTIAL_READ_TIMEOUT_MS);
+        TickType_t wait = (got == 0) ? portMAX_DELAY : pdMS_TO_TICKS(PARTIAL_READ_TIMEOUT_MS);
+
+        /* Before a login, though, idle is a connection slot held by nobody. */
+        if (got == 0 && c->login_by != 0) {
+            const int64_t left = c->login_by - esp_timer_get_time();
+            if (left <= 0) {
+                espix_klog(ESPIX_KLOG_INFO, TAG, "no login within the grace time; closing");
+                return ESP_ERR_TIMEOUT;
+            }
+            wait = pdMS_TO_TICKS(left / 1000) + 1;
+        }
         if (xSemaphoreTake(c->rx_data, wait) != pdTRUE) {
+            if (got == 0) {
+                continue;               /* the grace time, looked at again above */
+            }
             espix_klog(ESPIX_KLOG_WARN, TAG,
                        "peer stopped %u bytes into a %u-byte packet",
                        (unsigned)got, (unsigned)len);
@@ -558,14 +598,19 @@ static esp_err_t read_exact(ssh_conn_t *c, void *dst, size_t len)
  * s_console_out in espix_kernel/klog.c: the first draft of this logged at WARN
  * and re-entered write_all() from inside its own half-sent packet.
  */
-static esp_err_t write_all(int fd, const void *src, size_t len)
+/* How long a stopping process may go on finishing a packet it started: with a 50 ms send
+ * timeout either side, inside the 250 ms a kill gives it to unwind. */
+#define STOP_FINISH_MS 100
+
+static esp_err_t write_all(ssh_conn_t *c, const void *src, size_t len)
 {
     const uint8_t *p = src;
     size_t         sent = 0;
     int64_t        blocked_since = 0;   /* us; 0 while making progress */
+    int64_t        stop_seen     = 0;   /* us; when the process was first seen stopping */
 
     while (sent < len) {
-        const ssize_t n = send(fd, p + sent, len - sent, 0);
+        const ssize_t n = send(c->fd, p + sent, len - sent, 0);
 
         if (n > 0) {
             sent += (size_t)n;
@@ -611,11 +656,21 @@ static esp_err_t write_all(int fd, const void *src, size_t len)
              * espix_proc_stopping() rather than espix_sigcheck(): the latter
              * runs handlers and can park on SIGSTOP, and neither is safe with a
              * packet half-written and tx_lock held.
+             *
+             * The packet is encrypted by now, its sequence number and counter
+             * spent: abandoned, even unsent, it is a MAC the client cannot
+             * verify, which ends the whole connection over a ^C. So it is given
+             * STOP_FINISH_MS to finish first. Teardown, having asked the reader
+             * to stop, does not wait on a peer that stopped reading.
              */
-            if (espix_proc_stopping()) {
+            if (stop_seen == 0 && espix_proc_stopping()) {
+                stop_seen = now;
+            }
+            if (c->rx_stop || (stop_seen != 0 && now - stop_seen >= (int64_t)STOP_FINISH_MS * 1000)) {
                 espix_klog(ESPIX_KLOG_DEBUG, TAG,
-                           "send interrupted %u bytes into %u; process stopping",
-                           (unsigned)sent, (unsigned)len);
+                           "send interrupted %u bytes into %u; %s",
+                           (unsigned)sent, (unsigned)len,
+                           c->rx_stop ? "connection ending" : "process stopping");
                 return ESP_ERR_INVALID_STATE;
             }
 
@@ -636,7 +691,7 @@ esp_err_t ssh_transport_banner(ssh_conn_t *c)
     char line[SSH_VERSION_MAX];
     int  n = snprintf(line, sizeof(line), "%s\r\n", ssh_server_version);
 
-    if (write_all(c->fd, line, (size_t)n) != ESP_OK) {
+    if (write_all(c, line, (size_t)n) != ESP_OK) {
         return ESP_FAIL;
     }
 
@@ -955,6 +1010,28 @@ static bool mac_equal(const uint8_t *a, const uint8_t *b, size_t len)
     return diff == 0;
 }
 
+/*
+ * CTR over a cache-line-aligned buffer in place, in two calls: the run of whole lines by DMA
+ * straight from PSRAM, the rest -- under a line, so under IDF's 128-byte DMA threshold -- by the
+ * CPU. One call over a length that is not whole lines makes IDF allocate an internal bounce
+ * buffer and copy through it 1600 bytes at a time, every packet. Packets are whole AES blocks,
+ * so the keystream starts each call on a block boundary and the DMA run stays aligned.
+ */
+static bool ctr_in_place(psa_cipher_operation_t *op, uint8_t *buf, size_t len)
+{
+    const size_t body = len & ~(size_t)(SSH_DMA_ALIGN - 1);
+    size_t       got  = 0;
+
+    if (body > 0 && (psa_cipher_update(op, buf, body, buf, body, &got) != PSA_SUCCESS || got != body)) {
+        return false;
+    }
+    if (len > body && (psa_cipher_update(op, buf + body, len - body, buf + body, len - body, &got) != PSA_SUCCESS ||
+                       got != len - body)) {
+        return false;
+    }
+    return true;
+}
+
 esp_err_t ssh_packet_read(ssh_conn_t *c)
 {
     uint8_t header[4];
@@ -999,7 +1076,7 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
          *
          * The assembled version used tx_frame as its scratch space -- and the
          * transmit path keeps tx_frame live across its write_all(), because the
-         * ciphertext it is sending *is* tx_frame + 8. Receive runs under
+         * ciphertext it is sending lives there. Receive runs under
          * rx_lock and transmit under tx_lock, so the two never excluded each
          * other: an inbound packet arriving mid-send overwrote ciphertext that
          * had already been MAC'd, and the peer reported a corrupt MAC an
@@ -1022,11 +1099,7 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
         }
 
         /* Authenticated: only now is it safe to decrypt in place. */
-        size_t produced = 0;
-        if (psa_cipher_update(&c->rx.cipher, c->in_buf, packet_len,
-                              c->in_buf, packet_len,
-                              &produced) != PSA_SUCCESS ||
-            produced != packet_len) {
+        if (!ctr_in_place(&c->rx.cipher, c->in_buf, packet_len)) {
             return ESP_FAIL;
         }
     }
@@ -1108,11 +1181,11 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
      * The tx_frame bound is load-bearing, not merely a sanity check: the whole
      * packet is assembled contiguously in tx_frame and sent in one call, so
      * this is what guarantees the MAC has somewhere to go at
-     * tx_frame + 8 + packet_len.
+     * tx_frame + SSH_DMA_ALIGN + packet_len.
      */
     const size_t aligned = aligned_len(&c->tx, packet_len);
     if ((aligned % blk) != 0 || padding > 255 ||
-        packet_len + SSH_MAC_LEN + 8 > sizeof(c->tx_frame)) {
+        SSH_DMA_ALIGN + packet_len + SSH_MAC_LEN > sizeof(c->tx_frame)) {
         espix_klog(ESPIX_KLOG_ERROR, TAG,
                    "framing bug: payload %u padding %u aligned %u blk %u",
                    (unsigned)b->len, (unsigned)padding, (unsigned)aligned,
@@ -1136,7 +1209,7 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
         memcpy(out + 5, b->buf, b->len);
         memset(out + 5 + b->len, 0, padding);   /* zero padding is legal in the clear */
 
-        if (write_all(c->fd, out, 4 + packet_len) != ESP_OK) {
+        if (write_all(c, out, 4 + packet_len) != ESP_OK) {
             return ESP_FAIL;
         }
         c->seq_out++;
@@ -1148,33 +1221,32 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
      * MAC over seq ‖ length ‖ ciphertext. Padding must be random now — it is
      * the only unpredictable material in a short packet.
      */
-    uint8_t *plain = c->tx_frame + 8;
+    /* On a cache line, so the cipher's DMA takes it in place; see ctr_in_place(). */
+    uint8_t *plain = c->tx_frame + SSH_DMA_ALIGN;
+    uint8_t *frame = plain - 8;         /* seq ‖ length ‖ ciphertext ‖ mac */
     plain[0] = (uint8_t)padding;
     memcpy(plain + 1, b->buf, b->len);
     if (psa_generate_random(plain + 1 + b->len, padding) != PSA_SUCCESS) {
         return ESP_FAIL;
     }
 
-    size_t produced = 0;
-    if (psa_cipher_update(&c->tx.cipher, plain, packet_len, plain, packet_len,
-                          &produced) != PSA_SUCCESS || produced != packet_len) {
+    if (!ctr_in_place(&c->tx.cipher, plain, packet_len)) {
         return ESP_FAIL;
     }
 
-    c->tx_frame[0] = (uint8_t)(c->seq_out >> 24);
-    c->tx_frame[1] = (uint8_t)(c->seq_out >> 16);
-    c->tx_frame[2] = (uint8_t)(c->seq_out >> 8);
-    c->tx_frame[3] = (uint8_t)c->seq_out;
-    memcpy(c->tx_frame + 4, len_be, 4);
+    frame[0] = (uint8_t)(c->seq_out >> 24);
+    frame[1] = (uint8_t)(c->seq_out >> 16);
+    frame[2] = (uint8_t)(c->seq_out >> 8);
+    frame[3] = (uint8_t)c->seq_out;
+    memcpy(frame + 4, len_be, 4);
 
     /*
      * The MAC goes straight after the ciphertext, which is where the wire wants
-     * it: tx_frame now holds seq ‖ length ‖ ciphertext ‖ mac, and everything
-     * from offset 4 onwards is the packet exactly as it is sent. The framing
+     * it: the frame now holds seq ‖ length ‖ ciphertext ‖ mac, and everything
+     * from its offset 4 onwards is the packet exactly as it is sent. The framing
      * check above reserved this room.
      */
-    mac_parts(&c->tx, c->tx_frame, 8 + packet_len, NULL, 0, NULL, 0,
-              c->tx_frame + 8 + packet_len);
+    mac_parts(&c->tx, frame, 8 + packet_len, NULL, 0, NULL, 0, plain + packet_len);
 
     /*
      * One send, not three. Each is a mailbox round-trip and a context switch
@@ -1182,8 +1254,7 @@ esp_err_t ssh_packet_write(ssh_conn_t *c, ssh_buf_t *b)
      * ciphertext and MAC separately could put a 60-byte line of app output on
      * the wire as three segments carrying 4, 80 and 32 bytes.
      */
-    if (write_all(c->fd, c->tx_frame + 4,
-                  4 + packet_len + SSH_MAC_LEN) != ESP_OK) {
+    if (write_all(c, frame + 4, 4 + packet_len + SSH_MAC_LEN) != ESP_OK) {
         return ESP_FAIL;
     }
 

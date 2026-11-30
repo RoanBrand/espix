@@ -63,6 +63,11 @@ int espix_fs_admin_check(const char *abs_path, bool changing_owner);
  */
 void espix_fs_claim(const char *abs_path, mode_t mode);
 
+/* A path's mode and owner from one lookup: stat and the permission check want both, and a
+ * lookup can cost the rule's open of the file. `st` as for espix_fs_mode(). */
+void espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mode,
+                         uint16_t *uid, uint16_t *gid);
+
 /* A new file's record as its creator made it, in one write; nothing stored where the rule agrees. */
 esp_err_t espix_fs_stamp(const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid);
 

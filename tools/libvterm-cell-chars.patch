@@ -1,0 +1,18 @@
+vterm.h: let VTERM_MAX_CHARS_PER_CELL be set by the build
+
+A cell carries six code points, base and combining, which is 24 of a screen
+cell's 36 bytes. An embedded build that keeps one combining mark can set it to
+2 and make every cell 20 bytes; the test suite passes either way.
+
+--- a/include/vterm.h
++++ b/include/vterm.h
+@@ -21,7 +21,9 @@
+ /* Any cell can contain at most one basic printing character and 5 combining
+  * characters. This number could be changed but will be ABI-incompatible if
+  * you do */
++#ifndef VTERM_MAX_CHARS_PER_CELL
+ #define VTERM_MAX_CHARS_PER_CELL 6
++#endif
+ 
+ typedef struct VTerm VTerm;
+ typedef struct VTermState VTermState;

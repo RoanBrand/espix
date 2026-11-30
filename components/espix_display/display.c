@@ -34,6 +34,7 @@
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_dma2d.h"
+#include "font_console.h"
 
 #define TAG "display"
 
@@ -123,9 +124,21 @@ struct espix_canvas {
     int              ndamage;
     espix_move_t     moves[ESPIX_DISPLAY_MOVE_MAX];
     int              nmoves;
+    bool             move_follow; /* the one note is a dragged rectangle a next motion continues */
     espix_rect_t     photo;       /* where the owner says a picture is, or empty */
     espix_canvas_photo_jpeg_fn photo_fn;
     void            *photo_ctx;
+    espix_cursor_t   cursor;
+    bool             cursor_remote;   /* the viewer draws it */
+    uint32_t         full_reads;      /* whole canvases the backend has taken */
+    espix_rect_t     hole;            /* pixels the owner has not drawn; damage does not grow into them */
+    uint32_t         seq;         /* one more for every change */
+    uint32_t         taken;       /* the seq the backend has taken everything up to */
+    bool             reading;     /* the backend reads px without the lock */
+    espix_rect_t     read[ESPIX_DISPLAY_DAMAGE_MAX];  /* ...and where */
+    int              nread;
+    espix_px_t      *read_px;     /* the pixels it reads */
+    espix_px_t      *retired;     /* those pixels, resized away while it reads */
 };
 
 /*
@@ -160,6 +173,16 @@ static espix_rect_t rect_union(espix_rect_t a, espix_rect_t b)
     int y0 = a.y < b.y ? a.y : b.y;
     int x1 = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
     int y1 = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+/* Where both are; empty (w or h <= 0) when they do not meet. */
+static espix_rect_t rect_meet(espix_rect_t a, espix_rect_t b)
+{
+    int x0 = a.x > b.x ? a.x : b.x;
+    int y0 = a.y > b.y ? a.y : b.y;
+    int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    int y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
     return (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 };
 }
 
@@ -220,31 +243,6 @@ static void buf_free(void *p)
     if (!ppa_quarantined(p)) {
         heap_caps_free(p);
     }
-}
-
-/*
- * xterm's first sixteen colours, which is what every program means by SGR 30-37
- * and 90-97. The bright half is a separate palette here rather than "the same
- * colour at full volume", because that is what a program asking for 90-97
- * expects to see.
- */
-static const struct {
-    uint8_t r, g, b;
-} s_ansi[16] = {
-    {   0,   0,   0 }, { 170,   0,   0 }, {   0, 170,   0 }, { 170,  85,   0 },
-    {   0,   0, 170 }, { 170,   0, 170 }, {   0, 170, 170 }, { 170, 170, 170 },
-    {  85,  85,  85 }, { 255,  85,  85 }, {  85, 255,  85 }, { 255, 255,  85 },
-    {  85,  85, 255 }, { 255,  85, 255 }, {  85, 255, 255 }, { 255, 255, 255 },
-};
-
-espix_px_t espix_ansi_colour(uint8_t index)
-{
-    const uint8_t i = (uint8_t)(index & 0x0F);
-    const uint8_t r = s_ansi[i].r;
-    const uint8_t g = s_ansi[i].g;
-    const uint8_t b = s_ansi[i].b;
-
-    return (espix_px_t)(((r & 0xF8u) << 8) | ((g & 0xFCu) << 3) | ((b & 0xF8u) >> 3));
 }
 
 espix_canvas_t *espix_canvas_new(int w, int h, const char *name)
@@ -324,14 +322,18 @@ esp_err_t espix_canvas_resize(espix_canvas_t *c, int w, int h)
     c->h       = h;
     c->ndamage = 0;
     c->nmoves  = 0;
+    c->hole    = (espix_rect_t){ 0, 0, 0, 0 };
     c->photo   = (espix_rect_t){ 0, 0, 0, 0 };
     c->photo_fn = NULL;
     espix_canvas_damage(c, (espix_rect_t){ 0, 0, w, h });
 
+    /* The backend's read goes on in the old pixels, freed when it ends. */
+    if (c->reading && old == c->read_px) {
+        c->retired = old;
+        old        = NULL;
+    }
     espix_canvas_unlock(c);
 
-    /* Nothing can still reference it: the swap was under the lock, and no
-     * caller holds a pixel pointer across an unlock. */
     buf_free(old);
     return ESP_OK;
 }
@@ -404,29 +406,51 @@ static void damage_notify(void)
     }
 }
 
+static int64_t rect_area(espix_rect_t r) { return (int64_t)r.w * r.h; }
+
+/* What a fold may add and still be one rectangle rather than two: a few tiles. */
+#define DAMAGE_SLACK (32 * 32)
+
+static bool rect_inside(espix_rect_t in, espix_rect_t out)
+{
+    return in.x >= out.x && in.y >= out.y && in.x + in.w <= out.x + out.w && in.y + in.h <= out.y + out.h;
+}
+
+/* A fold whose box takes in hole pixels neither half had: pixels the owner has not drawn. */
+static bool grows_into_hole(const espix_canvas_t *c, espix_rect_t a, espix_rect_t b, espix_rect_t u)
+{
+    const espix_rect_t uh = rect_meet(u, c->hole);
+
+    if (uh.w <= 0 || uh.h <= 0) {
+        return false;
+    }
+    return !rect_inside(uh, a) && !rect_inside(uh, b);
+}
+
+/*
+ * Fold into what it touches when the box around both adds little, and keep folding: growing can
+ * bring it into contact with another. A fold that would add a lot stays two rectangles -- the
+ * strips a dragged window uncovers are an L, and its box is the whole window -- even where they
+ * overlap a little, which sends those pixels twice. Every fold shortens the list, so it ends.
+ */
 void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
 {
     r = rect_clip(c, r);
     if (r.w <= 0 || r.h <= 0) {
         return;
     }
+    c->seq++;
     damage_notify();
 
-    /*
-     * Fold into anything it touches, and keep folding: growing into one
-     * rectangle can bring it into contact with another. The list is short, so
-     * restarting the scan is cheaper than being clever.
-     */
-    bool folded = true;
-    while (folded) {
-        folded = false;
-        for (int i = 0; i < c->ndamage; i++) {
-            if (rect_touches(c->damage[i], r)) {
-                r = rect_union(c->damage[i], r);
-                c->damage[i] = c->damage[--c->ndamage];
-                folded = true;
-                break;
-            }
+    for (int i = 0; i < c->ndamage; i++) {
+        const espix_rect_t d = c->damage[i];
+        const espix_rect_t u = rect_union(d, r);
+
+        if (rect_touches(d, r) && rect_area(u) <= rect_area(d) + rect_area(r) + DAMAGE_SLACK &&
+            !grows_into_hole(c, d, r, u)) {
+            r            = u;
+            c->damage[i] = c->damage[--c->ndamage];
+            i            = -1;          /* grown: look again */
         }
     }
 
@@ -436,13 +460,17 @@ void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
     }
 
     /* Full: one box around everything is the cheapest correct answer. */
-    espix_rect_t all = r;
     for (int i = 0; i < c->ndamage; i++) {
-        all = rect_union(all, c->damage[i]);
+        r = rect_union(r, c->damage[i]);
     }
-    c->damage[0] = all;
-    c->ndamage = 1;
+    c->damage[0] = r;
+    c->ndamage   = 1;
+    if (rect_meet(r, c->hole).w > 0 && rect_meet(r, c->hole).h > 0) {
+        c->full_reads++;                /* the hole will be read: its owner has to send it again */
+    }
 }
+
+void espix_canvas_set_hole(espix_canvas_t *c, espix_rect_t r) { c->hole = r; }
 
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max)
 {
@@ -454,6 +482,50 @@ size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max
 }
 
 void espix_canvas_damage_clear(espix_canvas_t *c) { c->ndamage = 0; }
+
+uint32_t espix_canvas_seq(const espix_canvas_t *c) { return c->seq; }
+
+void espix_canvas_mark_taken(espix_canvas_t *c) { c->taken = c->seq; }
+
+void espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_t n)
+{
+    if (n > ESPIX_DISPLAY_DAMAGE_MAX) {
+        c->read[0] = (espix_rect_t){ 0, 0, c->w, c->h };     /* not expected: all of it */
+        n          = 1;
+    } else {
+        memcpy(c->read, r, n * sizeof(c->read[0]));
+    }
+    c->nread   = (int)n;
+    c->reading = true;
+    c->read_px = c->px;
+}
+
+void espix_canvas_read_end(espix_canvas_t *c)
+{
+    espix_px_t *old = c->retired;
+
+    c->nread   = 0;
+    c->reading = false;
+    c->read_px = NULL;
+    c->retired = NULL;
+    buf_free(old);
+}
+
+static espix_display_taken_hook_t s_taken_hook;
+
+void espix_display_set_taken_hook(espix_display_taken_hook_t fn)
+{
+    s_taken_hook = fn;
+}
+
+void espix_display_taken(void)
+{
+    const espix_display_taken_hook_t fn = s_taken_hook;
+
+    if (fn != NULL) {
+        fn();
+    }
+}
 
 /*
  * Take one move note, merging it into the note already pending when it is the
@@ -472,12 +544,81 @@ void espix_canvas_damage_clear(espix_canvas_t *c) { c->ndamage = 0; }
  * `r` is the destination and `sx,sy` the source, both already inside the
  * canvas -- the two callers differ only in how they got them there.
  */
-static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
+/* `a` without `b`, in up to four pieces; returns how many. */
+static int rect_cut(espix_rect_t a, espix_rect_t b, espix_rect_t out[4])
 {
+    const int x0 = (a.x > b.x) ? a.x : b.x;
+    const int y0 = (a.y > b.y) ? a.y : b.y;
+    const int x1 = (a.x + a.w < b.x + b.w) ? a.x + a.w : b.x + b.w;
+    const int y1 = (a.y + a.h < b.y + b.h) ? a.y + a.h : b.y + b.h;
+    int       n  = 0;
+
+    if (x1 <= x0 || y1 <= y0) {
+        out[0] = a;
+        return 1;
+    }
+    if (y0 > a.y)            { out[n++] = (espix_rect_t){ a.x, a.y, a.w, y0 - a.y }; }
+    if (y1 < a.y + a.h)      { out[n++] = (espix_rect_t){ a.x, y1, a.w, a.y + a.h - y1 }; }
+    if (x0 > a.x)            { out[n++] = (espix_rect_t){ a.x, y0, x0 - a.x, y1 - y0 }; }
+    if (x1 < a.x + a.w)      { out[n++] = (espix_rect_t){ x1, y0, a.x + a.w - x1, y1 - y0 }; }
+    return n;
+}
+
+/*
+ * Damage not yet sent, as a move leaves it. What was waiting under the source travels with the
+ * pixels, because a client's copy carries its own stale version along; what the destination
+ * covered is the copy's now. Damage taken after the move is not touched and is sent as itself.
+ */
+static void damage_carry(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
+{
+    espix_rect_t       old[ESPIX_DISPLAY_DAMAGE_MAX];
+    const int          n   = c->ndamage;
+    const espix_rect_t src = { sx, sy, r.w, r.h };
+
+    memcpy(old, c->damage, (size_t)n * sizeof(old[0]));
+    c->ndamage = 0;
+    for (int i = 0; i < n; i++) {
+        espix_rect_t parts[4];
+        const int    np = rect_cut(old[i], r, parts);
+
+        for (int k = 0; k < np; k++) {
+            espix_canvas_damage(c, parts[k]);
+        }
+        const espix_rect_t m = rect_meet(old[i], src);
+        if (m.w > 0 && m.h > 0) {
+            espix_canvas_damage(c, (espix_rect_t){ m.x + r.x - sx, m.y + r.y - sy, m.w, m.h });
+        }
+    }
+}
+
+/*
+ * A move while the backend reads: what it is sending from under the source may be torn, so a
+ * client's copy would carry that along. Only that part goes as pixels, at the destination; the
+ * rest of the source is what the client already holds.
+ */
+static void read_carry(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
+{
+    const espix_rect_t src = { sx, sy, r.w, r.h };
+
+    for (int i = 0; i < c->nread; i++) {
+        const espix_rect_t m = rect_meet(c->read[i], src);
+        if (m.w > 0 && m.h > 0) {
+            espix_canvas_damage(c, (espix_rect_t){ m.x + r.x - sx, m.y + r.y - sy, m.w, m.h });
+        }
+    }
+}
+
+/* `follow`: a dragged rectangle, whose next motion continues this note rather than starting one. */
+static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy, bool follow)
+{
+    c->seq++;
     damage_notify();
 
-    if (c->nmoves == 1) {
+    /* A note continued here began during this read, if one is going: its carry is done. */
+    if (c->nmoves == 1 && follow && c->move_follow) {
         espix_move_t *m = &c->moves[0];
+
+        damage_carry(c, r, sx, sy);
         int           x0, y0, x1, y1;
 
         m->r.x += r.x - sx;
@@ -498,6 +639,7 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
 
         if (x1 <= x0 || y1 <= y0) {
             c->nmoves = 0;
+            espix_canvas_damage(c, r);
             return;
         }
 
@@ -508,17 +650,26 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
         if (m->sx < 0 || m->sy < 0 || m->sx + m->r.w > c->w ||
             m->sy + m->r.h > c->h) {
             c->nmoves = 0;              /* the source has left: send pixels */
+            espix_canvas_damage(c, r);
         }
         return;
     }
 
-    if (c->nmoves >= ESPIX_DISPLAY_MOVE_MAX) {
-        return;                     /* no room for the note; the pixels are sent */
+    /*
+     * Anything else after a note -- a scroll after a scroll, a scroll after a drag -- cannot be
+     * one copy of the client's framebuffer: the earlier note becomes pixels, and this move's
+     * source takes them along like any other damage.
+     */
+    for (int i = 0; i < c->nmoves; i++) {
+        espix_canvas_damage(c, c->moves[i].r);
     }
-    c->moves[c->nmoves].r  = r;
-    c->moves[c->nmoves].sx = sx;
-    c->moves[c->nmoves].sy = sy;
-    c->nmoves++;
+    damage_carry(c, r, sx, sy);
+    if (c->reading) {
+        read_carry(c, r, sx, sy);
+    }
+    c->moves[0]    = (espix_move_t){ .r = r, .sx = sx, .sy = sy };
+    c->nmoves      = 1;
+    c->move_follow = follow;
 }
 
 /* The note without the move: for a caller that has already painted the pixels
@@ -548,40 +699,16 @@ void espix_canvas_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
     const int dx = sx - r.x;
     const int dy = sy - r.y;
 
+    /* Source below: top row first, so each row is read before it is written over. */
     for (int i = 0; i < r.h; i++) {
-        const int         k   = (dy > 0) ? (r.h - 1 - i) : i;
+        const int         k   = (dy > 0) ? i : (r.h - 1 - i);
         espix_px_t       *dst = c->px + (size_t)(r.y + k) * c->w + r.x;
-        const espix_px_t *src = dst + (size_t)dy * c->w + dx;
+        const espix_px_t *src = dst + (ptrdiff_t)dy * c->w + dx;
 
         memmove(dst, src, (size_t)r.w * sizeof(espix_px_t));
     }
-    /*
-     * A move that starts where the last one ended is the same thing still
-     * moving, and the two notes have to become one: a copy is an instruction
-     * about the client's framebuffer *as it is*, and there has been no chance
-     * to apply anything in between -- so the only copy it can act on is the
-     * whole of it.
-     *
-     * Which is not a nicety. A fast drag is several motions between two frames,
-     * and without this every one of them counts as a separate move, the backend
-     * refuses to send more than one copy per update, and the drag falls back to
-     * pixels -- feeling exactly as slow as before, which is what it did.
-     */
-    /*
-     * The same rectangle, still moving: follow it and keep the source.
-     *
-     * The source is where the *client* last saw it -- nothing has been sent
-     * since this note was taken, so the client is still showing the window
-     * there -- and the destination is that source carried along by the whole
-     * motion. Which is not the same as this motion's own overlap shifted: the
-     * overlap is clipped by the window's old and new positions, so taking it
-     * fresh each time lands the pixels a few columns further along every
-     * motion, and the window arrives distorted by exactly the error.
-     *
-     * So the stored destination is shifted by this motion's delta, and its size
-     * is left alone. It is the same rectangle from beginning to end of the drag.
-     */
-    canvas_note_move(c, r, sx, sy);
+    /* Its own note: a scroll's next move is a new one, not this one going on. */
+    canvas_note_move(c, r, sx, sy, false);
 }
 
 void espix_canvas_moved(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
@@ -615,7 +742,7 @@ void espix_canvas_moved(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
     if (sx < 0 || sy < 0 || sx + r.w > c->w || sy + r.h > c->h) {
         return;                     /* not a copy of anything that exists */
     }
-    canvas_note_move(c, r, sx, sy);
+    canvas_note_move(c, r, sx, sy, true);
 }
 
 size_t espix_canvas_move_take(espix_canvas_t *c, espix_move_t *out, size_t max)
@@ -640,6 +767,98 @@ void espix_canvas_set_photo(espix_canvas_t *c, espix_rect_t r,
 }
 
 espix_rect_t espix_canvas_photo(const espix_canvas_t *c) { return c->photo; }
+
+static espix_rect_t cursor_box(const espix_cursor_t *k)
+{
+    return k->shown ? (espix_rect_t){ k->x - k->hx, k->y - k->hy, k->w, k->h } : (espix_rect_t){ 0, 0, 0, 0 };
+}
+
+espix_rect_t espix_canvas_cursor(const espix_canvas_t *c) { return rect_clip(c, cursor_box(&c->cursor)); }
+
+const espix_cursor_t *espix_canvas_cursor_get(const espix_canvas_t *c) { return &c->cursor; }
+
+/* Where it was and where it is, for a backend that draws it into what it sends. */
+static void cursor_changed(espix_canvas_t *c, espix_rect_t was)
+{
+    if (c->cursor_remote) {
+        c->seq++;
+        damage_notify();
+        return;
+    }
+    const espix_rect_t now = espix_canvas_cursor(c);
+    if (was.w > 0) {
+        espix_canvas_damage(c, was);
+    }
+    if (now.w > 0) {
+        espix_canvas_damage(c, now);
+    }
+}
+
+void espix_canvas_cursor_shape(espix_canvas_t *c, int w, int h, int hx, int hy,
+                               const espix_px_t *px, const uint8_t *mask)
+{
+    espix_cursor_t    *k   = &c->cursor;
+    const espix_rect_t was = espix_canvas_cursor(c);
+
+    k->w  = (w > ESPIX_CURSOR_W) ? ESPIX_CURSOR_W : w;
+    k->h  = (h > ESPIX_CURSOR_H) ? ESPIX_CURSOR_H : h;
+    k->hx = hx;
+    k->hy = hy;
+    for (int y = 0; y < k->h; y++) {
+        memcpy(&k->px[y * k->w], &px[y * w], (size_t)k->w * sizeof(espix_px_t));
+        memcpy(&k->mask[y * k->w], &mask[y * w], (size_t)k->w);
+    }
+    k->gen++;
+    cursor_changed(c, was);
+}
+
+void espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bool shown)
+{
+    espix_cursor_t    *k   = &c->cursor;
+    const espix_rect_t was = espix_canvas_cursor(c);
+
+    if (k->x == x && k->y == y && k->shown == shown) {
+        return;
+    }
+    k->gen  += (k->shown != shown);
+    k->x     = x;
+    k->y     = y;
+    k->shown = shown;
+    cursor_changed(c, was);
+}
+
+bool espix_canvas_cursor_is_remote(const espix_canvas_t *c) { return c->cursor_remote; }
+
+void     espix_canvas_mark_full(espix_canvas_t *c)          { c->full_reads++; }
+uint32_t espix_canvas_full_reads(const espix_canvas_t *c)   { return c->full_reads; }
+
+void espix_canvas_cursor_remote(espix_canvas_t *c, bool on)
+{
+    if (c->cursor_remote != on) {
+        c->cursor_remote = on;
+        const espix_rect_t box = espix_canvas_cursor(c);
+        if (box.w > 0) {
+            espix_canvas_damage(c, box);
+        }
+    }
+}
+
+void espix_cursor_draw(const espix_cursor_t *k, espix_px_t *px, int stride, int x0, int y0, int w, int h)
+{
+    const espix_rect_t b = cursor_box(k);
+    const int          xa = (b.x > x0) ? b.x : x0, xb = (b.x + b.w < x0 + w) ? b.x + b.w : x0 + w;
+    const int          ya = (b.y > y0) ? b.y : y0, yb = (b.y + b.h < y0 + h) ? b.y + b.h : y0 + h;
+
+    for (int y = ya; y < yb; y++) {
+        const int sy = y - b.y;
+        for (int x = xa; x < xb; x++) {
+            const int i = sy * k->w + (x - b.x);
+            if (k->mask[i]) {
+                px[(size_t)(y - y0) * stride + (x - x0)] = k->px[i];
+            }
+        }
+    }
+}
 
 size_t espix_canvas_photo_jpeg(const espix_canvas_t *c, uint8_t *out, size_t cap)
 {
@@ -732,30 +951,40 @@ static ppa_client_handle_t s_ppa_srm;
  * a character cell, a small icon. Above it the accelerator is simply better, and
  * the gap widens with size because the software path has no fixed cost to amortise.
  */
-#define PPA_MIN_PIXELS 2048
+#define PPA_MIN_PIXELS ESPIX_DISPLAY_ACCEL_MIN_PX
 
 /* The benchmark's two columns, and nothing else: production never sets either. */
 static bool s_sw_only;
 static bool s_force_hw;
 
-/* Past this a transaction is lost (seen on this board); a full canvas takes ~20 ms. */
+/* Past this a transaction is late; a full canvas takes ~20 ms. */
 #define PPA_WAIT_MS 250
 
-/* A lost transaction still owns the engine, so it retires the PPA for the boot. */
-static volatile bool s_ppa_dead;
-static char          s_ppa_why[160];
+/*
+ * A late transaction still owns the engine, so everything goes to software until it
+ * completes -- then the PPA is back. One that never completes keeps it off for the boot.
+ */
+static volatile uint32_t s_ppa_pending;     /* submitted, and not yet completed */
+static volatile bool     s_ppa_stalled;
+static int64_t           s_ppa_stall_us;
+static uint32_t          s_ppa_stalls;
+static char              s_ppa_why[200];
 
 static SemaphoreHandle_t s_ppa_done;
 
-/* Outputs a lost transaction may still write: never freed, never reused. */
+/* Outputs a late transaction may still write: kept until it completes, even once freed. */
 #define PPA_QUARANTINE_MAX 4
 
-static void *s_ppa_quarantine[PPA_QUARANTINE_MAX];
+static struct {
+    void *p;
+    bool  freed;
+} s_ppa_quarantine[PPA_QUARANTINE_MAX];
 
 static bool ppa_quarantined(const void *p)
 {
     for (int i = 0; i < PPA_QUARANTINE_MAX; i++) {
-        if (p != NULL && s_ppa_quarantine[i] == p) {
+        if (p != NULL && s_ppa_quarantine[i].p == p) {
+            s_ppa_quarantine[i].freed = true;
             return true;
         }
     }
@@ -765,14 +994,27 @@ static bool ppa_quarantined(const void *p)
 static void ppa_quarantine(void *p)
 {
     for (int i = 0; i < PPA_QUARANTINE_MAX; i++) {
-        if (s_ppa_quarantine[i] == NULL) {
-            s_ppa_quarantine[i] = p;
+        if (s_ppa_quarantine[i].p == NULL) {
+            s_ppa_quarantine[i].p     = p;
+            s_ppa_quarantine[i].freed = false;
             return;
         }
     }
 }
 
-/* ISR context: the one transaction in flight is the one being waited for. */
+/* The late transaction completed: what its owner freed meanwhile can go now. */
+static void ppa_release_quarantine(void)
+{
+    for (int i = 0; i < PPA_QUARANTINE_MAX; i++) {
+        if (s_ppa_quarantine[i].freed) {
+            heap_caps_free(s_ppa_quarantine[i].p);
+        }
+        s_ppa_quarantine[i].p     = NULL;
+        s_ppa_quarantine[i].freed = false;
+    }
+}
+
+/* ISR context: the one transaction in flight is the one being waited for, or a late one. */
 static bool IRAM_ATTR ppa_on_done(ppa_client_handle_t client,
                                   ppa_event_data_t *edata, void *user)
 {
@@ -782,6 +1024,7 @@ static bool IRAM_ATTR ppa_on_done(ppa_client_handle_t client,
 
     BaseType_t woken = pdFALSE;
 
+    s_ppa_pending = 0;
     xSemaphoreGiveFromISR(s_ppa_done, &woken);
     return woken == pdTRUE;
 }
@@ -805,9 +1048,6 @@ static bool ppa_aligned(const void *p)
 
 static bool ppa_ready(ppa_operation_t op, ppa_client_handle_t *client)
 {
-    if (s_ppa_dead) {
-        return false;
-    }
     if (*client != NULL) {
         return true;
     }
@@ -866,31 +1106,57 @@ static void ppa_describe(bool fill, const void *cfg)
              (unsigned)m->out.pic_w, (unsigned)m->out.pic_h, m->out.buffer);
 }
 
+/* Under the arbiter: false while a late transaction is still out, and back once it is in. */
+static bool ppa_in_service(void)
+{
+    if (!s_ppa_stalled) {
+        return true;
+    }
+    if (s_ppa_pending != 0) {
+        return false;
+    }
+    s_ppa_stalled = false;
+    ppa_release_quarantine();
+    espix_klog(ESPIX_KLOG_WARN, TAG, "PPA back after %lld ms: the late %s completed",
+               (long long)((esp_timer_get_time() - s_ppa_stall_us) / 1000), s_ppa_why);
+    return true;
+}
+
 /* Queue one operation and wait for it; false means do it in software. */
 static bool ppa_run(ppa_client_handle_t client, bool fill, const void *cfg,
                     void *dst)
 {
-    if (s_ppa_dead || !ppa_lock_take()) {
+    if (s_ppa_stalled && s_ppa_pending != 0) {
         return false;
     }
-    if (s_ppa_dead) {
+    if (!ppa_lock_take()) {
+        return false;
+    }
+    if (!ppa_in_service()) {
         ppa_lock_give();
         return false;
     }
 
     (void)xSemaphoreTake(s_ppa_done, 0);
+    s_ppa_pending = 1;
     const esp_err_t err = fill ? ppa_do_fill(client, cfg)
                                : ppa_do_scale_rotate_mirror(client, cfg);
     bool ok = false;
 
-    if (err == ESP_OK) {
+    if (err != ESP_OK) {
+        s_ppa_pending = 0;
+    } else {
         ok = xSemaphoreTake(s_ppa_done, pdMS_TO_TICKS(PPA_WAIT_MS)) == pdTRUE;
-        if (!ok) {
-            s_ppa_dead = true;
+        if (!ok && s_ppa_pending != 0) {
+            s_ppa_stalled  = true;
+            s_ppa_stall_us = esp_timer_get_time();
+            s_ppa_stalls++;
             ppa_quarantine(dst);
             ppa_describe(fill, cfg);
             espix_klog(ESPIX_KLOG_ERROR, TAG, "PPA %s did not complete in %d ms; "
-                       "the accelerator is off until reboot", s_ppa_why, PPA_WAIT_MS);
+                       "software until it does", s_ppa_why, PPA_WAIT_MS);
+        } else if (!ok) {
+            ok = true;                  /* completed between the timeout and the check */
         }
     }
     ppa_lock_give();
@@ -1164,7 +1430,18 @@ static bool bench_convert_verify(const espix_px_t *src, uint32_t *dst, int w, in
 
 const char *espix_display_accel_fault(void)
 {
-    return s_ppa_dead ? s_ppa_why : NULL;
+    static char line[sizeof(s_ppa_why) + 64];
+
+    if (s_ppa_stalled && s_ppa_pending != 0) {
+        snprintf(line, sizeof(line), "waiting %lld s for a late %s",
+                 (long long)((esp_timer_get_time() - s_ppa_stall_us) / 1000000), s_ppa_why);
+        return line;
+    }
+    if (s_ppa_stalls > 0) {
+        snprintf(line, sizeof(line), "%u late this boot, the last %s", (unsigned)s_ppa_stalls, s_ppa_why);
+        return line;
+    }
+    return NULL;
 }
 
 /* A pattern no two neighbouring pixels share, so an offset error shows. */
@@ -1212,7 +1489,7 @@ static bool stress_one(espix_px_t *dst, int dw, int dh, espix_px_t *src,
     if (!ok && *at < len) {
         *at += (size_t)snprintf(out + *at, len - *at,
                                 "%s: %dx%d from %d,%d of %dx%d to %d,%d of %dx%d\n",
-                                hw ? "wrong pixels" : (s_ppa_dead ? "LOST" : "refused"),
+                                hw ? "wrong pixels" : (s_ppa_stalled ? "LATE" : "refused"),
                                 bw, bhh, bx, by, sw, sh, dx, dy, dw, dh);
     }
     return ok;
@@ -1249,7 +1526,7 @@ int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len)
     uint32_t seed = 0x5EED1234u;
     int      run  = 0;
 
-    for (; run < iters && !s_ppa_dead; run++) {
+    for (; run < iters && !s_ppa_stalled; run++) {
         const int sw = 64 + (int)(stress_rand(&seed) % 961);
         const int sh = 32 + (int)(stress_rand(&seed) % 737);
         const int bw = 1 + (int)(stress_rand(&seed) % (uint32_t)sw);
@@ -1270,8 +1547,8 @@ int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len)
 
     if (at < len) {
         snprintf(out + at, len - at, "%d random blits, %d failed%s%s\n", run, bad,
-                 s_ppa_dead ? "; accelerator lost: " : "",
-                 s_ppa_dead ? s_ppa_why : "");
+                 s_ppa_stalled ? "; accelerator waiting: " : "",
+                 s_ppa_stalled ? s_ppa_why : "");
     }
     espix_surface_free(src);
     espix_surface_free(dst);
@@ -1320,7 +1597,7 @@ static void dmatest_ppa_task(void *arg)
     espix_surface_t *b = espix_surface_new(1024, 768);
     uint32_t         seed = 0xC0FFEEu;
 
-    while (a != NULL && b != NULL && !t->stop && !s_ppa_dead) {
+    while (a != NULL && b != NULL && !t->stop && !s_ppa_stalled) {
         dmatest_ppa_step(a, b, &seed);
         t->ppa++;
     }
@@ -1358,7 +1635,7 @@ int espix_display_dma_stress(int secs, bool serial, char *out, size_t len)
     }
 
     const int64_t end = esp_timer_get_time() + (int64_t)secs * 1000000;
-    while (esp_timer_get_time() < end && !s_ppa_dead) {
+    while (esp_timer_get_time() < end && !s_ppa_stalled) {
         if (serial) {
             dmatest_ppa_step(a, b, &seed);
             t.ppa++;
@@ -1374,8 +1651,8 @@ int espix_display_dma_stress(int secs, bool serial, char *out, size_t len)
     }
     snprintf(out, len, "%s: %u PPA steps, %u JPEG round trips (%d failed)%s%s\n",
              serial ? "serial" : "concurrent", (unsigned)t.ppa, (unsigned)t.jpeg,
-             t.failed, s_ppa_dead ? "; accelerator lost: " : "",
-             s_ppa_dead ? s_ppa_why : "");
+             t.failed, s_ppa_stalled ? "; accelerator waiting: " : "",
+             s_ppa_stalled ? s_ppa_why : "");
 done:
     espix_surface_free(pic);
     espix_surface_free(back);
@@ -1502,6 +1779,17 @@ static void op_fill(espix_px_t *px, int w, int h, int stride, espix_rect_t r,
     }
 }
 
+bool espix_display_accel_fill(espix_px_t *px, int w, int h, espix_rect_t r, espix_px_t v)
+{
+#if SOC_PPA_SUPPORTED
+    r = rect_clip_wh(r, w, h);
+    return px != NULL && r.w > 0 && r.h > 0 && ppa_fill_rect(px, w, h, w, r, v);
+#else
+    (void)px; (void)w; (void)h; (void)r; (void)v;
+    return false;
+#endif
+}
+
 /* src_ph is the source picture's height; the software path clips once and copies rows. */
 static void op_blit(espix_px_t *px, int w, int h, int stride,
                     int dst_x, int dst_y,
@@ -1601,6 +1889,46 @@ void espix_canvas_text(espix_canvas_t *c, int x, int y, const char *s,
     }
 
     espix_canvas_damage(c, (espix_rect_t){ x0, y, x - x0, 8 });
+}
+
+const uint8_t *espix_font16(uint32_t cp, bool bold)
+{
+    int lo = 0, hi = ESPIX_FONT16_GLYPHS - 1;
+
+    while (lo <= hi) {
+        const int mid = (lo + hi) / 2;
+        if (espix_font16_cps[mid] == cp) {
+            return bold ? espix_font16_bold[mid] : espix_font16_regular[mid];
+        }
+        if (espix_font16_cps[mid] < cp) {
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return NULL;
+}
+
+void espix_canvas_cells16(espix_canvas_t *c, int x, int y, int n, const uint8_t *const *glyphs,
+                          const espix_px_t *fg, const espix_px_t *bg)
+{
+    if (c == NULL || c->px == NULL || n <= 0 || y < 0 || y + 16 > c->h || x < 0) {
+        return;
+    }
+    if (x + n * 8 > c->w) {
+        n = (c->w - x) / 8;
+    }
+    for (int r = 0; r < 16; r++) {
+        espix_px_t *row = c->px + (size_t)(y + r) * c->w + x;
+
+        for (int i = 0; i < n; i++, row += 8) {
+            const uint8_t bits = (glyphs[i] != NULL) ? glyphs[i][r] : 0;
+            for (int b = 0; b < 8; b++) {
+                row[b] = (bits & (0x80 >> b)) ? fg[i] : bg[i];
+            }
+        }
+    }
+    espix_canvas_damage(c, (espix_rect_t){ x, y, n * 8, 16 });
 }
 
 void espix_canvas_blit_surface_rect(espix_canvas_t *c, int x, int y,
@@ -1800,8 +2128,8 @@ void espix_surface_text(espix_surface_t *s, int x, int y, const char *str,
 enum { BENCH_FILL, BENCH_BLIT, BENCH_REPAINT, BENCH_WINDOW };
 
 /*
- * A window's content, which is what window_paint() does and what a drag
- * actually pays for: the frame, the title, the outline, and a grid of text.
+ * A window's content as font8x8 draws it: the frame, the title, the outline,
+ * and a grid of text.
  *
  * Only the fills have an accelerated path. The glyphs are drawn pixel by pixel
  * by the CPU and nothing here touches them, so this row is where the two columns
@@ -2217,6 +2545,20 @@ static bool s_mode_restore_valid;
 /* Defined at the service end of this file; the owner's mode needs it here. */
 static esp_err_t display_set_size(int w, int h, bool persist);
 
+/* Put back the size an app borrowed; still pending when there is no memory for it yet. */
+static void mode_restore(void)
+{
+    if (!s_mode_restore_valid) {
+        return;
+    }
+    if (display_set_size(s_mode_restore_w, s_mode_restore_h, false) == ESP_OK) {
+        s_mode_restore_valid = false;
+        return;
+    }
+    espix_klog(ESPIX_KLOG_WARN, TAG, "no memory to go back to %dx%d yet; kept for later",
+               s_mode_restore_w, s_mode_restore_h);
+}
+
 /*
  * A screen that wants the canvas to itself declares the size it wants. Applied
  * when it takes the canvas and put back when it gives it up, and deliberately
@@ -2240,11 +2582,10 @@ static void display_owner_mode(const espix_screen_t *screen)
          * what has to put the canvas right. Doom exits that way, deliberately.
          */
         if (s_mode_restore_valid) {
-            s_mode_restore_valid = false;
             espix_klog(ESPIX_KLOG_INFO, TAG,
                        "%s takes the canvas back at %dx%d", screen->name,
                        s_mode_restore_w, s_mode_restore_h);
-            (void)display_set_size(s_mode_restore_w, s_mode_restore_h, false);
+            mode_restore();
         }
         return;
     }
@@ -2423,6 +2764,12 @@ esp_err_t espix_display_claim(const espix_screen_t *screen)
         espix_klog(ESPIX_KLOG_INFO, TAG, "screen owner: %s", screen->name);
     }
 
+    /* The pointer is its owner's: a new one shows its own, or none. */
+    if (s_owner != screen && s_canvas != NULL) {
+        espix_canvas_lock(s_canvas);
+        espix_canvas_cursor_at(s_canvas, 0, 0, false);
+        espix_canvas_unlock(s_canvas);
+    }
     s_owner = screen;
     display_owner_mode(screen);
     if (screen->repaint != NULL) {
@@ -2453,15 +2800,19 @@ void espix_display_release(const espix_screen_t *screen)
     }
 
     s_owner = NULL;
+    if (s_canvas != NULL) {
+        espix_canvas_lock(s_canvas);
+        espix_canvas_cursor_at(s_canvas, 0, 0, false);
+        espix_canvas_unlock(s_canvas);
+    }
 
     /*
      * And the canvas goes back to the size the app borrowed it at -- before
-     * anything else draws, whoever that turns out to be.
+     * anything else draws, whoever that turns out to be. An app that closes
+     * still holds its memory, so this can fail; espix_display_settle() retries
+     * once the app has gone.
      */
-    if (screen->full_w > 0 && s_mode_restore_valid) {
-        s_mode_restore_valid = false;
-        (void)display_set_size(s_mode_restore_w, s_mode_restore_h, false);
-    }
+    mode_restore();
 
     if (s_hold_default && s_canvas != NULL) {
         /*
@@ -2508,9 +2859,30 @@ void espix_display_release(const espix_screen_t *screen)
     }
 }
 
+void espix_display_settle(void)
+{
+    if (!s_mode_restore_valid || (s_owner != NULL && s_owner->full_w > 0)) {
+        return;
+    }
+    mode_restore();
+    if (!s_mode_restore_valid && s_owner == NULL && s_canvas != NULL) {
+        const espix_rect_t all = { 0, 0, espix_canvas_width(s_canvas),
+                                   espix_canvas_height(s_canvas) };
+
+        espix_canvas_lock(s_canvas);
+        espix_canvas_fill(s_canvas, all, COL_BG);
+        espix_canvas_unlock(s_canvas);
+    }
+}
+
 const char *espix_display_owner(void)
 {
     return s_owner != NULL ? s_owner->name : "";
+}
+
+bool espix_display_lossless(void)
+{
+    return s_owner != NULL && s_owner->lossless;
 }
 
 bool espix_display_owns(const espix_screen_t *screen)
@@ -2543,9 +2915,17 @@ void espix_display_viewer_attached(void)
     }
 }
 
+bool espix_display_frame_taken(uint32_t seq)
+{
+    const espix_canvas_t *c = espix_display_canvas();
+
+    return !s_viewer || c == NULL || (int32_t)(c->taken - seq) >= 0;
+}
+
 void espix_display_viewer_detached(void)
 {
     s_viewer = false;
+    espix_display_taken();      /* with nobody to send to, whatever waited is taken */
 
     if (s_default_up && s_default.stop != NULL) {
         s_default.stop();

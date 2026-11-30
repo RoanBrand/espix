@@ -241,12 +241,13 @@ typedef struct {
      * Transmit only, and the name says so because the alternative cost a long
      * hunt: this held the outbound frame *and* was borrowed as scratch by the
      * inbound MAC check. The send path keeps it live across write_all() -- the
-     * ciphertext on the wire is tx_frame + 8 -- so an inbound packet landing
+     * ciphertext on the wire is tx_frame + SSH_DMA_ALIGN, with the sequence
+     * number and length in the 8 bytes before it -- so an inbound packet landing
      * mid-send rewrote bytes that had already been MAC'd. tx_lock did not help,
      * because the other party held rx_lock. The receive path now streams its
      * MAC and touches nothing here; keep it that way.
      */
-    uint8_t  tx_frame[SSH_MAX_PACKET + SSH_MAC_LEN + 8]
+    uint8_t  tx_frame[SSH_DMA_ALIGN + SSH_MAX_PACKET + SSH_MAC_LEN]
         __attribute__((aligned(SSH_DMA_ALIGN)));
 
     /*
@@ -269,6 +270,8 @@ typedef struct {
     bool              rx_eof;
     bool              rx_err;
     volatile bool     rx_stop;      /* teardown asked the reader to finish */
+    volatile bool     rx_linger;    /* teardown: take what the client still sends, unread, until it hangs up */
+    int64_t           login_by;     /* us: the deadline for authenticating, 0 once done */
     espix_task_exit_t rx_exit;      /* the reader, announced as it leaves */
     TaskHandle_t      rx_wake;      /* the connection task, notified on arrival */
 
@@ -304,9 +307,10 @@ void ssh_rx_handoff(ssh_conn_t *c, int (*fn)(void *ctx, const uint8_t *payload, 
 void ssh_rx_resume(ssh_conn_t *c);
 
 /* Start and stop the connection's reader task. ssh_rx_start() is called once
- * the fd is known; ssh_rx_stop() before the fd is drained and closed. */
+ * the fd is known; ssh_rx_stop() before the fd is drained and closed. False when
+ * the reader would not stop: nothing it uses may be freed, the connection included. */
 esp_err_t ssh_rx_start(ssh_conn_t *c);
-void      ssh_rx_stop(ssh_conn_t *c);
+bool      ssh_rx_stop(ssh_conn_t *c);
 
 /*
  * Bytes already in the ring, and a bounded wait for some to arrive.

@@ -45,14 +45,10 @@
 #define TAG "sshchan"
 
 /*
- * Our receive window: how much a peer may send before waiting for us to
- * acknowledge it. Purely a number we advertise — adjust_local_window() tops it
- * back up as bytes are consumed, and nothing buffers a window's worth — so a
- * large one is free.
- *
- * It was 32768, chosen when the channel only carried keystrokes. That silently
- * capped an upload at one window round-trip per 32KB, which an SFTP client
- * pipelining 64 requests will hit immediately.
+ * A terminal's receive window: how much a peer may send before waiting for us
+ * to acknowledge it, topped back up by adjust_local_window() as bytes go into
+ * the tty. A terminal takes every byte (dropping what does not fit, as Linux
+ * does), so nothing holds and a large window costs nothing.
  */
 #define LOCAL_WINDOW  262144
 
@@ -62,9 +58,19 @@
  * forward. The reader task decrypts every packet after the handoff and puts
  * CHANNEL_DATA into it (chan_dispatch()); the connection task never reads the
  * socket again, it is just the session.
+ *
+ * A pipe's window is the pipe, granted back as its reader drains it
+ * (tty_drained()), so a peer can never send more than fits. A larger window
+ * than that once let a pipe fill while more data waited behind it, and with
+ * it the peer's own window adjusts for our output: a program writing before
+ * reading then waited on both for ever. 64 KB, in PSRAM, is a window round
+ * trip well past what the transport moves.
  */
 #define TTY_INPUT_PTY  1024
-#define TTY_INPUT_PIPE 8192
+#define TTY_INPUT_PIPE 65536
+
+/* What a channel advertises when it opens, before it knows which it is: the pipe's, honest for both. */
+#define OPEN_WINDOW TTY_INPUT_PIPE
 
 /* How long a writer waits for the peer to open its window before giving the channel up. */
 #define WINDOW_WAIT_MS 30000
@@ -96,6 +102,9 @@ typedef struct {
     uint32_t    peer_window;        /* atomic: the reader adds, writers take */
     uint32_t    peer_max_packet;
     uint32_t    local_window;       /* the reader's alone after the handoff */
+    bool        pipe;               /* the window is granted as the pipe drains */
+    uint32_t    handed;             /* atomic: bytes into the tty, all told; the reader adds */
+    uint32_t    granted;            /* window granted, all told; under tx_lock */
     bool        want_shell;
     bool        want_sftp;
 
@@ -152,8 +161,13 @@ typedef struct {
      * number the MAC covers -- so every packet is built and sent under this,
      * and only for that packet: a writer waiting for the peer's window lets it
      * go, because the reader may need it to answer while it waits.
+     *
+     * A binary semaphore with its holder kept beside it, not a mutex: a mutex's
+     * priority inheritance walks its holder's TCB, which a force-killed holder
+     * has already freed by the time anyone can say so.
      */
-    SemaphoreHandle_t tx_lock;
+    SemaphoreHandle_t     tx_lock;
+    volatile TaskHandle_t tx_owner;
 } ssh_chan_t;
 
 /* ------------------------------------------------------------------ */
@@ -165,25 +179,22 @@ typedef struct {
  *
  * Blocking forever is fine only where something is guaranteed to unblock it,
  * and nothing guarantees that here: a force-killed process dies holding the
- * lock, and only the owner may give a FreeRTOS mutex back. So the wait is
- * bounded, and failing it closes the channel, which every waiter tests.
+ * lock, and nobody gives it back. So the wait is bounded, and failing it
+ * closes the channel, which every waiter tests.
  */
 static bool chan_tx_take(ssh_chan_t *ch)
 {
-    /*
-     * Checked before asking, never after: taking a mutex reaches into the
-     * recorded holder's TCB for priority inheritance, and a deleted holder's
-     * TCB is freed memory. chan_task_gone() sets this at the only moment the
-     * system knows.
-     */
+    /* chan_task_gone() sets this at the only moment the system knows. */
     if (ch->tx_orphaned) {
         return false;
     }
     for (unsigned waited = 0; waited < TX_DEAD_MS; waited += TX_WAIT_MS) {
         if (xSemaphoreTake(ch->tx_lock, pdMS_TO_TICKS(TX_WAIT_MS)) == pdTRUE) {
+            ch->tx_owner = xTaskGetCurrentTaskHandle();
             return true;
         }
-        if (ch->closed) {
+        /* A process asked to stop -- a hangup, a kill -- unwinds rather than waiting. */
+        if (ch->closed || espix_proc_stopping()) {
             return false;
         }
     }
@@ -192,6 +203,12 @@ static bool chan_tx_take(ssh_chan_t *ch)
                "abandoning the channel", TX_DEAD_MS / 1000);
     ch->closed = true;
     return false;
+}
+
+static void chan_tx_give(ssh_chan_t *ch)
+{
+    ch->tx_owner = NULL;
+    xSemaphoreGive(ch->tx_lock);
 }
 
 /* The writers waiting for window, woken: it grew, or the channel closed. */
@@ -211,11 +228,9 @@ static void chan_closed(ssh_chan_t *ch)
 /*
  * A process on this session has been force-deleted; write off what it held.
  *
- * Only the owner of a mutex can give it back, so a task deleted inside a send
- * leaves tx_lock held for good -- and its recorded holder is a freed TCB, which
- * every later take would walk. xSemaphoreGetMutexHolder() only reads the stored
- * handle, so comparing it here is safe. Most kills catch a process holding
- * nothing, and those sessions carry on.
+ * A task deleted inside a send leaves tx_lock held for good, and nobody else
+ * gives it back. Comparing the handle only reads it, so it is safe on a freed
+ * TCB. Most kills catch a process holding nothing, and those sessions carry on.
  */
 static void chan_task_gone(espix_session_t *s, void *task)
 {
@@ -224,7 +239,7 @@ static void chan_task_gone(espix_session_t *s, void *task)
     if (ch == NULL || task == NULL) {
         return;
     }
-    if (ch->tx_lock != NULL && xSemaphoreGetMutexHolder(ch->tx_lock) == (TaskHandle_t)task) {
+    if (ch->tx_lock != NULL && ch->tx_owner == (TaskHandle_t)task) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "a killed process still held the transmit lock; closing the "
                    "channel rather than waiting on a lock nobody can release");
@@ -233,23 +248,32 @@ static void chan_task_gone(espix_session_t *s, void *task)
     }
 }
 
-/* Until the peer's window is open: true, or false when it never opened or the channel closed. */
+/*
+ * Until the peer's window is open: true, or false when it never opened, the channel closed, or
+ * the calling process was asked to stop -- which nothing wakes this for, so it looks in slices.
+ */
 static bool wait_for_window(ssh_chan_t *ch)
 {
-    const TickType_t until = xTaskGetTickCount() + pdMS_TO_TICKS(WINDOW_WAIT_MS);
+    const TickType_t until    = xTaskGetTickCount() + pdMS_TO_TICKS(WINDOW_WAIT_MS);
+    bool             stopping = false;
+
     __atomic_add_fetch(&ch->window_waiters, 1, __ATOMIC_SEQ_CST);
     while (__atomic_load_n(&ch->peer_window, __ATOMIC_SEQ_CST) == 0 && !ch->closed) {
         const int32_t left = (int32_t)(until - xTaskGetTickCount());
-        if (left <= 0 || xSemaphoreTake(ch->window_sem, (TickType_t)left) != pdTRUE) {
-            if (__atomic_load_n(&ch->peer_window, __ATOMIC_SEQ_CST) == 0) {
-                espix_klog(ESPIX_KLOG_WARN, TAG, "peer window never opened");
-                ch->closed = true;
-            }
+        if (left <= 0) {
+            espix_klog(ESPIX_KLOG_WARN, TAG, "peer window never opened");
+            ch->closed = true;
+            break;
+        }
+        const TickType_t slice = pdMS_TO_TICKS(TX_WAIT_MS);
+        if (xSemaphoreTake(ch->window_sem, ((TickType_t)left < slice) ? (TickType_t)left : slice) != pdTRUE &&
+            espix_proc_stopping()) {
+            stopping = true;
             break;
         }
     }
     __atomic_sub_fetch(&ch->window_waiters, 1, __ATOMIC_SEQ_CST);
-    return !ch->closed;
+    return !ch->closed && !stopping;
 }
 
 /*
@@ -279,7 +303,7 @@ static esp_err_t send_simple(ssh_chan_t *ch, uint8_t msg)
     ssh_put_u8(&b, msg);
     ssh_put_u32(&b, ch->peer_chan);
     const esp_err_t err = send_built(ch, &b);
-    xSemaphoreGive(ch->tx_lock);
+    chan_tx_give(ch);
     return err;
 }
 
@@ -319,7 +343,7 @@ static esp_err_t send_stream(ssh_chan_t *ch, const char *data, size_t len, uint3
             return ESP_FAIL;
         }
         const ssize_t n = ch->closed ? -1 : send_chunk(ch, data, len, ext);
-        xSemaphoreGive(ch->tx_lock);
+        chan_tx_give(ch);
         if (n < 0) {
             return ESP_FAIL;
         }
@@ -366,13 +390,49 @@ static void tty_echo(void *ctx, const void *buf, size_t len)
         if (!ch->closed) {
             (void)send_chunk(ch, buf, len, 0);
         }
-        xSemaphoreGive(ch->tx_lock);
+        chan_tx_give(ch);
     }
 }
 
 static void tty_room(void *ctx)
 {
     ssh_rx_resume(((ssh_chan_t *)ctx)->conn);
+}
+
+/*
+ * A pipe's window, granted back as its reader drains it, from the reader's task: the connection's
+ * reader is in recv() when the peer has run out of window, and only this side knows there is room.
+ * What the window may grant is what the pipe has room for once everything granted so far is in it;
+ * a quarter of it at a time, so a byte at a time does not cost a packet each.
+ */
+/* What the window may still grant; signed, as the two counts are read apart and can lag a grant. */
+static int32_t pipe_credit(ssh_chan_t *ch)
+{
+    const uint32_t handed = __atomic_load_n(&ch->handed, __ATOMIC_ACQUIRE);
+    const uint32_t unread = (uint32_t)espix_tty_unread(ch->tty);
+
+    return (int32_t)(handed - unread + TTY_INPUT_PIPE - __atomic_load_n(&ch->granted, __ATOMIC_RELAXED));
+}
+
+static void tty_drained(void *ctx)
+{
+    ssh_chan_t *ch = ctx;
+
+    if (ch->closed || ch->tty == NULL || pipe_credit(ch) < TTY_INPUT_PIPE / 4 || !chan_tx_take(ch)) {
+        return;
+    }
+    const int32_t add = pipe_credit(ch);
+    if (add >= TTY_INPUT_PIPE / 4 && !ch->closed) {
+        ssh_buf_t b;
+        ssh_buf_init(&b, ch->conn->out_buf, sizeof(ch->conn->out_buf));
+        ssh_put_u8(&b, SSH_MSG_CHANNEL_WINDOW_ADJUST);
+        ssh_put_u32(&b, ch->peer_chan);
+        ssh_put_u32(&b, (uint32_t)add);
+        if (send_built(ch, &b) == ESP_OK) {
+            __atomic_add_fetch(&ch->granted, (uint32_t)add, __ATOMIC_RELAXED);
+        }
+    }
+    chan_tx_give(ch);
 }
 
 /* ------------------------------------------------------------------ */
@@ -399,7 +459,7 @@ static void adjust_local_window(ssh_chan_t *ch, uint32_t consumed)
     if (send_built(ch, &b) == ESP_OK) {
         ch->local_window += add;
     }
-    xSemaphoreGive(ch->tx_lock);
+    chan_tx_give(ch);
 }
 
 /* What was held, into the tty as it makes room. */
@@ -411,7 +471,11 @@ static int hand_over(ssh_chan_t *ch)
             return SSH_RX_HOLD;
         }
         ch->hold_pos += took;
-        adjust_local_window(ch, (uint32_t)took);
+        if (ch->pipe) {
+            __atomic_add_fetch(&ch->handed, (uint32_t)took, __ATOMIC_RELEASE);
+        } else {
+            adjust_local_window(ch, (uint32_t)took);
+        }
     }
     return SSH_RX_OK;
 }
@@ -505,7 +569,7 @@ static int chan_dispatch(void *ctx, const uint8_t *payload, size_t len)
             ssh_put_cstr(&b, "one channel per connection; use ssh -N -L");
             ssh_put_cstr(&b, "");
             (void)send_built(ch, &b);
-            xSemaphoreGive(ch->tx_lock);
+            chan_tx_give(ch);
         }
         return SSH_RX_OK;
     }
@@ -518,10 +582,21 @@ static int chan_dispatch(void *ctx, const uint8_t *payload, size_t len)
             ssh_buf_init(&b, ch->conn->out_buf, sizeof(ch->conn->out_buf));
             ssh_put_u8(&b, SSH_MSG_REQUEST_FAILURE);
             (void)send_built(ch, &b);
-            xSemaphoreGive(ch->tx_lock);
+            chan_tx_give(ch);
         }
         return SSH_RX_OK;
     }
+
+    case SSH_MSG_KEXINIT:
+        /* A rekey, which espix does not do: the client waits for its answer for ever otherwise. */
+        espix_klog(ESPIX_KLOG_WARN, TAG, "client asked to rekey, which is not supported; disconnecting");
+        if (chan_tx_take(ch)) {
+            (void)ssh_send_disconnect(ch->conn, SSH_DISCONNECT_KEY_EXCHANGE_FAILED,
+                                      "rekeying is not supported");
+            chan_tx_give(ch);
+        }
+        chan_gone(ch);
+        return SSH_RX_STOP;
 
     default:
         /* An unknown message mid-session is better ignored than a reason to drop someone's shell. */
@@ -761,8 +836,8 @@ static int chan_read_line(espix_session_t *s, const char *prompt, char *buf, siz
     const int saved = errno;
     espix_tty_setattr(ch->tty, TCSANOW, &cooked);
 
-    /* linenoise returns what was typed so far at the end of input; the next prompt ends the session. */
-    if (ch->edit_eof && buf[0] == '\0') {
+    /* linenoise returns what was typed so far at the end of input: a line never entered is not run. */
+    if (ch->edit_eof) {
         return -1;
     }
     if (err != ESP_OK) {
@@ -834,6 +909,12 @@ static esp_err_t handle_channel_request(ssh_chan_t *ch, ssh_buf_t *in)
     const bool want_reply = ssh_get_bool(in);
 
 #define REQ_IS(s) (type_len == strlen(s) && memcmp(type, (s), type_len) == 0)
+
+    /* One program a channel: a second would change what runs under the first, from the reader. */
+    if ((ch->want_shell || ch->want_exec || ch->want_sftp) &&
+        (REQ_IS("shell") || REQ_IS("exec") || REQ_IS("subsystem") || REQ_IS("pty-req"))) {
+        return want_reply ? reply_request(ch, false) : ESP_OK;
+    }
 
     if (REQ_IS("pty-req")) {
         size_t               tlen = 0;
@@ -984,7 +1065,7 @@ static esp_err_t send_exit_status(ssh_chan_t *ch, uint32_t status)
     ssh_put_u8(&b, 0);                  /* never wants a reply */
     ssh_put_u32(&b, status);
     const esp_err_t err = send_built(ch, &b);
-    xSemaphoreGive(ch->tx_lock);
+    chan_tx_give(ch);
     return err;
 }
 
@@ -1123,9 +1204,10 @@ static esp_err_t chan_start_input(ssh_chan_t *ch, bool pipe)
 {
     const espix_tty_ops_t ops = {
         .write = tty_out, .write_err = tty_out_err, .echo = tty_echo,
-        .room = tty_room, .ctx = ch,
+        .room = tty_room, .drained = pipe ? tty_drained : NULL, .ctx = ch,
     };
-    ch->tty = espix_tty_create(&ops, pipe ? TTY_INPUT_PIPE : TTY_INPUT_PTY, pipe);
+    ch->pipe = pipe;
+    ch->tty  = espix_tty_create(&ops, pipe ? TTY_INPUT_PIPE : TTY_INPUT_PTY, pipe);
     if (ch->tty == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no memory for the channel's input");
         return ESP_ERR_NO_MEM;
@@ -1248,7 +1330,7 @@ static esp_err_t forward_serve(ssh_chan_t *ch, const char *host, uint32_t port)
     ssh_put_u8(&b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
     ssh_put_u32(&b, ch->peer_chan);
     ssh_put_u32(&b, 0);                     /* our channel id; only ever one */
-    ssh_put_u32(&b, LOCAL_WINDOW);
+    ssh_put_u32(&b, OPEN_WINDOW);
     ssh_put_u32(&b, SSH_CHANNEL_MAX_PACKET);
     if (ssh_packet_write(c, &b) != ESP_OK) {
         close(tcp_fd);
@@ -1371,15 +1453,17 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
     }
 
     ch->conn         = c;
-    ch->local_window = LOCAL_WINDOW;
+    ch->local_window = OPEN_WINDOW;
+    ch->granted      = OPEN_WINDOW;
     ch->cols         = TERM_COLS_DEF;
     ch->rows         = TERM_ROWS_DEF;
-    ch->tx_lock      = xSemaphoreCreateMutex();
+    ch->tx_lock      = xSemaphoreCreateBinary();
     ch->window_sem   = xSemaphoreCreateCounting(64, 0);
 
     if (ch->tx_lock == NULL || ch->window_sem == NULL) {
         goto out;
     }
+    xSemaphoreGive(ch->tx_lock);        /* created taken */
 
     /* CHANNEL_OPEN */
     if (ssh_packet_read(c) != ESP_OK) {
@@ -1401,7 +1485,8 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
     ch->peer_window      = ssh_get_u32(&in);
     ch->peer_max_packet  = ssh_get_u32(&in);
 
-    if (in.bad || type == NULL) {
+    /* A peer taking no packet at all would leave every write waiting on window that is there. */
+    if (in.bad || type == NULL || ch->peer_max_packet == 0) {
         err = ESP_ERR_INVALID_SIZE;
         goto out;
     }
@@ -1460,7 +1545,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
         ssh_put_u8(&b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
         ssh_put_u32(&b, ch->peer_chan);
         ssh_put_u32(&b, 0);             /* our channel id; only ever one */
-        ssh_put_u32(&b, LOCAL_WINDOW);
+        ssh_put_u32(&b, OPEN_WINDOW);
         ssh_put_u32(&b, SSH_CHANNEL_MAX_PACKET);
         if (ssh_packet_write(c, &b) != ESP_OK) {
             err = ESP_FAIL;
@@ -1719,8 +1804,14 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s logged out", c->user);
 
 out:
-    /* The reader first, which dispatches into the tty; then readers see the end and writers fail. */
-    ssh_rx_stop(c);
+    /*
+     * The reader first, which dispatches into the tty; then readers see the end and writers fail.
+     * Closed before it is stopped, so a transmit lock or window it waits on lets it go.
+     */
+    chan_closed(ch);
+    if (!ssh_rx_stop(c)) {
+        return err;                     /* the reader still has the channel: leaked, not freed */
+    }
     c->chan = NULL;
     if (ch->tty != NULL) {
         espix_tty_hangup(ch->tty);

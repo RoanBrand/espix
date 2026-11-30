@@ -151,6 +151,32 @@ things are as they are.
 
 ## Filesystem
 
+- **Mode bits stored, never sniffed.** All twelve bits, the uid and the gid are
+  stored -- one LittleFS user attribute, `ESPIX_FS_ATTR_POSIX` -- but only when
+  something differs from the rule: `chmod` and `chown` write it, and a create
+  writes it only where the creator asked for other than the rule would say
+  (`espix_fs_claim()`, which skips the write to save a metadata commit and to
+  stay clear of littlefs#1076, an attribute written to an open file). What
+  espix creates itself and everything in the rootfs image has none. So most
+  files have no stored mode, and `stat()` works one out: directories 0755, and a
+  file 0755 only if opening it finds an ELF header (`looks_executable()` in
+  `components/espix_fs/mode.c`). That open is most of a `stat` -- about 50 ms a
+  file on the S31, 2.6 s of a 49-entry `ls -l`, and why the desktop's Files fills
+  its sizes in from a task of its own. Linux keeps the bits in the inode,
+  decides execute from them alone, and reads a header only at `execve()`; espix
+  can do the same, because LittleFS already carries its attribute:
+  - written at every creation: `open(O_CREAT)` and `mkdir()` store `mode & ~umask`
+    and the creator's ids in the file's own first commit (LittleFS takes user
+    attributes in `lfs_file_config`), which costs no extra write and is not the
+    open-file case littlefs#1076 is about;
+  - written into the image: `tools/make-fs-image.sh` builds through
+    littlefs-python's API rather than its CLI and stamps each file from the
+    source tree's own bits (`/bin` 0755, the rest 0644) and owner rule;
+  - stamped once on a filesystem made before that, from the rule, so old ones
+    converge and the rule is left for volumes that cannot store anything;
+  - then `stat()` is LittleFS's stat and one attribute read, folded into one
+    directory lookup in the port if two still show.
+
 - **Owning the syscalls (option C), if the triggers arrive.** espix routes
   paths through ESP-IDF's VFS, which is enough for files but not for `select()`
   on one — that answers `ENOSYS` today. Owning the syscalls means implementing
@@ -264,6 +290,42 @@ elf_loader's own example tables are off, so espix is the one definition;
 `tools/check-abi.py` fails the link on an entry an earlier table answers for.
 The resolver runs before every table; that is the seam for a name espix must
 *own* rather than merely allow.
+
+How libc reaches apps ([USER-MODE.md](USER-MODE.md)) could come closer to
+Linux's in three steps, each building on the last:
+
+- **`libc.so` position-independent on the S31, bound by name at `exec`.** The
+  S31's `libc.so` is an image at a fixed address (`0x6FC00000`), and apps are
+  linked against its addresses. That needs no dynamic linker, its frames are
+  identical in every process and so shared at no per-process cost, and calls are
+  direct, with no GOT or PLT. The price is that each app is tied to one
+  `libc.so` build. Position-independent, as on the S3 and on Linux, needs an
+  in-kernel dynamic linker that maps the text shared and relocates only a
+  per-process GOT and data page -- `elf_loader` relocates a whole private copy
+  and cannot share text -- and a few percent of code size and call cost. It buys
+  the standard model, apps that outlive a `libc.so` once the build-ID check
+  becomes an ABI version as a soname is, and the virtual `libc.so` below.
+- **The OS calls in the shared part.** On Linux libc makes its own syscalls.
+  Here `tools/libc-split.py` keeps every libc member that calls the OS layer in
+  each app, so the syscall stubs, and whatever reaches one, are copied into
+  every app from libespix. On the S31 a stub is an `ecall` with no state but
+  `errno`, which already goes through the hook slots, so the stubs could move
+  into `libc.so` and take along the members that are private only for calling
+  one; on the S3 they are calls into the kernel, bound once when `libc.so`
+  loads. What owns data or allocates stays per app.
+- **A virtual `libc.so` backed by the kernel's picolibc.** The kernel links
+  picolibc too, so many of the pure functions apps share (strings, math,
+  conversion) are already resident. `/lib/libc.so` could be a synthetic file,
+  served as `/proc` is, whose symbols are the kernel's copies -- the case of
+  *libraries built with the kernel* (Processes) that pays most. A build chooses
+  it or the real file, and apps do not change, because they bind by name: S3
+  apps already do; the S31 needs the first step, and the kernel's copies in a
+  section of their own so U-mode is given those pages and no other kernel text.
+  Only what the kernel already links can be offered (forcing more in costs image
+  PSRAM for good), and only where the ABI matches the apps' picolibc, which is
+  configured differently from the kernel's. Anything with state stays per app.
+  The saving is up to `libc.so`'s size (187 KB on the S3) while apps run,
+  against a file that is loaded only then.
 
 ### ext2/3/4, via a port rather than a library
 
@@ -977,13 +1039,6 @@ matters.
   that depth would let a small app ask for less, as Linux takes the size given.
   Doom's 256 KB is carried over rather than measured.
 
-- **VNC keeps a descriptor for the boot.** Its wake eventfd (`rfb.c`,
-  `wake_open()`) is made by the first `vnc start` and never closed, so it holds
-  one of the S31's 16 free descriptors after `vnc stop`, and a `-j4` test run
-  after that sees ENFILE: why 63-desktop-term runs with the app suites. Closing
-  it at stop needs the damage hook (`rfb_damage_hook()`, set once and never
-  removed) and the close ordered under one lock.
-
 - **Swap, for U-mode apps on the S31.** Once apps run in their own address
   spaces with refcounted frames ([USER-MODE.md](USER-MODE.md)), an anonymous page
   can be written out and its PTE cleared; the next touch faults and reads it back
@@ -1055,6 +1110,188 @@ the RFB encoder.
 What remains is the progress UI: it is a bar rather than a cancel, so there is
 no way to stop a first launch short of killing it.
 
+## The desktop, further
+
+The desktop is LVGL on espix's compositor, with its apps built in
+([DISPLAY.md](DISPLAY.md#the-desktop)). What would come next, roughly in the
+order of what each unlocks:
+
+- **LVGL for apps that are not built in.** A program on the filesystem cannot
+  draw with the kernel's LVGL: it gets a surface through `espix_gfx` and draws
+  pixels. The kernel's LVGL is the desktop's, configured for what the desktop
+  uses (its widgets, its fonts, RGB565) and free to shrink with it, so it is no
+  ABI to offer apps -- and an S31 app runs in U-mode and could not call it
+  anyway. Apps carry their own LVGL, then share one:
+  - **A template a fresh SquareLine or LVGL Editor export drops into.** A
+    third-party export runs: `apps/c3mini`, fbiego/esp32-c3-mini built from
+    source unchanged (LVGL 9.3's API on 9.6), its SDL2 board layer ported to
+    `lv_espix` in ~300 lines; 2.8 MB with four of its hundred faces, on the
+    S31. What is left is a template that takes an export with no board layer
+    of its own, and a run on the S3, whose PSRAM a 2.8 MB app may not fit.
+  - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
+    loaded with its first app and dropped after its last as `libc.so` is; an app
+    chooses at build time between bundling LVGL and linking the shared one, and
+    one built against it links against its configuration. It comes after the
+    S31's dynamic linker (the app ABI, above): then it is a position-independent
+    `.so` there like any other, its data per process, and none of a fixed-address
+    image's constraints are built to be thrown away. The S3, with no MMU, keeps
+    `libc.so`'s model -- code shared, state in each app -- which for LVGL is
+    `LV_ENABLE_GLOBAL_CUSTOM`, all of it one `lv_global_t` per process, and needs
+    the loader to take more than one library.
+- **Hardware help for an app's LVGL, once measured.** An app's LVGL draws in
+  software into a kernel surface, as the desktop's mostly does: the desktop's
+  one hardware unit is the S31's PPA for opaque fills of 64k pixels or more
+  (`components/espix_lvgl/draw_ppa.c`), and the S3 has no PPA. What
+  `lv_demo_benchmark` as an app shows is what decides these (`lvgl-demo
+  benchmark`). At 800x600, all scenes averaged:
+  the S31 36 FPS, 22 ms to render and 5 to present; the S3 27 FPS, 46 ms to
+  render, drawing in the canvas itself (`LV_ESPIX_BAND=0`) -- its default band
+  adds a copy per band to that (apps/README).
+  - **The S31's present is a copy:** a full-screen U-mode app draws into a
+    surface of its own, which present copies into the canvas -- 18 ms for a
+    whole 1280x720 frame. Mapping the canvas into the app while it owns the
+    screen would save it, against the encoder then reading what the app is
+    drawing. A window is the same: the app's surface and the kernel's buffer
+    are two of the content's size, 600 KB of a 480x320 window's 630, and
+    lending the kernel's buffer would keep one.
+  - **Offloading to the kernel.** A draw unit in the app's LVGL whose dispatch
+    is a syscall on its surface, which the kernel runs on the PPA (S31) under
+    the same threshold as the desktop's fills; batched, so a syscall's
+    microseconds are paid once for several operations. Fills first; blending
+    or scaling the app's own images later, since the kernel must then reach the
+    source pixels in the app's memory and keep the caches coherent. The arbiter
+    is re-evaluated then: how many requests it takes in flight, whether the
+    engine runs queued jobs back to back, and fairness between the desktop and
+    apps.
+  - **JPEG for apps:** an LVGL image decoder in the app that calls the kernel's
+    `espix_image_jpeg` -- the codec on the S31, TJpgDec on the S3 -- which the
+    desktop's photo viewer already uses.
+  - **SIMD for software drawing, on the S31.** On the S3 it lost (DISPLAY.md,
+    "Drawing a window, measured"): its drawing waits on PSRAM. The S31's is
+    more the CPU's -- `-O2` took 4-13% off a window there against 1-3% on the
+    S3 -- so its PIE may pay, but only core 1 has it: the draw thread pinned
+    there would take it and the one on core 0 keep C, and a U-mode app also
+    needs PIE enabled in U-mode and its registers saved per task. What to
+    write first is what costs most: text and anti-aliased edges are masked
+    blends, which esp_lvgl_port's opaque fill and copy do not cover; esp-dsp's
+    ESP32-P4 code is the closest start.
+  - **Draw threads pinned to separate cores,** if a benchmark says it pays.
+    LVGL starts its two unpinned (`xTaskCreate` in the kernel, `pthread_create`
+    in an app), and IDF pins a task to the core it first uses the FPU on, so
+    both can end up on one -- as `lvgl-demo`'s two did on the S31. Pinning needs LVGL's thread layer
+    (`LV_OS_CUSTOM`) and, for apps, `pthread_attr_setaffinity_np` in libespix.
+- **The rest of the window API.** An app has a window
+  (`espix_gfx_open_window()`, apps/README): a buffer the size of its content,
+  damage on present, pointer and keys while it has them, a size the user sets
+  and a resize event, a close request -- the Wayland model, since this
+  compositor already owns every pixel. What it lacks:
+  - **More of the desktop-entry format** (apps/README): an `Icon=` that is an
+    image file, not only a built-in name; `Categories` as submenus of
+    Applications, which scrolls past its 24 entries; `Path=`; and an app
+    started from the desktop running as the desktop's user, esp, where it now
+    runs as root.
+  - **A full-screen app beside a sleeping desktop.** `X-Espix-StopDesktop`
+    stops the desktop for an app that needs its PSRAM, and stopping closes
+    every window, the apps' with them (they get CLOSE). The desktop could
+    instead keep running and free what is big -- the windows' and the shell's
+    surfaces, LVGL's draw buffers -- while keeping its state: the windows,
+    their places and order, the apps' windows and the terminals' sessions and
+    screens. The apps in windows go on drawing into their own buffers, unseen,
+    and the desktop draws it all again when the full-screen app gives the
+    screen back.
+  - A Wayland compatibility layer, the wire protocol for real clients, only
+    once a real client wants one.
+- **SDL2, then raylib and TinyGL or PortableGL, on that API.** SDL2's video
+  backend is a window, a framebuffer and events; raylib and the software GL
+  rasterisers sit on SDL or on a framebuffer. Each is a port of a library, not
+  kernel work.
+- **The music player, on LVGL's music demo.** `lv_demo_music`, which Espressif's
+  LCD examples show off, is a finished player: spectrum, track list, transport.
+  The player now is a title, a state, a volume slider and Stop. The demo's fixed
+  track list becomes the file it was opened with (or its directory), its
+  spectrum is fed from the audio pipeline, and its images and fonts cost flash
+  to be weighed against the 4.1 MB kernel gate.
+- **RGB888.** The canvas and every surface are RGB565. Desktop code takes pixel
+  sizes from the surface rather than assuming two bytes, so a second format is a
+  format field on the surface and the canvas, LVGL's RGB888 drawing turned on
+  (`CONFIG_LV_DRAW_SW_SUPPORT_RGB888`, off now for flash), and the RFB
+  conversion. Each surface costs half as much again.
+- **A light theme and a wallpaper.** The palette is one table in `theme.c`. A
+  wallpaper needs a background surface, 960 KB at 800x600, which the solid
+  colour avoids.
+- **A clipboard.** RFB carries cut text both ways -- the server reads a
+  viewer's `ClientCutText` and drops it -- and LVGL's text areas would take it.
+- **Notifications**, in the popup band above windows, for a finished download
+  or a paired device.
+- **Load the desktop when it starts, not at boot.** Both chips run their image
+  from PSRAM, so the desktop's ~290 KB (LVGL, its fonts and the desktop;
+  libvterm stays, for the console) is spent whether it runs or not. Code that is
+  not resident comes from a file, as `libc.so` does: LVGL and the desktop built
+  as a kernel module on the rootfs (and so on a USB disk, once the rootfs can
+  be one), loaded into PSRAM by `desktop start`, bound by name to what the
+  kernel exports, and tagged with the kernel's build ID so a stale file is
+  refused rather than misbound; the last user's end frees it. No partition and
+  no second image per OTA slot: it ships with the apps. What it costs against
+  linking it in: an export table for what the desktop calls (the compositor,
+  input, the terminal session, the allocator), and nothing of the module's
+  still registered -- a timer, an interrupt, a callback -- when it goes.
+  Running it from flash instead would cost no PSRAM but bring back the write
+  stall XIP from PSRAM exists to avoid. Fonts can go first and alone, as LVGL
+  binary fonts (`lv_binfont_create()`) on the rootfs, read in with the first
+  window that names one.
+- **App data at install time.** The first launch of plasma or doom fetches its
+  data (see above); a package manager would fetch at install, and the desktop
+  would list what is installed rather than a fixed pair.
+
+## Moving pixels faster
+
+Where the time goes, measured with `lvgl-demo` at 800x600 over TigerVNC on the
+S3: LVGL renders a frame in 41 ms on average in a band, a whole-frame copy
+between two PSRAM buffers costs 16-20 ms (an app's band), and a full update
+encodes in about 66 ms as Hextile (119 as ZRLE), so a viewer of the Analytics
+gauges gets 8.5 updates a second. The S31 renders in 22 ms, copies
+through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
+elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
+unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
+help for an app's LVGL"). Each of these is an experiment for a number, not a
+decision. What Bevel OS, a desktop on an S3 driving VGA from a PSRAM
+framebuffer, does about the same bandwidth
+([its write-up](https://betterstack.com/community/guides/ai/bevel-os-esp32-desktop/))
+is done here (DISPLAY.md), our scan-out being the encoder reading the canvas:
+the encoder reads the canvas without a copy, the pointer is drawn on the way
+out or by the viewer, and each damaged pixel is written once -- by composing
+top-down, which made an internal-RAM strip unnecessary. What is left:
+
+- **The S3's memory system: what is left.** 64-byte data-cache lines and a 32 KB
+  instruction cache are its defaults now (`sdkconfig.defaults.esp32s3`, with
+  the numbers); a 64 KB data cache would cost the 32 KB of internal RAM the
+  S3 does not have. Octal PSRAM at 120 MHz needs the flash at 120 MHz too --
+  IDF has timing tables only for both on its 240 MHz core clock -- and is
+  experimental and temperature-sensitive, so it is a board's choice, never a
+  default; not on the board here, whose flash already loses bits at 80. The
+  S31's caches are fixed and its PSRAM already at its top speed.
+- **Copies by DMA, not the CPU, on the S3.** The S3's GDMA (`esp_async_memcpy`,
+  which takes PSRAM) could do an LVGL app's band, which the S31's PPA does:
+  drawing in a band rather than the canvas gave a viewer 8.5 updates a second
+  rather than 4.9, but cost LVGL 16 ms a frame of copying, 34 frames a second
+  down to 25 (apps/README).
+- **Flip, don't copy.** A canvas of two buffers: the owner draws in the back one
+  and present swaps them, as DRM's page flip does. The encoder already reads
+  the canvas itself without the lock, so a flip now buys only updates that never
+  mix two frames, at a frame of PSRAM (940 KB at 800x600).
+- **Encoding chosen by the link, not only the CPU.** Hextile is chosen over
+  ZRLE wherever a client offers both (DISPLAY.md, "The encoding ladder"): on a
+  LAN the encoder is the limit. Below about 10 Mbit/s ZRLE's fifth of the
+  bytes would win; measuring the link (how long a viewer takes to come back
+  for the next update) would let a connection pick for itself.
+  Similarly the pixel format: the server offers 16 bpp, and a viewer that takes
+  it (TigerVNC asks for 32) saves the conversion and half the bytes.
+- **The kernel's hot loops at `-O2`, and in IRAM where it pays.** The encoder,
+  the canvas operations (`rfb.c`, `display.c`) and LVGL are `-O2` today; the
+  compositor and the rest run `-Og` from PSRAM through the instruction cache.
+  On the S31, count cache fills before moving anything, since it is
+  instruction-bound.
+
 ## Further out
 
 Not costed, not committed to, and further from the current shape of espix than
@@ -1072,18 +1309,6 @@ other way round.
   devices and identifies them ([USB-HOST.md](USB-HOST.md)), so what it needs is a
   HID class driver beside the mass-storage one, not a second stack or a second
   role.
-
-- **A minimal 2D desktop environment**: a filesystem browser, a JPEG viewer, an
-  audio player for whatever formats decode cheaply, and video -- which on this
-  hardware means MJPEG, a sequence of JPEG frames, because the JPEG codec is the
-  only video decoder any of the targets has. The P4 is not the exception it read
-  as here: its H.264 block is an *encoder*, for a camera, and cannot play a file
-  back at all, while the JPEG codec is the S31's too. An MPEG container is
-  software the whole way down. These are *apps*, not kernel work -- which is the
-  point of the ELF loader and the export table, and the best argument for
-  keeping that boundary honest. The gap between here and there is mostly a
-  graphics stack and a windowing model, neither of which espix has any business
-  inventing.
 
 - **Arduino sketches and ESP-IDF examples, as apps.** Both platforms have an
   audience espix does not, and neither needs a new execution model to serve them:
@@ -1157,45 +1382,24 @@ short and by how much, and derive the formula from that. A region would then be
 the right size the first time on every target, with the verify loop kept as an
 assertion rather than as the mechanism.
 
-## The terminal's colour, font and rendering
+## Terminals
 
-What a cell can say is one byte of text and one byte of colour, and both of the
-next steps need more than that. In rough order of what it would buy:
+Both of espix's terminals are libvterm -- the desktop's window drawn by LVGL, the
+on-screen console in Terminus 8x16 straight into the canvas -- set up the same
+way by `espix_vt`, with libvterm's screen patched to scroll as a ring
+(DISPLAY.md: [the console](DISPLAY.md#the-on-screen-console),
+[the terminal](DISPLAY.md#the-terminal)). What is left:
 
-- **Box-drawing glyphs.** The motd's antenna is heavy box-drawing, and
-  term_glyph() approximates every one of those characters to a dash, a bar or a
-  plus, so the logo draws as an ASCII sketch of itself. Real glyphs need either a
-  spare byte range (0x80 and up) with every renderer's font index widened from
-  char, or a small procedural line drawer for the box characters. The second is
-  probably right: it covers light, heavy and double variants without a font of
-  its own, and lines land on exact pixel boundaries at any cell size.
-- **256 and true colour.** SGR 38;5;N and 38;2;r;g;b are reduced to the nearest
-  of the sixteen, which is honest but lossy, and is what Linux's own console
-  does. A terminal emulator's standard is 256 colours and 24-bit colour,
-  advertised as `TERM=xterm-256color` and `COLORTERM=truecolor`, and that is the
-  goal here. The screen is RGB565, so a cell's colours stored as RGB565 (two
-  bytes each) carry both: a 256-colour index is looked up once, true colour
-  loses only what the panel cannot show. The renderers draw a row as runs of
-  one colour today, so more colours per row costs more text calls. The
-  measurement to make first is how much of a screenful a colour-heavy program
-  like ls --color actually splits into runs.
-- **Wide, combining and non-ASCII text.** Everything outside ASCII becomes a
-  space, and there is no double-width handling, so a CJK line would be four
-  columns of nothing.
-- **A scroll is a pixel move, not a repaint.** This is the one left with
-  numbers behind it. A command that scrolls the screen repeatedly -- listing a
-  500-entry directory -- settles in 3.2 seconds, and what is left is the drawing:
-  every scrolled line repaints the whole grid from the model (28 rows, 2128
-  glyphs) and re-blits it. A scroll should *move* pixels instead. The shape: a
-  scroll callback on the terminal view; the window memmoving its surface up a row;
-  the console calling espix_canvas_move, which is already wired to CopyRect on the
-  wire and is the primitive dragged windows use; and then drawing only the newly
-  exposed row. That turns 2128 glyphs and a full-grid blit per line into one row.
-  The real work is in the compositor, which has to be told that a region moved
-  rather than changed -- desktop_repair() re-blits whatever it is given today.
-  Worth trying: the win is large and the measurement is already in place.
-- **Rendering cost, otherwise.** Output is drawn per row and the canvas is
-  composited once a frame (DAMAGE_FRAME_US in desktop.c), which is what the
-  eleven-to-three seconds above bought. Beyond the scroll, the S3 has no PPA where
-  the S31 and the P4 do -- a row-at-a-time blit is exactly where an accelerator
-  pays -- and the P4's panel path is a different renderer again.
+- **Send the two libvterm patches upstream** (`tools/libvterm-*.patch`): the
+  ring is a plain speed-up with a test, the cell size a one-line knob. Each
+  version they land in is a patch fewer to carry.
+- **The S31's listing is still slower than the old desktop's**: 0.77 s for 500
+  lines against 0.44 s. The S3 is now faster than it was (1.06 s against 1.97),
+  so what is left on the S31 is not the scroll; measure where it goes
+  (`tools/desktop-bench.py --listing` with `log terminal debug`) before
+  guessing.
+- **Scrollback on the console,** as the desktop's window has: libvterm's
+  `sb_pushline` callback, a ring of cells, Shift+PgUp. Bounded by PSRAM on the S3.
+- **An anti-aliased console font where LVGL is built:** the console could draw
+  the desktop's DejaVu through LVGL's font data when `CONFIG_ESPIX_LVGL` is on,
+  and keep Terminus when it is not.

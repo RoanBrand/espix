@@ -137,6 +137,12 @@ pool_run_suite() {  # <dir> <name> <how: pool|serial|rerun>
 
     espix_counters_reset
 
+    # A suite that ends the shell (set -u, an exit) would leave no result and count as nothing.
+    local _p_exit
+    _p_exit=$(trap -p EXIT)
+    trap "printf '0 1 0 0 died\n' > '$_p_dir/res/$_p_name.res'
+          printf '  FAIL %s: the suite ended its shell\n' '$_p_name' >> '$_p_dir/out/$_p_name.log'" EXIT
+
     # Braces, not a subshell: the counters have to survive to be written out
     # below, and a subshell would take them with it. Which also rules out
     # `| tee`, the obvious way to both capture and show a suite's output.
@@ -166,6 +172,7 @@ pool_run_suite() {  # <dir> <name> <how: pool|serial|rerun>
             dev_session_stop
         } 2>&1
     fi
+    eval "${_p_exit:-trap - EXIT}"
 
     # The console is held for a suite, not for a run, and the worker that
     # opened it is about to move on to something else. Without this, console.py

@@ -571,6 +571,9 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
      * than by a hand call after the slot is already done.
      */
     espix_gfx_recover(slot->info.pid);
+    espix_gfx_gone(slot->info.pid);
+    /* A size the app borrowed and its release could not put back: its memory is back now. */
+    espix_display_settle();
 }
 
 /* SIGCHLD to slot's parent, and its wake: a shell's foreground wait sees an exit or a stop. Under the lock. */
@@ -1170,6 +1173,8 @@ size_t espix_proc_stop_all(int64_t deadline_us)
  * is a better trade than cutting one short.
  */
 #define TERM_GRACE_MS 2000
+/* What a hangup waits, past the grace, for a process it may only ask to stop. */
+#define HANGUP_STOP_MS 10000
 
 /*
  * Names without the "SIG", indexed by signal number, for `kill -l` and the
@@ -2127,6 +2132,15 @@ size_t espix_proc_hangup(const espix_session_t *session)
         if (proc_wait_gone(pids[i], (left > 0) ? (TickType_t)left : 0)
             != ESP_OK) {
             (void)proc_force_kill(pids[i]);
+            /*
+             * espix's own code is only asked to stop, not deleted, and the caller frees the
+             * session's transport once this returns: a process still writing through it would
+             * write into freed memory. So it is given time to actually go.
+             */
+            if (proc_wait_gone(pids[i], pdMS_TO_TICKS(HANGUP_STOP_MS)) != ESP_OK) {
+                espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d still running %d ms after its session hung up",
+                           (int)pids[i], TERM_GRACE_MS + HANGUP_STOP_MS);
+            }
         }
         ended++;
     }

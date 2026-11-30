@@ -243,11 +243,12 @@ static bool may(const char *abs_path, const subject_t *who, mode_t want)
         return true;
     }
 
-    uint16_t f_uid = 0;
-    uint16_t f_gid = 0;
-    espix_fs_owner(abs_path, &st, &f_uid, &f_gid);
+    mode_t   f_mode = 0;
+    uint16_t f_uid  = 0;
+    uint16_t f_gid  = 0;
+    espix_fs_mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
 
-    return permitted(espix_fs_mode(abs_path, &st), f_uid, f_gid, who, want);
+    return permitted(f_mode, f_uid, f_gid, who, want);
 }
 
 /*
@@ -266,12 +267,13 @@ static bool sticky_permits(const char *parent, const char *abs_path,
     if (stat(parent, &pst) != 0) {
         return true;
     }
-    if ((espix_fs_mode(parent, &pst) & S_ISVTX) == 0) {
+    mode_t   d_mode = 0;
+    uint16_t d_uid  = 0;
+    uint16_t d_gid  = 0;
+    espix_fs_mode_owner(parent, &pst, &d_mode, &d_uid, &d_gid);
+    if ((d_mode & S_ISVTX) == 0) {
         return true;            /* not sticky; the directory check was enough */
     }
-
-    uint16_t d_uid = 0;
-    espix_fs_owner(parent, &pst, &d_uid, NULL);
     if (uid == d_uid) {
         return true;
     }
@@ -374,13 +376,14 @@ void espix_fs_claim(const char *abs_path, mode_t mode)
     if (stat(abs_path, &st) != 0) {
         return;
     }
-    uint16_t rule_uid = 0;
-    uint16_t rule_gid = 0;
-    espix_fs_owner(abs_path, &st, &rule_uid, &rule_gid);
+    mode_t   rule_mode = 0;
+    uint16_t rule_uid  = 0;
+    uint16_t rule_gid  = 0;
+    espix_fs_mode_owner(abs_path, &st, &rule_mode, &rule_uid, &rule_gid);
 
     /* The creator's mode through its umask, as open(2) and mkdir(2) apply it. */
     const mode_t want = mode & ESPIX_MODE_BITS & ~espix_proc_umask();
-    if (rule_uid == who.uid && rule_gid == who.gid && want == espix_fs_mode(abs_path, &st)) {
+    if (rule_uid == who.uid && rule_gid == who.gid && want == rule_mode) {
         return;
     }
 

@@ -1279,3 +1279,20 @@ values lost or duplicated some in every run. GCC fixed it in "RISC-V: Use
 scratch reg for loop control" (r16-1541, June 2025), backported to the vendor
 gcc-15 branch in January 2026. Workaround: `espix-cc` keeps Zaamo, and libespix
 writes its LR/SC exchange by hand.
+
+## `lvgl/lvgl` 9.6.0
+
+### A moving pointer's hover is looked up on the default display
+
+`indev_proc_release()` (`src/indev/lv_indev.c`) finds what an unpressed pointer
+hovers with `pointer_search_obj(lv_display_get_default(), ...)` rather than on
+the display the input device is bound to. With more than one display -- espix
+gives every window its own -- the search runs on the wrong one: objects there
+get `LV_EVENT_HOVER_OVER`, and the window's own objects never hear they were
+left. A second defect makes it visible: on a press, `pointer.last_hovered` is
+assigned only inside `if(last_hovered && last_hovered != obj)`, so a press with
+nothing hovered before marks the object hovered without recording it, and
+nothing ever sends it `LV_EVENT_HOVER_LEAVE`. In Files, every row clicked stayed
+highlighted. Workaround: `espix_lv_pointer_feed()` makes the target display the
+default around `lv_indev_read()`. Upstream, the search wants `indev->disp` and
+the assignment wants to sit outside the condition.

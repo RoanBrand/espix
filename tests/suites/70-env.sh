@@ -169,21 +169,18 @@ fi
 # PATH is walked, not assumed
 # ---------------------------------------------------------------------------
 
-if dev_status 'ls /bin/hello'; then
-    assert_contains "a bare name is found on the default PATH" "hello from" \
-        "$(dev_run 'hello')"
+# The test app, put in /bin for the check, by its bare name.
+PATH_APP="testapp-path-$ESPIX_WORKER"
+if dev_testapp_present && dev_status "sudo cp /home/$ESPIX_USER/testapp /bin/$PATH_APP"; then
+    assert_contains "a bare name is found on the default PATH" "argc 2" "$(dev_run "$PATH_APP argv")"
+    assert_contains "an empty PATH finds nothing" "not found" "$(dev_run "PATH= $PATH_APP argv" 2>&1)"
+    assert_contains "a PATH without it finds nothing" "not found" \
+        "$(dev_run "PATH=/nowhere $PATH_APP argv" 2>&1)"
+    assert_contains "and a later entry is still searched" "argc 2" \
+        "$(dev_run "PATH=/nowhere:/bin $PATH_APP argv")"
+    dev_run "sudo rm /bin/$PATH_APP" >/dev/null 2>&1
 else
-    espix_skip "a bare name is found on the default PATH: /bin/hello not in this rootfs (make apps && make fs)"
-fi
-assert_contains "an empty PATH finds nothing" "not found" \
-    "$(dev_run 'PATH= hello' 2>&1)"
-assert_contains "a PATH without it finds nothing" "not found" \
-    "$(dev_run 'PATH=/nowhere hello' 2>&1)"
-if dev_status 'ls /bin/hello'; then
-    assert_contains "and a later entry is still searched" "hello from" \
-        "$(dev_run 'PATH=/nowhere:/bin hello')"
-else
-    espix_skip "and a later entry is still searched: /bin/hello not in this rootfs"
+    espix_skip "PATH is walked: no test app to put in /bin (make test-app)"
 fi
 
 # ---------------------------------------------------------------------------

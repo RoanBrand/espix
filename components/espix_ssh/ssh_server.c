@@ -64,6 +64,9 @@
  */
 #define LISTEN_BACKLOG CONFIG_ESPIX_SSH_MAX_SESSIONS
 
+/* From accept to authenticated, or the connection is closed: sshd's LoginGraceTime default. */
+#define LOGIN_GRACE_S 120
+
 /*
  * And the pool underneath has to hold both halves of that worst case at once:
  * MAX_SESSIONS connections accepted, plus MAX_SESSIONS waiting to be accepted.
@@ -495,6 +498,8 @@ static void connection_task(void *arg)
     const int64_t t_start = esp_timer_get_time();
     int64_t       t_kex   = t_start;
 
+    c->login_by = t_start + (int64_t)LOGIN_GRACE_S * 1000000;   /* as sshd's LoginGraceTime */
+
     do {
         if (ssh_transport_banner(c) != ESP_OK) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "version exchange failed");
@@ -550,6 +555,7 @@ static void connection_task(void *arg)
              * saying more here would be a second, conflicting reason. */
             break;
         }
+        c->login_by = 0;
 
         espix_klog(ESPIX_KLOG_DEBUG, TAG,
                    "timing: auth %lld ms, handshake %lld ms total",
@@ -561,7 +567,12 @@ static void connection_task(void *arg)
         ssh_channel_run(c);
     } while (0);
 
-    ssh_rx_stop(c);
+    if (!ssh_rx_stop(c)) {
+        /* The reader still has the connection, its fd and its keys: they are leaked, and only the
+         * slot is given back. The fd is shut both ways, so nothing more crosses it. */
+        sessions_release();
+        return;
+    }
     close_gracefully(c->fd);
     kexinit_c_release(c);   /* no-op on the happy path, which released earlier */
     ssh_kex_release_keys(c);/* the PSA slots free(c) cannot reach */
@@ -623,8 +634,13 @@ static void serve(int fd, const struct sockaddr_in *peer)
      * earlier investigation's "zero EAGAIN on every connection" was true
      * and meaningless. With a send timeout the branch does its intended
      * job: retry while the peer is merely slow, give up when it is gone.
+     *
+     * Shorter than the receive's: write_all() looks for a stopping process
+     * between sends, and a kill gives one 250 ms to unwind before deleting it,
+     * wherever it is -- inside lwIP, if the send is still blocking by then.
      */
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &io_timeout, sizeof(io_timeout));
+    const struct timeval send_timeout = { .tv_sec = 0, .tv_usec = 50 * 1000 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
 
     /*
      * Keepalive, with short timers rather than the two-hour default.

@@ -32,7 +32,7 @@ espix_cmds       the actual commands
 ```
 
 `espix_net` sits outside this chain, as do the components that grew on top of
-it since — SSH, USB, display, services — and `espix_tty`, a leaf the shell, the
+it since — SSH, USB, display and the desktop on LVGL, services — and `espix_tty`, a leaf the shell, the
 process layer and SSH all build on. The arrows above are the core whose
 order must stay acyclic, not the whole tree.
 

@@ -13,6 +13,9 @@
 #   ./tools/build-apps.sh              # all apps
 #   ./tools/build-apps.sh hello        # just one
 #
+# An app with a `manual` file is left out of "all": it is built only when named,
+# into apps/<name>/build-<target>/<name>.staged, and never staged into the rootfs.
+#
 # Skip it entirely with `idf.py -DESPIX_BUILD_APPS=OFF build`, which is worth
 # doing when iterating on the firmware alone: even an up-to-date app costs a few
 # seconds of idf.py startup, and the Arduino one pulls a large dependency the
@@ -56,6 +59,22 @@ mkdir -p "$stage_dir"
 # Where the manifests go: the etc/ beside this stage root, so one rule covers
 # the development fsroot/bin and a release's clean factory root alike.
 manifest_dir="$(dirname "$stage_dir")/etc/apps"
+
+# An app's desktop entry (apps/<name>/<name>.desktop) goes to usr/share/applications beside
+# this stage root, where the start menu reads it, and to the user's Desktop as well when the app
+# has a `desktop-icon` file. Copied every time, as the manifest is.
+entry_dir="$(dirname "$stage_dir")/usr/share/applications"
+icon_dir="$(dirname "$stage_dir")/home/esp/Desktop"
+stage_entry() {
+    rm -f "$entry_dir/$name.desktop" "$icon_dir/$name.desktop"
+    [ -f "$app/$name.desktop" ] || return 0
+    mkdir -p "$entry_dir"
+    cp "$app/$name.desktop" "$entry_dir/"
+    if [ -f "$app/desktop-icon" ]; then
+        mkdir -p "$icon_dir"
+        cp "$app/$name.desktop" "$icon_dir/"
+    fi
+}
 
 # Idempotent, and deliberately not part of the "is it newer" decision below: a
 # manifest edited without touching a source line is a cheap copy here, and a
@@ -120,6 +139,8 @@ if [ $# -gt 0 ]; then
 else
     names=()
     for d in "$apps_dir"/*/; do
+        # An app marked `manual` is built only when named, and never staged into the rootfs.
+        [ -f "${d}manual" ] && continue
         { [ -f "${d}CMakeLists.txt" ] || [ -x "${d}build.sh" ]; } && names+=("$(basename "$d")")
     done
 fi
@@ -138,12 +159,18 @@ for name in "${names[@]}"; do
     if [ -f "$app/targets" ] && ! grep -qx "$target" "$app/targets"; then
         rm -f "$stage_dir/$name" "$stage_dir/.espix-target-$name"
         stage_manifest
+        stage_entry
         echo "build-apps: $name: not for $target (apps/$name/targets)"
         continue
     fi
 
     staged="$stage_dir/$name"
     stamp="$stage_dir/.espix-target-$name"
+    if [ -f "$app/manual" ]; then
+        mkdir -p "$app/build-$target"
+        staged="$app/build-$target/$name.staged"
+        stamp="$app/build-$target/.espix-target"
+    fi
     idf_app=0
     [ -f "$app/CMakeLists.txt" ] && grep -q 'project.cmake' "$app/CMakeLists.txt" && idf_app=1
 
@@ -163,11 +190,13 @@ for name in "${names[@]}"; do
             newer=$(find "$root/user/libespix" "$root/user/include" "$root/user/crt0.S" "$root/user/uapp.ld" \
                         "$root/components/espix_proc/include/espix_syscall.h" "$root/tools/espix-cc" \
                         "$root/cmake/espix-uapp.cmake" "$root/cmake/espix-app.cmake" \
+                        "$root/cmake/espix-lvgl.cmake" "$root/user/lvgl" \
                         "$root/build-libc-$target/split/libc-app.a" "$root/build-libc-$target/split/abi-note.o" \
                         -type f -newer "$staged" -print -quit 2>/dev/null || true)
         fi
         if [ -z "$newer" ]; then
             stage_manifest
+            stage_entry
             echo "build-apps: $name is up to date"
             continue
         fi
@@ -205,12 +234,15 @@ for name in "${names[@]}"; do
     fi
     printf '%s\n' "$target" > "$stamp"
     stage_manifest
+    stage_entry
     echo "build-apps: staged $name ($(wc -c < "$staged" | tr -d ' ') bytes)"
 done
 
-# Every app shares one /lib/libc.so (tools/build-libc.sh), this target's.
+# Every app shares one /lib/libc.so (tools/build-libc.sh), this target's, beside /bin as the
+# manifests are: a release's root without it runs no app.
+lib_dir="$(dirname "$stage_dir")/lib"
 if [ -f "$root/build-libc-$target/split/libc.so.staged" ]; then
-    mkdir -p "$root/fsroot/lib"
-    cp "$root/build-libc-$target/split/libc.so.staged" "$root/fsroot/lib/libc.so"
-    printf '%s\n' "$target" > "$root/fsroot/lib/.espix-target-libc.so"
+    mkdir -p "$lib_dir"
+    cp "$root/build-libc-$target/split/libc.so.staged" "$lib_dir/libc.so"
+    printf '%s\n' "$target" > "$lib_dir/.espix-target-libc.so"
 fi

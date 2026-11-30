@@ -265,6 +265,9 @@ if dev_testapp_present; then
     out=$(dev_keys "$APP keyburst" "expect:keyburst: ready" "send:1b4f50")
     assert_contains "a key's bytes are each there for the next read, as poll says" \
         "first 1 1b, then poll 1, rest 4f 50" "$out"
+    # Three arrows and a q in one write, as a fast typist's keys come: none is lost.
+    out=$(dev_keys "$APP keyburst" "expect:keyburst: ready" "send:1b4f421b4f421b4f4271")
+    assert_contains "a burst of keys lands whole" "first 1 1b, then poll 1, rest 4f 42 1b 4f 42 1b 4f 42 71" "$out"
     assert_contains "over an exec without a pty, stdin is not a terminal" "isatty 0 0, termios none" \
         "$(dev_once "$APP tty")"
 else
@@ -275,5 +278,11 @@ fi
 assert_contains "stty shows a flag it changed" "-echo" "$(dev_run 'stty -echo; stty; stty sane')"
 assert_not_contains "and stty sane puts it back" "-echo" "$(dev_run 'stty')"
 assert_contains "stty without a terminal says so" "not a terminal" "$(dev_once 'stty')"
+
+# The built-in editor takes keys raw: an arrow moves the cursor rather than being echoed as
+# ^[[B and kept for the next Enter. Down a line, a letter, ^O ^X: the letter starts line two.
+dev_run "echo one > $T/edit.txt; echo two >> $T/edit.txt" >/dev/null
+dev_keys "nano $T/edit.txt" "expect:one" "send:1b5b42" "send:58" "send:0f" "expect:wrote" "send:18" >/dev/null
+assert_contains "nano moves with the arrow keys" "one Xtwo" "$(dev_run "cat $T/edit.txt" | tr -d '\r' | tr '\n' ' ')"
 
 dev_run "rm -r $T" >/dev/null 2>&1

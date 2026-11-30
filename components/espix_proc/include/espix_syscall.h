@@ -110,12 +110,12 @@
     X(GETGR,         getgr,         2077)        /* (name or 0, gid, struct espix_pwent *, len) */ \
     X(SYSLOG,        syslog,        2078)        /* (priority, ident or 0, message): to the kernel log */ \
     X(GETIFADDRS,    getifaddrs,    2079)        /* (struct espix_ifaddr *, max): how many */ \
-    X(GFX_OPEN,      gfx_open,      2080)        /* (full_w, full_h): claims the screen; 0,0 keeps its size */ \
-    X(GFX_CLOSE,     gfx_close,     2081)        /* () */ \
-    X(GFX_SURFACE,   gfx_surface,   2082)        /* (w, h, struct espix_gfx_fb *): a handle; 0,0 is the screen's size */ \
+    X(GFX_OPEN,      gfx_open,      2080)        /* (full_w, full_h): the screen's handle; 0,0 keeps its size */ \
+    X(GFX_CLOSE,     gfx_close,     2081)        /* (gfx) */ \
+    X(GFX_SURFACE,   gfx_surface,   2082)        /* (w, h, struct espix_gfx_fb *, gfx): a handle; 0,0 is gfx's size */ \
     X(GFX_FREE,      gfx_free,      2083)        /* (handle): its pixels are unmapped */ \
-    X(GFX_PRESENT,   gfx_present,   2084)        /* (handle, x, y, w, h): w 0 scales it to fill the screen */ \
-    X(GFX_POLL,      gfx_poll,      2085)        /* (struct espix_input *): 1 with an event, 0 without */ \
+    X(GFX_PRESENT,   gfx_present,   2084)        /* (gfx, surface, x, y, w, h): w 0 scales it to fill the screen */ \
+    X(GFX_POLL,      gfx_poll,      2085)        /* (gfx, struct espix_input *): 1 with an event, 0 without */ \
     X(AUDIO_OPEN,    audio_open,    2086)        /* (const struct espix_audio_fmt *): a handle */ \
     X(AUDIO_WRITE,   audio_write,   2087)        /* (handle, buf, len): bytes taken, blocking while the ring is full */ \
     X(AUDIO_CTL,     audio_ctl,     2088)        /* (handle, ESPIX_AUDIO_*, arg) */ \
@@ -123,7 +123,9 @@
     X(MEMINFO,       meminfo,       2090)        /* (struct espix_meminfo *) */ \
     X(WAIT4,         wait4,         2091)        /* (pid, int *status or 0, WNOHANG | WUNTRACED): a child's pid, 0 for none yet */ \
     X(FORK,          fork,          2092)        /* (): the child's pid, and 0 in the child */ \
-    X(VFORK,         vfork,         2093)        /* (): fork, the child borrowing the caller's memory and the caller waiting until it execs or ends */
+    X(VFORK,         vfork,         2093)        /* (): fork, the child borrowing the caller's memory and the caller waiting until it execs or ends */ \
+    X(GFX_WINDOW,    gfx_window,    2094)        /* (title or 0, w, h, flags): a handle, | ESPIX_SYS_GFX_WINDOWED for a window rather than the screen */ \
+    X(GFX_HINTS,     gfx_hints,     2095)        /* (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 
@@ -134,7 +136,10 @@
 #define ESPIX_USER_HZ 100
 
 /* The app ABI an app is built for, in its .note.espix (tools/build-libc.sh); another is refused at exec. */
-#define ESPIX_ABI_VERSION 3
+#define ESPIX_ABI_VERSION 4
+
+/* GFX_WINDOW's result for a window: the desktop's, not the screen. */
+#define ESPIX_SYS_GFX_WINDOWED 0x100
 
 enum {
 #define ESPIX_SYS_ENUM_(name, lname, nr) ESPIX_SYS_##name = nr,
