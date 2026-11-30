@@ -78,8 +78,9 @@ Three pieces, and the seams between them are the point:
 - **The encoder reads the canvas itself.** It takes the damage under the
   canvas lock and encodes from the canvas without it: drawing goes on, and what
   it changes under the encoder is damage the next update sends. A move while it
-  reads is noted as damage, since a client's copy would move pixels it was sent
-  from after it, and a resize keeps the pixels being read until it ends
+  reads is still a copy, but where its source meets what is being read the
+  client may get torn pixels, so that part goes as pixels at the destination
+  (`read_carry()`); a resize keeps the pixels being read until it ends
   (`espix_canvas_read_begin`). Each tile is taken whole before it is encoded,
   so an encoder that reads a pixel twice sees one value. On the S3, sending an
   800x600 desktop whole: 84 ms an update against 101 with the copy this
@@ -492,50 +493,35 @@ conversion), not for a drag. So it stays a measured option rather than a change:
 the number is here so the decision can be made with it.
 
 And one number that is not a row, because it is not a primitive: **a window
-drag**. Moving a window is the desktop's most obvious interaction and was its
-worst, at **301,380 bytes per four-pixel motion** -- the union of where the window
-was and where it went, with the window's own text in it, as Hextile.
+drag**. A dragged window is the same pixels somewhere else, so a motion is RFC
+6143's **CopyRect** -- sixteen bytes -- plus the strips it uncovers. What keeps
+it that:
 
-It is **8,048** now, which is 37x, and the reason is a protocol feature rather
-than a faster loop: RFC 6143's **CopyRect**. A dragged window is not new pixels,
-it is the same pixels somewhere else, and a client that already has them can be
-told to move them -- sixteen bytes against a hundred kilobytes. The desktop says
-which rectangle moved and where from; the backend sends that as a copy and
-subtracts it from the damage so the pixels are not sent twice.
+- The copy is the whole window clipped to the canvas, both ends by the same
+  amount: CopyRect puts no overlap requirement on the source, and a source past
+  the framebuffer's edge is one a client refuses ("Source rect 513x247 at
+  292,43 exceeds framebuffer 800x600").
+- The compositor notes the move, then composites both places, in one hold of
+  the canvas lock (`flush_moved()` in `compositor.c`): the note carries only the
+  damage the viewer was owed under the source, and of what the composite paints
+  only the strips go as pixels -- the destination is the copy's. A drag's
+  motions inside its 16 ms tick are owed rather than applied, so the layer is
+  always where the viewer last saw it, and an owed motion lands once its tick is
+  up even if the pointer stopped.
+- Damage folds only when the box around two rectangles adds little: a diagonal
+  motion uncovers an L of strips whose box is the whole window.
+- Hextile's subrect form (RFC 6143 7.7.4): a strip's tiles are flat plus a
+  window edge or a line of text, a background and a few subrectangles rather
+  than 1024 bytes raw, falling back to raw where that is smaller.
 
-Which is worth a note on how the number was found, because the first measurement
-said something else. The test client asked for a *full* frame after every motion,
-so every motion was answered with the whole canvas and cost what a whole canvas
-costs -- 198 KiB, which looked like a plausible bad number and was really a
-measurement of the harness. A viewer keeps one incremental request outstanding
-and paints into a framebuffer it already has; the harness does that now, and the
-real figure is the 301,380 above. Measured on the S31, and checked rather than
-assumed: after a drag, a framebuffer built entirely from incremental updates and
-copies agrees with a raw full frame to the pixel, 0 of 480,000.
-
-The copy then had a second cost that only a timeline showed. Measured with
-SystemView on the board (docs/PROFILING.md), a drag motion that did use CopyRect
-still sent ~190 KB: the copy moved only where the old and new window **overlapped**,
-so the newly exposed side of the window went as pixels as well. RFC 6143 puts no
-overlap requirement on CopyRect -- the client's framebuffer holds the whole window
-at its previous position -- so the copy is now the window clipped to the canvas,
-with the two ends clipped by the same amount. The same drag went from **9.4 MB to
-2.05 MB**, the wire from **67% to 34%** of update time, and the encode tail
-disappeared. The clip is the same one that keeps the source inside the framebuffer
-for the client that once refused "Source rect 513x247 at 292,43 exceeds
-framebuffer 800x600", so a window crossing the screen edge still copies the part
-present before and after.
-
-The remaining pixel cost was in the encoder. Hextile had only two tile forms --
-one colour, or raw -- so any tile that was not perfectly flat cost its full 1024
-bytes, and a drag's exposed strip is full of tiles that are flat *plus* a window
-edge or a line of text. The encoder now emits Hextile's subrect form (RFC 6143
-7.7.4): a background plus a list of monochrome or coloured subrectangles, falling
-back to raw whenever that would be larger. On the same drag the traffic went from
-**3.66 MB to 0.72 MB**, the wire from **37% to 19%** of update time, and encode
-CPU went *down* rather than up -- only the subrect pixels are converted, not every
-pixel of every non-flat tile. Photographic tiles are the case it does not help:
-the scan finds many runs, loses to raw, and is wasted work.
+On the S31, a 602x468 window dragged four pixels across and two down a motion
+sends about 3,800 pixels of strips an update and keeps up with the desktop's 60
+composites a second; sending the window again behind each copy, it was 182,000
+pixels and 25 ms of encode an update at 21 a second. 61-desktop holds a motion's
+median under 4 KB, and checks that a framebuffer built from incremental updates
+and copies agrees with a full frame to the pixel. Measured as a viewer asks --
+one incremental request outstanding, painted into the framebuffer it has -- since
+a full frame after every motion measures the harness.
 
 The JPEG row is the one row that needs an input rather than a size: decoding is
 not an operation to sweep, it is the whole of one file, so `display bench [jpeg]`

@@ -278,6 +278,10 @@ static void desk_task(void *arg)
         desk_msg_t m;
         TickType_t wait = comp_pending() ? 0 : pdMS_TO_TICKS(next_ms > IDLE_MS ? IDLE_MS : next_ms);
 
+        if (wait == 0 && next_ms > 0 && !comp_pending()) {
+            wait = 1;                   /* a few ms is a tick, not a spin */
+        }
+
         const bool    got = xQueueReceive(s_q, &m, wait) == pdTRUE;
         const int64_t t0  = esp_timer_get_time();
         if (got) {
@@ -293,6 +297,8 @@ static void desk_task(void *arg)
         if (s_up) {
             next_ms = espix_lvgl_run();
             t2      = esp_timer_get_time();
+            const uint32_t drag_ms = comp_drag_tick();
+            next_ms = (drag_ms < next_ms) ? drag_ms : next_ms;
             appwin_turn();
             comp_flush();
             appwin_flushed();

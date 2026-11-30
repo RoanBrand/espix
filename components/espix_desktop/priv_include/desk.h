@@ -160,6 +160,8 @@ void comp_layer_set_overlay_over(desk_layer_t *l, espix_rect_t r);
 /* A drag: moves inside it are coalesced and sent to a viewer as copies. */
 void comp_drag_begin(desk_layer_t *l);
 void comp_drag_end(void);
+/* Applies a drag motion still owed once its tick is up; the ms until it is, or UINT32_MAX. */
+uint32_t comp_drag_tick(void);
 
 /* Put the pending damage on the canvas, in one hold of it. */
 void comp_flush(void);

@@ -200,12 +200,12 @@ void   espix_canvas_damage_clear(espix_canvas_t *c);
  */
 typedef void (*espix_display_taken_hook_t)(void);
 /*
- * The backend reading the pixels of what it took, between these, with the lock let go: drawing
- * goes on, and its damage goes next time, but a move meanwhile is noted as damage, since a
- * client's copy would move pixels it was sent from after it; and a resize keeps the pixels being
- * read until the end. Both under the lock.
+ * The backend reading the pixels of `r` (what it took), between these, with the lock let go:
+ * drawing goes on, and its damage goes next time. A move meanwhile is still a copy, but where its
+ * source meets `r` the client may get torn pixels, so that part is damage at the destination; and
+ * a resize keeps the pixels being read until the end. Both under the lock.
  */
-void     espix_canvas_read_begin(espix_canvas_t *c);
+void     espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_t n);
 void     espix_canvas_read_end(espix_canvas_t *c);
 uint32_t espix_canvas_seq(const espix_canvas_t *c);
 void     espix_canvas_mark_taken(espix_canvas_t *c);

@@ -108,6 +108,13 @@ if [ -n "$copies" ] && [ "$copies" -ge 8 ]; then
 else
     espix_fail "and reaches it as copies" "$drag"
 fi
+# A diagonal motion uncovers an L of strips; the window itself is the copy's, never pixels again.
+bytes=$(printf '%s\n' "$drag" | sed -n 's/.*bytes=\([0-9]*\).*/\1/p')
+if [ -n "$bytes" ] && [ "$bytes" -lt 4096 ]; then
+    espix_pass "and a motion sends the strips it uncovers, not the window ($bytes bytes)"
+else
+    espix_fail "and a motion sends the strips it uncovers, not the window" "$drag"
+fi
 
 # A window's corner dragged up and left: it is resized to where the pointer let go.
 desk_settings() {

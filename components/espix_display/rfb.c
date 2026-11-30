@@ -2150,6 +2150,32 @@ static void read_done(espix_canvas_t *cv)
     espix_display_taken();
 }
 
+/*
+ * Nothing of a taken update went out: what it took is damage again, and so is a move noted since,
+ * whose source the client was to get from this update.
+ */
+static void update_untake(espix_canvas_t *cv, const espix_rect_t *rects, size_t n,
+                          const espix_move_t *moves, size_t nmove, espix_rect_t cursor_was)
+{
+    espix_move_t since[ESPIX_DISPLAY_MOVE_MAX];
+
+    espix_canvas_lock(cv);
+    const size_t ns = espix_canvas_move_take(cv, since, ESPIX_DISPLAY_MOVE_MAX);
+    for (size_t i = 0; i < ns; i++) {
+        espix_canvas_damage(cv, since[i].r);
+    }
+    for (size_t i = 0; i < nmove; i++) {
+        espix_canvas_damage(cv, moves[i].r);
+    }
+    for (size_t i = 0; i < n; i++) {
+        espix_canvas_damage(cv, rects[i]);
+    }
+    if (cursor_was.w > 0 && cursor_was.h > 0) {
+        espix_canvas_damage(cv, cursor_was);
+    }
+    espix_canvas_unlock(cv);
+}
+
 static bool update_send(rfb_conn_t *c)
 {
     vnc_state(VNC_CANVAS);              /* the lock and the damage */
@@ -2252,7 +2278,8 @@ static bool update_send(rfb_conn_t *c)
      * The viewer's copy moves the sprite it last drew along with the pixels: unless the sprite
      * moved with them, where that ghost lands and where it really is go as pixels after the copy.
      */
-    const espix_rect_t cur = espix_canvas_cursor(cv);
+    const espix_rect_t cur        = espix_canvas_cursor(cv);
+    const espix_rect_t cursor_was = c->cursor_sent;
     if (copy && !c->cursor_enc && !(c->cursor_sent.x + moves[0].r.x - moves[0].sx == cur.x
                   && c->cursor_sent.y + moves[0].r.y - moves[0].sy == cur.y
                   && c->cursor_sent.w == cur.w && c->cursor_sent.h == cur.h)) {
@@ -2365,7 +2392,7 @@ static bool update_send(rfb_conn_t *c)
     }
 
     /* The rest is read from the canvas itself, without the lock, until read_done(). */
-    espix_canvas_read_begin(cv);
+    espix_canvas_read_begin(cv, rects, n);
     espix_canvas_unlock(cv);
     vnc_state(VNC_SENDING);             /* now the encoding and the wire */
     t_canvas = esp_timer_get_time();
@@ -2463,6 +2490,7 @@ static bool update_send(rfb_conn_t *c)
         }
         RFB_MARK_STOP(RFB_MARK_ENCODE);
         read_done(cv);
+        update_untake(cv, rects, n, moves, nmove, c->cursor_enc ? (espix_rect_t){ 0 } : cursor_was);
         return true;
     }
 

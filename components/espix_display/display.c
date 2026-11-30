@@ -133,6 +133,8 @@ struct espix_canvas {
     uint32_t         seq;         /* one more for every change */
     uint32_t         taken;       /* the seq the backend has taken everything up to */
     bool             reading;     /* the backend reads px without the lock */
+    espix_rect_t     read[ESPIX_DISPLAY_DAMAGE_MAX];  /* ...and where */
+    int              nread;
     espix_px_t      *read_px;     /* the pixels it reads */
     espix_px_t      *retired;     /* those pixels, resized away while it reads */
 };
@@ -169,6 +171,16 @@ static espix_rect_t rect_union(espix_rect_t a, espix_rect_t b)
     int y0 = a.y < b.y ? a.y : b.y;
     int x1 = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
     int y1 = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 };
+}
+
+/* Where both are; empty (w or h <= 0) when they do not meet. */
+static espix_rect_t rect_meet(espix_rect_t a, espix_rect_t b)
+{
+    int x0 = a.x > b.x ? a.x : b.x;
+    int y0 = a.y > b.y ? a.y : b.y;
+    int x1 = a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w;
+    int y1 = a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h;
     return (espix_rect_t){ x0, y0, x1 - x0, y1 - y0 };
 }
 
@@ -391,6 +403,17 @@ static void damage_notify(void)
     }
 }
 
+static int64_t rect_area(espix_rect_t r) { return (int64_t)r.w * r.h; }
+
+/* What a fold may add and still be one rectangle rather than two: a few tiles. */
+#define DAMAGE_SLACK (32 * 32)
+
+/*
+ * Fold into what it touches when the box around both adds little, and keep folding: growing can
+ * bring it into contact with another. A fold that would add a lot stays two rectangles -- the
+ * strips a dragged window uncovers are an L, and its box is the whole window -- even where they
+ * overlap a little, which sends those pixels twice. Every fold shortens the list, so it ends.
+ */
 void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
 {
     r = rect_clip(c, r);
@@ -400,21 +423,14 @@ void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
     c->seq++;
     damage_notify();
 
-    /*
-     * Fold into anything it touches, and keep folding: growing into one
-     * rectangle can bring it into contact with another. The list is short, so
-     * restarting the scan is cheaper than being clever.
-     */
-    bool folded = true;
-    while (folded) {
-        folded = false;
-        for (int i = 0; i < c->ndamage; i++) {
-            if (rect_touches(c->damage[i], r)) {
-                r = rect_union(c->damage[i], r);
-                c->damage[i] = c->damage[--c->ndamage];
-                folded = true;
-                break;
-            }
+    for (int i = 0; i < c->ndamage; i++) {
+        const espix_rect_t d = c->damage[i];
+        const espix_rect_t u = rect_union(d, r);
+
+        if (rect_touches(d, r) && rect_area(u) <= rect_area(d) + rect_area(r) + DAMAGE_SLACK) {
+            r            = u;
+            c->damage[i] = c->damage[--c->ndamage];
+            i            = -1;          /* grown: look again */
         }
     }
 
@@ -424,12 +440,11 @@ void espix_canvas_damage(espix_canvas_t *c, espix_rect_t r)
     }
 
     /* Full: one box around everything is the cheapest correct answer. */
-    espix_rect_t all = r;
     for (int i = 0; i < c->ndamage; i++) {
-        all = rect_union(all, c->damage[i]);
+        r = rect_union(r, c->damage[i]);
     }
-    c->damage[0] = all;
-    c->ndamage = 1;
+    c->damage[0] = r;
+    c->ndamage   = 1;
 }
 
 size_t espix_canvas_damage_take(espix_canvas_t *c, espix_rect_t *out, size_t max)
@@ -447,8 +462,15 @@ uint32_t espix_canvas_seq(const espix_canvas_t *c) { return c->seq; }
 
 void espix_canvas_mark_taken(espix_canvas_t *c) { c->taken = c->seq; }
 
-void espix_canvas_read_begin(espix_canvas_t *c)
+void espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_t n)
 {
+    if (n > ESPIX_DISPLAY_DAMAGE_MAX) {
+        c->read[0] = (espix_rect_t){ 0, 0, c->w, c->h };     /* not expected: all of it */
+        n          = 1;
+    } else {
+        memcpy(c->read, r, n * sizeof(c->read[0]));
+    }
+    c->nread   = (int)n;
     c->reading = true;
     c->read_px = c->px;
 }
@@ -457,6 +479,7 @@ void espix_canvas_read_end(espix_canvas_t *c)
 {
     espix_px_t *old = c->retired;
 
+    c->nread   = 0;
     c->reading = false;
     c->read_px = NULL;
     c->retired = NULL;
@@ -536,12 +559,26 @@ static void damage_carry(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
         for (int k = 0; k < np; k++) {
             espix_canvas_damage(c, parts[k]);
         }
-        const int x0 = (old[i].x > src.x) ? old[i].x : src.x;
-        const int y0 = (old[i].y > src.y) ? old[i].y : src.y;
-        const int x1 = (old[i].x + old[i].w < src.x + src.w) ? old[i].x + old[i].w : src.x + src.w;
-        const int y1 = (old[i].y + old[i].h < src.y + src.h) ? old[i].y + old[i].h : src.y + src.h;
-        if (x1 > x0 && y1 > y0) {
-            espix_canvas_damage(c, (espix_rect_t){ x0 + r.x - sx, y0 + r.y - sy, x1 - x0, y1 - y0 });
+        const espix_rect_t m = rect_meet(old[i], src);
+        if (m.w > 0 && m.h > 0) {
+            espix_canvas_damage(c, (espix_rect_t){ m.x + r.x - sx, m.y + r.y - sy, m.w, m.h });
+        }
+    }
+}
+
+/*
+ * A move while the backend reads: what it is sending from under the source may be torn, so a
+ * client's copy would carry that along. Only that part goes as pixels, at the destination; the
+ * rest of the source is what the client already holds.
+ */
+static void read_carry(espix_canvas_t *c, espix_rect_t r, int sx, int sy)
+{
+    const espix_rect_t src = { sx, sy, r.w, r.h };
+
+    for (int i = 0; i < c->nread; i++) {
+        const espix_rect_t m = rect_meet(c->read[i], src);
+        if (m.w > 0 && m.h > 0) {
+            espix_canvas_damage(c, (espix_rect_t){ m.x + r.x - sx, m.y + r.y - sy, m.w, m.h });
         }
     }
 }
@@ -552,12 +589,7 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy, 
     c->seq++;
     damage_notify();
 
-    if (c->reading) {
-        c->move_follow = false;
-        espix_canvas_damage(c, r);
-        return;
-    }
-
+    /* A note continued here began during this read, if one is going: its carry is done. */
     if (c->nmoves == 1 && follow && c->move_follow) {
         espix_move_t *m = &c->moves[0];
 
@@ -607,6 +639,9 @@ static void canvas_note_move(espix_canvas_t *c, espix_rect_t r, int sx, int sy, 
         espix_canvas_damage(c, c->moves[i].r);
     }
     damage_carry(c, r, sx, sy);
+    if (c->reading) {
+        read_carry(c, r, sx, sy);
+    }
     c->moves[0]    = (espix_move_t){ .r = r, .sx = sx, .sy = sy };
     c->nmoves      = 1;
     c->move_follow = follow;

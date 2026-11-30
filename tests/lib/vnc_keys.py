@@ -78,6 +78,7 @@ def drag(c, x, y, dx, dy, n):
         c.pointer(max(0, x + dx * i), max(0, y + dy * i), 1)
         c.frame()
         sizes.append(c.wire["bytes"] - b0)
+        time.sleep(0.02)                # a mouse's pace: the desktop composites a drag every 16 ms
     c.pointer(max(0, x + dx * n), max(0, y + dy * n), 0)
     c.frame()
     for i in range(1, 6):

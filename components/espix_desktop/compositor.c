@@ -46,7 +46,8 @@ static int          s_ndmg;
 
 static desk_layer_t *s_drag;
 static int64_t       s_drag_at;
-static espix_rect_t  s_drag_shown;      /* where the screen last had the dragged layer */
+static bool          s_drag_owed;       /* a motion the screen has not caught up with, to here */
+static int           s_drag_x, s_drag_y;
 
 /* ------------------------------------------------------------------ */
 /* Rectangles                                                          */
@@ -944,9 +945,9 @@ void comp_layer_scrolled(desk_layer_t *l, espix_rect_t r, int dy)
 
 void comp_drag_begin(desk_layer_t *l)
 {
-    s_drag       = l;
-    s_drag_at    = 0;
-    s_drag_shown = comp_layer_rect(l);
+    s_drag      = l;
+    s_drag_at   = 0;
+    s_drag_owed = false;
 }
 
 void comp_drag_end(void)
@@ -954,9 +955,24 @@ void comp_drag_end(void)
     desk_layer_t *l = s_drag;
 
     s_drag = NULL;
-    if (l != NULL && (l->x != s_drag_shown.x || l->y != s_drag_shown.y)) {
-        comp_damage(desk_rect_union(s_drag_shown, comp_layer_rect(l)));
+    if (l != NULL && s_drag_owed) {
+        s_drag_owed = false;
+        comp_layer_move(l, s_drag_x, s_drag_y);
     }
+}
+
+uint32_t comp_drag_tick(void)
+{
+    if (s_drag == NULL || !s_drag_owed) {
+        return UINT32_MAX;
+    }
+    const int64_t left = s_drag_at + DRAG_TICK_US - esp_timer_get_time();
+
+    if (left > 0) {
+        return (uint32_t)((left + 999) / 1000);
+    }
+    comp_layer_move(s_drag, s_drag_x, s_drag_y);
+    return UINT32_MAX;
 }
 
 /*
@@ -1005,39 +1021,90 @@ static bool move_copy(const desk_layer_t *l, espix_rect_t from, int x, int y,
     return !desk_rect_empty(*src) && !desk_rect_empty(*dst);
 }
 
+/*
+ * The move's note first, carrying what the viewer was owed under the source; then both places
+ * composited, damaged everywhere but the copy's destination, which the copy brings. One hold of
+ * the canvas lock, so the encoder never takes the pixels without the note.
+ */
+static void flush_moved(espix_canvas_t *c, espix_rect_t src, espix_rect_t dst)
+{
+    espix_rect_t owed[ESPIX_DISPLAY_DAMAGE_MAX], fresh[ESPIX_DISPLAY_DAMAGE_MAX], dmg[DAMAGE_MAX];
+    const int    n = s_ndmg;
+
+    memcpy(dmg, s_dmg, sizeof(dmg[0]) * (size_t)n);
+    s_ndmg = 0;
+
+    espix_canvas_lock(c);
+    espix_canvas_moved(c, dst, src.x, src.y);
+    const size_t no = espix_canvas_damage_take(c, owed, ESPIX_DISPLAY_DAMAGE_MAX);
+    for (int i = 0; i < n; i++) {
+        repair(c, dmg[i]);
+    }
+    const size_t nf = espix_canvas_damage_take(c, fresh, ESPIX_DISPLAY_DAMAGE_MAX);
+    for (size_t i = 0; i < no; i++) {
+        espix_canvas_damage(c, owed[i]);
+    }
+    for (size_t i = 0; i < nf; i++) {
+        espix_rect_t parts[4];
+
+        for (size_t k = desk_rect_cut(fresh[i], dst, parts); k > 0; k--) {
+            espix_canvas_damage(c, parts[k - 1]);
+        }
+    }
+    photo_publish(c);
+    cursor_put(c);
+    espix_canvas_unlock(c);
+}
+
 void comp_layer_move(desk_layer_t *l, int x, int y)
 {
-    if (l == NULL || (l->x == x && l->y == y)) {
+    if (l == NULL) {
         return;
     }
     desk_lock();
-    const espix_rect_t was     = comp_layer_rect(l);
-    const bool         dragged = (l == s_drag);
+    const bool dragged = (l == s_drag);
 
-    l->x = x;
-    l->y = y;
-    if (l->hidden || (dragged && esp_timer_get_time() - s_drag_at < DRAG_TICK_US)) {
+    if (dragged) {
+        s_drag_owed = false;
+    }
+    if (l->x == x && l->y == y) {
         desk_unlock();
         return;
     }
-    const espix_rect_t from = dragged ? s_drag_shown : was;
-    const espix_rect_t now  = comp_layer_rect(l);
-    espix_rect_t       src, dst;
-    const bool         copy = move_copy(l, from, x, y, &src, &dst);
-
-    if (dragged) {
-        s_drag_at    = esp_timer_get_time();
-        s_drag_shown = now;
+    /* A drag's motions inside one tick are one: owed, and the layer stays where it is shown. */
+    if (dragged && esp_timer_get_time() - s_drag_at < DRAG_TICK_US) {
+        s_drag_owed = true;
+        s_drag_x    = x;
+        s_drag_y    = y;
+        desk_unlock();
+        return;
     }
-    /* Composited now, then noted, in that order: the note must describe pixels already there. */
-    comp_damage(desk_rect_union(from, now));
+    if (l->hidden) {
+        l->x = x;
+        l->y = y;
+        desk_unlock();
+        return;
+    }
+    /* What was owed before goes where the viewer last saw the layer, so the move's note carries it. */
     comp_flush();
 
+    const espix_rect_t from = comp_layer_rect(l);
+    espix_rect_t       src, dst;
+
+    l->x = x;
+    l->y = y;
+    const bool copy = move_copy(l, from, x, y, &src, &dst);
+
+    if (dragged) {
+        s_drag_at = esp_timer_get_time();
+    }
+    comp_damage(desk_rect_union(from, comp_layer_rect(l)));
+
     espix_canvas_t *c = espix_display_canvas();
-    if (copy && c != NULL) {
-        espix_canvas_lock(c);
-        espix_canvas_moved(c, dst, src.x, src.y);
-        espix_canvas_unlock(c);
+    if (copy && c != NULL && desk_on_screen()) {
+        flush_moved(c, src, dst);
+    } else {
+        comp_flush();
     }
     desk_unlock();
 }
