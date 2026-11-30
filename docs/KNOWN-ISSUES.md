@@ -815,14 +815,21 @@ Alone it passed 15 runs of 15.
   file over 4 GiB reports its real size in `stat` and in the long listing, because
   those read the same widened `struct stat`.
 
-- **A client that decides to rekey hangs the session.** espix reads
-  `SSH_MSG_KEXINIT` exactly once, during the handshake; one arriving mid-session
-  falls through to the channel dispatcher's `default:` case and is ignored. The client
-  has by then stopped sending ordinary traffic and is waiting for the server's
-  KEXINIT, so the connection stalls and dies. Rarely reached rather than
-  harmless: OpenSSH's default is 2^32 blocks, which for `aes256-ctr` is 64 GiB,
-  with no time-based limit — but `RekeyLimit 1G 1h` in a client's config gets
-  there in an hour. See [ROADMAP.md](ROADMAP.md#ssh).
+- **A client that decides to rekey is disconnected.** espix runs the key
+  exchange once, during the handshake; a `SSH_MSG_KEXINIT` mid-session gets a
+  DISCONNECT ("rekeying is not supported") rather than a session the client
+  waits on for ever. Rarely reached: OpenSSH's default is 2^32 blocks, which for
+  `aes256-ctr` is 64 GiB, with no time-based limit — but `RekeyLimit 1G 1h` in a
+  client's config gets there in an hour. See [ROADMAP.md](ROADMAP.md#ssh).
+
+- **A pipe channel can stall when input and output are both large.** `ssh host
+  cat < big > out`: the channel advertises a 256 KB window, but a pipe's tty holds
+  8 KB. Once `cat` waits on the client's window to write, it stops reading; its
+  input fills, the reader holds the next data packet, and everything behind it --
+  the client's WINDOW_ADJUST included -- waits too. After 30 s the write gives
+  up ("peer window never opened") and the output is cut short. It needs output
+  past the client's window (2 MB for OpenSSH) while input is still arriving. The
+  fix is to keep dispatching what is not channel data while data is held.
 
 - **Only one host key algorithm is offered**, `ecdsa-sha2-nistp256`. It works
   with current OpenSSH. See [ROADMAP.md](ROADMAP.md#ssh) for why that is worth

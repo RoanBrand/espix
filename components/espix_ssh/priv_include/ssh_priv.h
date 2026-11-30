@@ -269,6 +269,8 @@ typedef struct {
     bool              rx_eof;
     bool              rx_err;
     volatile bool     rx_stop;      /* teardown asked the reader to finish */
+    volatile bool     rx_linger;    /* teardown: take what the client still sends, unread, until it hangs up */
+    int64_t           login_by;     /* us: the deadline for authenticating, 0 once done */
     espix_task_exit_t rx_exit;      /* the reader, announced as it leaves */
     TaskHandle_t      rx_wake;      /* the connection task, notified on arrival */
 
@@ -304,9 +306,10 @@ void ssh_rx_handoff(ssh_conn_t *c, int (*fn)(void *ctx, const uint8_t *payload, 
 void ssh_rx_resume(ssh_conn_t *c);
 
 /* Start and stop the connection's reader task. ssh_rx_start() is called once
- * the fd is known; ssh_rx_stop() before the fd is drained and closed. */
+ * the fd is known; ssh_rx_stop() before the fd is drained and closed. False when
+ * the reader would not stop: nothing it uses may be freed, the connection included. */
 esp_err_t ssh_rx_start(ssh_conn_t *c);
-void      ssh_rx_stop(ssh_conn_t *c);
+bool      ssh_rx_stop(ssh_conn_t *c);
 
 /*
  * Bytes already in the ring, and a bounded wait for some to arrive.

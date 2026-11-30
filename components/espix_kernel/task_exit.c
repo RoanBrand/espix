@@ -8,6 +8,9 @@
 
 #include "espix_task.h"
 
+/* Between a notifier reading the handle and the exiting task clearing it: held for a few instructions. */
+static portMUX_TYPE s_exit_mux = portMUX_INITIALIZER_UNLOCKED;
+
 bool espix_task_exit_init(espix_task_exit_t *t)
 {
     if (t->done == NULL) {
@@ -38,11 +41,30 @@ void espix_task_exited(espix_task_exit_t *t)
 {
     SemaphoreHandle_t done = t->done;
 
-    __atomic_store_n(&t->exiting, true, __ATOMIC_RELAXED);
-    __atomic_store_n(&t->task, NULL, __ATOMIC_RELEASE);
+    portENTER_CRITICAL(&s_exit_mux);
+    t->exiting = true;
+    t->task    = NULL;
+    portEXIT_CRITICAL(&s_exit_mux);
     if (done != NULL) {
         (void)xSemaphoreGive(done);
     }
+}
+
+bool espix_task_exit_notify(espix_task_exit_t *t)
+{
+    BaseType_t woken = pdFALSE;
+    bool       sent  = false;
+
+    portENTER_CRITICAL(&s_exit_mux);
+    if (t->task != NULL) {
+        vTaskNotifyGiveFromISR(t->task, &woken);
+        sent = true;
+    }
+    portEXIT_CRITICAL(&s_exit_mux);
+    if (woken == pdTRUE) {
+        portYIELD();
+    }
+    return sent;
 }
 
 bool espix_task_exit_wait(espix_task_exit_t *t, uint32_t timeout_ms)
@@ -50,9 +72,11 @@ bool espix_task_exit_wait(espix_task_exit_t *t, uint32_t timeout_ms)
     if (t->done == NULL) {
         return true;
     }
+    portENTER_CRITICAL(&s_exit_mux);
     /* No handle and no give owed: never started, or an earlier wait took its exit. */
-    if (__atomic_load_n(&t->task, __ATOMIC_ACQUIRE) == NULL &&
-        !__atomic_load_n(&t->exiting, __ATOMIC_RELAXED)) {
+    const bool idle = t->task == NULL && !t->exiting;
+    portEXIT_CRITICAL(&s_exit_mux);
+    if (idle) {
         return true;
     }
 

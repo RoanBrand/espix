@@ -61,6 +61,9 @@ void espix_task_exit_deinit(espix_task_exit_t *t);
  */
 void espix_task_exited(espix_task_exit_t *t);
 
+/* Notify the task (index 0) while it has not cleared its handle; false when it has, or never ran. */
+bool espix_task_exit_notify(espix_task_exit_t *t);
+
 /*
  * Block until the task has exited, or timeout_ms passes. Zero waits forever.
  * True when it has exited -- including when nothing was running, which is not a
