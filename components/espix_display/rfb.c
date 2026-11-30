@@ -3366,6 +3366,18 @@ static void rfb_task(void *arg)
     close(s_listen_fd);
     s_listen_fd = -1;
     keep_drop();
+
+    /* The wake eventfd too, once no damage can poke it: the hook is cleared, and runs only under the lock. */
+    espix_display_set_damage_hook(NULL);
+    espix_canvas_t *cv = espix_display_canvas();
+    if (cv != NULL) {
+        espix_canvas_lock(cv);
+        espix_canvas_unlock(cv);
+    }
+    if (s_wake_fd >= 0) {
+        close(s_wake_fd);
+        s_wake_fd = -1;
+    }
     espix_task_exited(&s_exit);
 }
 
