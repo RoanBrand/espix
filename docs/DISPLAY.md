@@ -365,8 +365,8 @@ does.
 
 The line editor asks the terminal `ESC[5n` when a session starts. `espix_term`
 answers it before the window sees it, because the window is drawn on the very
-task that question would block. The on-screen console is still `espix_term`'s
-own grid, in font8x8.
+task that question would block. The on-screen console is the same libvterm, in
+Terminus 8x16 (above).
 
 ## What the S31 gives us
 
@@ -375,7 +375,7 @@ From `soc_caps.h` for `esp32s31`:
 | Capability | Symbol | Where it goes |
 |---|---|---|
 | PPA: SRM, BLEND, FILL | `SOC_PPA_SUPPORTED` | fills, blits, scaling, rotation, alpha, colour convert |
-| JPEG decode + encode | `SOC_JPEG_CODEC_SUPPORTED` | decoding a picture into a surface; the encoder is not wired up |
+| JPEG decode + encode | `SOC_JPEG_CODEC_SUPPORTED` | decoding a picture into a surface; encoding photographic regions for a Tight viewer |
 | 2D-DMA | `SOC_DMA2D_SUPPORTED` | rectangle copies without the CPU |
 | LCD_CAM: RGB, I80, camera | `SOC_LCDCAM_*_SUPPORTED` | a real panel later; the camera is a separate prize |
 | CORDIC | `SOC_CORDIC_SUPPORTED` | sin/cos/atan2 for rotation, gradients, arcs |
@@ -652,7 +652,8 @@ it, because it was not obvious it came first: the **on-screen console** above.
 It is what makes the screen useful before there is any GUI at all, and it is
 the reason a VNC client with no desktop running still gives you a shell.
 
-**M2 -- the accelerators.** PPA FILL for clears, PPA SRM for blit/scale/convert,
+**M2 -- the accelerators.** *Done, except DMA2D for moves, which PPA SRM does.*
+PPA FILL for clears, PPA SRM for blit/scale/convert,
 DMA2D for moves, JPEG for encode. Each one benchmarked against the CPU path it
 replaces, with the VNC client as the visual check. This is the milestone that
 answers "what do we actually need from these peripherals".
@@ -821,13 +822,9 @@ Two clients were tried first, and both taught something.
 
 ## Known limitations
 
-- **The desktop's program icons are a fixed list.** The built-in apps come from
-  a table, but the icons for programs on the filesystem name plasma and doom;
-  nothing installs a program with a description the desktop could list.
-  Double-click runs one full-screen and the desktop reclaims the screen when it
-  exits or is killed. A killed app that died holding the canvas
-  leaves the canvas lock orphaned for the rest of the boot -- correct rather than
-  mutually exclusive, which is the price of not wedging the board.
+- **A killed app that died holding the canvas** leaves the canvas lock orphaned
+  for the rest of the boot -- correct rather than mutually exclusive, which is
+  the price of not wedging the board (KNOWN-ISSUES).
 - **Files opens text, JPEG images, audio and MJPEG video, and nothing else
   yet.** It lists a directory with its subdirectories first and their sizes, and
   navigates by mouse, wheel and keyboard. The list is readdir's, at once; the
@@ -884,9 +881,6 @@ Two clients were tried first, and both taught something.
 - **Colour-map clients are refused**, and the pixel format stays true colour.
   Every desktop client asks for true colour; this only affects a client that
   explicitly asks for a palette, and the log says so when it happens.
-- **A cursor move is sent as damage**, so the client sees it as pixels rather
-  than as a cursor layer. Correct, and it costs two small rectangles per move;
-  the RFB cursor pseudo-encoding is the tidier answer later.
 - **RFB is unencrypted and uncompressed at the transport.** It is for a LAN.
 - **3.3, or 3.7 and up.** Both are served because the two real clients here
   each picked one; 3.4-3.6 is a version nobody shipped a viewer for.
@@ -908,6 +902,8 @@ round, then after it:
 | wire | 12.1 ms | 11.9 ms |
 | frame, server side | 50 ms | 41 ms |
 | frame, as a viewer sees it | 71 ms / 13.9 fps | 63 ms / 15.8 fps |
+
+The canvas copy has gone since: the encoder reads the canvas itself.
 
 That is a 20% gain, and it is a small gain for the work, which is the useful part
 of the result. What the round established:
@@ -1021,8 +1017,8 @@ CAVLC it would replace. Wrong direction for a trade that has to be won on speed.
 **15.4 fps at 640x480** and 5.6 at 1280x720 single-task, 16.9 and 6.4 dual-task
 -- against 5-6 ms a frame for the JPEG codec at 640x480. So H.264 in software is
 an order of magnitude behind the path already in use. But the MJPEG player is not
-decode-bound either: it holds 24 fps and the client sees ~8 updates a second,
-because the RFB server costs ~58 ms an update at full size. A slower decoder
+decode-bound either: it held 24 fps while the client saw ~8 updates a second,
+the RFB server then costing ~58 ms an update at full size. A slower decoder
 would not move that number; it would move the small-window case, where the
 encoder is not the limit.
 

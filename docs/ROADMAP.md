@@ -1039,13 +1039,6 @@ matters.
   that depth would let a small app ask for less, as Linux takes the size given.
   Doom's 256 KB is carried over rather than measured.
 
-- **VNC keeps a descriptor for the boot.** Its wake eventfd (`rfb.c`,
-  `wake_open()`) is made by the first `vnc start` and never closed, so it holds
-  one of the S31's 16 free descriptors after `vnc stop`, and a `-j4` test run
-  after that sees ENFILE: why 63-desktop-term runs with the app suites. Closing
-  it at stop needs the damage hook (`rfb_damage_hook()`, set once and never
-  removed) and the close ordered under one lock.
-
 - **Swap, for U-mode apps on the S31.** Once apps run in their own address
   spaces with refcounted frames ([USER-MODE.md](USER-MODE.md)), an anonymous page
   can be written out and its PTE cleared; the next touch faults and reads it back
@@ -1136,12 +1129,15 @@ order of what each unlocks:
     S31. What is left is a template that takes an export with no board layer
     of its own, and a run on the S3, whose PSRAM a 2.8 MB app may not fit.
   - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
-    loaded with its first app and dropped after its last as `libc.so` is. Each
-    app keeps its own state: with `LV_ENABLE_GLOBAL_CUSTOM` all of it is one
-    `lv_global_t`, per process. The template chooses between bundling LVGL and
-    linking the shared one. On the S31 it is a fixed-address image of pure code,
-    as `libc.so` is, until shared objects there bind by name (the app ABI,
-    above).
+    loaded with its first app and dropped after its last as `libc.so` is; an app
+    chooses at build time between bundling LVGL and linking the shared one, and
+    one built against it links against its configuration. It comes after the
+    S31's dynamic linker (the app ABI, above): then it is a position-independent
+    `.so` there like any other, its data per process, and none of a fixed-address
+    image's constraints are built to be thrown away. The S3, with no MMU, keeps
+    `libc.so`'s model -- code shared, state in each app -- which for LVGL is
+    `LV_ENABLE_GLOBAL_CUSTOM`, all of it one `lv_global_t` per process, and needs
+    the loader to take more than one library.
 - **Hardware help for an app's LVGL, once measured.** An app's LVGL draws in
   software into a kernel surface, as the desktop's mostly does: the desktop's
   one hardware unit is the S31's PPA for opaque fills of 64k pixels or more
@@ -1149,7 +1145,8 @@ order of what each unlocks:
   `lv_demo_benchmark` as an app shows is what decides these (`lvgl-demo
   benchmark`). At 800x600, all scenes averaged:
   the S31 36 FPS, 22 ms to render and 5 to present; the S3 27 FPS, 46 ms to
-  render and none to present, since it draws in the canvas itself.
+  render, drawing in the canvas itself (`LV_ESPIX_BAND=0`) -- its default band
+  adds a copy per band to that (apps/README).
   - **The S31's present is a copy:** a full-screen U-mode app draws into a
     surface of its own, which present copies into the canvas -- 18 ms for a
     whole 1280x720 frame. Mapping the canvas into the app while it owns the
@@ -1208,8 +1205,6 @@ order of what each unlocks:
   backend is a window, a framebuffer and events; raylib and the software GL
   rasterisers sit on SDL or on a framebuffer. Each is a port of a library, not
   kernel work.
-- **SquareLine Studio and the LVGL Editor**: a template whose output builds as
-  an espix app, once apps can use LVGL.
 - **The music player, on LVGL's music demo.** `lv_demo_music`, which Espressif's
   LCD examples show off, is a finished player: spectrum, track list, transport.
   The player now is a title, a state, a volume slider and Stop. The demo's fixed
@@ -1252,8 +1247,9 @@ order of what each unlocks:
 
 Where the time goes, measured with `lvgl-demo` at 800x600 over TigerVNC on the
 S3: LVGL renders a frame in 41 ms on average in a band, a whole-frame copy
-between two PSRAM buffers costs 16-20 ms (an app's band), and ZRLE encodes a full update in about 90 ms, so a viewer of the
-Analytics gauges gets 8.5 updates a second. The S31 renders in 22 ms, copies
+between two PSRAM buffers costs 16-20 ms (an app's band), and a full update
+encodes in about 66 ms as Hextile (119 as ZRLE), so a viewer of the Analytics
+gauges gets 8.5 updates a second. The S31 renders in 22 ms, copies
 through the PPA and runs its PSRAM at 250 MHz rather than 80. Already recorded
 elsewhere: the encoder's own levers (DISPLAY.md, "What the encoder costs" --
 unchanged bands, both cores for the tile grid) and LVGL's (above, "Hardware
@@ -1275,9 +1271,10 @@ top-down, which made an internal-RAM strip unnecessary. What is left:
   default; not on the board here, whose flash already loses bits at 80. The
   S31's caches are fixed and its PSRAM already at its top speed.
 - **Copies by DMA, not the CPU, on the S3.** The S3's GDMA (`esp_async_memcpy`,
-  which takes PSRAM) could do an LVGL app's band, which the S31's PPA does: drawing in a band rather than the
-  canvas gave a viewer 6.3 updates a second rather than 4.3, but cost LVGL 22
-  ms a frame of copying, 28 frames a second down to 19.
+  which takes PSRAM) could do an LVGL app's band, which the S31's PPA does:
+  drawing in a band rather than the canvas gave a viewer 8.5 updates a second
+  rather than 4.9, but cost LVGL 16 ms a frame of copying, 34 frames a second
+  down to 25 (apps/README).
 - **Flip, don't copy.** A canvas of two buffers: the owner draws in the back one
   and present swaps them, as DRM's page flip does. The encoder already reads
   the canvas itself without the lock, so a flip now buys only updates that never

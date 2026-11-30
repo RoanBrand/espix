@@ -1045,16 +1045,13 @@ Alone it passed 15 runs of 15.
   margin would end it. The floor does not: Doom's zone, refused a region at
   it, is taken from the global heap as an escape (`abi_alloc.c`).
 
-- **An LVGL app killed mid-render orphans the canvas lock on the S3.** It draws
-  in the canvas itself and holds the lock for the whole render, which is most of
-  its time, so a SIGKILL or a fault usually lands inside it (one kill in three,
-  measured), and the canvas then has no mutual exclusion for the rest of the
-  boot (apps/README, "Graphics and input"). SIGTERM, which `kill` sends first,
-  ends the app between renders. A lock its dead holder's process can give back
-  -- not a FreeRTOS mutex, which walks the freed holder -- would end it. Once,
-  before the PSRAM floor stopped reserving the display, the S3 panicked after an
-  LVGL app ran out of memory, with no core dump; three kills mid-render since,
-  with the serial console attached, have not repeated it.
+- **An S3 app killed while it holds the canvas lock orphans it.** An S3 LVGL app
+  holds the lock only to copy each band in (`lv_espix.c`), and a plain gfx app
+  while it draws a frame, so a SIGKILL or a fault rarely lands inside it -- but
+  when one does, `espix_gfx_recover()` can only orphan the lock, and the canvas
+  has no mutual exclusion for the rest of the boot. SIGTERM, which `kill` sends
+  first, ends an app between frames. A lock its dead holder's process can give
+  back -- not a FreeRTOS mutex, which walks the freed holder -- would end it.
 
 - **Once, the S3's network died under `lvgl-demo` and a TigerVNC viewer.**
   About a minute of clicking and scrolling, then the viewer went silent and the
@@ -1098,18 +1095,6 @@ Alone it passed 15 runs of 15.
   across that reported the whole distance since the last click as one delta, and
   a click after a turn snapped the view to a new direction.
 
-- **Nothing releases the screen when a process exits.** `espix_display_release()`
-  is reached only through `espix_gfx_close()`, and an app that exits without
-  calling it -- the game does, deliberately: its quit path `longjmp`s out of the
-  engine's teardown -- leaves the display's owner pointing at a screen record
-  whose process no longer exists. It survives because the next owner *takes* the
-  screen rather than waiting to be given it, which is how the desktop comes back
-  after a game, and because the canvas size an app asked for is put back by
-  whoever claims next. What it costs is the console: an app run from a shell
-  never gives the screen back to it, so the canvas stays at the app's size with
-  nobody owning it until something claims. `espix_gfx.h` and apps/README used to
-  say the process teardown released the screen, which is not true and is now
-  corrected there.
 - **The S31's 2D-DMA engine has wedged twice, and nothing reproduces it.** On
   this board (chip revision v0.0), two coredumps caught it:
   - A PPA SRM blit never completed.

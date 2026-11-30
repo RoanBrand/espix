@@ -451,8 +451,8 @@ bool espix_image_bench(espix_display_bench_t *row, const uint8_t *jpg, size_t le
 /* ------------------------------------------------------------------ */
 
 /*
- * One event queue, many sources: today the RFB connection, later USB HID and
- * touch. The desktop consumes the queue and knows nothing about where an
+ * One event queue, many sources: the RFB connection and USB HID, later touch.
+ * The desktop consumes the queue and knows nothing about where an
  * event came from -- which is the whole reason a remote mouse works before a
  * local one exists.
  */

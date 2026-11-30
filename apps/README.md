@@ -19,8 +19,9 @@ worked example for building an app that way.
 The firmware build builds and stages these for you: `idf.py build` runs
 `tools/build-apps.sh`, which drops each one into `fsroot/bin/` so
 `make flash-fs` carries it. Skip it with `idf.py -DESPIX_BUILD_APPS=OFF build`.
-An app with a `manual` file (c3mini) is left out: `tools/build-apps.sh c3mini`
-builds it into `apps/c3mini/build-<target>/`, and copying it over is yours.
+An app with a `manual` file (the LVGL apps, lvgl-demo and c3mini, which cost
+flash) is left out of that and of a release: `tools/build-apps.sh lvgl-demo`
+builds it into `apps/lvgl-demo/build-<target>/`, and copying it over is yours.
 The staged binaries are build artifacts and are not committed; the sources here
 are.
 
@@ -317,9 +318,10 @@ one the size a UI was laid out for, as c3mini's watch is. The window's close
 button ends `lv_espix_run()`. Handle
 `SIGTERM`, `SIGINT` and `SIGHUP` by leaving the loop. A process that ends
 without `lv_deinit()` still gives the screen back as it goes, but on the S3 one
-killed mid-render orphans the canvas lock (KNOWN-ISSUES).
+killed while it copies a band in orphans the canvas lock (KNOWN-ISSUES).
 
-`lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is 900 KB staged, about
-400 KB of it LVGL and the rest the demos' images and fonts; `lvgl-demo
+`lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is built only when named
+(above), 900 KB staged, about 400 KB of it LVGL and the rest the demos' images
+and fonts; `lvgl-demo
 benchmark` prints LVGL's per-scene numbers and quits. On the S3 it may not load
 beside the desktop's Terminal while a viewer is connected (KNOWN-ISSUES).
