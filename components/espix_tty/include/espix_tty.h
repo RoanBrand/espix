@@ -57,6 +57,9 @@ typedef struct {
     bool    (*signal)(void *ctx, int sig);
     /* Room in the input again after it filled: a transport that held input back resumes. May be NULL. */
     void    (*room)(void *ctx);
+    /* A reader took input, or is about to wait for more: a transport that grants its sender credit for
+     * what was read (SSH's window) looks again. Never called with the tty locked; may send. May be NULL. */
+    void    (*drained)(void *ctx);
     void     *ctx;
 } espix_tty_ops_t;
 
@@ -87,6 +90,8 @@ void         espix_tty_put(espix_tty_t *t);
 /* The producer: through the line discipline into the input. A terminal takes every byte, dropping what does not
  * fit as Linux does; a pipe returns how many it took, and the rest is the producer's to retry on room. */
 size_t espix_tty_input(espix_tty_t *t, const void *buf, size_t len);
+/* Input not yet read nor flushed: the room it still takes. */
+size_t espix_tty_unread(espix_tty_t *t);
 /* The end of input (an exec channel's EOF): readers see it once what is buffered is read. */
 void   espix_tty_input_eof(espix_tty_t *t);
 /* The far end has gone (a closed channel, a viewer that left): the end of input, and SIGHUP to the foreground

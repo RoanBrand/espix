@@ -509,6 +509,14 @@ size_t espix_tty_input(espix_tty_t *t, const void *buf, size_t len)
     return done;
 }
 
+size_t espix_tty_unread(espix_tty_t *t)
+{
+    xSemaphoreTake(t->lock, portMAX_DELAY);
+    const size_t n = used_locked(t);
+    xSemaphoreGive(t->lock);
+    return n;
+}
+
 void espix_tty_input_eof(espix_tty_t *t)
 {
     xSemaphoreTake(t->lock, portMAX_DELAY);
@@ -596,6 +604,9 @@ ssize_t espix_tty_read(espix_tty_t *t, void *buf, size_t len, bool nonblock)
         xSemaphoreGive(t->lock);
         if (room && t->ops.room != NULL) {
             t->ops.room(t->ops.ctx);
+        }
+        if (t->ops.drained != NULL) {
+            t->ops.drained(t->ops.ctx);
         }
         if (done) {
             return (ssize_t)got;

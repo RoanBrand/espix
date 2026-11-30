@@ -45,14 +45,10 @@
 #define TAG "sshchan"
 
 /*
- * Our receive window: how much a peer may send before waiting for us to
- * acknowledge it. Purely a number we advertise — adjust_local_window() tops it
- * back up as bytes are consumed, and nothing buffers a window's worth — so a
- * large one is free.
- *
- * It was 32768, chosen when the channel only carried keystrokes. That silently
- * capped an upload at one window round-trip per 32KB, which an SFTP client
- * pipelining 64 requests will hit immediately.
+ * A terminal's receive window: how much a peer may send before waiting for us
+ * to acknowledge it, topped back up by adjust_local_window() as bytes go into
+ * the tty. A terminal takes every byte (dropping what does not fit, as Linux
+ * does), so nothing holds and a large window costs nothing.
  */
 #define LOCAL_WINDOW  262144
 
@@ -62,9 +58,19 @@
  * forward. The reader task decrypts every packet after the handoff and puts
  * CHANNEL_DATA into it (chan_dispatch()); the connection task never reads the
  * socket again, it is just the session.
+ *
+ * A pipe's window is the pipe, granted back as its reader drains it
+ * (tty_drained()), so a peer can never send more than fits. A larger window
+ * than that once let a pipe fill while more data waited behind it, and with
+ * it the peer's own window adjusts for our output: a program writing before
+ * reading then waited on both for ever. 64 KB, in PSRAM, is a window round
+ * trip well past what the transport moves.
  */
 #define TTY_INPUT_PTY  1024
-#define TTY_INPUT_PIPE 8192
+#define TTY_INPUT_PIPE 65536
+
+/* What a channel advertises when it opens, before it knows which it is: the pipe's, honest for both. */
+#define OPEN_WINDOW TTY_INPUT_PIPE
 
 /* How long a writer waits for the peer to open its window before giving the channel up. */
 #define WINDOW_WAIT_MS 30000
@@ -96,6 +102,9 @@ typedef struct {
     uint32_t    peer_window;        /* atomic: the reader adds, writers take */
     uint32_t    peer_max_packet;
     uint32_t    local_window;       /* the reader's alone after the handoff */
+    bool        pipe;               /* the window is granted as the pipe drains */
+    uint32_t    handed;             /* atomic: bytes into the tty, all told; the reader adds */
+    uint32_t    granted;            /* window granted, all told; under tx_lock */
     bool        want_shell;
     bool        want_sftp;
 
@@ -390,6 +399,42 @@ static void tty_room(void *ctx)
     ssh_rx_resume(((ssh_chan_t *)ctx)->conn);
 }
 
+/*
+ * A pipe's window, granted back as its reader drains it, from the reader's task: the connection's
+ * reader is in recv() when the peer has run out of window, and only this side knows there is room.
+ * What the window may grant is what the pipe has room for once everything granted so far is in it;
+ * a quarter of it at a time, so a byte at a time does not cost a packet each.
+ */
+/* What the window may still grant; signed, as the two counts are read apart and can lag a grant. */
+static int32_t pipe_credit(ssh_chan_t *ch)
+{
+    const uint32_t handed = __atomic_load_n(&ch->handed, __ATOMIC_ACQUIRE);
+    const uint32_t unread = (uint32_t)espix_tty_unread(ch->tty);
+
+    return (int32_t)(handed - unread + TTY_INPUT_PIPE - __atomic_load_n(&ch->granted, __ATOMIC_RELAXED));
+}
+
+static void tty_drained(void *ctx)
+{
+    ssh_chan_t *ch = ctx;
+
+    if (ch->closed || ch->tty == NULL || pipe_credit(ch) < TTY_INPUT_PIPE / 4 || !chan_tx_take(ch)) {
+        return;
+    }
+    const int32_t add = pipe_credit(ch);
+    if (add >= TTY_INPUT_PIPE / 4 && !ch->closed) {
+        ssh_buf_t b;
+        ssh_buf_init(&b, ch->conn->out_buf, sizeof(ch->conn->out_buf));
+        ssh_put_u8(&b, SSH_MSG_CHANNEL_WINDOW_ADJUST);
+        ssh_put_u32(&b, ch->peer_chan);
+        ssh_put_u32(&b, (uint32_t)add);
+        if (send_built(ch, &b) == ESP_OK) {
+            __atomic_add_fetch(&ch->granted, (uint32_t)add, __ATOMIC_RELAXED);
+        }
+    }
+    chan_tx_give(ch);
+}
+
 /* ------------------------------------------------------------------ */
 /* The reader's side: every packet after the handoff                  */
 /* ------------------------------------------------------------------ */
@@ -426,7 +471,11 @@ static int hand_over(ssh_chan_t *ch)
             return SSH_RX_HOLD;
         }
         ch->hold_pos += took;
-        adjust_local_window(ch, (uint32_t)took);
+        if (ch->pipe) {
+            __atomic_add_fetch(&ch->handed, (uint32_t)took, __ATOMIC_RELEASE);
+        } else {
+            adjust_local_window(ch, (uint32_t)took);
+        }
     }
     return SSH_RX_OK;
 }
@@ -1155,9 +1204,10 @@ static esp_err_t chan_start_input(ssh_chan_t *ch, bool pipe)
 {
     const espix_tty_ops_t ops = {
         .write = tty_out, .write_err = tty_out_err, .echo = tty_echo,
-        .room = tty_room, .ctx = ch,
+        .room = tty_room, .drained = pipe ? tty_drained : NULL, .ctx = ch,
     };
-    ch->tty = espix_tty_create(&ops, pipe ? TTY_INPUT_PIPE : TTY_INPUT_PTY, pipe);
+    ch->pipe = pipe;
+    ch->tty  = espix_tty_create(&ops, pipe ? TTY_INPUT_PIPE : TTY_INPUT_PTY, pipe);
     if (ch->tty == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no memory for the channel's input");
         return ESP_ERR_NO_MEM;
@@ -1280,7 +1330,7 @@ static esp_err_t forward_serve(ssh_chan_t *ch, const char *host, uint32_t port)
     ssh_put_u8(&b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
     ssh_put_u32(&b, ch->peer_chan);
     ssh_put_u32(&b, 0);                     /* our channel id; only ever one */
-    ssh_put_u32(&b, LOCAL_WINDOW);
+    ssh_put_u32(&b, OPEN_WINDOW);
     ssh_put_u32(&b, SSH_CHANNEL_MAX_PACKET);
     if (ssh_packet_write(c, &b) != ESP_OK) {
         close(tcp_fd);
@@ -1403,7 +1453,8 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
     }
 
     ch->conn         = c;
-    ch->local_window = LOCAL_WINDOW;
+    ch->local_window = OPEN_WINDOW;
+    ch->granted      = OPEN_WINDOW;
     ch->cols         = TERM_COLS_DEF;
     ch->rows         = TERM_ROWS_DEF;
     ch->tx_lock      = xSemaphoreCreateBinary();
@@ -1494,7 +1545,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
         ssh_put_u8(&b, SSH_MSG_CHANNEL_OPEN_CONFIRMATION);
         ssh_put_u32(&b, ch->peer_chan);
         ssh_put_u32(&b, 0);             /* our channel id; only ever one */
-        ssh_put_u32(&b, LOCAL_WINDOW);
+        ssh_put_u32(&b, OPEN_WINDOW);
         ssh_put_u32(&b, SSH_CHANNEL_MAX_PACKET);
         if (ssh_packet_write(c, &b) != ESP_OK) {
             err = ESP_FAIL;

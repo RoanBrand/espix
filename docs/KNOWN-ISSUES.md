@@ -822,15 +822,6 @@ Alone it passed 15 runs of 15.
   `aes256-ctr` is 64 GiB, with no time-based limit — but `RekeyLimit 1G 1h` in a
   client's config gets there in an hour. See [ROADMAP.md](ROADMAP.md#ssh).
 
-- **A pipe channel can stall when input and output are both large.** `ssh host
-  cat < big > out`: the channel advertises a 256 KB window, but a pipe's tty holds
-  8 KB. Once `cat` waits on the client's window to write, it stops reading; its
-  input fills, the reader holds the next data packet, and everything behind it --
-  the client's WINDOW_ADJUST included -- waits too. After 30 s the write gives
-  up ("peer window never opened") and the output is cut short. It needs output
-  past the client's window (2 MB for OpenSSH) while input is still arriving. The
-  fix is to keep dispatching what is not channel data while data is held.
-
 - **Only one host key algorithm is offered**, `ecdsa-sha2-nistp256`. It works
   with current OpenSSH. See [ROADMAP.md](ROADMAP.md#ssh) for why that is worth
   not leaving alone.
