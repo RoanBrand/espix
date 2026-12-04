@@ -10,7 +10,7 @@
 
   <tr>
     <td width="50%">
-      <video src="https://github.com/user-attachments/assets/0b059eef-5a10-493a-bd1c-50b411b0b9d6"></video>
+      <video src="https://github.com/user-attachments/assets/bca1a9dd-1f9b-485f-828a-16ea80f6fcef"></video>
     </td>
     <td width="50%">
       <video src="https://github.com/user-attachments/assets/0d29384d-b44a-4fc5-8c46-e333b48fac86"></video>
@@ -53,6 +53,7 @@ together.
 - Graphical desktop, on LVGL:
   - Windows with dragging, min/max/close, a taskbar, start menu and clock, on espix's own compositor.
   - Terminal (xterm-compatible, by libvterm), files, photos (jpeg), music, video (mjpeg/avi), settings.
+  - Third-party LVGL apps as standalone desktop window apps, or fullscreen.
   - Accelerated with PPA/2D-DMA/JPEG hardware, where present (only P4/S31)
 - Remote desktop with VNC(RFB):
   - Access desktop or console, remotely.
