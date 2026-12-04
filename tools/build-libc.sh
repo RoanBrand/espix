@@ -3,21 +3,32 @@
 # The apps' picolibc: the kernel's own source (Espressif's tag for this
 # toolchain), built with espix's options rather than IDF's. docs/USER-MODE.md.
 #
-#   tools/build-libc.sh [esp32s3|esp32s31]
+#   tools/build-libc.sh [esp32s3|esp32s31] [--update-exports]
 #
-# -> build-libc-<target>/include, lib/libc.a     the whole library (-static)
+# -> build-libc-<target>/include, lib/libc.a     picolibc as built
+#
+# The S31's libc.so is all of libc with libespix, the OS layer, inside it, as musl's is:
+#    build-libc-<target>/split/libc.so           position-independent; each process gets its own
+#                                                data, and apps bind to it by name (DT_NEEDED)
+#    build-libc-<target>/split/libc-all.a        the same libc for a -static app
+# libc.so's exports are checked against user/libc.exports.<target>: a name gone is an ABI break,
+# for a new SONAME; --update-exports records the current list.
+#
+# The S3's has no MMU, so a shared library cannot give each process its data: libc is split.
 #    build-libc-<target>/split/libc-app.a        what each app links: state and allocation
-#    build-libc-<target>/split/libc.so           what every app shares: a shared object on the
-#                                                S3, an image at a fixed address on the S31
+#    build-libc-<target>/split/libc.so           what every app shares, a shared object
 #    build-libc-<target>/split/libc.syms         the shared part's names
-#    build-libc-<target>/split/libc-provide.ld   the S31's: binds an app to libc.so's addresses
 #
-# errno is a call (__errno) and nothing is thread-local: an app's libc state is
-# plain data in the app, and errno is the one variable both halves share.
+# errno is a call (__errno) and picolibc itself keeps nothing thread-local.
 #
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+update_exports=no
+if [[ ${2:-} == --update-exports || ${1:-} == --update-exports ]]; then
+    update_exports=yes
+    [[ ${1:-} == --update-exports ]] && shift
+fi
 target=${1:-$(head -n1 "$root/.espix/active" 2>/dev/null || echo esp32s31)}
 tag=esp-1.8.10_20251204
 meson_version=1.6.1
@@ -30,17 +41,19 @@ case "$target" in
     esp32s31)
         triple=riscv32-esp-elf; gname=riscv32-esp-elf-gcc; tool=riscv32-esp-elf-
         family=riscv32; cpu=riscv
-        # As espix-cc builds a U-mode app.
+        # As espix-cc builds a U-mode app; position-independent, for libc.so.
         arch=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
+        libc_flags=(-fPIC)
         dtors=.fini_array
-        # The allocator is the app's own (nano-malloc, wrapped by libespix), not the kernel's.
-        split_opts=(--own-alloc)
+        # The allocator is the app's own (nano-malloc, wrapped by libespix), not the kernel's; libc whole.
+        split_opts=(--own-alloc --whole)
         ;;
     esp32s3)
         triple=xtensa-esp-elf; gname=xtensa-esp32s3-elf-gcc; tool=xtensa-esp-elf-
         family=xtensa; cpu=esp32s3
         # As espix-cc builds an app without an MMU: a shared object.
         arch=(-mlongcalls -fPIC)
+        libc_flags=()
         # GCC for Xtensa emits the legacy .dtors, run in name order: atexit's runner goes first.
         dtors=.dtors.00000
         split_opts=()
@@ -87,7 +100,7 @@ if [[ ! -f "$stamp" || ! -f "$out/lib/libc.a" || "$0" -nt "$stamp" ]]; then
     work="$out/work"
     rm -rf "$work" "$out/include" "$out/lib" "$out/split"
     mkdir -p "$work"
-    cargs=$(printf "'%s', " "${arch[@]}")
+    cargs=$(printf "'%s', " "${arch[@]}" ${libc_flags[@]+"${libc_flags[@]}"})
     cat > "$work/cross.txt" <<EOF
 [binaries]
 c = '$gcc'
@@ -130,15 +143,22 @@ fi
 
 # The split needs the OS layer under libc: libespix, and what the kernel provides.
 espix_lib=$("$root/tools/espix-cc" --target="$target" --build-lib)
+espix_pic="$(dirname "$espix_lib")/libespix-pic.a"
 os_names="$root/user/libc-os.$target"
+os_opt=()
+[[ -f "$os_names" ]] && os_opt=(--os-names "$os_names")
+exports="$root/user/libc.exports.$target"
 split="$out/split"
-if [[ -f "$split/libc.so" && -z "$(find "$out/lib/libc.a" "$espix_lib" "$os_names" \
-          "$root/tools/libc-split.py" "$root/user/libc-image.ld" -newer "$split/libc.so" 2>/dev/null | head -1)" ]]; then
+deps=("$out/lib/libc.a" "$espix_lib" "$root/tools/libc-split.py" "$root/user/libc.dynlist" "$0")
+[[ -f "$os_names" ]] && deps+=("$os_names")
+[[ -f "$espix_pic" ]] && deps+=("$espix_pic")
+if [[ $update_exports == no && -f "$split/libc.so" &&
+      -z "$(find "${deps[@]}" -newer "$split/libc.so" 2>/dev/null | head -1)" ]]; then
     echo "build-libc: $target is up to date ($tag)"
     exit 0
 fi
 "$py" -I "$root/tools/libc-split.py" --tool "$bin/$tool" --libc "$out/lib/libc.a" \
-    --os "$espix_lib" --os-names "$os_names" --dtors "$dtors" ${split_opts[@]+"${split_opts[@]}"} \
+    --os "$espix_lib" ${os_opt[@]+"${os_opt[@]}"} --dtors "$dtors" ${split_opts[@]+"${split_opts[@]}"} \
     --rt "$("$gcc" "${arch[@]}" -print-libgcc-file-name)" --out "$split"
 
 if [[ $target == esp32s3 ]]; then
@@ -153,33 +173,90 @@ if [[ $target == esp32s3 ]]; then
     "$bin/${tool}strip" --strip-all -R .xt.prop -R .xt.lit -R .comment -R .xtensa.info \
         -o "$split/libc.so.staged" "$split/libc.so"
 else
-    # The calls back into the app go to its hook slots, at fixed addresses (libespix/libc_hooks.S).
-    hooks=()
-    while read -r off name; do
-        hooks+=("-Wl,--defsym=${name#__espix_hook_}=$((0x10000 + 0x$off))")
-    done < <("$bin/${tool}nm" "$espix_lib" | awk '$3 ~ /^__espix_hook_/ {print $1, $3}')
-    [[ ${#hooks[@]} -gt 0 ]] || { echo "build-libc: no hooks in $espix_lib" >&2; exit 1; }
-    if ! "$gcc" "${arch[@]}" -nostdlib -static -T "$root/user/libc-image.ld" -Wl,--build-id=sha1 \
-            "${hooks[@]}" -Wl,--whole-archive "$split/libc-shared.a" -Wl,--no-whole-archive -lgcc \
+    # picolibc's allocator becomes __real_*: libespix's wraps it by name (malloc.c), for apps and libc alike.
+    work="$split/so"
+    rm -rf "$work"
+    mkdir -p "$work"
+    (cd "$work" && "$bin/${tool}ar" x "$split/libc-all.a")
+    renames=()
+    for n in malloc free calloc realloc malloc_usable_size; do
+        renames+=(--redefine-sym "$n=__real_$n")
+    done
+    for m in $("$bin/${tool}nm" -A --defined-only "$split/libc-all.a" 2>/dev/null |
+               awk '$NF ~ /^(malloc|free|calloc|realloc|malloc_usable_size)$/ { split($1, a, ":"); print a[2] }' | sort -u); do
+        "$bin/${tool}objcopy" "${renames[@]}" "$work/$m"
+    done
+    # libc.so runs constructors and destructors from each object's dynamic section (libespix/start.c).
+    for m in $("$bin/${tool}nm" -A --defined-only "$split/libc-all.a" 2>/dev/null |
+               awk '$NF ~ /^__libc_(init|fini)_array$/ { split($1, a, ":"); print a[2] }' | sort -u); do
+        rm -f "$work/$m"
+    done
+    rm -f "$split/libc-so.a"
+    (cd "$work" && "$bin/${tool}ar" rcs "$split/libc-so.a" *.o)
+    rm -rf "$work"
+    # The compiler's helpers inside libc.so, hidden. The toolchain builds some of libgcc
+    # position-dependent, which a shared object cannot hold: those come from LLVM's compiler-rt
+    # (esp-clang's, the same ABI) when it is installed. What neither has, each app links from libgcc.
+    rt="$split/rt"
+    rm -rf "$rt"
+    mkdir -p "$rt/gcc" "$rt/llvm"
+    pos_dep() { "$bin/${tool}readelf" -r "$1" | grep -E 'R_RISCV_(HI20|LO12_I|LO12_S)' > /dev/null; }
+    (cd "$rt/gcc" && "$bin/${tool}ar" x "$("$gcc" "${arch[@]}" -print-libgcc-file-name)")
+    for m in "$rt"/gcc/*.o; do
+        if pos_dep "$m"; then rm -f "$m"; fi
+    done
+    rm -f "$split/libgcc-pic.a" "$split/librt-pic.a"
+    "$bin/${tool}ar" rcs "$split/libgcc-pic.a" "$rt"/gcc/*.o
+    rtlibs=("$split/libgcc-pic.a")
+    crt=$(ls -d "$HOME"/.espressif/tools/esp-clang/*/esp-clang/lib/clang-runtimes/riscv32-esp-unknown-elf/rv32imafc-zicsr-zifencei-zcb-zcmt_ilp32f/lib/libclang_rt.builtins.a 2>/dev/null | tail -1 || true)
+    if [[ -n $crt ]]; then
+        (cd "$rt/llvm" && "$bin/${tool}ar" x "$crt")
+        for m in "$rt"/llvm/*; do
+            if pos_dep "$m"; then rm -f "$m"; fi
+        done
+        "$bin/${tool}ar" rcs "$split/librt-pic.a" "$rt"/llvm/*
+        rtlibs+=("$split/librt-pic.a")
+    fi
+    rm -rf "$rt"
+    # Calls inside libc bind inside it, except the allocator's, which an app may replace; data never.
+    if ! "$gcc" "${arch[@]}" -shared -nostdlib -Wl,-soname=libc.so -Wl,--build-id=sha1 -Wl,-z,now \
+            -Wl,--hash-style=gnu -Wl,-z,noexecstack -Wl,--gc-sections -Wl,-Bsymbolic-functions \
+            -Wl,--dynamic-list="$root/user/libc.dynlist" -Wl,--dynamic-list-data \
+            -Wl,--whole-archive "$espix_pic" "$split/libc-so.a" -Wl,--no-whole-archive \
+            -Wl,--start-group "${rtlibs[@]}" -Wl,--end-group -Wl,--exclude-libs,libgcc-pic.a:librt-pic.a \
             -o "$split/libc.so.tmp" > "$split/link.log" 2>&1; then
         cat "$split/link.log" >&2
         exit 1
     fi
-    # The S31's loader rewrites an app's AMOs per process; shared pages cannot have any.
+    # Shared pages are rewritten once for every process: libc.so has no AMOs, and no text relocations.
     if "$bin/${tool}objdump" -d "$split/libc.so.tmp" | grep -qE '[[:space:]]amo[a-z]+\.[wd]'; then
         echo "build-libc: libc.so has AMO instructions:" >&2
         "$bin/${tool}objdump" -d "$split/libc.so.tmp" | grep -E '[[:space:]]amo[a-z]+\.[wd]' >&2
         exit 1
     fi
+    if "$bin/${tool}readelf" -d "$split/libc.so.tmp" | grep -q TEXTREL; then
+        echo "build-libc: libc.so has text relocations" >&2
+        exit 1
+    fi
     mv -f "$split/libc.so.tmp" "$split/libc.so"
     "$bin/${tool}strip" --strip-all -o "$split/libc.so.staged" "$split/libc.so"
-    # What an app does not define itself binds to libc.so's address; the hooks are the app's own.
-    "$bin/${tool}nm" -g --defined-only "$split/libc.so" \
-        | awk 'NR == FNR {want[$1] = 1; next} $2 != "A" && ($3 in want) {printf "PROVIDE(%s = 0x%s);\n", $3, $1}' \
-              "$split/libc.syms" - > "$split/libc-provide.ld"
+    # What apps bind to by name: a name gone is an ABI break, which needs a new SONAME.
+    "$bin/${tool}nm" -D --defined-only "$split/libc.so" | awk '{print $NF}' | sort -u > "$split/libc.exports"
+    if [[ $update_exports == yes || ! -f "$exports" ]]; then
+        cp "$split/libc.exports" "$exports"
+        echo "build-libc: recorded $(wc -l < "$exports" | tr -d ' ') exports in $exports"
+    else
+        gone=$(comm -23 "$exports" "$split/libc.exports")
+        if [[ -n $gone ]]; then
+            echo "build-libc: libc.so no longer exports what apps may bind to:" >&2
+            echo "$gone" | sed 's/^/  /' >&2
+            echo "build-libc: keep them, or give libc.so a new SONAME and run with --update-exports" >&2
+            exit 1
+        fi
+    fi
 fi
 
-# The note an app carries: the ABI it is built for (espix_syscall.h) and the libc.so build it needs, none when static.
+# The note an app carries: the ABI it is built for (espix_syscall.h) and, on the S3, the libc.so build it needs, none when static.
 abi=$(sed -n 's/^#define ESPIX_ABI_VERSION \([0-9]*\).*/\1/p' "$root/components/espix_proc/include/espix_syscall.h")
 [[ -n $abi ]] || { echo "build-libc: no ESPIX_ABI_VERSION in espix_syscall.h" >&2; exit 1; }
 id=$("$bin/${tool}readelf" -n "$split/libc.so" | sed -n 's/.*Build ID: *\([0-9a-f]*\).*/\1/p')
@@ -189,6 +266,10 @@ note() {
       printf '.byte %s\n' "$(echo "$1" | sed 's/../0x&,/g; s/,$//')"; } > "$split/$2.S"
     "$gcc" "${arch[@]}" -c "$split/$2.S" -o "$split/$2.o"
 }
-note "$id" abi-note
+if [[ $target == esp32s3 ]]; then
+    note "$id" abi-note
+else
+    note "$(printf '%040d' 0)" abi-note      # bound by name: any libc.so with the names it needs
+fi
 note "$(printf '%040d' 0)" abi-note-static
 echo "build-libc: $target -> $split/libc.so ($("$bin/${tool}size" "$split/libc.so" | awk 'NR==2 {print $1}') bytes of code, build $id)"

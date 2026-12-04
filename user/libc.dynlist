@@ -1,0 +1,5 @@
+/* libc.so's functions an app may replace, as on Linux: calls inside libc go to the app's. tools/build-libc.sh. */
+{
+    malloc; free; calloc; realloc; malloc_usable_size; reallocarray;
+    memalign; aligned_alloc; posix_memalign; valloc; pvalloc;
+};

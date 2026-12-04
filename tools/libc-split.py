@@ -2,7 +2,7 @@
 """Split the apps' libc.a into the part every app shares and the part each app keeps.
 
     tools/libc-split.py --tool <prefix> --libc <libc.a> --os <libespix.a>
-                        [--os-names user/libc-os.<target>] [--own-alloc] --out <dir> [--why NAME]
+                        [--os-names user/libc-os.<target>] [--own-alloc] [--whole] --out <dir> [--why NAME]
 
 A member is *private* (linked into each app) when it owns writable data, calls
 the allocator, calls the OS layer, or needs a private member. Everything else is
@@ -13,7 +13,9 @@ calling it makes a member private, except the hooks the shared part may call
 in each app; either way a member that allocates is private.
 
 Writes <dir>/libc-app.a (private), <dir>/libc-shared.a (shared), and
-<dir>/libc.syms (the shared part's names: the ABI apps bind to).
+<dir>/libc.syms (the shared part's names: the ABI apps bind to). With --whole,
+<dir>/libc-all.a instead: both parts, for a libc.so that holds each app's state
+too, as the S31's does.
 """
 
 import argparse
@@ -74,6 +76,16 @@ def members(tool, archive):
     return {n: (defs[n], undefs[n], n in writable) for n in names}
 
 
+def strong_undefs(tool, archive):
+    """{member: names it needs, weak references aside}."""
+    need = collections.defaultdict(set)
+    for line in run(tool + 'nm', '-A', '-u', archive).splitlines():
+        m = re.match(r'^[^:]+:([^:]+):\s*U\s+(\S+)$', line)
+        if m:
+            need[m.group(1)].add(m.group(2))
+    return need
+
+
 def split(libc, os_defs, rt_defs):
     # A member defining anything the OS layer provides is never linked (picolibc's own heap), nor one
     # that needs a name only a dropped member defines (its mallinfo).
@@ -132,6 +144,8 @@ def main():
     ap.add_argument('--why', metavar='NAME', help='say why NAME is private, and stop')
     ap.add_argument('--own-alloc', action='store_true',
                     help="libc's allocator is the app's own (S31), not the OS layer's")
+    ap.add_argument('--whole', action='store_true',
+                    help='write libc-all.a, every member the OS layer leaves, instead of the two parts')
     ap.add_argument('--dtors', default='.fini_array',
                     help="the section destructors go in: .fini_array, or Xtensa's .dtors.00000 (first to run)")
     a = ap.parse_args()
@@ -169,6 +183,20 @@ def main():
         return 0
 
     os.makedirs(a.out, exist_ok=True)
+    if a.whole:
+        # A library loads only when every name it needs is found: a member needing one nothing defines goes.
+        keep, need, broken = shared | private, strong_undefs(a.tool, a.libc), set()
+        while True:
+            have = os_defs | rt_defs | {n for m in keep - broken for n in libc[m][0]}
+            more = {m for m in keep - broken if need.get(m, set()) - have}
+            if not more:
+                break
+            broken |= more
+        with tempfile.TemporaryDirectory() as tmp:
+            pack(a.tool, a.libc, keep - broken, os.path.join(a.out, 'libc-all.a'), tmp, ONEXIT, a.dtors)
+        print(f'libc-split: {len(keep - broken)} members, {len(dropped)} left to the OS layer, '
+              f'{len(broken)} needing names nothing defines ({", ".join(sorted(broken))})')
+        return 0
     with tempfile.TemporaryDirectory() as tmp:
         pack(a.tool, a.libc, shared, os.path.join(a.out, 'libc-shared.a'), os.path.join(tmp, 's'))
         pack(a.tool, a.libc, private, os.path.join(a.out, 'libc-app.a'), os.path.join(tmp, 'p'), ONEXIT, a.dtors)

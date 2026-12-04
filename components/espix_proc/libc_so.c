@@ -1,5 +1,5 @@
-/* /lib/libc.so, the part of an app's libc every app shares: loaded for the first app, kept LINGER_MS after the last. */
-/* On the S3 a shared object an app binds to by name, then the kernel's; on the S31 an image at a fixed address. */
+/* An app's .note.espix; and on the S3, /lib/libc.so: one copy every app binds to by name, kept LINGER_MS after the last. */
+/* On the S31 a U-mode app's libraries are the dynamic linker's (umode_dl.c). */
 
 #include <errno.h>
 #include <stdio.h>
@@ -17,9 +17,6 @@
 
 #include "espix_kernel.h"
 #include "espix_proc_priv.h"
-#if CONFIG_ESPIX_UMODE
-#include "espix_umode.h"
-#endif
 
 #define TAG        "libc"
 #define LIBC_PATH  "/lib/libc.so"
@@ -29,19 +26,6 @@
 #define NOTE_ESPIX 1        /* espix's own: the app ABI and the libc build */
 #define NOTE_GNU_ID 3       /* NT_GNU_BUILD_ID */
 
-
-static SemaphoreHandle_t s_lock;
-static bool              s_loaded;
-static uint8_t           s_id[ESPIX_LIBC_ID_LEN];
-static bool              s_lingering;
-#if CONFIG_ESPIX_UMODE
-static espix_um_image_t *s_img;         /* its holders count the processes mapping it */
-#else
-static esp_elf_t         s_elf;
-static esp_symtab_t     *s_more;        /* what the loader's table leaves out: data, and weak functions */
-static unsigned          s_more_num;
-static unsigned          s_refs;
-#endif
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -110,6 +94,45 @@ const char *espix_abi_refusal(int abi)
          : "built for a newer espix than this kernel";
 }
 
+#if CONFIG_ESPIX_UMODE
+
+void espix_libc_init(void)
+{
+}
+
+void espix_libc_app_init(espix_proc_slot_t *slot)
+{
+    (void)slot;
+}
+
+const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
+{
+    (void)slot;
+    (void)id;
+    return LIBC_PATH ": on this chip it serves U-mode apps only";
+}
+
+void espix_libc_release(espix_proc_slot_t *slot)
+{
+    (void)slot;
+}
+
+uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name))
+{
+    return kernel(name);
+}
+
+#else
+
+static SemaphoreHandle_t s_lock;
+static bool              s_loaded;
+static uint8_t           s_id[ESPIX_LIBC_ID_LEN];
+static bool              s_lingering;
+static esp_elf_t         s_elf;
+static esp_symtab_t     *s_more;        /* what the loader's table leaves out: data, and weak functions */
+static unsigned          s_more_num;
+static unsigned          s_refs;
+
 /* libc.so's build ID, read from the file's note sections alone. */
 static bool file_build_id(FILE *f, uint8_t id[ESPIX_LIBC_ID_LEN])
 {
@@ -139,7 +162,6 @@ static bool file_build_id(FILE *f, uint8_t id[ESPIX_LIBC_ID_LEN])
     return false;
 }
 
-#if !CONFIG_ESPIX_UMODE
 /* What an app's libc calls in the kernel beyond the rest of the app ABI: errno and its locks (below), and libgcc. */
 extern void __ashldi3(void), __ashrdi3(void), __lshrdi3(void), __umoddi3(void), __ffsdi2(void),
             __fixdfdi(void), __fixunsdfdi(void), __fixsfdi(void), __fixunssfdi(void), __floatdisf(void),
@@ -228,8 +250,6 @@ static void more_free(void)
     s_more_num = 0;
 }
 
-#endif
-
 /* Read, check and load the file, with s_lock held. NULL, or why it could not be had. */
 static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
 {
@@ -254,18 +274,6 @@ static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
     } else if (!read) {
         why = LIBC_PATH ": cannot read it";
     } else {
-#if CONFIG_ESPIX_UMODE
-        const char *detail = NULL;
-        s_img = espix_um_image_load(buf, (size_t)size, ESPIX_UM_LIBC_VA, ESPIX_UM_LIBC_MAX, &detail);
-        if (s_img == NULL) {
-            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: %s", LIBC_PATH, detail);
-            why = LIBC_PATH ": it does not load (dmesg says why)";
-        } else {
-            s_loaded = true;
-            espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %ld KB at 0x%08x", LIBC_PATH, size / 1024,
-                       (unsigned)ESPIX_UM_LIBC_VA);
-        }
-#else
         if (esp_elf_init(&s_elf) != 0 || esp_elf_relocate(&s_elf, buf, (size_t)size) != 0) {
             esp_elf_deinit(&s_elf);
             why = LIBC_PATH ": it does not load";
@@ -278,7 +286,6 @@ static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
             espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %u names", LIBC_PATH,
                        (unsigned)(s_elf.num + s_more_num));
         }
-#endif
     }
     free(buf);      /* the loaded image is its own copy */
     return why;
@@ -286,18 +293,12 @@ static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
 
 static void unload(void)
 {
-#if CONFIG_ESPIX_UMODE
-    espix_um_image_drop(s_img);
-    s_img = NULL;
-#else
     more_free();
     esp_elf_deinit(&s_elf);
-#endif
     s_loaded = false;
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s unloaded", LIBC_PATH);
 }
 
-#if !CONFIG_ESPIX_UMODE
 /* The calling thread's errno: the kernel's picolibc keeps it thread-local, and an app reaches it through this call. */
 static int *app_errno(void)
 {
@@ -472,16 +473,10 @@ static const struct esp_elfsym s_libc_hooks[] = {
     ESP_ELFSYM_END
 };
 
-#endif
-
 /* Unused: nothing holds it, so it goes after LINGER_MS, unless an app takes it first. With s_lock held. */
 static bool unused(void)
 {
-#if CONFIG_ESPIX_UMODE
-    return s_loaded && espix_um_image_holders(s_img) == 1;
-#else
     return s_loaded && s_refs == 0;
-#endif
 }
 
 static void linger_task(void *arg)
@@ -518,53 +513,6 @@ static const char *have(const uint8_t id[ESPIX_LIBC_ID_LEN])
     return (memcmp(s_id, id, ESPIX_LIBC_ID_LEN) != 0)
         ? LIBC_PATH ": a different build from the one this app was linked against" : NULL;
 }
-
-#if CONFIG_ESPIX_UMODE
-
-void espix_libc_init(void)
-{
-    s_lock = xSemaphoreCreateMutex();
-}
-
-void espix_libc_app_init(espix_proc_slot_t *slot)
-{
-    (void)slot;
-}
-
-espix_um_image_t *espix_libc_hold(const uint8_t id[ESPIX_LIBC_ID_LEN], const char **why)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    *why = have(id);
-    espix_um_image_t *const img = (*why == NULL) ? s_img : NULL;
-    if (img != NULL) {
-        espix_um_image_hold(img);
-    }
-    xSemaphoreGive(s_lock);
-    return img;
-}
-
-const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
-{
-    (void)slot;
-    (void)id;
-    return LIBC_PATH ": on this chip it serves U-mode apps only";
-}
-
-/* After the process's mappings went: a hold is a mapping, so all that is left is to notice the last. */
-void espix_libc_release(espix_proc_slot_t *slot)
-{
-    (void)slot;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    linger_if_unused();
-    xSemaphoreGive(s_lock);
-}
-
-uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name))
-{
-    return kernel(name);
-}
-
-#else
 
 void espix_libc_init(void)
 {

@@ -30,6 +30,7 @@ idf_component_register(
         "abi_gfx.c"
         "abi_audio.c"
         "umode.c"
+        "umode_dl.c"
         "umode_futex.c"
         "umode_mm.c"
         "umode_sig.c"

@@ -1,12 +1,21 @@
 /*
  * A large allocation is its own anonymous mapping, as glibc's is: it costs only the pages touched,
- * and free() gives them all back. Smaller ones are picolibc's, from the brk heap. espix-cc links
+ * and free() gives them all back. Smaller ones are picolibc's, from the brk heap. A static app links
  * these over picolibc's with --wrap, so libc's own calls come here too.
  */
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+
+#ifdef ESPIX_LIBC_SO
+/* In libc.so these are the allocator by name; picolibc's own is renamed __real_* (tools/build-libc.sh). */
+#define __wrap_malloc             malloc
+#define __wrap_free               free
+#define __wrap_calloc             calloc
+#define __wrap_realloc            realloc
+#define __wrap_malloc_usable_size malloc_usable_size
+#endif
 
 #define BIG 0x20000u       /* glibc's M_MMAP_THRESHOLD */
 #define HDR 16u            /* the mapping's length, keeping 16-byte alignment */
