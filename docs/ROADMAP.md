@@ -65,8 +65,8 @@ things are as they are.
   already carries could reach apps as a library with no build or package step of
   its own, as Linux's vDSO does. On the S3 the loader can satisfy a library's
   name from kernel tables, with no file at all; on the S31 the code must run in
-  U-mode, so it is an image built with the firmware, kept in flash, synthesised
-  under `/lib` the way `/proc` is, and mapped as `libc.so` is. A minimal
+  U-mode, so it is a library built with the firmware, kept in flash, synthesised
+  under `/lib` the way `/proc` is, and linked as `libc.so` is. A minimal
   libsensors over the thermal zone is the first candidate; until a second app
   wants it, htop carries its own (`apps/htop/sensors/`).
 
@@ -279,53 +279,62 @@ being the shortest path.
 
 ### The app ABI: what an app may name, and who answers for it
 
-An app carries its own libc (libespix, libc's per-app part and `/lib/libc.so`),
-and makes its OS calls through `espix_syscall()`. What it may name in the
-firmware beyond that is a hand-written list: the allocator, threads and signals,
-the screen and sound, and for an IDF project IDF's drivers, FreeRTOS and the C++
-runtime. With no MMU that list is the sandbox: an app shares the address space
-and can call only what it can name, so each entry is a decision with a reason.
+An app carries its own libc (`/lib/libc.so`, and on the S3 libespix and libc's
+per-app part), and makes its OS calls through `espix_syscall()`. What it may name
+in the firmware beyond that is a hand-written list: the allocator, threads and
+signals, the screen and sound, and for an IDF project IDF's drivers, FreeRTOS and
+the C++ runtime. With no MMU that list is the sandbox: an app shares the address
+space and can call only what it can name, so each entry is a decision with a
+reason.
 
 elf_loader's own example tables are off, so espix is the one definition;
 `tools/check-abi.py` fails the link on an entry an earlier table answers for.
 The resolver runs before every table; that is the seam for a name espix must
 *own* rather than merely allow.
 
-How libc reaches apps ([USER-MODE.md](USER-MODE.md)) could come closer to
-Linux's in three steps, each building on the last:
+On the S31 an app's libraries are Linux's shape: position-independent, `libc.so`
+holding all of libc and its syscalls, bound by name at `exec`
+([USER-MODE.md](USER-MODE.md#shared-libraries)). What is left:
 
-- **`libc.so` position-independent on the S31, bound by name at `exec`.** The
-  S31's `libc.so` is an image at a fixed address (`0x6FC00000`), and apps are
-  linked against its addresses. That needs no dynamic linker, its frames are
-  identical in every process and so shared at no per-process cost, and calls are
-  direct, with no GOT or PLT. The price is that each app is tied to one
-  `libc.so` build. Position-independent, as on the S3 and on Linux, needs an
-  in-kernel dynamic linker that maps the text shared and relocates only a
-  per-process GOT and data page -- `elf_loader` relocates a whole private copy
-  and cannot share text -- and a few percent of code size and call cost. It buys
-  the standard model, apps that outlive a `libc.so` once the build-ID check
-  becomes an ABI version as a soname is, and the virtual `libc.so` below.
-- **The OS calls in the shared part.** On Linux libc makes its own syscalls.
-  Here `tools/libc-split.py` keeps every libc member that calls the OS layer in
-  each app, so the syscall stubs, and whatever reaches one, are copied into
-  every app from libespix. On the S31 a stub is an `ecall` with no state but
-  `errno`, which already goes through the hook slots, so the stubs could move
-  into `libc.so` and take along the members that are private only for calling
-  one; on the S3 they are calls into the kernel, bound once when `libc.so`
-  loads. What owns data or allocates stays per app.
+- **The S3's OS calls in the shared part.** `tools/libc-split.py` keeps every
+  libc member that calls the OS layer in each S3 app, so the syscall stubs, and
+  whatever reaches one, are copied into every app from libespix. There they are
+  calls into the kernel, which could be bound once when `libc.so` loads, taking
+  along the members that are private only for calling one. What owns data or
+  allocates stays per app: without an MMU a library has no data of its own per
+  process.
 - **A virtual `libc.so` backed by the kernel's picolibc.** The kernel links
   picolibc too, so many of the pure functions apps share (strings, math,
   conversion) are already resident. `/lib/libc.so` could be a synthetic file,
   served as `/proc` is, whose symbols are the kernel's copies -- the case of
   *libraries built with the kernel* (Processes) that pays most. A build chooses
-  it or the real file, and apps do not change, because they bind by name: S3
-  apps already do; the S31 needs the first step, and the kernel's copies in a
-  section of their own so U-mode is given those pages and no other kernel text.
-  Only what the kernel already links can be offered (forcing more in costs image
-  PSRAM for good), and only where the ABI matches the apps' picolibc, which is
-  configured differently from the kernel's. Anything with state stays per app.
-  The saving is up to `libc.so`'s size (187 KB on the S3) while apps run,
+  it or the real file, and apps do not change, because they bind by name. The
+  S31 needs the kernel's copies in a section of their own, so U-mode is given
+  those pages and no other kernel text, and only the pure part: there `libc.so`
+  is all of libc. Only what the kernel already links can be offered (forcing more
+  in costs image PSRAM for good), and only where the ABI matches the apps'
+  picolibc, which is configured differently from the kernel's. The saving is up
+  to `libc.so`'s size (187 KB on the S3, 391 KB on the S31) while apps run,
   against a file that is loaded only then.
+- **A vDSO on the S31**: `clock_gettime` and `gettimeofday` without a trap, from
+  a page the kernel keeps current and code mapped into each process to read it.
+  U-mode may already read the cycle and time counters (`mcounteren`), so what is
+  missing is the page that scales them to the wall clock. A syscall costs
+  2.9 µs; it pays once a measured path makes one often enough. LVGL reads the
+  clock a few times a frame and Doom once a tic. Not for the S3, where a syscall
+  is a function call already.
+- **`dlopen()` for U-mode apps**, by a syscall into the same linker. A library
+  loaded late needs TLS of its own in every thread, where today each library's
+  is in the one static block laid out at `exec`.
+- **Linux's own interface, for a foreign libc.** 48 of the 106 calls are
+  espix's own numbers, the structs are espix's, flag and errno values are
+  picolibc's, and `clone`, `set_tid_address` and `rt_sigaction` are not there.
+  Speaking rv32 Linux's throughout is what would let an unmodified musl run; a
+  user-space `ld.so` (`PT_INTERP`) would come with it, needing file mappings
+  that share clean pages between processes.
+- **Random bases (ASLR).** A PIE is moved to `0x10000` and every library sits at
+  one base in every process, which is what lets their text be shared. Random
+  bases would need a library's text shared by its content instead of its address.
 
 ### ext2/3/4, via a port rather than a library
 
@@ -1131,10 +1140,9 @@ order of what each unlocks:
   - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
     loaded with its first app and dropped after its last as `libc.so` is; an app
     chooses at build time between bundling LVGL and linking the shared one, and
-    one built against it links against its configuration. It comes after the
-    S31's dynamic linker (the app ABI, above): then it is a position-independent
-    `.so` there like any other, its data per process, and none of a fixed-address
-    image's constraints are built to be thrown away. The S3, with no MMU, keeps
+    one built against it links against its configuration. On the S31 it is a
+    position-independent `.so` like any other, its data per process
+    ([USER-MODE.md](USER-MODE.md#shared-libraries)). The S3, with no MMU, keeps
     `libc.so`'s model -- code shared, state in each app -- which for LVGL is
     `LV_ENABLE_GLOBAL_CUSTOM`, all of it one `lv_global_t` per process, and needs
     the loader to take more than one library.
