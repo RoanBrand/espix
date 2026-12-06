@@ -208,6 +208,28 @@ stages the target's `libc.so` as `fsroot/lib/libc.so`.
   links, naming that build. It reaches outside itself only for `__errno`,
   libc's locks and libgcc's helpers, which the kernel answers.
 
+## build-lvgl-so.sh
+
+`/lib/liblvgl.so.9`: the LVGL tree the firmware build fetched, configured by
+`user/lvgl/lv_conf.h`, into `build-lvgl-<target>/` for LVGL apps that share one
+copy (`cmake/espix-lvgl.cmake`, `SHARED`, which runs it).
+
+```bash
+./tools/build-lvgl-so.sh esp32s31    # or esp32s3; --update-exports records a new export list
+```
+
+- Its `lv_conf.h` is the ABI: an app built against the library compiles with it,
+  so a structure it moves is a break, as a name gone from
+  `user/lvgl/liblvgl.exports.<target>` is.
+- Calls inside it bind inside it (`-Bsymbolic-functions`), so only its calls into
+  `libc.so` go through the PLT.
+- On the S31 every name it needs is `libc.so`'s, checked when it is built. On the
+  S3 `check-abi.py --app` checks them against `libc.so` and the kernel, LVGL's
+  state is per process (`LV_ENABLE_GLOBAL_CUSTOM`, `user/lvgl/lv_global_espix.c`),
+  and a writable name not in `user/lvgl/liblvgl.shared.esp32s3`, which every
+  process would share, fails the build.
+- `build-apps.sh` stages it beside `libc.so` only when an app it stages links it.
+
 ## patch-umode.py
 
 Patches IDF's three RISC-V trap entries (`vectors.S`'s exception and interrupt

@@ -472,6 +472,14 @@ U-mode app and runs as Linux runs a program without an MMU
 ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)). Beyond what that
 rules out (`fork`, isolation, `MAP_FIXED`), it cannot yet:
 
+- **Share every part of LVGL.** `liblvgl.so.9` keeps LVGL's state in one
+  `lv_global_t` per process, but what LVGL keeps in statics of its own is one for
+  every app (`user/lvgl/liblvgl.shared.esp32s3`): a keyboard map set with
+  `lv_keyboard_set_map()` reaches every app's keyboards and points into the app
+  that set it, and `lv_timer_handler_run_in_period()` keeps one period for all.
+  It reads no POSIX files, since `open()` and stdio are each app's own libc's,
+  and it logs through the app's `lv_espix` driver.
+
 - **Count on one large block after a long run**: PSRAM's largest free block is
   4352 KB after a boot and 3520 KB after the full suite, with libc.so unloaded,
   so small blocks left behind split it. Doom's 3 MiB zone then sometimes fails

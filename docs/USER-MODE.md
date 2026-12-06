@@ -252,6 +252,9 @@ and stays an executable at `0x10000`.
 - **A failure names what is missing**: `/lib/libq.so: not found`, or
   `symbol getpgrq not found (needed by /bin/app)`, and the process does not start.
 
+`/lib/liblvgl.so.9` is the other library espix builds (`tools/build-lvgl-so.sh`),
+for LVGL apps that share one copy ([apps/README.md](../apps/README.md#lvgl-apps)).
+
 **A process starts as on Linux**: `sp` at argc, then argv, envp and the auxv
 (`AT_PHDR`, `AT_ENTRY`, `AT_PAGESZ`, `AT_RANDOM`, `AT_HWCAP`, `AT_EXECFN` and
 the rest). espix adds `ESPIX_AT_DL`: the objects loaded, with their program
@@ -553,6 +556,12 @@ resolves to `libc.so` first, then the kernel's tables. `errno` is a call the
 kernel answers per thread; the allocator is the kernel's per-process arena;
 libc's locks, its libc-wide one included, are mutexes of the process, freed with
 it. `hello` is 4.4 KB.
+
+The S3 loads the other libraries an app names (`DT_NEEDED`) the same way: each
+from `/lib`, once, kept 30 seconds after its last app, its names bound before
+`libc.so`'s. One with state keeps it per process through
+`espix_proc_libdata(key, size)`, a zeroed block in the process's arena: LVGL's
+`lv_global_t` is one (`user/lvgl/lv_global_espix.c`).
 
 `espix-cc -static` links all of libc into an app on either chip, and it needs no
 `libc.so`. `stdin`, `stdout` and `stderr` are streams over descriptors 0-2.

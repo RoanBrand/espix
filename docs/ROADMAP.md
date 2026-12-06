@@ -1130,22 +1130,14 @@ order of what each unlocks:
   pixels. The kernel's LVGL is the desktop's, configured for what the desktop
   uses (its widgets, its fonts, RGB565) and free to shrink with it, so it is no
   ABI to offer apps -- and an S31 app runs in U-mode and could not call it
-  anyway. Apps carry their own LVGL, then share one:
+  anyway. Apps carry their own LVGL or link `/lib/liblvgl.so.9`
+  ([apps/README.md](../apps/README.md#lvgl-apps)):
   - **A template a fresh SquareLine or LVGL Editor export drops into.** A
     third-party export runs: `apps/c3mini`, fbiego/esp32-c3-mini built from
     source unchanged (LVGL 9.3's API on 9.6), its SDL2 board layer ported to
     `lv_espix` in ~300 lines; 2.8 MB with four of its hundred faces, on the
     S31. What is left is a template that takes an export with no board layer
     of its own, and a run on the S3, whose PSRAM a 2.8 MB app may not fit.
-  - **A shared `libLVGL.so`:** a full LVGL build of its own, not the desktop's,
-    loaded with its first app and dropped after its last as `libc.so` is; an app
-    chooses at build time between bundling LVGL and linking the shared one, and
-    one built against it links against its configuration. On the S31 it is a
-    position-independent `.so` like any other, its data per process
-    ([USER-MODE.md](USER-MODE.md#shared-libraries)). The S3, with no MMU, keeps
-    `libc.so`'s model -- code shared, state in each app -- which for LVGL is
-    `LV_ENABLE_GLOBAL_CUSTOM`, all of it one `lv_global_t` per process, and needs
-    the loader to take more than one library.
 - **Hardware help for an app's LVGL, once measured.** An app's LVGL draws in
   software into a kernel surface, as the desktop's mostly does: the desktop's
   one hardware unit is the S31's PPA for opaque fills of 64k pixels or more
