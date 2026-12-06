@@ -182,6 +182,9 @@ typedef struct {
     /* Whose libc the app links: the kernel's, or its own over /lib/libc.so (libc_so.c). */
     uint8_t abi;
     bool    libc_held;
+    /* The other libraries it names (DT_NEEDED), a bit each, and their data for this process, in its arena. */
+    uint8_t libs_held;
+    struct espix_libdata *libdata;
     /* The locks the app's libc made, and its own libc-wide lock among them; freed with the image. */
     struct espix_libc_lock *libc_locks;
     struct espix_libc_lock *libc_mutex;

@@ -21,6 +21,7 @@
  * and never longer than PACE_GIVE_UP_MS. Off by default: it saved no CPU on either chip, and on
  * the S3 a viewer got fewer updates with it.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -264,6 +265,15 @@ void lv_espix_window_size_hints(int32_t min_w, int32_t min_h, int32_t max_w, int
     espix_gfx_size_hints(s.g, (int)min_w, (int)min_h, (int)max_w, (int)max_h);
 }
 
+#if LV_USE_LOG && !LV_LOG_PRINTF
+/* LVGL's log through the app's stdio, where the library cannot reach it (the S3's liblvgl.so). */
+static void log_cb(lv_log_level_t level, const char *buf)
+{
+    (void)level;
+    fputs(buf, stderr);
+}
+#endif
+
 lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, uint32_t flags)
 {
     if (s.g != NULL) {
@@ -271,6 +281,9 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
     }
     lv_tick_set_cb(tick_ms);
     lv_delay_set_cb(delay_ms);
+#if LV_USE_LOG && !LV_LOG_PRINTF
+    lv_log_register_print_cb(log_cb);
+#endif
 
     const char *pace = getenv("LV_ESPIX_PACE");
     s.pace_off = pace == NULL || strcmp(pace, "1") != 0;
@@ -292,6 +305,9 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
     }
     s.disp = d;
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
+#if LV_USE_PERF_MONITOR && defined(LV_ESPIX_PERF_HIDDEN)
+    lv_sysmon_hide_performance(d);      /* still measured; lv_sysmon_show_performance() shows it */
+#endif
 
     const char *env  = getenv("LV_ESPIX_BAND");
     const int   rows = (env != NULL) ? atoi(env) : BAND_ROWS;

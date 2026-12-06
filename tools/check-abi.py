@@ -35,8 +35,9 @@ assertion proves only that the header declares it.
 
 Run by the build, after the link; safe to run by hand.
 
-`--app <app>` checks one S3 app instead: every name it needs is libc.so's or
-the kernel's, so it loads (tools/build-apps.sh runs it on each).
+`--app <app>` checks one S3 app instead: every name it needs is libc.so's, the
+kernel's, or a library's it names (DT_NEEDED), so it loads (tools/build-apps.sh
+runs it on each).
 """
 
 import re
@@ -391,8 +392,20 @@ def dyn_symbols(readelf, elf, defined):
     return names
 
 
+def needed(readelf, elf):
+    """The libraries an ELF names (DT_NEEDED)."""
+    out = subprocess.run([readelf, "-d", str(elf)], capture_output=True, text=True).stdout
+    return re.findall(r"\(NEEDED\)\s+Shared library: \[([^\]]+)\]", out)
+
+
+def soname(readelf, elf):
+    out = subprocess.run([readelf, "-d", str(elf)], capture_output=True, text=True).stdout
+    m = re.search(r"\(SONAME\)\s+Library soname: \[([^\]]+)\]", out)
+    return m.group(1) if m else None
+
+
 def check_app(app, target):
-    """An app without an MMU resolves at load: each name it needs must be libc.so's or the kernel's."""
+    """An app without an MMU resolves at load: each name it needs must be libc.so's, the kernel's or its libraries'."""
     triple, readelf_name = TOOLCHAIN[target]
     found = sorted(Path.home().glob(f".espressif/tools/{triple}/*/{triple}/bin/{readelf_name}"))
     readelf = shutil.which(readelf_name) or (str(found[-1]) if found else readelf_name)
@@ -409,6 +422,13 @@ def check_app(app, target):
                         ("g_esp_espidf_elfsyms", "CONFIG_ELF_LOADER_ESPIDF_SYMBOLS")):
         if source and (on is None or option in on):
             answered |= set(table_names(source, var, True))
+
+    libs = {soname(readelf, so): so for so in REPO.glob(f"build-*-{target}/*.so") if so != libc_so}
+    for name in needed(readelf, app):
+        if name != "libc.so":
+            if name not in libs:
+                die(f"{app} needs {name}, which no build-*-{target}/ holds")
+            answered |= dyn_symbols(readelf, libs[name], True)
 
     missing = sorted(dyn_symbols(readelf, app, False) - answered)
     if missing:

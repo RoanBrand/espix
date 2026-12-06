@@ -246,3 +246,25 @@ if [ -f "$root/build-libc-$target/split/libc.so.staged" ]; then
     cp "$root/build-libc-$target/split/libc.so.staged" "$lib_dir/libc.so"
     printf '%s\n' "$target" > "$lib_dir/.espix-target-libc.so"
 fi
+
+# LVGL's shared library beside it, only when an app staged for this target links it (cmake/espix-lvgl.cmake).
+lvgl_so="$root/build-lvgl-$target/liblvgl.so.staged"
+if [ -f "$lvgl_so" ]; then
+    readelf=$("$root/tools/espix-cc" --target="$target" --tool=readelf)
+    soname=$("$readelf" -d "$lvgl_so" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
+    needed=no
+    for stamp in "$stage_dir"/.espix-target-*; do
+        [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
+        app_file="$stage_dir/${stamp##*/.espix-target-}"
+        if [ -f "$app_file" ] && "$readelf" -d "$app_file" 2>/dev/null | grep -q "NEEDED.*\[$soname\]"; then
+            needed=yes
+        fi
+    done
+    if [ "$needed" = yes ]; then
+        mkdir -p "$lib_dir"
+        cp "$lvgl_so" "$lib_dir/$soname"
+        printf '%s\n' "$target" > "$lib_dir/.espix-target-$soname"
+    elif [ -f "$lib_dir/.espix-target-$soname" ] && [ "$(head -n1 "$lib_dir/.espix-target-$soname")" = "$target" ]; then
+        rm -f "$lib_dir/$soname" "$lib_dir/.espix-target-$soname"
+    fi
+fi
