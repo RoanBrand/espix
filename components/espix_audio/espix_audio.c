@@ -2160,6 +2160,7 @@ static void audio_task(void *arg)
      * separately and reported once a second; guessing from watchdog symbols
      * has not worked. */
     uint32_t t_read = 0, t_dec = 0, t_feed = 0, produce = 0;
+    uint32_t out_len = OUT_CHUNK;
     unsigned src_rate = 0;
     int64_t  mark = esp_timer_get_time();
 
@@ -2178,18 +2179,21 @@ static void audio_task(void *arg)
         while (raw.len > 0 && !s_stop) {
             esp_audio_simple_dec_out_t frame = {
                 .buffer = out,
-                .len    = OUT_CHUNK,
+                .len    = out_len,
             };
             const int64_t d0 = esp_timer_get_time();
             const esp_audio_err_t e = esp_audio_simple_dec_process(dec, &raw, &frame);
             t_dec += (uint32_t)(esp_timer_get_time() - d0);
             if (e == ESP_AUDIO_ERR_BUFF_NOT_ENOUGH) {
-                uint8_t *nb = heap_caps_realloc(out, frame.needed_size, IO_CAPS);
+                uint8_t *nb = frame.needed_size > out_len
+                            ? heap_caps_realloc(out, frame.needed_size, IO_CAPS) : NULL;
                 if (nb == NULL) {
-                    espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot grow the out buffer");
+                    espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot grow the out buffer to %u",
+                               (unsigned)frame.needed_size);
                     goto out;
                 }
                 out = nb;
+                out_len = frame.needed_size;
                 continue;
             }
             if (e != ESP_AUDIO_ERR_OK) {
