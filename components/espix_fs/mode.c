@@ -46,6 +46,11 @@
 #include "espix_kernel.h"
 
 #include "espix_fs_priv.h"
+#include "espix_proc.h"
+
+/* A call into littlefs, which takes its lock: a kill waits for it to return. */
+#define LITTLEFS(call) ({ espix_proc_fs_enter(); esp_err_t r__ = (call); \
+                          espix_proc_fs_leave(); r__; })
 
 #define TAG "fs"
 
@@ -179,8 +184,8 @@ static esp_err_t attr_read(const char *abs_path, espix_fs_posix_attr_t *out)
     if (espix_vfs_metadata(abs_path) != ESPIX_FS_META_ESPIX) {
         return ESP_ERR_NOT_FOUND;
     }
-    return esp_littlefs_getattr(ESPIX_FS_ROOT_PARTITION, abs_path,
-                                ESPIX_FS_ATTR_POSIX, out, sizeof(*out), NULL);
+    return LITTLEFS(esp_littlefs_getattr(ESPIX_FS_ROOT_PARTITION, abs_path,
+                                ESPIX_FS_ATTR_POSIX, out, sizeof(*out), NULL));
 }
 
 /* Everything the rules say about a path, with nothing stored. */
@@ -296,15 +301,15 @@ static esp_err_t attr_store(const char *abs_path, const struct stat *st,
 
     if (attr->mode == rule.mode && attr->uid == rule.uid &&
         attr->gid == rule.gid) {
-        const esp_err_t err = esp_littlefs_removeattr(ESPIX_FS_ROOT_PARTITION,
+        const esp_err_t err = LITTLEFS(esp_littlefs_removeattr(ESPIX_FS_ROOT_PARTITION,
                                                       abs_path,
-                                                      ESPIX_FS_ATTR_POSIX);
+                                                      ESPIX_FS_ATTR_POSIX));
         /* Nothing stored is the state we wanted; not an error. */
         return (err == ESP_ERR_NOT_FOUND) ? ESP_OK : err;
     }
 
-    return esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, abs_path,
-                                ESPIX_FS_ATTR_POSIX, attr, sizeof(*attr));
+    return LITTLEFS(esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, abs_path,
+                                ESPIX_FS_ATTR_POSIX, attr, sizeof(*attr)));
 }
 
 /* ------------------------------------------------------------------ */

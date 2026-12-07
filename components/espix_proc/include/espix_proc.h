@@ -497,6 +497,14 @@ const char *espix_proc_root(void);
 void espix_proc_paths(const char **cwd, const char **root);
 
 /*
+ * Around a call into a filesystem. A process is never deleted between the two,
+ * as Linux never kills a task in uninterruptible sleep: it would keep the
+ * filesystem's locks, and leave littlefs's shared state half-changed.
+ */
+void espix_proc_fs_enter(void);
+void espix_proc_fs_leave(void);
+
+/*
  * The calling process's pid, or ESPIX_PID_NONE if the caller is not one. The
  * same lookup espix_proc_paths() does, for callers that want only the identity
  * -- the VFS stamps it on every file it opens, so the reaper can find what a

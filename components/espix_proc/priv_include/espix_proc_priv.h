@@ -228,6 +228,7 @@ typedef struct {
      * false.
      */
     volatile bool stop_requested;
+    int           fs_depth;     /* tasks of it inside a filesystem call; a kill waits for 0 */
     int           stop_sig;     /* the signal that asked a kernel process to stop; its status is 128 + it */
     uint8_t       term_sig;     /* the signal that ended it, for wait()'s status; 0 for an exit */
     bool          stop_reported;    /* this stop has been reported to a waitpid(WUNTRACED) */

@@ -782,6 +782,10 @@ static void dir_map_clear(DIR *pdir)
 /* Refuse rather than crash when the layer below does not implement something. */
 #define NO_LOWER(expr) ((expr) == NULL)
 
+/* A call into the filesystem below: a kill waits for it to return. */
+#define LOWER(call) ({ espix_proc_fs_enter(); __typeof__(call) r__ = (call); \
+                       espix_proc_fs_leave(); r__; })
+
 static int enosys(void)
 {
     errno = ENOSYS;
@@ -955,7 +959,7 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
         return -1;
     }
 
-    const int fd = l->ops->open_p(l->ctx, p, flags, mode);
+    const int fd = LOWER(l->ops->open_p(l->ctx, p, flags, mode));
 
     /*
      * The device fd reservation, enforced rather than assumed. esp_vfs stores a
@@ -968,7 +972,7 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
      */
     if (fd >= ESPIX_SYNTH_FD_BASE) {
         if (!NO_LOWER(l->ops->close_p)) {
-            l->ops->close_p(l->ctx, fd);
+            LOWER(l->ops->close_p(l->ctx, fd));
         }
         errno = EMFILE;
         return -1;
@@ -989,7 +993,7 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
         /* Out of keys rather than out of anything the caller can free: hand the
          * lower fd back instead of leaking it. */
         if (!NO_LOWER(l->ops->close_p)) {
-            l->ops->close_p(l->ctx, fd);
+            LOWER(l->ops->close_p(l->ctx, fd));
         }
         errno = EMFILE;
         return -1;
@@ -1022,7 +1026,7 @@ static int vfs_close(void *ctx, int fd)
 
     const lower_t *l = mount_of_slot(&slot);
     const int rc = NO_LOWER(l->ops->close_p)
-                       ? enosys() : l->ops->close_p(l->ctx, slot.lower_fd);
+                       ? enosys() : LOWER(l->ops->close_p(l->ctx, slot.lower_fd));
     /* Forgotten either way: a failed close still leaves the fd not ours. esp_vfs
      * releases its own entry around this call, so nothing is unregistered. */
     fd_slot_free(fd);
@@ -1040,7 +1044,7 @@ static ssize_t vfs_read(void *ctx, int fd, void *dst, size_t size)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->read_p)
-               ? enosys() : l->ops->read_p(l->ctx, slot.lower_fd, dst, size);
+               ? enosys() : LOWER(l->ops->read_p(l->ctx, slot.lower_fd, dst, size));
 }
 
 static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
@@ -1058,7 +1062,7 @@ static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
         return -1;
     }
     return NO_LOWER(l->ops->write_p)
-               ? enosys() : l->ops->write_p(l->ctx, slot.lower_fd, data, size);
+               ? enosys() : LOWER(l->ops->write_p(l->ctx, slot.lower_fd, data, size));
 }
 
 static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
@@ -1072,7 +1076,7 @@ static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->pread_p)
-               ? enosys() : l->ops->pread_p(l->ctx, slot.lower_fd, dst, size, off);
+               ? enosys() : LOWER(l->ops->pread_p(l->ctx, slot.lower_fd, dst, size, off));
 }
 
 static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
@@ -1095,7 +1099,7 @@ static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
     }
     return NO_LOWER(l->ops->pwrite_p)
                ? enosys()
-               : l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off);
+               : LOWER(l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off));
 }
 
 static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
@@ -1109,7 +1113,7 @@ static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->lseek_p)
-               ? enosys() : l->ops->lseek_p(l->ctx, slot.lower_fd, size, mode);
+               ? enosys() : LOWER(l->ops->lseek_p(l->ctx, slot.lower_fd, size, mode));
 }
 
 /*
@@ -1131,7 +1135,7 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
     if (NO_LOWER(l->ops->fstat_p)) {
         return enosys();
     }
-    const int r = l->ops->fstat_p(l->ctx, slot.lower_fd, st);
+    const int r = LOWER(l->ops->fstat_p(l->ctx, slot.lower_fd, st));
 
     /*
      * stdio sizes its FILE buffer from st_blksize, and picolibc falls back to
@@ -1159,7 +1163,7 @@ static int vfs_fsync(void *ctx, int fd)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->fsync_p)
-               ? enosys() : l->ops->fsync_p(l->ctx, slot.lower_fd);
+               ? enosys() : LOWER(l->ops->fsync_p(l->ctx, slot.lower_fd));
 }
 
 static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
@@ -1176,7 +1180,7 @@ static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->fcntl_p)
-               ? enosys() : l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg);
+               ? enosys() : LOWER(l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1237,7 +1241,7 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
         return enosys();
     }
 
-    const int rc = l->dir->stat_p(l->ctx, p, st);
+    const int rc = LOWER(l->dir->stat_p(l->ctx, p, st));
     if (rc == 0) {
         /*
          * Replaced, not or-ed. The filesystem below reports the type -- S_IFDIR,
@@ -1292,7 +1296,7 @@ static int vfs_unlink(void *ctx, const char *path)
         return -1;
     }
     return NO_LOWER(l->dir->unlink_p) ? enosys()
-                                      : l->dir->unlink_p(l->ctx, p);
+                                      : LOWER(l->dir->unlink_p(l->ctx, p));
 }
 
 static int vfs_rename(void *ctx, const char *src, const char *dst)
@@ -1340,7 +1344,7 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     }
 
     return NO_LOWER(l->dir->rename_p)
-               ? enosys() : l->dir->rename_p(l->ctx, abs_src, abs_dst);
+               ? enosys() : LOWER(l->dir->rename_p(l->ctx, abs_src, abs_dst));
 }
 
 static DIR *vfs_opendir(void *ctx, const char *name)
@@ -1371,7 +1375,7 @@ static DIR *vfs_opendir(void *ctx, const char *name)
      * readdir and closedir get this handle and no path, so the mount it came
      * from is remembered here and looked up again on those calls.
      */
-    DIR *pdir = l->dir->opendir_p(l->ctx, p);
+    DIR *pdir = LOWER(l->dir->opendir_p(l->ctx, p));
     if (pdir != NULL) {
         dir_map_set(pdir, l);
     }
@@ -1392,7 +1396,7 @@ static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
         errno = ENOSYS;
         return NULL;
     }
-    return l->dir->readdir_p(l->ctx, pdir);
+    return LOWER(l->dir->readdir_p(l->ctx, pdir));
 }
 
 static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
@@ -1406,7 +1410,7 @@ static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
         return ebadf();
     }
     return NO_LOWER(l->dir->readdir_r_p)
-               ? enosys() : l->dir->readdir_r_p(l->ctx, pdir, entry, out);
+               ? enosys() : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
 }
 
 static long vfs_telldir(void *ctx, DIR *pdir)
@@ -1419,7 +1423,7 @@ static long vfs_telldir(void *ctx, DIR *pdir)
         return -1;
     }
     return NO_LOWER(l->dir->telldir_p) ? enosys()
-                                       : l->dir->telldir_p(l->ctx, pdir);
+                                       : LOWER(l->dir->telldir_p(l->ctx, pdir));
 }
 
 static void vfs_seekdir(void *ctx, DIR *pdir, long offset)
@@ -1430,7 +1434,9 @@ static void vfs_seekdir(void *ctx, DIR *pdir, long offset)
     }
     const lower_t *l = mount_by_dir(pdir);
     if (l != NULL && !NO_LOWER(l->dir->seekdir_p)) {
+        espix_proc_fs_enter();
         l->dir->seekdir_p(l->ctx, pdir, offset);
+        espix_proc_fs_leave();
     }
 }
 
@@ -1444,7 +1450,7 @@ static int vfs_closedir(void *ctx, DIR *pdir)
         return ebadf();
     }
     const int rc = NO_LOWER(l->dir->closedir_p) ? enosys()
-                                                : l->dir->closedir_p(l->ctx, pdir);
+                                                : LOWER(l->dir->closedir_p(l->ctx, pdir));
     dir_map_clear(pdir);
     return rc;
 }
@@ -1479,7 +1485,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
         return enosys();
     }
 
-    const int rc = l->dir->mkdir_p(l->ctx, p, mode);
+    const int rc = LOWER(l->dir->mkdir_p(l->ctx, p, mode));
     if (rc == 0) {
         espix_fs_claim(p, mode);
     }
@@ -1506,7 +1512,7 @@ static int vfs_rmdir(void *ctx, const char *name)
     if (refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->rmdir_p) ? enosys() : l->dir->rmdir_p(l->ctx, p);
+    return NO_LOWER(l->dir->rmdir_p) ? enosys() : LOWER(l->dir->rmdir_p(l->ctx, p));
 }
 
 static int vfs_truncate(void *ctx, const char *path, off_t length)
@@ -1529,7 +1535,7 @@ static int vfs_truncate(void *ctx, const char *path, off_t length)
         return -1;
     }
     return NO_LOWER(l->dir->truncate_p)
-               ? enosys() : l->dir->truncate_p(l->ctx, p, length);
+               ? enosys() : LOWER(l->dir->truncate_p(l->ctx, p, length));
 }
 
 static int vfs_ftruncate(void *ctx, int fd, off_t length)
@@ -1550,7 +1556,7 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
         return -1;
     }
     return NO_LOWER(l->dir->ftruncate_p)
-               ? enosys() : l->dir->ftruncate_p(l->ctx, slot.lower_fd, length);
+               ? enosys() : LOWER(l->dir->ftruncate_p(l->ctx, slot.lower_fd, length));
 }
 
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
@@ -1567,7 +1573,7 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
         return -1;
     }
     return NO_LOWER(l->dir->utime_p) ? enosys()
-                                     : l->dir->utime_p(l->ctx, p, times);
+                                     : LOWER(l->dir->utime_p(l->ctx, p, times));
 }
 
 /* ------------------------------------------------------------------ */
