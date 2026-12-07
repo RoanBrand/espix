@@ -241,12 +241,12 @@ else
     mv -f "$split/libc.so.tmp" "$split/libc.so"
     "$bin/${tool}strip" --strip-all -o "$split/libc.so.staged" "$split/libc.so"
     # What apps bind to by name: a name gone is an ABI break, which needs a new SONAME.
-    "$bin/${tool}nm" -D --defined-only "$split/libc.so" | awk '{print $NF}' | sort -u > "$split/libc.exports"
+    "$bin/${tool}nm" -D --defined-only "$split/libc.so" | awk '{print $NF}' | LC_ALL=C sort -u > "$split/libc.exports"
     if [[ $update_exports == yes || ! -f "$exports" ]]; then
         cp "$split/libc.exports" "$exports"
         echo "build-libc: recorded $(wc -l < "$exports" | tr -d ' ') exports in $exports"
     else
-        gone=$(comm -23 "$exports" "$split/libc.exports")
+        gone=$(LC_ALL=C comm -23 "$exports" "$split/libc.exports")
         if [[ -n $gone ]]; then
             echo "build-libc: libc.so no longer exports what apps may bind to:" >&2
             echo "$gone" | sed 's/^/  /' >&2

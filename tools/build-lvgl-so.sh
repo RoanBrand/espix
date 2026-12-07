@@ -18,6 +18,8 @@
 # one fails the build until it is looked at and recorded with --update-exports.
 #
 set -euo pipefail
+# The recorded lists are in C order; comm needs every list sorted the same way.
+export LC_ALL=C
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 update_exports=no
