@@ -256,6 +256,31 @@ static esp_err_t copy_slot(const esp_partition_t *run, uint32_t len,
     return e;
 }
 
+/* Room for an archive of `bytes`, leaving 5% of / free: littlefs degrades when full. */
+static bool archive_fits(size_t bytes)
+{
+    espix_fs_info_t fs;
+    if (espix_fs_stat_root(&fs) != ESP_OK) {
+        return false;
+    }
+    const size_t free_bytes = fs.total_bytes - fs.used_bytes;
+    return free_bytes > bytes + fs.total_bytes / 20;
+}
+
+/* Drop the archives confirm would drop anyway: all but good and previous. */
+static void prune_strays(void)
+{
+    char good[ESPIX_OTA_NAME_MAX] = {0};
+    char prev[ESPIX_OTA_NAME_MAX] = {0};
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        name_get(h, "good", good, sizeof(good));
+        name_get(h, "previous", prev, sizeof(prev));
+        nvs_close(h);
+    }
+    prune_boot(good[0] ? good : NULL, prev[0] ? prev : NULL, NULL);
+}
+
 esp_err_t espix_ota_archive_self(char *name, size_t len)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
@@ -282,6 +307,19 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
     struct stat st;
     if (stat(path, &st) == 0 && (size_t)st.st_size == (size_t)meta.image_len) {
         return ESP_OK;                  /* already archived, and the right size */
+    }
+
+    if (!archive_fits(meta.image_len)) {
+        prune_strays();
+    }
+    if (!archive_fits(meta.image_len)) {
+        espix_fs_info_t fs = {0};
+        (void)espix_fs_stat_root(&fs);
+        espix_klog(ESPIX_KLOG_WARN, TAG, "no room to archive %s: %u KB free, "
+                   "%u KB needed with 5%% of / kept free", name,
+                   (unsigned)((fs.total_bytes - fs.used_bytes) / 1024),
+                   (unsigned)((meta.image_len + fs.total_bytes / 20) / 1024));
+        return ESP_ERR_NO_MEM;
     }
 
     char part[328];
@@ -352,6 +390,16 @@ void espix_ota_confirm_boot(void)
             prune_boot(self, (good[0] != 0) ? good : prev, NULL);
         }
         nvs_close(h);
+    }
+
+    /* The prune may have made the room the archive at boot did not have. */
+    if (espix_fs_root_state() == ESPIX_FS_ROOT_RW) {
+        char path[320];
+        struct stat sb;
+        snprintf(path, sizeof(path), ESPIX_OTA_BOOT_DIR "/%s", self);
+        if (stat(path, &sb) != 0) {
+            (void)espix_ota_archive_self(self, sizeof(self));
+        }
     }
 
     if (st == ESP_OTA_IMG_PENDING_VERIFY || st == ESP_OTA_IMG_NEW) {
