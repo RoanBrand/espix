@@ -503,6 +503,17 @@ Alone it passed 15 runs of 15.
 
 ## Filesystem
 
+- **An S3 app that faults inside a filesystem call leaves littlefs locked.**
+  A kill waits for a process to leave the filesystem, but a fault there ends
+  the app where it stands, and the S3 has no memory protection to stop a bad
+  buffer pointer before littlefs copies from it. Every later call into `/`
+  then waits on the lock. Reboot. The S31 checks an app's buffers first and
+  answers EFAULT.
+
+- **A full rootfs still logs at error level.** littlefs prints
+  `No more free space` for every write it refuses, though the caller gets a
+  plain ENOSPC.
+
 - **65-flashstall's control is not reliable on the S31.** It asks that a 64 KB
   `coredump erase` take measurably longer than an SSH round trip. After the full
   suite it measured a 31-38 ms median against round trips of about 40 ms, in two
@@ -1082,7 +1093,10 @@ Alone it passed 15 runs of 15.
   surviving a reboot -- while other files were being uploaded. Cells losing
   charge after programming, on a part or a supply that is marginal under WiFi
   and flash writes, fits; a better 3.3 V supply or another board would tell.
-  The S31 lost nothing in eight uploads of the same file.
+  The S31 lost nothing in eight uploads of the same file. The same board once
+  timed out a sector erase (err 263) and then refused write-enable for every
+  later program and erase (err 261, WEL never set) until a reset; `/` goes
+  read-only when that happens.
 
 - **The game's mouse is an adapter, and two of its limits are deliberate.**
   doomgeneric has no mouse hook at all -- `DG_GetKey` is its only input entry,

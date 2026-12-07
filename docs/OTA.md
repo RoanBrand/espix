@@ -888,11 +888,9 @@ The invariant is one line: **every image in `ota_1` has a file in `/boot`, and t
 loader only ever writes `ota_1` from one of those files.** A wiped rootfs breaks
 it, and the kernel repairs it by re-archiving itself on the next boot.
 
-Two corners to decide up front: if `good` is missing when a rollback is needed
-(a rootfs wiped at the wrong moment) the loader has nothing to restore, and it
-must say so rather than loop on a failed `ota_1`; and `/boot` should keep the
-current and pending images only, deleting older ones after a confirm, or a
-12 MiB rootfs slowly fills with kernels.
+If `good` is missing when a rollback is needed, the loader has nothing to
+restore, and it stops and says so rather than loop on a failed `ota_1`. `/boot`
+keeps `good` and `previous`; confirming a new image deletes the rest.
 
 ### Installing a file you already have
 
@@ -1062,21 +1060,18 @@ Every upgrade path ends the same way: `upgrade <url>`, `upgrade --file` and
 `upgrade --rollback` all *queue a `/boot` file* and select the loader. The
 kernel never writes a slot, the loader never downloads.
 
-Space needs a policy, because images now live on the rootfs:
+Images live on the rootfs, so space is checked rather than assumed:
 
-* Downloading wants room for a third file beyond `good` and `previous`.
-  With room, verify first and commit after -- a failed download then costs
-  nothing.
-* If only two will fit, delete `previous` first and say so. The fallback for
-  this upgrade is still `good`, so nothing important is given up.
-* If two will not fit, refuse. Upgrading would mean deleting the only known-good
-  image, so a boot that fails has nothing to restore. A `--force` can
-  proceed with that stated plainly, for someone who would rather risk a cable
-  than keep the old version.
+* A download refuses when it would leave less than 64 KiB free on `/`
+  (`no room: N bytes free on /`). Nothing is deleted to make room.
+* The archive at first boot deletes images other than `good` and `previous`,
+  then copies only if the image fits with 5% of `/` still free. Otherwise it
+  warns and skips, and confirming the image tries again once `previous` has
+  moved on.
+* `tools/flash-ota.sh` prunes `/boot` itself before it pushes.
 
 This is the one place the loader design is weaker than A/B: two fixed slots
-always have room for an image, and a full rootfs does not. Better said out loud
-than found at three in the morning.
+always have room for an image, and a full rootfs does not.
 
 ### Two things the loader bring-up taught us
 

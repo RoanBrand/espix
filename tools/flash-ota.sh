@@ -59,12 +59,9 @@ trap 'dev_askpass_cleanup' EXIT
 
 before="$(dev_once 'uname -v' 2>/dev/null || true)"
 
-# /boot accumulates one 3 MB kernel per install and nothing prunes them, so a
-# few OTA cycles fill the rootfs and the *next* push fails for want of space --
-# reported only as "could not copy the image to the board", with no mention of
-# why. Drop every kernel but the running one before pushing, so the copy has
-# room. The proper place for this is the loader, which is what installs them;
-# until it does it, the dev loop does.
+# /boot keeps two kernels of 3-4 MB, and the push needs room for a third beside
+# them: without it the copy fails as "could not copy the image to the board".
+# Drop every kernel but the running one before pushing, so the copy has room.
 if [ -n "$before" ]; then
     keep="${before#\#}"
     # One rm per file, because tools/esp.sh execs a path rather than a shell:

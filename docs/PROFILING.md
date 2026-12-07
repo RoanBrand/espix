@@ -53,8 +53,9 @@ the system-wide stall out of the erase; the mechanism is in
 
 There is **no defrag and no TRIM**: `lfs_fs_gc()` compacts metadata and populates
 the block allocator, but erasing free blocks is not one of the three things its
-header lists, and `esp_littlefs.h` does not expose it anyway. The only thing that
-re-erases the partition is `make flash-fs`, which destroys the filesystem.
+header lists, and `esp_littlefs.h` does not expose it anyway. Nothing erases free
+blocks ahead of time: `make flash-fs` replaces the filesystem with a small image,
+and `mkfs storage` with an empty one.
 
 Two traps for anyone benchmarking this. **Signal strength moves downloads and not
 uploads**: going from -66dBm to -49dBm took downloads from 172 to 356KB/s and left
