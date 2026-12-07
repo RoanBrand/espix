@@ -622,11 +622,11 @@ static esp_err_t store_all(const record_t *recs, size_t count)
      * own password, and without this it could not rewrite the file that holds
      * it. This is the seam that stands in for setuid, which espix does not have.
      */
+    char tmp[64];
     espix_fs_priv_begin();
-    FILE *out = fopen(PASSWD_PATH, "w");
-    espix_fs_priv_end();
-
+    FILE *out = espix_fs_replace_open(PASSWD_PATH, tmp, sizeof(tmp));
     if (out == NULL) {
+        espix_fs_priv_end();
         return ESP_FAIL;
     }
 
@@ -636,8 +636,10 @@ static esp_err_t store_all(const record_t *recs, size_t count)
         fputs(line, out);
     }
 
+    const esp_err_t err = espix_fs_replace_close(out, tmp, PASSWD_PATH);
+    espix_fs_priv_end();
     cache_invalidate();
-    return (fclose(out) == 0) ? ESP_OK : ESP_FAIL;
+    return err;
 }
 
 /* Replace the record named by `rec`, or append it if there is none. */
@@ -992,11 +994,11 @@ static size_t groups_load(group_t *out, size_t max)
 
 static esp_err_t groups_store(const group_t *g, size_t count)
 {
+    char tmp[64];
     espix_fs_priv_begin();
-    FILE *f = fopen(GROUP_PATH, "w");
-    espix_fs_priv_end();
-
+    FILE *f = espix_fs_replace_open(GROUP_PATH, tmp, sizeof(tmp));
     if (f == NULL) {
+        espix_fs_priv_end();
         return ESP_FAIL;
     }
 
@@ -1004,8 +1006,10 @@ static esp_err_t groups_store(const group_t *g, size_t count)
         fprintf(f, "%s:%u:%s\n", g[i].name, (unsigned)g[i].gid, g[i].members);
     }
 
+    const esp_err_t err = espix_fs_replace_close(f, tmp, GROUP_PATH);
+    espix_fs_priv_end();
     cache_invalidate();
-    return (fclose(f) == 0) ? ESP_OK : ESP_FAIL;
+    return err;
 }
 
 /* Is `user` named in a comma-separated member list? */
@@ -1648,19 +1652,23 @@ static void ensure_sudoers(void)
         return;
     }
 
+    char tmp[64];
     espix_fs_priv_begin();
-    FILE *f = fopen(SUDOERS_PATH, "w");
+    FILE *f = espix_fs_replace_open(SUDOERS_PATH, tmp, sizeof(tmp));
+    esp_err_t made = ESP_FAIL;
+    if (f != NULL) {
+        fprintf(f, "# Who may run commands as root: an account name per line,\n");
+        fprintf(f, "# or %%name for every member of a group.\n");
+        fprintf(f, "%%%s\n", SUDO_GROUP);
+        made = espix_fs_replace_close(f, tmp, SUDOERS_PATH);
+    }
     espix_fs_priv_end();
 
-    if (f == NULL) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "cannot create %s", SUDOERS_PATH);
+    if (made != ESP_OK) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "cannot create %s: %s", SUDOERS_PATH,
+                   strerror(errno));
         return;
     }
-
-    fprintf(f, "# Who may run commands as root: an account name per line,\n");
-    fprintf(f, "# or %%name for every member of a group.\n");
-    fprintf(f, "%%%s\n", SUDO_GROUP);
-    fclose(f);
 
     const esp_err_t err = espix_fs_chmod(SUDOERS_PATH, 0600);
     if (err != ESP_OK) {

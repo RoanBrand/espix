@@ -628,6 +628,45 @@ esp_err_t espix_fs_rm_rf(const char *abs_path)
 /* Config files                                                        */
 /* ------------------------------------------------------------------ */
 
+FILE *espix_fs_replace_open(const char *path, char *tmp, size_t tmp_len)
+{
+    const int n = snprintf(tmp, tmp_len, "%s.tmp", path);
+    if (n < 0 || (size_t)n >= tmp_len) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+    return fopen(tmp, "w");
+}
+
+esp_err_t espix_fs_replace_close(FILE *f, const char *tmp, const char *path)
+{
+    int why = 0;
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) {
+        why = errno;
+    }
+    if (fclose(f) != 0 && why == 0) {
+        why = errno;
+    }
+    if (why == 0) {
+        /* The replacement keeps the mode and owner of the file it replaces. */
+        struct stat st;
+        if (stat(path, &st) == 0) {
+            uint16_t uid = 0, gid = 0;
+            espix_fs_owner(path, &st, &uid, &gid);
+            (void)espix_fs_stamp(tmp, espix_fs_mode(path, &st), uid, gid);
+        }
+        if (rename(tmp, path) != 0) {
+            why = errno;
+        }
+    }
+    if (why != 0) {
+        unlink(tmp);
+        errno = why;
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
 bool espix_fs_conf_get(const char *path, const char *key,
                        char *out, size_t len)
 {

@@ -254,7 +254,8 @@ static esp_err_t save_key(void)
 
     mkdir(KEY_DIR, 0755);   /* EEXIST is fine */
 
-    FILE *f = fopen(KEY_PATH, "w");
+    char tmp[64];
+    FILE *f = espix_fs_replace_open(KEY_PATH, tmp, sizeof(tmp));
     if (f == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot write %s: %s", KEY_PATH,
                    strerror(errno));
@@ -263,7 +264,11 @@ static esp_err_t save_key(void)
     char hex[P256_SCALAR * 2 + 1];
     to_hex(scalar, scalar_len, hex);
     fprintf(f, "%s\n", hex);
-    fclose(f);
+    if (espix_fs_replace_close(f, tmp, KEY_PATH) != ESP_OK) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot write %s: %s", KEY_PATH,
+                   strerror(errno));
+        return ESP_FAIL;
+    }
 
     secure_key();
 

@@ -16,6 +16,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/stat.h>
@@ -67,6 +68,15 @@ bool espix_fs_partition_blank(const char *label);
  * it is mounted, ESP_ERR_NOT_FOUND for any other label.
  */
 esp_err_t espix_fs_mkfs(const char *label);
+
+/*
+ * Replace a whole file so that a failure leaves the old one: write <path>.tmp
+ * through the FILE this opens, then espix_fs_replace_close() fsyncs it, gives
+ * it the old file's mode and owner, and renames it over <path>. On failure the
+ * temporary is removed and errno says why. `tmp` holds its name between the two.
+ */
+FILE *espix_fs_replace_open(const char *path, char *tmp, size_t tmp_len);
+esp_err_t espix_fs_replace_close(FILE *f, const char *tmp, const char *path);
 
 /*
  * The metadata of the entry the last readdir returned on a mounted volume.

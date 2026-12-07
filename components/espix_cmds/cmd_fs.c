@@ -1050,7 +1050,10 @@ static int cmd_touch(espix_session_t *s, int argc, char **argv)
             status = 1;
             continue;
         }
-        fclose(f);
+        if (fclose(f) != 0) {
+            espix_eprintf(s, "touch: %s: %s\n", abs, strerror(errno));
+            status = 1;
+        }
     }
 
     return status;

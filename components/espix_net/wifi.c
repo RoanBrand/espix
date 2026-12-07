@@ -166,7 +166,8 @@ static esp_err_t conf_write(const char *ssid, const char *psk,
                             const char *ap_ssid, const char *ap_psk,
                             int ap_channel)
 {
-    FILE *f = fopen(WIFI_CONF_PATH, "w");
+    char tmp[64];
+    FILE *f = espix_fs_replace_open(WIFI_CONF_PATH, tmp, sizeof(tmp));
     if (f == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot write %s: %s",
                    WIFI_CONF_PATH, strerror(errno));
@@ -185,7 +186,11 @@ static esp_err_t conf_write(const char *ssid, const char *psk,
         fprintf(f, "ap.channel=%d\n", ap_channel);
     }
 
-    fclose(f);
+    if (espix_fs_replace_close(f, tmp, WIFI_CONF_PATH) != ESP_OK) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot write %s: %s",
+                   WIFI_CONF_PATH, strerror(errno));
+        return ESP_FAIL;
+    }
 
     secure_conf();
     return ESP_OK;
