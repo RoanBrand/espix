@@ -65,6 +65,11 @@ static const char *errno_name(int e)
     case EINVAL:  return "EINVAL";
     case ENOMEM:  return "ENOMEM";
     case EINTR:   return "EINTR";
+    case ENOSPC:  return "ENOSPC";
+    case EROFS:   return "EROFS";
+    case EIO:     return "EIO";
+    case EBUSY:   return "EBUSY";
+    case ENAMETOOLONG: return "ENAMETOOLONG";
     default:      break;
     }
 
@@ -2512,6 +2517,103 @@ static int cmd_serve(const char *port)
     return 0;
 }
 
+/*
+ * Write a file until the filesystem refuses, then close it: what a full disk
+ * answers to write() and to the close() that flushes the last block. With
+ * sync_kb, fsync every that many KB, as a careful writer would.
+ */
+static int cmd_fill(const char *path, long sync_kb)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        printf("fill open %s\n", errno_name(errno));
+        return 1;
+    }
+    static char buf[4096];
+    memset(buf, 0xA5, sizeof(buf));
+    long long total = 0;
+    size_t since_sync = 0;
+    int werr = 0;
+    for (;;) {
+        const ssize_t n = write(fd, buf, sizeof(buf));
+        if (n < 0) {
+            werr = errno;
+            break;
+        }
+        total += n;
+        since_sync += (size_t)n;
+        if (sync_kb > 0 && since_sync >= (size_t)sync_kb * 1024) {
+            since_sync = 0;
+            if (fsync(fd) != 0) {
+                werr = errno;
+                break;
+            }
+        }
+    }
+    const int crc = close(fd);
+    const int cerr = errno;
+    printf("fill wrote %lld write %s close %s\n", total, errno_name(werr),
+           crc == 0 ? "ok" : errno_name(cerr));
+    return 0;
+}
+
+/* A new file: open with O_CREAT|O_EXCL, write n bytes, close. Each step's answer. */
+static int cmd_create(const char *path, const char *bytes)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) {
+        printf("create open %s\n", errno_name(errno));
+        return 1;
+    }
+    const long want = strtol(bytes, NULL, 10);
+    static char buf[1024];
+    memset(buf, 'x', sizeof(buf));
+    long done = 0;
+    int werr = 0;
+    while (done < want) {
+        const long left = want - done;
+        const ssize_t n = write(fd, buf, left < (long)sizeof(buf) ? (size_t)left : sizeof(buf));
+        if (n < 0) {
+            werr = errno;
+            break;
+        }
+        done += n;
+    }
+    const int crc = close(fd);
+    const int cerr = errno;
+    printf("create open ok write %ld %s close %s\n", done,
+           werr ? errno_name(werr) : "ok", crc == 0 ? "ok" : errno_name(cerr));
+    return 0;
+}
+
+/*
+ * Rewrite a file forever, 16 KB at a time, so a kill lands inside the
+ * filesystem often: open, write, close, again. Prints nothing until it fails.
+ */
+static int cmd_churn(const char *path)
+{
+    static char buf[4096];
+    memset(buf, 0x5A, sizeof(buf));
+    for (unsigned round = 0;; round++) {
+        const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) {
+            printf("churn open %s after %u\n", errno_name(errno), round);
+            return 1;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (write(fd, buf, sizeof(buf)) < 0) {
+                printf("churn write %s after %u\n", errno_name(errno), round);
+                close(fd);
+                return 1;
+            }
+        }
+        if (close(fd) != 0) {
+            printf("churn close %s after %u\n", errno_name(errno), round);
+            return 1;
+        }
+    }
+}
+
 static void usage(void)
 {
     printf("usage: testapp <command> [args]\n"
@@ -2554,6 +2656,10 @@ static void usage(void)
            "  abi <path>          call the published ABI by name, on a readable file\n"
            "  dl                  the auxv and the objects the kernel loaded (S31)\n"
            "  truncate <path> <n> truncate(2) then ftruncate(2), to n and n/2\n"
+           "  fill <path> [kb]    write until the filesystem refuses, then close;\n"
+           "                      fsync every kb KB if given\n"
+           "  create <path> <n>   O_CREAT|O_EXCL, write n bytes, close: each answer\n"
+           "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
            "  exec <dir>          exec in place: what stays and what goes\n"
            "  execn <n>           exec itself n more times\n"
@@ -2759,6 +2865,15 @@ int main(int argc, char **argv)
 #endif
     if (strcmp(cmd, "truncate") == 0 && argc > 3) {
         return cmd_truncate(argv[2], argv[3]);
+    }
+    if (strcmp(cmd, "fill") == 0 && argc > 2) {
+        return cmd_fill(argv[2], argc > 3 ? strtol(argv[3], NULL, 10) : 0);
+    }
+    if (strcmp(cmd, "create") == 0 && argc > 3) {
+        return cmd_create(argv[2], argv[3]);
+    }
+    if (strcmp(cmd, "churn") == 0 && argc > 2) {
+        return cmd_churn(argv[2]);
     }
     if (strcmp(cmd, "gfx") == 0 && argc > 2) {
         return cmd_gfx(argc - 2, argv + 2);
