@@ -53,9 +53,12 @@ typedef struct {
 
 typedef struct espix_um_waiter espix_um_waiter_t;
 struct espix_um_text;
+struct espix_um_lib;
 
-/* The read-only segments a process shares: its image's with others running it, and libc.so's. */
-#define ESPIX_UM_TEXTS 3
+#define ESPIX_UM_WHY_LEN 112
+
+/* The read-only segments of its own image a process shares with others running it. */
+#define ESPIX_UM_TEXTS 2
 
 enum { ESPIX_UM_OBJ_FREE, ESPIX_UM_OBJ_SURFACE, ESPIX_UM_OBJ_AUDIO, ESPIX_UM_OBJ_GFX };
 
@@ -88,6 +91,9 @@ typedef struct {
     espix_um_obj_t     objs[ESPIX_UM_OBJS];     /* under lock */
     struct espix_um_text *text[ESPIX_UM_TEXTS];
     uint8_t            ntext;
+    struct espix_um_lib **libs;     /* the shared libraries it maps, each held */
+    uint8_t            nlibs;
+    char              *why;         /* why its exec failed, for the message that says so (ESPIX_UM_WHY_LEN) */
 } espix_um_proc_t;
 
 /* What the trap exit needs to resume a thread in U-mode; internal RAM, read on the interrupt path. */

@@ -39,3 +39,11 @@ echo "build-test-app: staged $(basename "$stage") ($(wc -c < "$stage" | tr -d ' 
     || { echo "build-test-app: -static build failed; see $app/build-test-app.log" >&2; exit 1; }
 "$root/tools/espix-cc" --target="$target" --strip "$app/testapp-static" "$stage-static"
 echo "build-test-app: staged $(basename "$stage")-static ($(wc -c < "$stage-static" | tr -d ' ') bytes)"
+# And position-independent, where a chip loads one (the S31): relocated to 0x10000 at exec.
+if [ "$target" = esp32s31 ]; then
+    "$root/tools/espix-cc" --target="$target" -fPIE -pie -Os -I"$root/components/espix_proc/include" \
+        -I"$root/components/espix_display/include" -o "$app/testapp-pie" "$app/testapp.c" >> "$app/build-test-app.log" 2>&1 \
+        || { echo "build-test-app: PIE build failed; see $app/build-test-app.log" >&2; exit 1; }
+    "$root/tools/espix-cc" --target="$target" --strip "$app/testapp-pie" "$stage-pie"
+    echo "build-test-app: staged $(basename "$stage")-pie ($(wc -c < "$stage-pie" | tr -d ' ') bytes)"
+fi

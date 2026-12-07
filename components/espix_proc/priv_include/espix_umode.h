@@ -93,21 +93,47 @@ void    espix_um_sig_exec(espix_um_proc_t *p);
 /* Thread stacks: as many 8 MB spans below it, each with an unmapped page at both ends. */
 #define ESPIX_UM_TSTACKS    31
 
-/* /lib/libc.so's window, under the thread stacks and above every mmap (user/libc-image.ld). */
-#define ESPIX_UM_LIBC_VA    0x6FC00000u
-#define ESPIX_UM_LIBC_MAX   (4u * 1024u * 1024u)
+/* Shared libraries' window, under the thread stacks and above every mmap: each library sits at one base in every process. */
+#define ESPIX_UM_LIB_LOW    0x6C000000u
+#define ESPIX_UM_LIB_HIGH   0x70000000u
 
-/*
- * A read-only image at a fixed address, one copy for every process (/lib/libc.so): its frames kept
- * in an address space of the kernel's own while loaded, and mapped into each process that holds it.
- */
-typedef struct espix_um_image espix_um_image_t;
-espix_um_image_t *espix_um_image_load(const uint8_t *elf, size_t size, uint32_t vaddr, uint32_t max,
-                                      const char **why);
-void              espix_um_image_drop(espix_um_image_t *img);
-/* Another holder, the kernel's own counted: a process that maps it, or one about to. */
-void              espix_um_image_hold(espix_um_image_t *img);
-int               espix_um_image_holders(espix_um_image_t *img);
+/* An ELF file's headers, as the loader reads them. */
+typedef struct {
+    uint8_t  e_ident[16];
+    uint16_t e_type, e_machine;
+    uint32_t e_version, e_entry, e_phoff, e_shoff, e_flags;
+    uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
+} um_ehdr_t;
+
+typedef struct {
+    uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align;
+} um_phdr_t;
+
+#define PT_LOAD_    1
+#define PT_DYNAMIC_ 2
+#define PT_TLS_     7
+
+uint32_t espix_um_asid_alloc(void);
+void     espix_um_asid_free(uint32_t asid);
+/* Frames just written that the I-cache will fetch: written back, and its old lines dropped. */
+void     espix_um_text_sync(void *frame);
+/* The AMOs in an image's code, counted; with table, recorded (pc relative to the image, insn) and replaced. */
+uint32_t espix_um_amo_scan(uint8_t *image, size_t size, uint32_t *table);
+
+/* The dynamic linker (umode_dl.c): the libraries an executable names, loaded once and bound by name. */
+typedef struct espix_um_dl espix_um_dl_t;
+void        espix_um_dl_init(void);
+/* p's libraries mapped and every object relocated, the executable at base (a PIE's); *dl is the start record. NULL, or why not. */
+const char *espix_um_dl_link(espix_um_proc_t *p, const char *path, const uint8_t *image, size_t size,
+                             uint32_t base, espix_um_dl_t **dl);
+/* The start record written below *top on the user stack, which moves down past it: its address, or 0; *phdr the executable's program headers there. */
+uint32_t    espix_um_dl_put(espix_um_as_t *as, const espix_um_dl_t *dl, uint32_t *top, uint32_t *phdr);
+void        espix_um_dl_free(espix_um_dl_t *dl);
+/* A fork's child holds its parent's libraries too; exec and exit give them back. */
+void        espix_um_dl_fork(espix_um_proc_t *p, espix_um_proc_t *cp);
+void        espix_um_dl_release(espix_um_proc_t *p);
+/* The instruction of an AMO a library of p's had at pc, which the loader replaced. */
+bool        espix_um_dl_amo(espix_um_proc_t *p, uint32_t pc, uint32_t *insn);
 
 /* Address spaces (umode_mm.c). Frames are 4 KiB of PSRAM; a physical address is the pointer. */
 void           espix_um_frames_init(void);

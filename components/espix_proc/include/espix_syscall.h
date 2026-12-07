@@ -138,6 +138,28 @@
 /* The app ABI an app is built for, in its .note.espix (tools/build-libc.sh); another is refused at exec. */
 #define ESPIX_ABI_VERSION 4
 
+/*
+ * A U-mode process starts as on Linux: sp at argc, then argv, envp and the auxv. espix adds one
+ * auxv entry, ESPIX_AT_DL: the objects it was loaded with, the executable first, then each library
+ * in load order, and the static TLS block over all of them.
+ */
+#define ESPIX_AT_DL 0x45530001u
+
+struct espix_dl_obj {
+    uint32_t base;          /* added to the object's own addresses: 0 for an executable */
+    uint32_t phdr;          /* its program headers, copied onto the stack */
+    uint32_t phnum;
+    uint32_t name;          /* its path */
+    uint32_t dynamic;       /* its PT_DYNAMIC in memory, or 0 */
+    uint32_t tls_offset;    /* its TLS from tp, when it has PT_TLS */
+};
+
+struct espix_dl {
+    uint32_t nobj;
+    uint32_t tls_size, tls_align;
+    struct espix_dl_obj obj[];
+};
+
 /* GFX_WINDOW's result for a window: the desktop's, not the screen. */
 #define ESPIX_SYS_GFX_WINDOWED 0x100
 

@@ -11,7 +11,7 @@ worked example for building an app that way.
 | [plasma](plasma/) | the graphics/input ABI: a full-screen app the desktop launches from an icon |
 | [doom](doom/) | a large C program from upstream, with sound, input and a video mode of its own |
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
-| [lvgl-demo](lvgl-demo/) | LVGL in an app: its own copy linked in, LVGL's widgets demo and benchmark; the template for an LVGL app |
+| [lvgl-demo](lvgl-demo/) | LVGL in an app, linked in or from `/lib/liblvgl.so.9`: LVGL's widgets demo and benchmark; the template for an LVGL app |
 | [c3mini](c3mini/) | a third-party LVGL UI from source: fbiego's esp32-c3-mini watch (MIT, a SquareLine export), unchanged over espix's board layer; built only when named |
 | [htop](htop/) | a full-screen terminal program from upstream: htop over ncurses, both autotools projects, built by the app's own `build.sh` |
 | [neopixel](neopixel/) | an Arduino sketch and a real Arduino library, as an ESP-IDF project |
@@ -38,11 +38,11 @@ tools/espix-cc --strip apps/hello/build/hello hello.staged
 scp hello.staged esp@<host>:/bin/hello
 ```
 
-The same source builds for both chips: a U-mode executable on the S31, a shared
-object the kernel relocates on the S3. Either way it carries libc's state
-(getopt, the environment, stdio, atexit) and shares libc's code, the one
-`/lib/libc.so` every app uses. `-static` links all of libc into the app instead.
-docs/USER-MODE.md has the details.
+The same source builds for both chips. On the S31 it is a U-mode executable that
+needs `/lib/libc.so`, bound by name when it starts, as on Linux. On the S3 it is a
+shared object the kernel relocates, carrying libc's state (getopt, the
+environment, stdio, atexit) and sharing libc's code in `/lib/libc.so`. `-static`
+links all of libc into the app instead. docs/USER-MODE.md has the details.
 
 espix's own calls (graphics, audio, `espix_proc.h`) are headers in
 `components/*/include`; `apps/plasma/CMakeLists.txt` shows the include lines.
@@ -268,16 +268,26 @@ reader is `components/espix_desktop/launchers.c`.
 
 ## LVGL apps
 
-An app can draw with LVGL, its own copy linked in: the desktop's LVGL is the
-kernel's, configured for the desktop, and is not offered to apps. `lvgl-demo`
-is the template:
+An app can draw with LVGL, its own copy linked in or the one shared library:
+the desktop's LVGL is the kernel's, configured for the desktop, and is not
+offered to apps. `lvgl-demo` is the template:
 
 - `CMakeLists.txt` calls `espix_lvgl(<target> CONF_DIR <dir> [DEMOS ...])` from
   `cmake/espix-lvgl.cmake`, which compiles the LVGL tree the firmware build
   fetched (`managed_components/lvgl__lvgl`, so build the firmware once first)
-  with the app's own `lv_conf.h`, at `-O2`, and links it in with espix's driver.
+  with the app's own `lv_conf.h`, at `-O2`, and links it in with espix's driver
+  and only what the app uses.
 - `lv_conf.h` sets only what differs from LVGL's defaults: RGB565, libc's
   allocator, LVGL's pthread layer with two drawing threads, the fonts.
+- `espix_lvgl(<target> SHARED [DEMOS ...])` links `/lib/liblvgl.so.9` instead
+  (`tools/build-lvgl-so.sh`), all of LVGL in one copy every such app maps. The
+  app compiles with the library's `user/lvgl/lv_conf.h`, so a feature it leaves
+  out fails the app's build. `-DESPIX_LVGL_SHARED=ON`, or `ESPIX_LVGL_SHARED=1`
+  in the environment, makes any app shared without a change to it:
+  `ESPIX_LVGL_SHARED=1 ./tools/build-apps.sh lvgl-demo`. `build-apps.sh` stages
+  the library beside `libc.so` only when an app it stages links it, so a release
+  carries it only then; a `manual` app copied over by hand needs it copied to
+  `/lib/liblvgl.so.9` too.
 - `main.c` is LVGL's usual start, over the driver in `user/lvgl/lv_espix.h`:
 
 ```c
@@ -321,7 +331,9 @@ without `lv_deinit()` still gives the screen back as it goes, but on the S3 one
 killed while it copies a band in orphans the canvas lock (KNOWN-ISSUES).
 
 `lvgl-demo [-s WxH] [-t SECONDS] [widgets|benchmark]` is built only when named
-(above), 900 KB staged, about 400 KB of it LVGL and the rest the demos' images
-and fonts; `lvgl-demo
-benchmark` prints LVGL's per-scene numbers and quits. On the S3 it may not load
+(above), 900 KB staged on the S31 with LVGL linked in and 300 KB shared, the rest
+the demos' images and fonts; `lvgl-demo benchmark` prints LVGL's per-scene
+numbers and quits. On the S31 the shared build averages 45 frames a second and
+12-13 ms a render against 43-44 and 16 linked in. `liblvgl.so.9` is 811 KB, so
+it pays from the second LVGL app. On the S3 it may not load
 beside the desktop's Terminal while a viewer is connected (KNOWN-ISSUES).

@@ -38,7 +38,8 @@ on Linux:
 |---|---|
 | `0x00010000` up | the image: text, rodata, data, bss |
 | above the image | the heap, grown by `brk` |
-| below `0x70000000` | `mmap`, and kernel memory lent to the app (a gfx surface), growing down |
+| below `0x6C000000` | `mmap`, and kernel memory lent to the app (a gfx surface), growing down |
+| `0x6C000000`-`0x70000000` | shared libraries, each at one base in every process |
 | `0x70000000`-`0x7f800000` | 31 thread stacks of 8 MB, an unmapped page at each end |
 | below `0x80000000` | the main thread's stack, 8 MB |
 
@@ -48,8 +49,8 @@ allocated one by one cost two pages each and an app could map only half of what
 was free. A chunk is smaller when the heap has no room for a whole one, and goes
 back when its last frame does. Each frame counts the tables mapping it.
 
-**Pages are mapped when touched.** Every range is a region: the image's segments,
-bss, the heap, the stacks and each mapping. A page read before it is written is
+**Pages are mapped when touched.** Every range is a region: the image's and its
+libraries' segments, bss, the heap, the stacks and each mapping. A page read before it is written is
 one zero frame, shared read-only; the first write, by the app or by a syscall
 copying into its buffer, gives it a frame of its own. Memory reserved and never
 written costs nothing: a 4 MB `malloc` with 64 pages touched costs 256 KB. The
@@ -227,14 +228,60 @@ monitor.
 An app's exit, its faults and its fatal signals end the process from task
 context, as an M-mode app's `exit()` does.
 
+## Shared libraries
+
+**An app names the libraries it needs, and the kernel links them at `exec`**
+(`umode_dl.c`), as Linux's `ld.so` does from user space. The files are standard
+ELF: an app is linked against `libc.so` (`DT_NEEDED`, a PLT and GOT, `-z now`)
+and stays an executable at `0x10000`.
+
+- **Found by name**, in `/lib` and then `/usr/lib`, breadth first, each once.
+- **Loaded once.** A library's file is read when the first app needs it, and
+  its pages are kept while any process maps it and 30 seconds after the last. A
+  file replaced since gives the next app the new one; the old one goes with its
+  last user.
+- **One base for every process**, chosen at first load in the libraries' window,
+  so its text is the same frames everywhere. Its data is a template each process
+  copies a page of when it first writes it; its bss is zero pages as touched.
+- **Bound by name**, every reference at once: the executable first, then each
+  library in load order, so an app's own `malloc` replaces libc's, as on Linux.
+  The relocations are RISC-V's `RELATIVE`, `32`, `JUMP_SLOT`, `COPY` and the TLS
+  ones; text relocations are refused, and their AMOs are done in the kernel as
+  an app's are.
+- **One static TLS block**: the executable's at `tp`, then each library's.
+- **A failure names what is missing**: `/lib/libq.so: not found`, or
+  `symbol getpgrq not found (needed by /bin/app)`, and the process does not start.
+
+`/lib/liblvgl.so.9` is the other library espix builds (`tools/build-lvgl-so.sh`),
+for LVGL apps that share one copy ([apps/README.md](../apps/README.md#lvgl-apps)).
+
+**A process starts as on Linux**: `sp` at argc, then argv, envp and the auxv
+(`AT_PHDR`, `AT_ENTRY`, `AT_PAGESZ`, `AT_RANDOM`, `AT_HWCAP`, `AT_EXECFN` and
+the rest). espix adds `ESPIX_AT_DL`: the objects loaded, with their program
+headers, bases and TLS offsets (`struct espix_dl`, `espix_syscall.h`).
+`libc.so`'s start (`libespix/start.c`) sets up TLS from it, runs each library's
+constructors and then the executable's, and at exit their destructors;
+`getauxval()` and `dl_iterate_phdr()` read it. A `-static` app gets the same
+start and the one object.
+
+**A position-independent executable** (`-fPIE -pie`, an `ET_DYN` marked
+`DF_1_PIE`) is relocated as a library is, to `0x10000`. A plain shared object is
+an M-mode app.
+
+**The linker is the kernel's, and not `elf_loader`.** `elf_loader` relocates one
+private copy of an object into the kernel's heap: right without an MMU, but it
+has no address spaces, cannot share text or copy on write, and has no
+`DT_NEEDED` or TLS. A loader in user space (`PT_INTERP`) would need file
+mappings that share clean pages between processes, and picolibc has none.
+
 ## The app side
 
-**A U-mode app has a libc of its own**, as on Linux: espix's build of picolibc
-(`tools/build-libc.sh`), its state linked into the app and its code shared from
-`/lib/libc.so` ([below](#the-s3-posix-apps-without-an-mmu)), plus `libespix`
-(`user/libespix/`), espix's OS layer under it:
+**A U-mode app has a libc of its own**, as on Linux: `/lib/libc.so`, all of
+espix's build of picolibc (`tools/build-libc.sh`) with `libespix`
+(`user/libespix/`), espix's OS layer, inside it, as musl's `libc.so` holds its
+own syscalls. Each process has its own copy of its data:
 
-- `crt0`: the entry, with argv and environ on the user stack;
+- `crt0` and `crt1`, in the app: the entry, which hands `main` to `libc.so`;
 - the calls picolibc's POSIX layer makes (`read`, `write`, `open`, `sbrk`...) as
   `ecall` wrappers;
 - stdin, stdout and stderr on fds 0-2, and thread-local storage through `tp`,
@@ -259,7 +306,8 @@ for source that must tell the two chips apart.
 kernel's 64-bit `off_t`, no `cm.popret` (as IDF builds the kernel; with it
 libespix's mutex deadlocked, [GOTCHAS](GOTCHAS.md)), and the barriers and
 spinlocks picolibc's headers leave out (their feature macros follow what IDF's
-own pthread implements). It links `libespix` whole and ahead of libc.
+own pthread implements). `-static` links `libespix` and all of libc into the app
+instead of naming `libc.so`.
 `cmake/espix-uapp.cmake` is the CMake toolchain file over it: every
 app under `apps/` is a plain CMake project built that way by `tools/build-apps.sh`
 and staged as `<name>`, for either chip (`-DESPIX_TARGET=esp32s3`). The test app
@@ -267,14 +315,14 @@ is built the same way.
 
 App source is unchanged; it includes only standard headers. The kernel's libc
 cannot be shared: its state (stdio, `errno`, `strtok`, time results) is kernel
-memory. `hello` is 3.2 KB of text, 10.6 KB with `-static`.
+memory. `hello`'s code segment is 1 KB, 12 KB with `-static`.
 
 **Built without PIE and the hardware loop** (`xespv`, `xesploop`). Only core 1
 has them, and IDF pins a task that uses one to core 1 for good. Without them a
 U-mode app and its threads run on either core.
 
-**The loader chooses by ELF type**: `ET_EXEC` is a U-mode app; a shared object
-is an M-mode one. hello, plasma, Doom and mosquitto are POSIX apps on both chips.
+**The loader chooses by ELF type**: an executable, or a position-independent one,
+is a U-mode app; a shared object is an M-mode one. hello, plasma, Doom and mosquitto are POSIX apps on both chips.
 neopixel, an IDF project whose RMT callbacks run in an interrupt, is the one
 app that is not a POSIX app, and runs on the S3 only. The plan is for it to
 move to an Arduino layer on POSIX ([ROADMAP.md](ROADMAP.md)).
@@ -486,49 +534,50 @@ The S3 has no MMU, so there it runs as Linux runs a program without one:
 | a syscall | a direct call to `espix_syscall()` | `ecall` |
 | descriptors, files, sockets, `poll`, pipes, `wait`, sessions, `umask` | the process's own table, the same code (`umode_sys.c`, `umode_net.c`) | the same |
 | user pointers | range-checked and used as they are (`posix_uaccess.c`) | walked through the table |
-| libc | the app's own state, its code in `/lib/libc.so`, bound by name at load | the app's own state, its code in `/lib/libc.so`, mapped at a fixed address |
+| libc | its state in the app, its code in `/lib/libc.so`, bound by name at load | all of it in `/lib/libc.so`, bound by name at `exec`, its data each process's own |
 | `malloc`, threads, signals, the screen and audio | the kernel's, per process | `malloc` in the app; threads, signals and surfaces by syscall |
 | `mmap` | a block of the process's own memory, the size asked; no `MAP_FIXED` | pages, mapped on touch |
 | `fork` | ENOSYS, as on a Linux without an MMU | copy-on-write |
 | `vfork` | the child runs on the parent's task until it execs or exits | the child borrows the address space |
 | `exec` | the new program loads on the process's own task, in place | the same, in a fresh address space |
 
-**An app's libc state is its own; its code is shared, on both chips.** The apps'
-picolibc (`tools/build-libc.sh`) is split. What owns data or allocates (stdio's
-streams, `getopt`, `TZ` and `localtime`, `atexit`, `environ`, `fopen`) links into
-each app, so two apps never share it. Pure code (the `printf` and `scanf`
-engines, strings, math, `qsort`) is one `/lib/libc.so`, loaded when the first app
-starts and kept 30 seconds after the last. An app's `.note.espix` names the
-`libc.so` build it was linked against, and another build is refused at `exec`;
-`espix-cc -static` links all of libc instead and needs no `libc.so`. `stdin`,
-`stdout` and `stderr` are streams over descriptors 0-2.
+**An app's libc state is its own, and its code is shared, on both chips.** On the
+S31 that is a library's own data ([Shared libraries](#shared-libraries)). Without
+an MMU a library can have per-process data only with the compiler's help (Linux
+uses FDPIC, which Espressif's Xtensa GCC does not offer), so the S3's picolibc is
+split (`tools/libc-split.py`). What owns data or allocates (stdio's streams,
+`getopt`, `TZ` and `localtime`, `atexit`, `environ`, `fopen`) links into each app,
+so two apps never share it. Pure code (the `printf` and `scanf` engines, strings,
+math, `qsort`) is one `/lib/libc.so`, loaded when the first app starts and kept
+30 seconds after the last. An app's `.note.espix` names the `libc.so` build it was
+linked against, and another build is refused at `exec`. An app's own libc and
+libespix are linked hidden, so its names bind inside it; what it leaves undefined
+resolves to `libc.so` first, then the kernel's tables. `errno` is a call the
+kernel answers per thread; the allocator is the kernel's per-process arena;
+libc's locks, its libc-wide one included, are mutexes of the process, freed with
+it. `hello` is 4.4 KB.
 
-- **S3:** `libc.so` is a shared object. An app's own libc and libespix are linked
-  hidden, so its names bind inside it; what it leaves undefined resolves to
-  `libc.so` first, then the kernel's tables. `errno` is a call the kernel answers
-  per thread; the allocator is the kernel's per-process arena; libc's locks, its
-  libc-wide one included, are mutexes of the process, freed with it. `hello` is
-  4.4 KB.
-- **S31:** `libc.so` is one read-only image at `0x6FC00000`
-  (`user/libc-image.ld`), loaded once into frames and mapped into every app there.
-  An app is linked against its addresses (`libc-provide.ld`, which binds only what
-  the app does not define itself). Where libc's code calls back into the app, for
-  `errno` and libc's locks, it calls hook slots at the app's first text address,
-  `0x10000` (`libespix/libc_hooks.S`); `errno` lives in the thread's TLS and the
-  allocator is the app's own, as on Linux.
+The S3 loads the other libraries an app names (`DT_NEEDED`) the same way: each
+from `/lib`, once, kept 30 seconds after its last app, its names bound before
+`libc.so`'s. One with state keeps it per process through
+`espix_proc_libdata(key, size)`, a zeroed block in the process's arena: LVGL's
+`lv_global_t` is one (`user/lvgl/lv_global_espix.c`).
 
-What sharing saves is the libc code an app uses, not the size of `libc.so`:
-`libc.so` is 187 KB of code on the S3 and 234 KB on the S31 (its libgcc
-included), paid once while any app runs, against 7-16 KB each app no longer
-carries. On the S31, in bytes of text:
+`espix-cc -static` links all of libc into an app on either chip, and it needs no
+`libc.so`. `stdin`, `stdout` and `stderr` are streams over descriptors 0-2.
 
-| app | `-static` | shared |
+`libc.so` is 187 KB of code on the S3 and 391 KB on the S31, which holds all of
+libc and libespix, paid once while any app runs. An S31 app carries a PLT entry,
+a symbol and a relocation for each libc function it calls. Its read-only
+segment (code, constants, and those), in bytes:
+
+| app | `-static` | with `libc.so` |
 |---|---|---|
-| hello | 10,596 | 3,162 |
-| plasma | 11,702 | 4,288 |
-| doom | 162,904 | 150,046 |
-| mosquitto | 169,226 | 154,240 |
-| testapp | 41,940 | 26,088 |
+| hello | 12,000 | 986 |
+| plasma | 13,248 | 1,957 |
+| doom | 263,704 | 246,896 |
+| mosquitto | 217,816 | 187,116 |
+| testapp | 62,248 | 34,728 |
 
 **A mapping is a block of the process's memory**, as on Linux without an MMU:
 exactly the length asked, aligned as `malloc`'s, and given back whole by
@@ -633,11 +682,17 @@ Open:
 ## Decisions
 
 - M and U only; no S-mode.
-- One fixed link address for apps; a table per process; ASIDs from an allocator.
+- One fixed link address for apps (a PIE is moved to it); a table per process;
+  ASIDs from an allocator.
 - Refcounted 4 KiB frames; pages mapped on touch; copy-on-write.
 - Page tables in PSRAM; user pointers through a software walk, never `MPRV`.
 - `cpu_apm` region 0 open to REE; the MMU isolates.
-- U-mode apps link picolibc and `libespix`; M-mode apps stay, chosen by ELF type.
+- espix's own loader, not `elf_loader`: an address space maps pages, shares text
+  and copies on write, where `elf_loader` relocates one private copy.
+- Shared libraries are standard ELF, linked by the kernel at `exec`, each at one
+  base in every process.
+- U-mode apps link `libc.so`, picolibc with `libespix` inside; M-mode apps stay,
+  chosen by ELF type.
 - Syscall numbers and structs are espix's own.
 
 ## Open questions

@@ -317,6 +317,54 @@ z_out=$(dev_run "<<<SUSP 1>>> $UAPP acceptwait; echo st=\$?")
 assert_contains "Ctrl-Z stops an app blocked in accept, as a job" "st=146" "$z_out"
 dev_run "kill %1" >/dev/null
 
+# Shared libraries, bound by name at exec (umode_dl.c), and the start Linux gives a process.
+TAPP="/home/$ESPIX_USER/testapp"
+if dev_status "ls $TAPP"; then
+    dl_out=$(dev_run "$TAPP dl")
+    assert_contains "the auxv carries the page size" "dl: pagesz 4096" "$dl_out"
+    assert_contains "and the object list starts with the executable" "dl: the executable at 0x00000000" "$dl_out"
+    libc_line=$(printf '%s\n' "$dl_out" | grep "/lib/libc.so at")
+    assert_contains "libc.so is loaded by name, in the libraries' window" "/lib/libc.so at 0x6" "$libc_line"
+    assert_contains "with its own TLS beside the app's" "TLS" "$libc_line"
+    # A second app at once maps the one loaded copy, at the same base.
+    dev_once "$TAPP sleep 3" > /dev/null 2>&1 & dl_sleeper=$!
+    sleep 1
+    libc2_line=$(dev_run "$TAPP dl" | grep "/lib/libc.so at")
+    wait "$dl_sleeper"
+    assert_eq "two apps at once share one libc.so, at one base" "$libc_line" "$libc2_line"
+    if dev_status "ls $TAPP-pie"; then
+        pie_out=$(dev_run "$TAPP-pie dl")
+        assert_contains "a PIE runs, moved to the first user page" "dl: the executable at 0x00010000" "$pie_out"
+        assert_contains "and binds libc.so as any app does" "/lib/libc.so at 0x6" "$pie_out"
+    else
+        espix_skip "a PIE runs: no testapp-pie (make test-app)"
+    fi
+    # A library it names that is not there, and a name libc.so does not have: exec says which.
+    if "$ESPIX_PYTHON" - "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp" "$UM_DIR" <<'PY'
+import sys
+b = open(sys.argv[1], 'rb').read()
+for out, old, new in (('noneed', b'\0libc.so\0', b'\0libq.so\0'), ('nosym', b'\0getpgrp\0', b'\0getpgrq\0')):
+    if old not in b:
+        sys.exit(1)
+    open(sys.argv[2] + '/' + out, 'wb').write(b.replace(old, new))
+PY
+    then
+        for f in noneed nosym; do
+            dev_push "$UM_DIR/$f" "/home/$ESPIX_USER/dl-$f-$ESPIX_WORKER" >/dev/null
+        done
+        dev_run "chmod 755 /home/$ESPIX_USER/dl-noneed-$ESPIX_WORKER /home/$ESPIX_USER/dl-nosym-$ESPIX_WORKER" >/dev/null
+        assert_contains "a missing library is named at exec" "/lib/libq.so: not found" \
+            "$(dev_run "/home/$ESPIX_USER/dl-noneed-$ESPIX_WORKER id" 2>&1)"
+        assert_contains "and so is a missing name, with who needs it" "symbol getpgrq not found" \
+            "$(dev_run "/home/$ESPIX_USER/dl-nosym-$ESPIX_WORKER id" 2>&1)"
+        dev_run "rm /home/$ESPIX_USER/dl-noneed-$ESPIX_WORKER /home/$ESPIX_USER/dl-nosym-$ESPIX_WORKER" >/dev/null
+    else
+        espix_skip "a missing library is named at exec: the test app's names are not where expected"
+    fi
+else
+    espix_skip "shared libraries: no testapp (make test-app)"
+fi
+
 bench_out=$(dev_run "$UAPP bench")
 assert_contains "a null syscall is timed ($bench_out)" "uapp: a syscall takes" "$bench_out"
 rm -rf "$UM_DIR"

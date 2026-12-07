@@ -301,9 +301,21 @@ if dev_session_start; then
         dev_install "$libc_so" /lib/libc.so 644 >/dev/null \
             || printf '  %s /lib/libc.so not installed; apps will not start\n' "$(_espix_dim note:)"
     fi
+    # And any other library tools/build-apps.sh staged for this target because an app needs it.
+    for stamp in "$ESPIX_ROOT"/fsroot/lib/.espix-target-*; do
+        [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
+        lib=${stamp##*/.espix-target-}
+        [ "$lib" = libc.so ] && continue
+        dev_install "$ESPIX_ROOT/fsroot/lib/$lib" "/lib/$lib" 644 >/dev/null \
+            || printf '  %s /lib/%s not installed\n' "$(_espix_dim note:)" "$lib"
+    done
     if [ -f "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-static" ]; then
         dev_install "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-static" "/home/$ESPIX_USER/testapp-static" 755 >/dev/null \
             || printf '  %s the -static test app not installed\n' "$(_espix_dim note:)"
+    fi
+    if [ "$target" = esp32s31 ] && [ -f "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-pie" ]; then
+        dev_install "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-pie" "/home/$ESPIX_USER/testapp-pie" 755 >/dev/null \
+            || printf '  %s the PIE test app not installed\n' "$(_espix_dim note:)"
     fi
     for stamp in "$ESPIX_ROOT"/fsroot/bin/.espix-target-*; do
         [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue

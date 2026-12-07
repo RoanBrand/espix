@@ -182,6 +182,9 @@ typedef struct {
     /* Whose libc the app links: the kernel's, or its own over /lib/libc.so (libc_so.c). */
     uint8_t abi;
     bool    libc_held;
+    /* The other libraries it names (DT_NEEDED), a bit each, and their data for this process, in its arena. */
+    uint8_t libs_held;
+    struct espix_libdata *libdata;
     /* The locks the app's libc made, and its own libc-wide lock among them; freed with the image. */
     struct espix_libc_lock *libc_locks;
     struct espix_libc_lock *libc_mutex;
@@ -665,10 +668,6 @@ void espix_libc_app_init(espix_proc_slot_t *slot);
 const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN]);
 /* After a process's image went: lets the last holder's going start the linger. */
 void espix_libc_release(espix_proc_slot_t *slot);
-#if CONFIG_ESPIX_UMODE
-/* The S31's: the image a U-mode app maps, a hold on it taken for the caller; NULL and why not. */
-struct espix_um_image *espix_libc_hold(const uint8_t id[ESPIX_LIBC_ID_LEN], const char **why);
-#endif
 /* A name for an app with its own libc: libc.so's, else the kernel's. */
 uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name));
 

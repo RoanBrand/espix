@@ -30,8 +30,8 @@ This file came out of a full review of the tree (first commit through
 - **D1 — An app carries its own libc; what the kernel publishes is an allowlist.**
   On a chip with no MMU the names an app can call in the firmware are the
   boundary, so each is typed in, never generated from the firmware's symbols.
-  libc is the app's (its state linked in, its code the one shared
-  `/lib/libc.so`), so the kernel publishes only OS calls: memory, threads,
+  libc is the app's (`/lib/libc.so`, and on the S3 its state linked into the
+  app), so the kernel publishes only OS calls: memory, threads,
   signals, the screen, sound, and IDF's drivers for an IDF project.
 - **D2 — `fork()` is not built.** The S31 has a real Sv32 MMU (datasheet p.44,
   M/S/U modes; Linux boots on it via OpenSBI). Using it means apps in U-mode, an

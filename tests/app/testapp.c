@@ -45,6 +45,11 @@
 
 #include "espix_gfx.h"
 
+#if ESPIX_UMODE_APP
+#include <link.h>
+#include <sys/auxv.h>
+#endif
+
 /* errno by name where a test would otherwise be asserting on a number, and the
  * distinction between "not there" and "not allowed" is the whole point of
  * several of them. */
@@ -1166,6 +1171,31 @@ static int cmp_int(const void *a, const void *b)
  * so they are exercised through the file below rather than left untested or
  * hanging.
  */
+#if ESPIX_UMODE_APP
+int main(int argc, char **argv);
+
+static int dl_one(struct dl_phdr_info *info, size_t size, void *data)
+{
+    (void)size;
+    (void)data;
+    bool tls = false;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        tls |= info->dlpi_phdr[i].p_type == PT_TLS;
+    }
+    printf("dl: %s at 0x%08lx, %u headers%s\n", info->dlpi_name[0] ? info->dlpi_name : "the executable",
+           (unsigned long)info->dlpi_addr, (unsigned)info->dlpi_phnum, tls ? ", TLS" : "");
+    return 0;
+}
+
+/* What the kernel started this process with: its auxv, and each object it loaded. */
+static int cmd_dl(void)
+{
+    printf("dl: pagesz %lu, hwcap 0x%lx, entry 0x%08lx, main 0x%08lx\n", getauxval(AT_PAGESZ),
+           getauxval(AT_HWCAP), getauxval(AT_ENTRY), (unsigned long)(uintptr_t)main);
+    return dl_iterate_phdr(dl_one, NULL);
+}
+#endif
+
 static int cmd_abi(const char *path)
 {
     char buf[] = "one:two:three";
@@ -2522,6 +2552,7 @@ static void usage(void)
            "  env set <N=V>       setenv in this process, then read it back\n"
            "  env unset <NAME>    unsetenv, then read it back\n"
            "  abi <path>          call the published ABI by name, on a readable file\n"
+           "  dl                  the auxv and the objects the kernel loaded (S31)\n"
            "  truncate <path> <n> truncate(2) then ftruncate(2), to n and n/2\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
            "  exec <dir>          exec in place: what stays and what goes\n"
@@ -2721,6 +2752,11 @@ int main(int argc, char **argv)
     if (strcmp(cmd, "abi") == 0 && argc > 2) {
         return cmd_abi(argv[2]);
     }
+#if ESPIX_UMODE_APP
+    if (strcmp(cmd, "dl") == 0) {
+        return cmd_dl();
+    }
+#endif
     if (strcmp(cmd, "truncate") == 0 && argc > 3) {
         return cmd_truncate(argv[2], argv[3]);
     }

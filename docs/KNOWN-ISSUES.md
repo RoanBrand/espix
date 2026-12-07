@@ -457,7 +457,7 @@ streams, `fork`, `vfork`, `exec`, `wait` and pipes. What it cannot do yet:
   range above the heap's limit.
 - **An app's AMOs cost a trap each**, about 1,150 cycles (3.6 µs) instead of a
   few: a U-mode AMO on this S31 can lose an update against the other core, so
-  the loader replaces each one in the app's code and the kernel does it as LR/SC
+  the loader replaces each one in the app's and its libraries' code and the kernel does it as LR/SC
   ([USER-MODE.md](USER-MODE.md)). That covers C11 atomics and `__atomic`
   builtins, libstdc++'s reference counts and the exchanges in picolibc's stdio. LR/SC, which libespix's locks use, runs natively. Code an app
   generates at run time is not rewritten, and its AMOs are not safe.
@@ -471,6 +471,14 @@ An app built with `tools/espix-cc --target=esp32s3` makes the same syscalls as a
 U-mode app and runs as Linux runs a program without an MMU
 ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)). Beyond what that
 rules out (`fork`, isolation, `MAP_FIXED`), it cannot yet:
+
+- **Share every part of LVGL.** `liblvgl.so.9` keeps LVGL's state in one
+  `lv_global_t` per process, but what LVGL keeps in statics of its own is one for
+  every app (`user/lvgl/liblvgl.shared.esp32s3`): a keyboard map set with
+  `lv_keyboard_set_map()` reaches every app's keyboards and points into the app
+  that set it, and `lv_timer_handler_run_in_period()` keeps one period for all.
+  It reads no POSIX files, since `open()` and stdio are each app's own libc's,
+  and it logs through the app's `lv_espix` driver.
 
 - **Count on one large block after a long run**: PSRAM's largest free block is
   4352 KB after a boot and 3520 KB after the full suite, with libc.so unloaded,

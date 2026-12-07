@@ -19,6 +19,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 #include "esp_ipc_isr.h"
+#include "esp_random.h"
 #include "esp_private/startup_internal.h"
 #include "esp_rom_crc.h"
 #include "esp_system.h"
@@ -91,6 +92,16 @@ static void asid_free(uint32_t asid)
     taskEXIT_CRITICAL(&s_asid_lock);
 }
 
+uint32_t espix_um_asid_alloc(void)
+{
+    return asid_alloc();
+}
+
+void espix_um_asid_free(uint32_t asid)
+{
+    asid_free(asid);
+}
+
 void espix_um_enter(uint32_t pc, uint32_t usp, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t utp);
 void espix_um_return(void *frame);
 void espix_um_return_to(RvExcFrame *frame, espix_um_thread_t *t);
@@ -128,6 +139,7 @@ void espix_um_init(void)
         }
     }
     espix_um_frames_init();
+    espix_um_dl_init();
     s_texts_lock = xSemaphoreCreateMutex();
     s_vfork_lock = xSemaphoreCreateMutex();
     /* cpu_apm region 0 (flash and PSRAM) is TEE-only, and U-mode is REE: the page tables isolate instead. */
@@ -598,23 +610,14 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
 }
 
 typedef struct {
-    uint8_t  e_ident[16];
-    uint16_t e_type, e_machine;
-    uint32_t e_version, e_entry, e_phoff, e_shoff, e_flags;
-    uint16_t e_ehsize, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx;
-} um_ehdr_t;
-
-typedef struct {
-    uint32_t p_type, p_offset, p_vaddr, p_paddr, p_filesz, p_memsz, p_flags, p_align;
-} um_phdr_t;
-
-typedef struct {
     uint32_t sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size, sh_link, sh_info, sh_addralign, sh_entsize;
 } um_shdr_t;
 
 #define ET_EXEC_       2
+#define ET_DYN_        3
 #define EM_RISCV_      243
-#define PT_LOAD_       1
+#define DT_FLAGS_1_    0x6ffffffb
+#define DF_1_PIE_      0x08000000u
 #define SHT_PROGBITS_  1
 #define SHF_CODE_      0x6      /* SHF_ALLOC | SHF_EXECINSTR */
 
@@ -624,19 +627,69 @@ typedef struct {
 #define AMO_OPS    0x11111113u      /* add, swap, xor, or, and, min, max, minu, maxu: bit = funct5 */
 #define UNIMP      0xc0001073u
 
+typedef struct {
+    const uint8_t *p;
+    size_t         size;
+} um_bytes_t;
+
+typedef bool (*um_read_t)(void *src, uint32_t off, void *buf, uint32_t len);
+
+static bool bytes_read(void *src, uint32_t off, void *buf, uint32_t len)
+{
+    const um_bytes_t *const b = src;
+    if (off > b->size || len > b->size - off) {
+        return false;
+    }
+    memcpy(buf, b->p + off, len);
+    return true;
+}
+
+static bool file_read(void *src, uint32_t off, void *buf, uint32_t len)
+{
+    return fseek(src, (long)off, SEEK_SET) == 0 && fread(buf, 1, len, src) == len;
+}
+
+/* An executable, or a position-independent one: ET_DYN marked DF_1_PIE, which an M-mode app is not. */
+static bool exec_type(const um_ehdr_t *eh, um_read_t rd, void *src)
+{
+    if (memcmp(eh->e_ident, "\x7f" "ELF", 4) != 0 || eh->e_ident[4] != 1 || eh->e_machine != EM_RISCV_) {
+        return false;
+    }
+    if (eh->e_type == ET_EXEC_) {
+        return true;
+    }
+    if (eh->e_type != ET_DYN_ || eh->e_phentsize != sizeof(um_phdr_t)) {
+        return false;
+    }
+    for (int i = 0; i < eh->e_phnum; i++) {
+        um_phdr_t ph;
+        if (!rd(src, eh->e_phoff + i * sizeof(ph), &ph, sizeof(ph))) {
+            return false;
+        }
+        for (uint32_t off = 0; ph.p_type == PT_DYNAMIC_ && off + 8 <= ph.p_filesz; off += 8) {
+            uint32_t d[2];
+            if (!rd(src, ph.p_offset + off, d, sizeof(d)) || d[0] == 0) {
+                return false;
+            }
+            if (d[0] == DT_FLAGS_1_) {
+                return (d[1] & DF_1_PIE_) != 0;
+            }
+        }
+    }
+    return false;
+}
+
 bool espix_um_is_exec(const uint8_t *image, size_t size)
 {
-    const um_ehdr_t *eh = (const um_ehdr_t *)image;
-    return size >= sizeof(*eh) && memcmp(eh->e_ident, "\x7f" "ELF", 4) == 0 &&
-           eh->e_ident[4] == 1 && eh->e_type == ET_EXEC_ && eh->e_machine == EM_RISCV_;
+    um_bytes_t b = { image, size };
+    return size >= sizeof(um_ehdr_t) && exec_type((const um_ehdr_t *)image, bytes_read, &b);
 }
 
 bool espix_um_file_is_exec(const char *path)
 {
     um_ehdr_t eh;
     FILE *f = fopen(path, "rb");
-    const bool ok = f != NULL && fread(&eh, 1, sizeof(eh), f) == sizeof(eh) &&
-                    espix_um_is_exec((const uint8_t *)&eh, sizeof(eh));
+    const bool ok = f != NULL && fread(&eh, 1, sizeof(eh), f) == sizeof(eh) && exec_type(&eh, file_read, f);
     if (f != NULL) {
         fclose(f);
     }
@@ -651,7 +704,7 @@ static int amo_cmp(const void *a, const void *b)
 }
 
 /* Each AMO in the image's code, or every one if table is NULL; recorded and replaced by UNIMP otherwise. */
-static uint32_t amo_scan(uint8_t *image, size_t size, uint32_t *table)
+uint32_t espix_um_amo_scan(uint8_t *image, size_t size, uint32_t *table)
 {
     const um_ehdr_t *eh = (const um_ehdr_t *)image;
     if (eh->e_shoff == 0 || eh->e_shentsize != sizeof(um_shdr_t) ||
@@ -693,7 +746,7 @@ static uint32_t amo_scan(uint8_t *image, size_t size, uint32_t *table)
 /* The image's AMOs become UNIMP, for amo_emulate() to do as LR/SC (docs/GOTCHAS.md). */
 static bool amo_rewrite(espix_um_proc_t *p, uint8_t *image, size_t size)
 {
-    const uint32_t n = amo_scan(image, size, NULL);
+    const uint32_t n = espix_um_amo_scan(image, size, NULL);
     if (n == 0) {
         return true;
     }
@@ -701,7 +754,7 @@ static bool amo_rewrite(espix_um_proc_t *p, uint8_t *image, size_t size)
     if (p->amos == NULL) {
         return false;
     }
-    p->amo_count = amo_scan(image, size, p->amos);
+    p->amo_count = espix_um_amo_scan(image, size, p->amos);
     qsort(p->amos, p->amo_count, 2 * sizeof(uint32_t), amo_cmp);
     return true;
 }
@@ -711,10 +764,12 @@ static bool amo_emulate(espix_um_thread_t *t, RvExcFrame *u)
 {
     espix_um_proc_t *const p = t->proc;
     const uint32_t *const e = bsearch(&u->mepc, p->amos, p->amo_count, 2 * sizeof(uint32_t), amo_cmp);
-    if (e == NULL) {
+    uint32_t insn;
+    if (e != NULL) {
+        insn = e[1];
+    } else if (!espix_um_dl_amo(p, u->mepc, &insn)) {
         return false;
     }
-    const uint32_t insn = e[1];
     uint32_t *const x = (uint32_t *)u;      /* x1-x31 at their numbers; slot 0 is mepc */
     const uint32_t rd = (insn >> 7) & 31, rs1 = (insn >> 15) & 31, rs2 = (insn >> 20) & 31;
     const uint32_t va = (rs1 != 0) ? x[rs1] : 0, src = (rs2 != 0) ? x[rs2] : 0;
@@ -843,147 +898,34 @@ static struct espix_um_text *text_add(const um_phdr_t *ph, uint32_t crc, void *c
     return t;
 }
 
-/* Frames just written that the I-cache will fetch, refilling from PSRAM: drop its old lines. */
-static void text_sync(void *frame)
+void espix_um_text_sync(void *frame)
 {
     esp_cache_msync(frame, PG, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_TYPE_DATA);
     esp_cache_msync(frame, PG, ESP_CACHE_MSYNC_FLAG_DIR_M2C | ESP_CACHE_MSYNC_FLAG_TYPE_INST);
 }
 
-struct espix_um_image {
-    espix_um_as_t        *as;       /* the kernel's own: it keeps the frames while no process maps them */
-    uint32_t              asid, pages;
-    struct espix_um_text *text;     /* its users: the kernel, and every process that maps it */
-};
-
-espix_um_image_t *espix_um_image_load(const uint8_t *elf, size_t size, uint32_t vaddr, uint32_t max,
-                                      const char **why)
-{
-    const um_ehdr_t *const eh = (const um_ehdr_t *)elf;
-    const um_phdr_t *seg = NULL;
-    *why = "not an image for this kernel";
-    if (!espix_um_is_exec(elf, size) || eh->e_phentsize != sizeof(um_phdr_t) ||
-        eh->e_phoff + (size_t)eh->e_phnum * sizeof(um_phdr_t) > size) {
-        return NULL;
-    }
-    for (int i = 0; i < eh->e_phnum; i++) {
-        const um_phdr_t *ph = (const um_phdr_t *)(elf + eh->e_phoff) + i;
-        if (ph->p_type == PT_LOAD_ && ph->p_memsz > 0) {
-            if (seg != NULL) {
-                return NULL;
-            }
-            seg = ph;
-        }
-    }
-    if (seg == NULL || seg->p_vaddr != vaddr || (seg->p_flags & 2) || seg->p_filesz != seg->p_memsz ||
-        seg->p_filesz > max || seg->p_offset + seg->p_filesz > size) {
-        *why = "not one read-only segment at its address";
-        return NULL;
-    }
-
-    *why = "out of memory for it";
-    const uint32_t lo = vaddr & ~(PG - 1);
-    const uint32_t npages = (vaddr + seg->p_filesz + PG - 1 - lo) / PG;
-    espix_um_image_t *const img = calloc(1, sizeof(*img));
-    struct espix_um_text *const t = malloc(sizeof(*t) + npages * sizeof(void *));
-    const uint32_t asid = (img != NULL && t != NULL) ? asid_alloc() : 0;
-    espix_um_as_t *const as = (asid != 0) ? espix_um_as_new(asid) : NULL;
-    if (as == NULL) {
-        if (asid != 0) {
-            asid_free(asid);
-        }
-        free(t);
-        free(img);
-        return NULL;
-    }
-    *img = (espix_um_image_t){ .as = as, .asid = asid, .text = t };
-    espix_um_as_count(as, &img->pages);
-    *t = (struct espix_um_text){ .vaddr = vaddr, .filesz = seg->p_filesz, .npages = npages, .users = 1 };
-    for (uint32_t i = 0; i < npages; i++) {
-        const uint32_t va = lo + i * PG;
-        uint8_t *const frame = espix_um_map_new(as, va, PTE_R | PTE_X);
-        if (frame == NULL) {
-            t->npages = i;
-            espix_um_image_drop(img);
-            return NULL;
-        }
-        const uint32_t from = MAX(va, vaddr), to = MIN(va + PG, vaddr + seg->p_filesz);
-        memcpy(frame + (from - va), elf + seg->p_offset + (from - vaddr), to - from);
-        text_sync(frame);
-        t->frames[i] = frame;
-        espix_um_frame_text(frame, true);
-    }
-    *why = NULL;
-    return img;
-}
-
-void espix_um_image_drop(espix_um_image_t *img)
-{
-    if (img == NULL) {
-        return;
-    }
-    text_put(img->text);        /* the kernel's use, last of all: its frames are mapped here until now */
-    if (espix_um_as_put(img->as, &img->pages)) {
-        asid_free(img->asid);
-    }
-    free(img);
-}
-
-void espix_um_image_hold(espix_um_image_t *img)
-{
-    xSemaphoreTake(s_texts_lock, portMAX_DELAY);
-    img->text->users++;
-    xSemaphoreGive(s_texts_lock);
-}
-
-int espix_um_image_holders(espix_um_image_t *img)
-{
-    xSemaphoreTake(s_texts_lock, portMAX_DELAY);
-    const int n = img->text->users;
-    xSemaphoreGive(s_texts_lock);
-    return n;
-}
-
-/* An image a hold was taken on, mapped into p: p owns that hold from here, and its release puts it. */
-static bool image_map(espix_um_proc_t *p, espix_um_image_t *img)
-{
-    struct espix_um_text *const t = img->text;
-    if (p->ntext >= ESPIX_UM_TEXTS) {
-        text_put(t);
-        return false;
-    }
-    p->text[p->ntext++] = t;
-    const uint32_t lo = t->vaddr & ~(PG - 1);
-    if (!espix_um_region_add(p->as, lo, lo + t->npages * PG, PTE_R | PTE_X)) {
-        return false;
-    }
-    for (uint32_t i = 0; i < t->npages; i++) {
-        if (!espix_um_map_frame(p->as, lo + i * PG, t->frames[i], PTE_R | PTE_X)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/* An app of this kernel's ABI; one built against /lib/libc.so maps the build its note names, a static one none. */
-static const char *libc_map(espix_proc_slot_t *slot, espix_um_proc_t *p)
+/* An app of this kernel's ABI; one linked against the fixed-address libc.so this kernel no longer has is refused. */
+static const char *abi_check(espix_proc_slot_t *slot, const uint8_t *image, size_t size)
 {
     static const uint8_t none[ESPIX_LIBC_ID_LEN];
     uint8_t id[ESPIX_LIBC_ID_LEN];
-    slot->app->abi = (uint8_t)espix_app_abi(slot->app->image, slot->info.image_bytes, id);
+    slot->app->abi = (uint8_t)espix_app_abi(image, size, id);
     const char *const refused = espix_abi_refusal(slot->app->abi);
-    if (refused != NULL || memcmp(id, none, sizeof(id)) == 0) {
+    if (refused != NULL) {
         return refused;
     }
-    const char *why = NULL;
-    espix_um_image_t *const img = espix_libc_hold(id, &why);
-    if (img == NULL) {
-        return why;
+    const um_ehdr_t *const eh = (const um_ehdr_t *)image;
+    bool dynamic = false;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        dynamic |= ((const um_phdr_t *)(image + eh->e_phoff))[i].p_type == PT_DYNAMIC_;
     }
-    return image_map(p, img) ? NULL : "out of memory for /lib/libc.so";
+    return (memcmp(id, none, sizeof(id)) != 0 && !dynamic)
+         ? "linked against the fixed-address libc.so: rebuild it" : NULL;
 }
 
-static const char *load_segments(espix_um_proc_t *p, const uint8_t *image, size_t size, uint32_t *entry)
+/* The image's segments mapped; a PIE's moved by *base so its first page is at UVA_MIN. */
+static const char *load_segments(espix_um_proc_t *p, const uint8_t *image, size_t size, uint32_t *entry,
+                                 uint32_t *base)
 {
     espix_um_as_t *const as = p->as;
     const um_ehdr_t *eh = (const um_ehdr_t *)image;
@@ -991,12 +933,25 @@ static const char *load_segments(espix_um_proc_t *p, const uint8_t *image, size_
         eh->e_phoff + (size_t)eh->e_phnum * sizeof(um_phdr_t) > size) {
         return "bad program headers";
     }
+    const um_phdr_t *const phs = (const um_phdr_t *)(image + eh->e_phoff);
+    uint32_t bias = 0;
+    for (int i = 0; eh->e_type == ET_DYN_ && i < eh->e_phnum; i++) {
+        if (phs[i].p_type == PT_LOAD_ && phs[i].p_memsz > 0) {
+            if ((phs[i].p_vaddr & ~(PG - 1)) > UVA_MIN) {
+                return "a PIE linked above the first user page";
+            }
+            bias = UVA_MIN - (phs[i].p_vaddr & ~(PG - 1));
+            break;
+        }
+    }
     uint32_t image_end = 0;
     for (int i = 0; i < eh->e_phnum; i++) {
-        const um_phdr_t *ph = (const um_phdr_t *)(image + eh->e_phoff) + i;
-        if (ph->p_type != PT_LOAD_ || ph->p_memsz == 0) {
+        if (phs[i].p_type != PT_LOAD_ || phs[i].p_memsz == 0) {
             continue;
         }
+        um_phdr_t q = phs[i];
+        q.p_vaddr += bias;
+        const um_phdr_t *const ph = &q;
         if (ph->p_vaddr < UVA_MIN || ph->p_memsz > UVA_MAX - ph->p_vaddr ||
             ph->p_filesz > ph->p_memsz || ph->p_offset + ph->p_filesz > size) {
             return "a segment outside the user range";
@@ -1011,7 +966,7 @@ static const char *load_segments(espix_um_proc_t *p, const uint8_t *image, size_
         image_end = MAX(image_end, end);
 
         const uint32_t lo = ph->p_vaddr & ~(PG - 1), npages = (file_end - lo) / PG;
-        const bool share = p->ntext < ESPIX_UM_TEXTS && text_shareable(image, eh, ph);
+        const bool share = p->ntext < ESPIX_UM_TEXTS && text_shareable(image, eh, &phs[i]);
         const uint32_t crc = share ? esp_rom_crc32_le(0, image + ph->p_offset, ph->p_filesz) : 0;
         struct espix_um_text *t = share ? text_find(ph, image + ph->p_offset, crc) : NULL;
         if (t != NULL) {
@@ -1039,7 +994,7 @@ static const char *load_segments(espix_um_proc_t *p, const uint8_t *image, size_
                 memcpy(frame + (lo - va), image + ph->p_offset + (lo - ph->p_vaddr), hi - lo);
             }
             if (flags & PTE_X) {
-                text_sync(frame);
+                espix_um_text_sync(frame);
             }
         }
         if (frames != NULL && (t = text_add(ph, crc, frames, npages)) != NULL) {
@@ -1047,11 +1002,12 @@ static const char *load_segments(espix_um_proc_t *p, const uint8_t *image, size_
         }
         free(frames);
     }
-    if (eh->e_entry < UVA_MIN || eh->e_entry >= UVA_MAX) {
+    if (eh->e_entry + bias < UVA_MIN || eh->e_entry + bias >= UVA_MAX) {
         return "an entry point outside the image";
     }
     espix_um_brk_init(as, image_end);
-    *entry = eh->e_entry;
+    *entry = eh->e_entry + bias;
+    *base  = bias;
     return NULL;
 }
 
@@ -1073,10 +1029,25 @@ static bool put_user(espix_um_as_t *as, uint32_t va, const void *src, size_t n)
     return true;
 }
 
-/* The user stack: argv and environ strings at the top, then their pointer arrays. */
-static const char *build_stack(espix_um_as_t *as, char **argv, int argc, char **envp,
-                               uint32_t *usp, uint32_t *uargv, uint32_t *uenvp)
+/* Linux's auxv types the start record carries (ESPIX_AT_DL is espix's own). */
+enum { AT_NULL_ = 0, AT_PHDR_ = 3, AT_PHENT_ = 4, AT_PHNUM_ = 5, AT_PAGESZ_ = 6, AT_BASE_ = 7, AT_ENTRY_ = 9,
+       AT_UID_ = 11, AT_EUID_ = 12, AT_GID_ = 13, AT_EGID_ = 14, AT_HWCAP_ = 16, AT_CLKTCK_ = 17,
+       AT_SECURE_ = 23, AT_RANDOM_ = 25, AT_EXECFN_ = 31 };
+
+/* rv32imafc, as Linux's hwcap spells it: a bit per ISA letter. */
+#define HWCAP ((1u << ('I' - 'A')) | (1u << ('M' - 'A')) | (1u << ('A' - 'A')) | (1u << ('F' - 'A')) | \
+               (1u << ('C' - 'A')))
+
+/*
+ * The user stack as Linux starts a process: strings at the top, the start record, then the auxv,
+ * envp and argv arrays, and argc where sp points.
+ */
+static const char *build_stack(espix_proc_slot_t *slot, espix_um_as_t *as, const espix_um_dl_t *dl,
+                               uint32_t entry, uint32_t phnum, uint32_t *usp, uint32_t *uargv, uint32_t *uenvp)
 {
+    espix_proc_app_t *const app = slot->app;
+    char **const argv = app->argv, **const envp = app->envp;
+    const int argc = app->argc;
     /* The page below the reservation stays unmapped: a guard. */
     if (!espix_um_region_add(as, USTACK_TOP - USTACK_MAX, USTACK_TOP, PTE_R | PTE_W)) {
         return "too many segments";
@@ -1091,8 +1062,8 @@ static const char *build_stack(espix_um_as_t *as, char **argv, int argc, char **
         return "out of memory";
     }
     uint32_t top = USTACK_TOP;
-    for (int i = 0; i < n; i++) {
-        const char *s = (i < argc) ? argv[i] : envp[i - argc];
+    for (int i = 0; i <= n; i++) {
+        const char *s = (i < argc) ? argv[i] : (i < n) ? envp[i - argc] : app->path;
         const size_t len = strlen(s) + 1;
         if (len > ARGS_MAX || top - len < USTACK_TOP - ARGS_MAX) {
             free(ptrs);
@@ -1103,19 +1074,42 @@ static const char *build_stack(espix_um_as_t *as, char **argv, int argc, char **
             free(ptrs);
             return "out of memory for the stack";
         }
-        ptrs[i < argc ? i : i + 1] = top;
+        if (i < n) {
+            ptrs[i < argc ? i : i + 1] = top;
+        }
     }
-    /* argv[argc] and envp[envc] are the zeros calloc left. */
-    top = (top - ((uint32_t)n + 2) * sizeof(uint32_t)) & ~15u;
-    const bool put = put_user(as, top, ptrs, ((size_t)n + 2) * sizeof(uint32_t));
+    const uint32_t execfn = top;
+    uint8_t rnd[16];
+    esp_fill_random(rnd, sizeof(rnd));
+    top = (top - sizeof(rnd)) & ~15u;
+    const uint32_t urnd = top;
+    uint32_t phdr = 0;
+    const uint32_t rec = put_user(as, urnd, rnd, sizeof(rnd)) ? espix_um_dl_put(as, dl, &top, &phdr) : 0;
+    if (rec == 0) {
+        free(ptrs);
+        return "out of memory for the stack";
+    }
+
+    const uint32_t aux[][2] = {
+        { AT_PHDR_, phdr }, { AT_PHENT_, sizeof(um_phdr_t) }, { AT_PHNUM_, phnum }, { AT_PAGESZ_, PG },
+        { AT_BASE_, 0 }, { AT_ENTRY_, entry }, { AT_UID_, slot->info.uid }, { AT_EUID_, slot->info.uid },
+        { AT_GID_, slot->info.gid }, { AT_EGID_, slot->info.gid }, { AT_HWCAP_, HWCAP },
+        { AT_CLKTCK_, ESPIX_USER_HZ }, { AT_SECURE_, 0 }, { AT_RANDOM_, urnd }, { AT_EXECFN_, execfn },
+        { ESPIX_AT_DL, rec }, { AT_NULL_, 0 },
+    };
+    /* argc, argv and its NULL, envp and its NULL (the zeros calloc left), then the auxv. */
+    const size_t words = 1 + (size_t)n + 2, bytes = words * 4 + sizeof(aux);
+    top = (top - (uint32_t)bytes) & ~15u;
+    bool put = put_user(as, top, &(uint32_t){ (uint32_t)argc }, 4) &&
+               put_user(as, top + 4, ptrs, ((size_t)n + 2) * 4) &&
+               put_user(as, top + (uint32_t)words * 4, aux, sizeof(aux));
     free(ptrs);
     if (!put) {
         return "out of memory for the stack";
     }
-
-    *uargv = top;
-    *uenvp = top + ((uint32_t)argc + 1) * sizeof(uint32_t);
     *usp   = top;
+    *uargv = top + 4;
+    *uenvp = top + 4 + ((uint32_t)argc + 1) * 4;
     return NULL;
 }
 
@@ -1172,13 +1166,26 @@ const char *espix_um_exec(espix_proc_slot_t *slot)
                    (unsigned)p->amo_count);
     }
 #endif
-    const char *why = load_segments(p, app->image, slot->info.image_bytes, &entry);
-    if (why == NULL) {
-        why = libc_map(slot, p);
+    uint32_t base = 0;
+    const char *why = load_segments(p, app->image, slot->info.image_bytes, &entry, &base);
+    for (uint32_t i = 0; why == NULL && i < p->amo_count; i++) {
+        p->amos[2 * i] += base;     /* a PIE's AMOs are where it was moved to */
     }
     if (why == NULL) {
-        why = build_stack(as, app->argv, app->argc, app->envp, &usp, &uargv, &uenvp);
+        why = abi_check(slot, app->image, slot->info.image_bytes);
     }
+    espix_um_dl_t *dl = NULL;
+    if (why == NULL) {
+        /* Its libraries are part of the load: read unrooted, as the program was, but not privileged. */
+        const bool rooted = app->root_active;
+        app->root_active = false;
+        why = espix_um_dl_link(p, app->path, app->image, slot->info.image_bytes, base, &dl);
+        app->root_active = rooted;
+    }
+    if (why == NULL) {
+        why = build_stack(slot, as, dl, entry, ((const um_ehdr_t *)app->image)->e_phnum, &usp, &uargv, &uenvp);
+    }
+    espix_um_dl_free(dl);
     if (why != NULL) {
         return why;
     }
@@ -1238,7 +1245,7 @@ static void vfork_release(espix_um_proc_t *p)
     vfork_put(v);
 }
 
-/* The image's part of a process: its texts, its table (unless another process still borrows it) and its AMOs. */
+/* The image's part of a process: its texts, its table (unless another process still borrows it), its libraries and its AMOs. */
 static void image_release(espix_um_proc_t *p, uint32_t *pages)
 {
     for (int i = 0; i < p->ntext; i++) {
@@ -1253,6 +1260,7 @@ static void image_release(espix_um_proc_t *p, uint32_t *pages)
         }
         p->as = NULL;
     }
+    espix_um_dl_release(p);
     free(p->amos);
     p->amos      = NULL;
     p->amo_count = 0;
@@ -1261,6 +1269,7 @@ static void image_release(espix_um_proc_t *p, uint32_t *pages)
 static void proc_free(espix_um_proc_t *p, uint32_t *pages)
 {
     image_release(p, pages);
+    free(p->why);
     vSemaphoreDelete(p->lock);
     free(p);
 }
@@ -1356,6 +1365,7 @@ int32_t espix_um_fork(espix_um_thread_t *t, RvExcFrame *f, bool vfork)
         }
         cp->ntext = p->ntext;
         xSemaphoreGive(s_texts_lock);
+        espix_um_dl_fork(p, cp);
     }
     xSemaphoreTake(p->lock, portMAX_DELAY);
     memcpy(cp->act, p->act, sizeof(cp->act));

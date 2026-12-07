@@ -1,8 +1,9 @@
-/* /lib/libc.so, the part of an app's libc every app shares: loaded for the first app, kept LINGER_MS after the last. */
-/* On the S3 a shared object an app binds to by name, then the kernel's; on the S31 an image at a fixed address. */
+/* An app's .note.espix; and on the S3, /lib/libc.so and the other libraries apps name: one copy each, kept LINGER_MS after the last. */
+/* On the S31 a U-mode app's libraries are the dynamic linker's (umode_dl.c). */
 
 #include <errno.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -12,14 +13,12 @@
 
 #include <sys/lock.h>
 
+#include "esp_attr.h"
 #include "esp_elf.h"
 #include "esp_heap_caps.h"
 
 #include "espix_kernel.h"
 #include "espix_proc_priv.h"
-#if CONFIG_ESPIX_UMODE
-#include "espix_umode.h"
-#endif
 
 #define TAG        "libc"
 #define LIBC_PATH  "/lib/libc.so"
@@ -29,19 +28,6 @@
 #define NOTE_ESPIX 1        /* espix's own: the app ABI and the libc build */
 #define NOTE_GNU_ID 3       /* NT_GNU_BUILD_ID */
 
-
-static SemaphoreHandle_t s_lock;
-static bool              s_loaded;
-static uint8_t           s_id[ESPIX_LIBC_ID_LEN];
-static bool              s_lingering;
-#if CONFIG_ESPIX_UMODE
-static espix_um_image_t *s_img;         /* its holders count the processes mapping it */
-#else
-static esp_elf_t         s_elf;
-static esp_symtab_t     *s_more;        /* what the loader's table leaves out: data, and weak functions */
-static unsigned          s_more_num;
-static unsigned          s_refs;
-#endif
 
 static uint32_t rd32(const uint8_t *p)
 {
@@ -110,6 +96,45 @@ const char *espix_abi_refusal(int abi)
          : "built for a newer espix than this kernel";
 }
 
+#if CONFIG_ESPIX_UMODE
+
+void espix_libc_init(void)
+{
+}
+
+void espix_libc_app_init(espix_proc_slot_t *slot)
+{
+    (void)slot;
+}
+
+const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
+{
+    (void)slot;
+    (void)id;
+    return LIBC_PATH ": on this chip it serves U-mode apps only";
+}
+
+void espix_libc_release(espix_proc_slot_t *slot)
+{
+    (void)slot;
+}
+
+uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name))
+{
+    return kernel(name);
+}
+
+#else
+
+static SemaphoreHandle_t s_lock;
+static bool              s_loaded;
+static uint8_t           s_id[ESPIX_LIBC_ID_LEN];
+static bool              s_lingering;
+static esp_elf_t         s_elf;
+static esp_symtab_t     *s_more;        /* what the loader's table leaves out: data, and weak functions */
+static unsigned          s_more_num;
+static unsigned          s_refs;
+
 /* libc.so's build ID, read from the file's note sections alone. */
 static bool file_build_id(FILE *f, uint8_t id[ESPIX_LIBC_ID_LEN])
 {
@@ -139,7 +164,6 @@ static bool file_build_id(FILE *f, uint8_t id[ESPIX_LIBC_ID_LEN])
     return false;
 }
 
-#if !CONFIG_ESPIX_UMODE
 /* What an app's libc calls in the kernel beyond the rest of the app ABI: errno and its locks (below), and libgcc. */
 extern void __ashldi3(void), __ashrdi3(void), __lshrdi3(void), __umoddi3(void), __ffsdi2(void),
             __fixdfdi(void), __fixunsdfdi(void), __fixsfdi(void), __fixunssfdi(void), __floatdisf(void),
@@ -150,8 +174,8 @@ extern _Complex float  __mulsc3(float, float, float, float);
 extern void __ieee754_sqrtf(void), __xtensa_libgcc_window_spill(void);
 #endif
 
-/* The loader's table holds global functions only; add libc.so's data and weak functions from its .dynsym. */
-static bool more_symbols(const uint8_t *img, size_t len)
+/* The loader's table holds global functions only; add a library's data and weak functions from its .dynsym. */
+static bool more_symbols(const esp_elf_t *elf, const uint8_t *img, size_t len, esp_symtab_t **out, unsigned *num)
 {
     const uint32_t shoff = rd32(img + 0x20);
     const uint16_t shentsize = rd16(img + 0x2E), shnum = rd16(img + 0x30);
@@ -172,10 +196,12 @@ static bool more_symbols(const uint8_t *img, size_t len)
         /* A weak function's executable address is a global one's, moved by their distance in .text. */
         uintptr_t ref_addr = 0;
         uint32_t  ref_value = 0;
-        s_more = calloc(size / 16, sizeof(*s_more));
-        if (s_more == NULL) {
+        esp_symtab_t *const more = calloc(size / 16, sizeof(*more));
+        if (more == NULL) {
             return false;
         }
+        *out = more;
+        *num = 0;
         for (uint32_t k = 0; k < 2; k++) {
             for (uint32_t at = off; at + 16 <= off + size; at += 16) {
                 const uint8_t *const sym = img + at;
@@ -189,9 +215,9 @@ static bool more_symbols(const uint8_t *img, size_t len)
                 if (k == 0) {
                     /* Pass one: a global function the loader knows, as the reference. */
                     if (ref_addr == 0 && bind == 1 && type == 2) {
-                        for (uint16_t j = 0; j < s_elf.num; j++) {
-                            if (strcmp(s_elf.symtab[j].name, nm) == 0) {
-                                ref_addr  = (uintptr_t)s_elf.symtab[j].addr;
+                        for (uint16_t j = 0; j < elf->num; j++) {
+                            if (strcmp(elf->symtab[j].name, nm) == 0) {
+                                ref_addr  = (uintptr_t)elf->symtab[j].addr;
                                 ref_value = value;
                                 break;
                             }
@@ -202,15 +228,16 @@ static bool more_symbols(const uint8_t *img, size_t len)
                 if (bind == 1 && type == 2) {
                     continue;                       /* the loader's own */
                 }
-                const uintptr_t addr = (type == 2) ? ref_addr + (value - ref_value) : esp_elf_map_sym(&s_elf, value);
+                const uintptr_t addr = (type == 2) ? ref_addr + (value - ref_value)
+                                                   : esp_elf_map_sym((esp_elf_t *)elf, value);
                 char *const copy = strdup(nm);
                 if (addr == 0 || (type == 2 && ref_addr == 0) || copy == NULL) {
                     free(copy);
                     continue;
                 }
-                s_more[s_more_num].name = copy;
-                s_more[s_more_num].addr = (void *)addr;
-                s_more_num++;
+                more[*num].name = copy;
+                more[*num].addr = (void *)addr;
+                (*num)++;
             }
         }
         return true;
@@ -218,17 +245,31 @@ static bool more_symbols(const uint8_t *img, size_t len)
     return false;
 }
 
-static void more_free(void)
+static void more_free(esp_symtab_t **more, unsigned *num)
 {
-    for (unsigned i = 0; i < s_more_num; i++) {
-        free(s_more[i].name);
+    for (unsigned i = 0; i < *num; i++) {
+        free((*more)[i].name);
     }
-    free(s_more);
-    s_more     = NULL;
-    s_more_num = 0;
+    free(*more);
+    *more = NULL;
+    *num  = 0;
 }
 
-#endif
+/* name in a loaded library's table or the names more_symbols() added, or 0. */
+static uintptr_t lib_lookup(const esp_elf_t *elf, const esp_symtab_t *more, unsigned more_num, const char *name)
+{
+    for (uint16_t i = 0; i < elf->num; i++) {
+        if (strcmp(elf->symtab[i].name, name) == 0) {
+            return (uintptr_t)elf->symtab[i].addr;
+        }
+    }
+    for (unsigned i = 0; i < more_num; i++) {
+        if (strcmp(more[i].name, name) == 0) {
+            return (uintptr_t)more[i].addr;
+        }
+    }
+    return 0;
+}
 
 /* Read, check and load the file, with s_lock held. NULL, or why it could not be had. */
 static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
@@ -254,23 +295,11 @@ static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
     } else if (!read) {
         why = LIBC_PATH ": cannot read it";
     } else {
-#if CONFIG_ESPIX_UMODE
-        const char *detail = NULL;
-        s_img = espix_um_image_load(buf, (size_t)size, ESPIX_UM_LIBC_VA, ESPIX_UM_LIBC_MAX, &detail);
-        if (s_img == NULL) {
-            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: %s", LIBC_PATH, detail);
-            why = LIBC_PATH ": it does not load (dmesg says why)";
-        } else {
-            s_loaded = true;
-            espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %ld KB at 0x%08x", LIBC_PATH, size / 1024,
-                       (unsigned)ESPIX_UM_LIBC_VA);
-        }
-#else
         if (esp_elf_init(&s_elf) != 0 || esp_elf_relocate(&s_elf, buf, (size_t)size) != 0) {
             esp_elf_deinit(&s_elf);
             why = LIBC_PATH ": it does not load";
-        } else if (!more_symbols(buf, (size_t)size)) {
-            more_free();
+        } else if (!more_symbols(&s_elf, buf, (size_t)size, &s_more, &s_more_num)) {
+            more_free(&s_more, &s_more_num);
             esp_elf_deinit(&s_elf);
             why = LIBC_PATH ": its symbol table does not read";
         } else {
@@ -278,7 +307,6 @@ static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
             espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %u names", LIBC_PATH,
                        (unsigned)(s_elf.num + s_more_num));
         }
-#endif
     }
     free(buf);      /* the loaded image is its own copy */
     return why;
@@ -286,18 +314,12 @@ static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
 
 static void unload(void)
 {
-#if CONFIG_ESPIX_UMODE
-    espix_um_image_drop(s_img);
-    s_img = NULL;
-#else
-    more_free();
+    more_free(&s_more, &s_more_num);
     esp_elf_deinit(&s_elf);
-#endif
     s_loaded = false;
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s unloaded", LIBC_PATH);
 }
 
-#if !CONFIG_ESPIX_UMODE
 /* The calling thread's errno: the kernel's picolibc keeps it thread-local, and an app reaches it through this call. */
 static int *app_errno(void)
 {
@@ -437,8 +459,11 @@ static void app_lock_release_recursive(_LOCK_T lock)
     }
 }
 
+void *espix_proc_libdata(const void *key, size_t size);
+
 static const struct esp_elfsym s_libc_hooks[] = {
     ESP_ELFSYM_EXPORT(espix_app_fini),
+    ESP_ELFSYM_EXPORT(espix_proc_libdata),
     ESP_ELFSYM_EXPORT_NAMED("__errno", app_errno),
     ESP_ELFSYM_EXPORT_NAMED("__retarget_lock_init", app_lock_init),
     ESP_ELFSYM_EXPORT_NAMED("__retarget_lock_init_recursive", app_lock_init_recursive),
@@ -472,16 +497,45 @@ static const struct esp_elfsym s_libc_hooks[] = {
     ESP_ELFSYM_END
 };
 
-#endif
+/*
+ * The other libraries an app names (DT_NEEDED), each loaded once and bound before libc.so. Without an
+ * MMU a library's data is every process's, so one with state keeps it per process (espix_proc_libdata).
+ */
+#define LIBS_MAX 4
+
+typedef struct {
+    char          name[32];     /* its SONAME, a file in /lib */
+    esp_elf_t     elf;
+    esp_symtab_t *more;
+    unsigned      more_num, refs;
+    bool          loaded;
+    off_t         size;
+    time_t        mtime;
+} lib_t;
+
+static EXT_RAM_BSS_ATTR lib_t s_libs[LIBS_MAX];
 
 /* Unused: nothing holds it, so it goes after LINGER_MS, unless an app takes it first. With s_lock held. */
 static bool unused(void)
 {
-#if CONFIG_ESPIX_UMODE
-    return s_loaded && espix_um_image_holders(s_img) == 1;
-#else
     return s_loaded && s_refs == 0;
-#endif
+}
+
+static bool any_unused(void)
+{
+    bool any = unused();
+    for (int i = 0; i < LIBS_MAX; i++) {
+        any |= s_libs[i].loaded && s_libs[i].refs == 0;
+    }
+    return any;
+}
+
+static void lib_unload(lib_t *l)
+{
+    more_free(&l->more, &l->more_num);
+    esp_elf_deinit(&l->elf);
+    l->loaded = false;
+    espix_klog(ESPIX_KLOG_INFO, TAG, "/lib/%s unloaded", l->name);
 }
 
 static void linger_task(void *arg)
@@ -492,15 +546,20 @@ static void linger_task(void *arg)
     if (unused()) {
         unload();
     }
+    for (int i = 0; i < LIBS_MAX; i++) {
+        if (s_libs[i].loaded && s_libs[i].refs == 0) {
+            lib_unload(&s_libs[i]);
+        }
+    }
     s_lingering = false;
     xSemaphoreGive(s_lock);
     vTaskDelete(NULL);
 }
 
-/* Linger, once nothing holds it. With s_lock held. */
+/* Linger, once nothing holds one of them. With s_lock held. */
 static void linger_if_unused(void)
 {
-    if (unused() && !s_lingering &&
+    if (any_unused() && !s_lingering &&
         xTaskCreate(linger_task, "libc:linger", 3072, NULL, tskIDLE_PRIORITY + 1, NULL) == pdPASS) {
         s_lingering = true;
     }
@@ -519,52 +578,167 @@ static const char *have(const uint8_t id[ESPIX_LIBC_ID_LEN])
         ? LIBC_PATH ": a different build from the one this app was linked against" : NULL;
 }
 
-#if CONFIG_ESPIX_UMODE
-
-void espix_libc_init(void)
+/* The file offset of n bytes at va in one of an image's loaded segments, or 0. */
+static uint32_t va_off(const uint8_t *img, size_t len, uint32_t va, uint32_t n)
 {
-    s_lock = xSemaphoreCreateMutex();
-}
-
-void espix_libc_app_init(espix_proc_slot_t *slot)
-{
-    (void)slot;
-}
-
-espix_um_image_t *espix_libc_hold(const uint8_t id[ESPIX_LIBC_ID_LEN], const char **why)
-{
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    *why = have(id);
-    espix_um_image_t *const img = (*why == NULL) ? s_img : NULL;
-    if (img != NULL) {
-        espix_um_image_hold(img);
+    const uint32_t phoff = rd32(img + 0x1C);
+    const uint16_t phentsize = rd16(img + 0x2A), phnum = rd16(img + 0x2C);
+    for (uint16_t i = 0; phentsize >= 32 && i < phnum && phoff + (size_t)(i + 1) * phentsize <= len; i++) {
+        const uint8_t *const ph = img + phoff + (size_t)i * phentsize;
+        const uint32_t off = rd32(ph + 4), vaddr = rd32(ph + 8), filesz = rd32(ph + 16);
+        if (rd32(ph) == 1 && va >= vaddr && n <= filesz && va - vaddr <= filesz - n && off + filesz <= len) {
+            return off + (va - vaddr);
+        }
     }
-    xSemaphoreGive(s_lock);
-    return img;
+    return 0;
 }
 
-const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
+/* The libraries an app names besides libc.so, as pointers into its image: how many, at most max. */
+static int needed_libs(const uint8_t *img, size_t len, const char **names, int max)
 {
-    (void)slot;
-    (void)id;
-    return LIBC_PATH ": on this chip it serves U-mode apps only";
+    if (len < 52 || memcmp(img, "\177ELF", 4) != 0) {
+        return 0;
+    }
+    const uint32_t phoff = rd32(img + 0x1C);
+    const uint16_t phentsize = rd16(img + 0x2A), phnum = rd16(img + 0x2C);
+    uint32_t dyn = 0, dynsz = 0;
+    for (uint16_t i = 0; phentsize >= 32 && i < phnum && phoff + (size_t)(i + 1) * phentsize <= len; i++) {
+        const uint8_t *const ph = img + phoff + (size_t)i * phentsize;
+        if (rd32(ph) == 2) {                    /* PT_DYNAMIC */
+            dyn = rd32(ph + 4);
+            dynsz = rd32(ph + 16);
+        }
+    }
+    if (dyn == 0 || dyn > len || dynsz > len - dyn) {
+        return 0;
+    }
+    uint32_t strtab = 0, strsz = 0;
+    for (uint32_t at = dyn; at + 8 <= dyn + dynsz && rd32(img + at) != 0; at += 8) {
+        if (rd32(img + at) == 5) {
+            strtab = rd32(img + at + 4);
+        } else if (rd32(img + at) == 10) {
+            strsz = rd32(img + at + 4);
+        }
+    }
+    const uint32_t str = (strtab != 0 && strsz != 0) ? va_off(img, len, strtab, strsz) : 0;
+    if (str == 0 || img[str + strsz - 1] != '\0') {
+        return 0;
+    }
+    int n = 0;
+    for (uint32_t at = dyn; at + 8 <= dyn + dynsz && rd32(img + at) != 0 && n < max; at += 8) {
+        const uint32_t name = rd32(img + at + 4);
+        if (rd32(img + at) == 1 && name < strsz && strcmp((const char *)img + str + name, "libc.so") != 0) {
+            names[n++] = (const char *)img + str + name;
+        }
+    }
+    return n;
 }
 
-/* After the process's mappings went: a hold is a mapping, so all that is left is to notice the last. */
-void espix_libc_release(espix_proc_slot_t *slot)
+/* The library of that name, loaded or loaded now, held for an app: its index, or -1. With s_lock held. */
+static int lib_acquire(const char *name, const char **why)
 {
-    (void)slot;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    linger_if_unused();
-    xSemaphoreGive(s_lock);
+    char path[48];
+    struct stat st;
+    if (strlen(name) >= sizeof(s_libs[0].name) ||
+        (size_t)snprintf(path, sizeof(path), "/lib/%s", name) >= sizeof(path) || stat(path, &st) != 0) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "/lib/%s: not found", name);
+        *why = "a library it needs is not in /lib (dmesg names it)";
+        return -1;
+    }
+    int free_at = -1;
+    for (int i = 0; i < LIBS_MAX; i++) {
+        lib_t *const l = &s_libs[i];
+        if (l->loaded && strcmp(l->name, name) == 0) {
+            if (l->refs == 0 && (l->size != st.st_size || l->mtime != st.st_mtime)) {
+                lib_unload(l);          /* a new file, and nobody on the old one */
+            } else {
+                l->refs++;
+                return i;
+            }
+        }
+        if (!l->loaded && free_at < 0) {
+            free_at = i;
+        }
+    }
+    if (free_at < 0) {
+        *why = "too many libraries loaded";
+        return -1;
+    }
+    lib_t *const l = &s_libs[free_at];
+    uint8_t *const buf = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    FILE *const f = (buf != NULL) ? fopen(path, "rb") : NULL;
+    const bool read = f != NULL && fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size;
+    if (f != NULL) {
+        fclose(f);
+    }
+    *why = NULL;
+    if (!read) {
+        *why = "a library it needs cannot be read";
+    } else if (esp_elf_init(&l->elf) != 0 || esp_elf_relocate(&l->elf, buf, (size_t)st.st_size) != 0) {
+        esp_elf_deinit(&l->elf);
+        *why = "a library it needs does not load (dmesg says why)";
+    } else if (!more_symbols(&l->elf, buf, (size_t)st.st_size, &l->more, &l->more_num)) {
+        more_free(&l->more, &l->more_num);
+        esp_elf_deinit(&l->elf);
+        *why = "a library it needs has no symbol table";
+    }
+    free(buf);
+    if (*why != NULL) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "%s: %s", path, *why);
+        return -1;
+    }
+    strlcpy(l->name, name, sizeof(l->name));
+    l->size   = st.st_size;
+    l->mtime  = st.st_mtime;
+    l->refs   = 1;
+    l->loaded = true;
+    espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %u names", path, (unsigned)(l->elf.num + l->more_num));
+    return free_at;
 }
 
-uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name))
+/*
+ * A library's data for the calling process, without an MMU: one block per library, keyed by an
+ * address in it, zeroed and allocated in the process's arena, so it goes with the process.
+ */
+struct espix_libdata {
+    struct espix_libdata *next;
+    const void           *key;
+};
+
+static portMUX_TYPE s_libdata_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void *espix_proc_libdata(const void *key, size_t size)
 {
-    return kernel(name);
+    espix_proc_app_t *const app = self_app();
+    if (app == NULL) {
+        return NULL;
+    }
+    for (struct espix_libdata *d = app->libdata; d != NULL; d = d->next) {
+        if (d->key == key) {
+            return d + 1;
+        }
+    }
+    struct espix_libdata *const d = espix_abi_calloc(1, sizeof(*d) + size);
+    if (d == NULL) {
+        return NULL;
+    }
+    d->key = key;
+    portENTER_CRITICAL(&s_libdata_mux);
+    struct espix_libdata *have = app->libdata;
+    while (have != NULL && have->key != key) {
+        have = have->next;
+    }
+    if (have == NULL) {
+        d->next = app->libdata;
+        app->libdata = d;
+    }
+    portEXIT_CRITICAL(&s_libdata_mux);
+    if (have != NULL) {
+        espix_abi_free(d);      /* another thread of the process made it first */
+        return have + 1;
+    }
+    return d + 1;
 }
-
-#else
 
 void espix_libc_init(void)
 {
@@ -583,10 +757,18 @@ void espix_libc_app_init(espix_proc_slot_t *slot)
 const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    const char *const why = have(id);
+    const char *why = have(id);
     if (why == NULL) {
         s_refs++;
         slot->app->libc_held = true;
+        const char *names[LIBS_MAX];
+        const int n = needed_libs(slot->app->image, slot->info.image_bytes, names, LIBS_MAX);
+        for (int i = 0; i < n && why == NULL; i++) {
+            const int at = lib_acquire(names[i], &why);
+            if (at >= 0) {
+                slot->app->libs_held |= 1u << at;
+            }
+        }
     }
     xSemaphoreGive(s_lock);
     return why;
@@ -598,32 +780,38 @@ void espix_libc_release(espix_proc_slot_t *slot)
         return;
     }
     locks_free(slot->app);
-    if (!slot->app->libc_held) {
+    slot->app->libdata = NULL;      /* in its arena, which goes with the image */
+    if (!slot->app->libc_held && slot->app->libs_held == 0) {
         return;
     }
-    slot->app->libc_held = false;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    s_refs--;
+    for (int i = 0; i < LIBS_MAX; i++) {
+        if (slot->app->libs_held & (1u << i)) {
+            s_libs[i].refs--;
+        }
+    }
+    slot->app->libs_held = 0;
+    if (slot->app->libc_held) {
+        slot->app->libc_held = false;
+        s_refs--;
+    }
     linger_if_unused();
     xSemaphoreGive(s_lock);
 }
 
 uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name))
 {
-    /* Stable while it runs: the app being relocated holds a reference. */
-    if (s_loaded) {
-        for (uint16_t i = 0; i < s_elf.num; i++) {
-            if (strcmp(s_elf.symtab[i].name, name) == 0) {
-                return (uintptr_t)s_elf.symtab[i].addr;
-            }
-        }
-        for (unsigned i = 0; i < s_more_num; i++) {
-            if (strcmp(s_more[i].name, name) == 0) {
-                return (uintptr_t)s_more[i].addr;
-            }
+    /* Stable while it runs: the app being relocated holds a reference to each. Its libraries first. */
+    const espix_proc_app_t *const app = self_app();
+    for (int i = 0; app != NULL && i < LIBS_MAX; i++) {
+        const uintptr_t a = (app->libs_held & (1u << i))
+                          ? lib_lookup(&s_libs[i].elf, s_libs[i].more, s_libs[i].more_num, name) : 0;
+        if (a != 0) {
+            return a;
         }
     }
-    return kernel(name);
+    const uintptr_t a = s_loaded ? lib_lookup(&s_elf, s_more, s_more_num, name) : 0;
+    return (a != 0) ? a : kernel(name);
 }
 
 #endif

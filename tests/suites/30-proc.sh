@@ -417,10 +417,13 @@ abi_dir=$(espix_mktemp_dir)
 if "$ESPIX_PYTHON" - "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp" "$abi_dir/old" <<'PY'
 import sys
 b = bytearray(open(sys.argv[1], 'rb').read())
-i = b.find(b'espix\0\0\0\x03\0\0\0')     # .note.espix: the name, then the version
+i = b.find(b'\x06\0\0\0\x18\0\0\0\x01\0\0\0espix\0\0\0')     # .note.espix's header and name; the version follows
 if i < 0:
     sys.exit(1)
-b[i + 8] = 2
+v = int.from_bytes(b[i + 20:i + 24], 'little')
+if v < 2:
+    sys.exit(1)
+b[i + 20:i + 24] = (v - 1).to_bytes(4, 'little')
 open(sys.argv[2], 'wb').write(b)
 PY
 then
