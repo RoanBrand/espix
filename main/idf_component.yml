@@ -8,7 +8,7 @@ dependencies:
     version: ">=6.1"
 
   # Root filesystem. VFS-backed, so apps get plain fopen()/opendir().
-  joltwallet/littlefs: "==1.23.0"
+  joltwallet/littlefs: "==1.23.4"
 
   # Line editing, one instance per session. IDF's own linenoise keeps its
   # history and callbacks in file-scope statics and reads raw descriptors, so it

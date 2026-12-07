@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """
 Add a custom-attribute API and a mount-only entry point to the downloaded
-joltwallet/littlefs, and make its mount report errors instead of asserting.
+joltwallet/littlefs, and make it report errors as Linux does.
+
+The error edits (ERROR_EDITS, and the mount's two):
+  - a mount that fails says why in errno; a partition smaller than its
+    filesystem refuses the mount instead of asserting in lfs_fs_grow;
+  - creating a file on a full disk is ENOSPC, not ENAMETOOLONG;
+  - an open whose commit fails returns the error, not an fd;
+  - a write that runs out of space keeps what it accepted, as a short write;
+  - close() reports data it could not keep, instead of returning 0;
+  - a usage count littlefs could not compute is an error, not a full disk.
 
 Why this exists
 ---------------
@@ -48,7 +57,7 @@ import re
 import sys
 from pathlib import Path
 
-EXPECTED_VERSION = "1.23.0"
+EXPECTED_VERSION = "1.23.4"
 COMPONENT = "joltwallet__littlefs"
 # Each insertion is guarded by a symbol unique to *it*, not one flag per file.
 # A single shared marker breaks the moment one file takes two insertions: the
@@ -299,6 +308,134 @@ GROW_REPLACEMENT = '''            {
 
 MARK_GROW = "espix: never shrink"
 
+# Errors as Linux reports them. Each is (what, file, anchor, replacement), and
+# the replacement's "espix:" comment is its marker.
+ERROR_EDITS = [
+    # The error a write could not recover from, for close() to report.
+    ("write error field", "api", '''    uint32_t hash;
+    struct _vfs_littlefs_file_t * next;''',
+     '''    int espix_werr;   /* espix: the write error close() reports */
+    uint32_t hash;
+    struct _vfs_littlefs_file_t * next;'''),
+
+    # littlefs names a full disk ENAMETOOLONG when it creates a file.
+    ("open nospc", "src", '''    if( res < 0 ) {
+        errno = lfs_errno_remap(res);
+        esp_littlefs_free_fd(efs, fd);
+        sem_give(efs);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to open file %s. Error %s (%d)",''',
+     '''    if (res == LFS_ERR_NAMETOOLONG) {   /* espix: a full disk, unless the name is long */
+        const char *base = strrchr(path, '/');
+        if (strlen(base != NULL ? base + 1 : path) <= efs->fs->name_max) {
+            res = LFS_ERR_NOSPC;
+        }
+    }
+    if( res < 0 ) {
+        errno = lfs_errno_remap(res);
+        esp_littlefs_free_fd(efs, fd);
+        sem_give(efs);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to open file %s. Error %s (%d)",'''),
+
+    # An open whose commit fails returns the error, not an fd to a file that
+    # will silently not exist.
+    ("open sync", "src", '''    if(res < 0){
+        errno = lfs_errno_remap(res);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to sync at opening file \\"%s\\". Error %s (%d)",
+                file->path, esp_littlefs_errno(res), res);
+#else
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to sync at opening file %d. Error %d", fd, res);
+#endif
+    }''',
+     '''    if(res < 0){   /* espix: the open fails with the commit's error */
+        lfs_file_close(efs->fs, &file->file);
+        esp_littlefs_free_fd(efs, fd);
+        sem_give(efs);
+        errno = lfs_errno_remap(res);
+        return LFS_ERR_INVAL;
+    }'''),
+
+    # A write that runs out of space keeps what was accepted, as a short write,
+    # as Linux does. NOSPC comes from the block allocator before the file is
+    # touched, so syncing it then is safe; otherwise littlefs drops every byte
+    # since the last sync and close() returns 0.
+    ("write nospc", "src", '''    res = lfs_file_write(efs->fs, &file->file, data, size);
+#ifdef CONFIG_LITTLEFS_FLUSH_FILE_EVERY_WRITE''',
+     '''    const lfs_soff_t start = (file->file.flags & LFS_O_APPEND)
+        ? lfs_file_size(efs->fs, &file->file) : (lfs_soff_t)file->file.pos;
+    res = lfs_file_write(efs->fs, &file->file, data, size);
+    res = espix_write_failed(efs, file, res, start);   /* espix: keep what was accepted */
+#ifdef CONFIG_LITTLEFS_FLUSH_FILE_EVERY_WRITE'''),
+
+    ("pwrite nospc", "src", '''    /* Write out the data.  */
+    res = lfs_file_write(efs->fs, &file->file, src, size);''',
+     '''    /* Write out the data.  */
+    res = lfs_file_write(efs->fs, &file->file, src, size);
+    res = espix_write_failed(efs, file, res, (lfs_soff_t)offset);   /* espix: keep what pwrite accepted */'''),
+
+    ("write helper", "src", '''static ssize_t vfs_littlefs_write(void* ctx, int fd, const void * data, size_t size) {''',
+     '''/* espix: on NOSPC, commit what this write placed and report it as a short
+ * write. Any other failure is remembered for close(). */
+static ssize_t espix_write_failed(esp_littlefs_t *efs, vfs_littlefs_file_t *file,
+                                  ssize_t res, lfs_soff_t start)
+{
+    if (res >= 0) {
+        file->espix_werr = 0;
+        return res;
+    }
+    if (res == LFS_ERR_NOSPC && lfs_file_sync(efs->fs, &file->file) == 0) {
+        const lfs_soff_t done = (lfs_soff_t)file->file.pos - start;
+        file->espix_werr = 0;
+        return done > 0 ? (ssize_t)done : res;
+    }
+    file->espix_werr = (int)res;
+    return res;
+}
+
+static ssize_t vfs_littlefs_write(void* ctx, int fd, const void * data, size_t size) {'''),
+
+    # littlefs closes an errored file without syncing it and returns 0, which
+    # loses the data written since the last sync without a word.
+    ("close lost", "src", '''    res = lfs_file_close(efs->fs, &file->file);
+    if(res < 0){
+        errno = lfs_errno_remap(res);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to close file \\"%s\\". Error %s (%d)",''',
+     '''    const bool lost = (file->file.flags & LFS_F_ERRED) != 0;   /* espix: report lost data */
+    res = lfs_file_close(efs->fs, &file->file);
+    if (res == 0 && lost) {
+        res = file->espix_werr < 0 ? file->espix_werr : LFS_ERR_IO;
+    }
+    if(res < 0){
+        errno = lfs_errno_remap(res);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to close file \\"%s\\". Error %s (%d)",'''),
+
+    # A usage figure littlefs could not compute is an error, not a full disk.
+    ("used bytes", "src", '''    if(used_bytes) {
+        uint64_t used_bytes_local = (uint64_t)efs->cfg.block_size * lfs_fs_size(efs->fs);''',
+     '''    const lfs_ssize_t used_blocks = used_bytes ? lfs_fs_size(efs->fs) : 0;
+    if (used_blocks < 0) {   /* espix: a failed count is not a full disk */
+        errno = lfs_errno_remap(used_blocks);
+        *used_bytes = SIZE_MAX;
+    } else if(used_bytes) {
+        uint64_t used_bytes_local = (uint64_t)efs->cfg.block_size * used_blocks;'''),
+
+    ("info error", "src", '''    err = esp_littlefs_by_label(partition_label, &index);
+    if(err != ESP_OK) return err;
+    get_total_and_used_bytes(_efs[index], total_bytes, used_bytes);
+
+    return ESP_OK;''',
+     '''    err = esp_littlefs_by_label(partition_label, &index);
+    if(err != ESP_OK) return err;
+    get_total_and_used_bytes(_efs[index], total_bytes, used_bytes);
+
+    /* espix: SIZE_MAX is a failed count; errno says why */
+    return (used_bytes != NULL && *used_bytes == SIZE_MAX) ? ESP_FAIL : ESP_OK;'''),
+]
+
 
 def die(msg):
     print(f"patch-littlefs: {msg}", file=sys.stderr)
@@ -392,9 +529,14 @@ def main():
                      MARK_GROW, replacement=GROW_REPLACEMENT),
     ]
 
+    files = {"src": source, "api": comp / "src" / "littlefs_api.h"}
+    for what, key, anchor, replacement in ERROR_EDITS:
+        marker = re.search(r"espix:[^*\n]*", replacement).group(0).rstrip()
+        done.append(insert_after(files[key], anchor, "", what, marker,
+                                 replacement=replacement))
+
     if any(done):
-        print("patch-littlefs: added the custom-attribute API to "
-              f"{COMPONENT} {EXPECTED_VERSION}")
+        print(f"patch-littlefs: patched {COMPONENT} {EXPECTED_VERSION}")
     return 0
 
 

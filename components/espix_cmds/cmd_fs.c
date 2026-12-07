@@ -1290,8 +1290,13 @@ static int cmd_df(espix_session_t *s, int argc, char **argv)
     }
 
     espix_fs_info_t info;
-    if (espix_fs_stat_root(&info) != ESP_OK) {
+    const esp_err_t st = espix_fs_stat_root(&info);
+    if (st == ESP_ERR_INVALID_STATE) {
         espix_eprintf(s, "df: rootfs not mounted\n");
+        return 1;
+    }
+    if (st != ESP_OK) {
+        espix_eprintf(s, "df: /: %s\n", strerror(errno));
         return 1;
     }
 
