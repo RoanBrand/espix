@@ -51,6 +51,14 @@ typedef enum {
 
 espix_fs_root_t espix_fs_root_state(void);
 
+/*
+ * `mount -o remount,ro|rw /`. Read-write mounts littlefs again from flash:
+ * ESP_ERR_INVALID_STATE while a file or directory is open on it, ESP_FAIL (with
+ * errno) if it will not mount, after which the root is absent. ESP_ERR_NOT_FOUND
+ * when there is no rootfs to remount.
+ */
+esp_err_t espix_fs_remount_root(bool read_only);
+
 /* True when the partition has never been formatted (its first blocks are erased). */
 bool espix_fs_partition_blank(const char *label);
 

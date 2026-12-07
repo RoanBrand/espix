@@ -1827,6 +1827,17 @@ const espix_fs_meta_ops_t *espix_vfs_meta_ops(const char *abs_path)
     return (l == NULL) ? NULL : l->meta;
 }
 
+void espix_vfs_root_set_absent(const esp_vfs_fs_ops_t *ops, void *ctx)
+{
+    portENTER_CRITICAL(&s_mount_lock);
+    s_mounts[0].ops       = ops;
+    s_mounts[0].dir       = ops->dir;
+    s_mounts[0].ctx       = ctx;
+    s_mounts[0].metadata  = ESPIX_FS_META_NONE;
+    s_mounts[0].read_only = true;
+    portEXIT_CRITICAL(&s_mount_lock);
+}
+
 void espix_vfs_root_set_read_only(bool read_only)
 {
     portENTER_CRITICAL(&s_mount_lock);

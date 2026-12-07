@@ -289,8 +289,61 @@ static esp_err_t mount_absent(void)
     if (err != ESP_OK) {
         return err;
     }
-    espix_vfs_root_set_read_only(true);
+    espix_vfs_root_set_absent(&s_absent_ops, &s_absent_ctx);
     (void)espix_fs_wake_init();
+    return ESP_OK;
+}
+
+/*
+ * A program or erase of the rootfs failed: stop writing to it, as ext4's
+ * errors=remount-ro does. Runs inside littlefs, under its lock.
+ */
+static void flash_failed(const esp_partition_t *part, bool erase, size_t off,
+                         esp_err_t err)
+{
+    if (strcmp(part->label, ESPIX_FS_ROOT_PARTITION) != 0 ||
+        espix_vfs_read_only("/")) {
+        return;
+    }
+    espix_vfs_root_set_read_only(true);
+    espix_klog(ESPIX_KLOG_ERROR, TAG,
+               "flash %s failed at 0x%x (%s); / is read-only now. "
+               "`mount -o remount,rw /` tries again",
+               erase ? "erase" : "write", (unsigned)(part->address + off),
+               esp_err_to_name(err));
+}
+
+esp_err_t espix_fs_remount_root(bool read_only)
+{
+    if (!s_mounted) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (read_only == espix_vfs_read_only("/")) {
+        return ESP_OK;
+    }
+    if (read_only) {
+        espix_vfs_root_set_read_only(true);
+        espix_klog(ESPIX_KLOG_INFO, TAG, "/ remounted read-only");
+        return ESP_OK;
+    }
+
+    /* Mounted again from flash, so nothing a failed write left in RAM stays. */
+    errno = 0;
+    const esp_err_t err = esp_littlefs_remount(ESPIX_FS_ROOT_PARTITION);
+    if (err == ESP_ERR_INVALID_STATE) {
+        return err;
+    }
+    if (err != ESP_OK) {
+        const int why = errno;
+        s_mounted = false;
+        espix_vfs_root_set_absent(&s_absent_ops, &s_absent_ctx);
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "rootfs will not mount again: %s; "
+                   "running without it", mount_reason(why));
+        errno = why;
+        return ESP_FAIL;
+    }
+    espix_vfs_root_set_read_only(false);
+    espix_klog(ESPIX_KLOG_INFO, TAG, "/ remounted read-write");
     return ESP_OK;
 }
 
@@ -334,6 +387,8 @@ esp_err_t espix_fs_mount_root(void)
 
     const esp_vfs_fs_ops_t *lower_ops = NULL;
     void                   *lower_ctx = NULL;
+
+    esp_littlefs_set_flash_hook(flash_failed);
 
     errno = 0;
     esp_err_t err = esp_littlefs_mount(&conf, &lower_ops, &lower_ctx);

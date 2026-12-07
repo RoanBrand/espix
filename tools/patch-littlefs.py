@@ -423,6 +423,91 @@ static ssize_t vfs_littlefs_write(void* ctx, int fd, const void * data, size_t s
     } else if(used_bytes) {
         uint64_t used_bytes_local = (uint64_t)efs->cfg.block_size * used_blocks;'''),
 
+    # A failed program or erase is told to whoever asked, so the filesystem
+    # can stop writing to flash that refuses it, as ext4's errors=remount-ro.
+    ("flash hook", "part", '''#ifdef CONFIG_LITTLEFS_MMAP_PARTITION
+int littlefs_esp_part_read_mmap(''',
+     '''static esp_littlefs_flash_hook_t s_flash_hook;   /* espix: told of a failed program or erase */
+
+void esp_littlefs_set_flash_hook(esp_littlefs_flash_hook_t hook)
+{
+    s_flash_hook = hook;
+}
+
+static void flash_failed(esp_littlefs_t *efs, bool erase, size_t off, esp_err_t err)
+{
+    if (s_flash_hook != NULL) {
+        s_flash_hook(efs->partition, erase, off, err);
+    }
+}
+
+#ifdef CONFIG_LITTLEFS_MMAP_PARTITION
+int littlefs_esp_part_read_mmap('''),
+
+    ("flash hook write", "part", '''        ESP_LOGE(ESP_LITTLEFS_TAG, "failed to write addr %08x, size %08x, err %d", (unsigned int) part_off, (unsigned int) size, err);
+        return LFS_ERR_IO;''',
+     '''        ESP_LOGE(ESP_LITTLEFS_TAG, "failed to write addr %08x, size %08x, err %d", (unsigned int) part_off, (unsigned int) size, err);
+        flash_failed(efs, false, part_off, err);   /* espix: hook on a failed program */
+        return LFS_ERR_IO;'''),
+
+    ("flash hook erase", "part", '''        ESP_LOGE(ESP_LITTLEFS_TAG, "failed to erase addr %08x, size %08x, err %d", (unsigned int) part_off, (unsigned int) c->block_size, err);
+        return LFS_ERR_IO;''',
+     '''        ESP_LOGE(ESP_LITTLEFS_TAG, "failed to erase addr %08x, size %08x, err %d", (unsigned int) part_off, (unsigned int) c->block_size, err);
+        flash_failed(efs, true, part_off, err);   /* espix: hook on a failed erase */
+        return LFS_ERR_IO;'''),
+
+    ("flash hook api", "header", '''#ifdef __cplusplus
+} // extern "C"
+#endif''',
+     '''/**
+ * @brief Called after a program or erase of a littlefs partition fails.
+ * espix: one hook for every mounted partition; NULL removes it.
+ */
+typedef void (*esp_littlefs_flash_hook_t)(const esp_partition_t *partition,
+                                          bool erase, size_t offset, esp_err_t err);
+void esp_littlefs_set_flash_hook(esp_littlefs_flash_hook_t hook);
+
+/**
+ * @brief Unmount a mounted partition and mount it again, from what is on flash.
+ *
+ * ESP_ERR_INVALID_STATE while a file or directory is open on it. If the mount
+ * fails, the partition is left unmounted and errno says why: the caller must
+ * stop using its ops.
+ */
+esp_err_t esp_littlefs_remount(const char *partition_label);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif'''),
+
+    ("remount", "src", MOUNT_ANCHOR,
+     '''/* espix: unmount and mount again, so nothing of a failed write stays in RAM */
+esp_err_t esp_littlefs_remount(const char *partition_label)
+{
+    int index;
+    esp_err_t err = esp_littlefs_by_label(partition_label, &index);
+    if (err != ESP_OK) {
+        return err;
+    }
+    esp_littlefs_t *efs = _efs[index];
+
+    sem_take(efs);
+    if (efs->fs->mlist != NULL) {
+        sem_give(efs);
+        return ESP_ERR_INVALID_STATE;
+    }
+    lfs_unmount(efs->fs);
+    const int res = lfs_mount(efs->fs, &efs->cfg);
+    sem_give(efs);
+    if (res < 0) {
+        errno = lfs_errno_remap(res);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+''' + MOUNT_ANCHOR),
+
     ("info error", "src", '''    err = esp_littlefs_by_label(partition_label, &index);
     if(err != ESP_OK) return err;
     get_total_and_used_bytes(_efs[index], total_bytes, used_bytes);
@@ -529,7 +614,9 @@ def main():
                      MARK_GROW, replacement=GROW_REPLACEMENT),
     ]
 
-    files = {"src": source, "api": comp / "src" / "littlefs_api.h"}
+    files = {"src": source, "header": header,
+             "api": comp / "src" / "littlefs_api.h",
+             "part": comp / "src" / "littlefs_esp_part.c"}
     for what, key, anchor, replacement in ERROR_EDITS:
         marker = re.search(r"espix:[^*\n]*", replacement).group(0).rstrip()
         done.append(insert_after(files[key], anchor, "", what, marker,

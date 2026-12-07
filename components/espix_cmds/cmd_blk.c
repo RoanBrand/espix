@@ -41,7 +41,8 @@
 #define LSBLK_USAGE  "usage: lsblk [disk]\n"
 #define BLKID_USAGE  "usage: blkid [device]...\n"
 #define MOUNT_USAGE \
-    "usage: mount [-o uid=<id>[,gid=<id>][,ro|rw]] [device|/dev/device path]\n"
+    "usage: mount [-o uid=<id>[,gid=<id>][,ro|rw]] [device|/dev/device path]\n" \
+    "       mount -o remount,ro|rw /\n"
 #define UMOUNT_USAGE "usage: umount path|device...\n"
 #define MKFS_USAGE   "usage: mkfs [-F] " ESPIX_FS_ROOT_PARTITION "\n"
 
@@ -733,13 +734,59 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
                       uint16_t owner_uid, uint16_t owner_gid, bool readonly,
                       espix_usb_dev_t *devs);
 
-static int cmd_mount(espix_session_t *s, int argc, char **argv)
+/* `mount -o remount,ro|rw /`: the rootfs, which needs no USB host. */
+static int remount_root(espix_session_t *s, const char *opts, const char *path)
 {
-    if (!espix_usb_host_built()) {
-        return no_host(s, "mount");
+    if (strcmp(path, "/") != 0) {
+        espix_eprintf(s, "mount: %s: only / can be remounted\n", path);
+        return 1;
+    }
+    if (s == NULL || s->uid != 0) {
+        espix_eprintf(s, "mount: only root can remount /\n");
+        return 1;
+    }
+    bool ro;
+    if (strcmp(opts, "remount,ro") == 0) {
+        ro = true;
+    } else if (strcmp(opts, "remount,rw") == 0) {
+        ro = false;
+    } else {
+        espix_eprintf(s, "mount: -o %s: use remount,ro or remount,rw\n", opts);
+        return 1;
     }
 
-    /* No operands: what is mounted. Readable by anyone, as /proc/mounts is. */
+    const esp_err_t err = espix_fs_remount_root(ro);
+    if (err == ESP_ERR_NOT_FOUND) {
+        espix_eprintf(s, "mount: /: no rootfs is mounted (see dmesg)\n");
+    } else if (err == ESP_ERR_INVALID_STATE) {
+        espix_eprintf(s, "mount: /: busy: a file or directory is open on it\n");
+    } else if (err != ESP_OK) {
+        espix_eprintf(s, "mount: /: %s; running without a rootfs\n", strerror(errno));
+    }
+    return err == ESP_OK ? 0 : 1;
+}
+
+static int cmd_mount(espix_session_t *s, int argc, char **argv)
+{
+    if (argc == 4 && strcmp(argv[1], "-o") == 0 &&
+        strncmp(argv[2], "remount", 7) == 0) {
+        return remount_root(s, argv[2], argv[3]);
+    }
+
+    /* No operands: what is mounted, the root first. Readable by anyone, as
+     * /proc/mounts is. */
+    if (argc == 1) {
+        const espix_fs_root_t root = espix_fs_root_state();
+        if (root != ESPIX_FS_ROOT_ABSENT) {
+            espix_printf(s, "%s on / type littlefs%s\n", ESPIX_FS_ROOT_PARTITION,
+                         root == ESPIX_FS_ROOT_RO ? " (ro)" : "");
+        }
+    }
+
+    if (!espix_usb_host_built()) {
+        return argc == 1 ? 0 : no_host(s, "mount");
+    }
+
     if (argc == 1) {
         for (size_t i = 0; i < ESPIX_FS_MAX_MOUNTS; i++) {
             if (s_mounts[i].used) {
@@ -1679,7 +1726,8 @@ static espix_cmd_t s_blk_cmds[] = {
       /* The root-only rule belongs in the help: a user who is told why is not
        * left thinking the command is broken. */
       .help = "mount a FAT filesystem (root, or the mount point's owner)",
-      .usage = "mount [-o uid=<id>[,gid=<id>]] [device|/dev/device path]",
+      .usage = "mount [-o uid=<id>[,gid=<id>]] [device|/dev/device path] | "
+               "mount -o remount,ro|rw /",
       /* The device table is on the heap, so this is the command's own frames
        * plus lwext4's, which is the deepest path a command reaches. Measured
        * 2768 bytes mounting ext4 read-only and 3024 read-write; 6144 is double
