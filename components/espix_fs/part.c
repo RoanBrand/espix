@@ -1,19 +1,9 @@
 /*
  * A block device view over a partition.
  *
- * Why not esp_blockdev_generic_partition_get()?
- * --------------------------------------------
- * IDF's does the same job with one difference that decides it: its start offset
- * and size are `size_t`, which is 32 bits on every ESP32 target. A 30GB
- * partition -- one FAT32 volume on an ordinary stick, which is exactly the case
- * this exists for -- cannot be expressed in it. The size truncates to its low 32
- * bits, the volume then mounts as a fraction of itself, and the failure arrives
- * later as reads past the truncation rather than at mount time, which is the
- * worst way for it to arrive.
- *
- * So this is IDF's implementation with 64-bit offsets and the same arithmetic,
- * minus the asserts: an over-long read on a user's stick is worth an error code,
- * not a panic.
+ * Not esp_blockdev_generic_partition_get(): it asserts where this returns an
+ * error, on a write to a read-only view or a misaligned access, and a partition
+ * table off a user's stick is worth an error code, not a panic.
  *
  * The view is released with its own ops->release, exactly as IDF's is. The parent
  * belongs to the caller and releasing a view never touches it.

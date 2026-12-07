@@ -663,12 +663,6 @@ Alone it passed 15 runs of 15.
   keyboard costs far less than a disk, so "one disk at a time" is the practical
   rule rather than "one device". See [USB-HOST.md](USB-HOST.md#hubs-and-more-than-one-device).
 
-- **A drive larger than 2 TiB reports as 2 TiB.** Not an error, no warning: the
-  MSC layer reads capacity with SCSI `READ CAPACITY(10)`, whose block count is 32
-  bits, so a 4 TB disk prints `2199023255040` bytes (`2³² × 512`) — a plausible
-  number that is wrong by half. `READ CAPACITY(16)` would fix it and the class
-  driver does not use it.
-
 - **`fcntl(F_GETPATH)` is untested.** `CONFIG_LITTLEFS_FCNTL_GET_PATH` is on and
   the port answers by concatenating its `base_path` with the file's path; espix
   sets that to `""`, so the answer should be the same absolute path espix uses.
@@ -890,24 +884,6 @@ Alone it passed 15 runs of 15.
   can reach, so it is written up in [UPSTREAM.md](UPSTREAM.md#a-device-pulled-mid-transfer-takes-the-heap-with-it)
   rather than fixed here. Recheck on IDF f011425, whose USB HAL no longer
   aborts on a pipe error without a halt (e29699fc1).
-
-- **Removing a device can panic inside the library's hub driver.** With an
-  external hub on the port, unplugging a device — or the hub — can reach an
-  assert at `ext_hub.c:508` in `device_release()`: the driver keeps a
-  `waiting_release` flag per hub device, sets it in three places and clears it in
-  one, and a second release of the same device arrives with the flag already
-  clear. The fault is in the library's *own* event loop, so espix's only frame in
-  the stack is the `usb_host_lib_handle_events()` call that drives it, and the
-  board goes down: the recovery is the reboot that follows. Nothing is corrupted,
-  and no volume should be involved — unmount before pulling anything, as
-  everywhere else.
-
-  It is rare: seen once in a day of plugging and unplugging, on
-  `espressif/usb` 1.5.0. It is also the easiest panic here to diagnose, because
-  the assert names its own file and line: `dmesg` on the next boot prints it, and
-  `coredump` keeps it — in full, after the kernel log has rolled — with no serial
-  port involved. `idf.py coredump-info`, via `make coredump`, is for the backtrace
-  rather than for the reason. [UPSTREAM.md](UPSTREAM.md) carries the report.
 
 - **A read on the 3.1TB T9 returns different bytes when it is repeated.** This is
   measured, not inferred, and it is the root of everything the listing symptoms

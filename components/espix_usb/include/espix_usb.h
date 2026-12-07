@@ -166,7 +166,7 @@ void espix_usb_set_dev_hook(espix_usb_dev_hook_fn fn);
  * Named by the *disk* -- "sda", not "sda1" -- because a partition is a view over
  * the disk's block device rather than a device of its own; build one from the
  * byte offsets in `espix_usb_dev_t.parts` with
- * esp_blockdev_generic_partition_get(). NULL for a name that is not a storage
+ * espix_fs_partition_view(). NULL for a name that is not a storage
  * device espix has, and in a device-role build.
  */
 esp_blockdev_handle_t espix_usb_dev_blockdev(const char *name);

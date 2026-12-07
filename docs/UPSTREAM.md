@@ -7,16 +7,12 @@ someone else's to fix, and a future IDF release may remove the need for the
 workaround — at which point it is useful to know exactly what the workaround was
 for.
 
-Verified against ESP-IDF v6.1 and xtensa-esp-elf GCC 15.2 unless noted.
+Verified against ESP-IDF v6.1 and xtensa-esp-elf GCC 15.2 unless noted, and
+re-checked against v6.1.1: every entry below still stands.
 
 For behaviour that is documented and merely surprising, rather than broken --
 the platform differing from what a POSIX or FreeRTOS habit expects -- see
 [GOTCHAS.md](GOTCHAS.md).
-
-Re-checked against the v6.1 release: the beta1-to-v6.1 changelog adds no VFS
-`chmod` hook, no `chmod()` fix, no LittleFS changes at all, no `adjtime()` fix,
-and nothing touching the signal vocabulary or FreeRTOS-Plus-POSIX -- so every
-entry below still stands and every workaround is still load-bearing.
 
 ## ESP-IDF
 
@@ -335,52 +331,6 @@ arrangement than `managed_components/`: fatfs is a **built-in** component and th
 registry publishes no `espressif/fatfs` that could override it. See
 [USB-HOST.md](USB-HOST.md#stage-2--mounting) for the cost of carrying it.
 
-### A partition view cannot be larger than 4GB
-
-`esp_blockdev_generic_partition_get()` takes the partition's offset and size as
-`size_t`, and stores the offset as one:
-
-    esp_err_t esp_blockdev_generic_partition_get(esp_blockdev_handle_t parent,
-                                                 size_t start, size_t size,
-                                                 esp_blockdev_handle_t *out);
-    typedef struct { esp_blockdev_t dev; esp_blockdev_handle_t parent;
-                     size_t start_offset; } esp_blockdev_generic_partition_t;
-
-`size_t` is 32 bits on every ESP32 target, so a partition larger than 4GB — one
-FAT32 volume on an ordinary USB stick, which is the case that finds this — cannot
-be expressed. It does not fail, either: the size truncates, the volume mounts as
-the low 32 bits of itself, and the failure surfaces much later as a read past a
-boundary nobody asked for. espix carries `components/espix_fs/part.c`, the same
-implementation with `uint64_t` offsets — about eighty lines, and a pity to have
-twice.
-
-**The same truncation, one file over, in the SDMMC block device.**
-`components/sdmmc/sdmmc_blockdev.c` (v6.0.2) narrows the address the same way,
-before converting it to sectors:
-
-    size_t start_sector_num = (size_t) addr / sector_size;
-    size_t last_byte_addr   = (size_t) (addr + data_len - 1);
-
-Media past 4GB therefore wraps modulo 4GB, silently — the operation targets a
-valid sector and returns success — and **reads are affected as well as writes**,
-so data above the boundary comes from the wrong place without an error anywhere.
-
-espix is not on that path: the SDMMC block device is for SD cards, and espix's
-storage is USB MSC, where `msc_bdl_read()`/`msc_bdl_write()` are `uint64_t`
-throughout and pick `READ(16)` above `UINT32_MAX` (see `tools/patch-msc.py`).
-The point of recording it is the audit, not the fix: this is the **third**
-instance of the family after `esp_blockdev_generic_partition_get()` above, and
-the rule it establishes is that no byte address in a lower block-device layer is
-safe to assume 64-bit without reading it.
-
-Reported upstream as [esp-idf#18875](https://github.com/espressif/esp-idf/issues/18875)
-(IDFGH-18017), fixed on main and **not** backported to the v6.0 release line, so
-a v6.0-based project has to check its exact revision rather than the issue's
-state. The measurement is from a third-party port's own write-up —
-`doc/CAVEATS.md` in `huming2207/esp_lwext4` — which pinned the alias exactly: an
-inode bitmap for block group 227 landing on block group 3's block bitmap, at
-which point the allocator had marked that group's own metadata as free.
-
 ### `chmod()` returns success and does nothing
 
 `esp_libc/src/realpath.c`:
@@ -414,7 +364,8 @@ The symptom is a sync callback that fires, a log line that says the clock was
 set, and `date` still reading 1970.
 
 **espix's workaround:** `SNTP_SYNC_MODE_IMMED`, stepping unconditionally. The
-full analysis is in the comment at `components/espix_time/time.c`.
+full analysis is in the comment at `components/espix_time/time.c`. Fixed on
+`release/v6.1` after v6.1.1 (`52fa7b19b1`).
 
 ### Signal vocabulary with no machinery, including one function that lies
 
@@ -515,19 +466,17 @@ logs `OLM_LMP: acl lmp unpack failed, err:262! opcode:54` at link setup, then
 link (`rsn 0x13`). A soundcore Q45 works on the same build, so it is
 sink-dependent rather than a general source failure.
 
-Fixed on the `release/v6.1` **branch**, which the tag predates: the HD3 then
-connects and streams for hours. The commits that cover it are `0eb0ffea5` (wrong
-BR/EDR power table on S31 -- `btdm_user_cfg.h` was not included), `ec6c7bea5`
-(delete the unused AVRCP acceptor RCB) and `ca97da138` (Bluetooth Classic CVE
-fixes). Note that the `OLM_LMP ... opcode:54` line **still appears** on the
-branch -- the open simply no longer aborts because of it, so the failure is
-tolerated rather than understood, and the report stays open upstream. Recheck on
-f011425, which carries BR/EDR LMP procedure fixes (4f124c372).
+Fixed in v6.1.1: the HD3 then connects and streams for hours. The commits that
+cover it are `0eb0ffea5` (wrong BR/EDR power table on S31 -- `btdm_user_cfg.h`
+was not included), `ec6c7bea5` (delete the unused AVRCP acceptor RCB) and
+`ca97da138` (Bluetooth Classic CVE fixes). Note that the `OLM_LMP ... opcode:54`
+line **still appears** -- the open simply no longer aborts because of it, so the
+failure is tolerated rather than understood, and the report stays open upstream.
+Recheck on v6.1.1, which restores TX/RX max slots after a role switch
+(`0ddb1dfe10`), the procedure that fails.
 
-espix therefore **requires the branch**. `tools/idf.sh` prefers a
-`release-<version>` checkout over the plain tag for exactly this reason, and
-`make` refuses to reuse a build directory generated against a different tree.
-See issue #19130 and [AUDIO.md](AUDIO.md).
+`main/idf_component.yml` requires v6.1.1, so an older IDF is refused. See issue
+#19130 and [AUDIO.md](AUDIO.md).
 
 ## `espressif/esp_ext_part_tables`
 
@@ -726,45 +675,6 @@ of the first entry above: a device that enumerates and is then ignored.
 
 **Workaround:** none needed today; named here so the coincidence is not
 rediscovered as a mystery.
-
-### The external-hub driver asserts when a device is released twice
-
-`device_release()` asserts that the device it is handed is actually on its way
-out (`ext_hub.c:508`):
-
-    static void device_release(ext_hub_dev_t *ext_hub_dev)
-    {
-        EXT_HUB_ENTER_CRITICAL();
-        assert(ext_hub_dev->dynamic.flags.waiting_release); // Sanity check
-        ext_hub_dev->dynamic.flags.waiting_release = 0;
-        ext_hub_dev->dynamic.flags.waiting_free = 1;
-
-On this board it arrives as, from the core dump:
-
-    Panic reason: assert failed: device_release ext_hub.c:508 (ext_hub_dev->dynamic.flags.waiting_release)
-    ext_hub_process ()            ext_hub.c:1535
-    hub_process ()                hub.c:1345
-    usb_host_lib_handle_events () usb_host.c:929
-
-`waiting_release` is the driver's "this device is being torn down" state. It is
-set in three places — `ext_hub.c:405`, the *device gone* path at `:1431`/`:1439`,
-and `:1469`, a loop over the pending and active hub lists — and cleared only at
-`:509`. The *device gone* path guards itself against re-entry (`:1420`); the loop
-at `:1469` sets the flag unconditionally and adds `DEV_ACTION_RELEASE` when the
-stage is idle, so a second release of the same device reaches the assert there.
-
-Seen once, on the first attach of a newly formatted stick with an external hub
-attached (`espressif/usb` 1.5.0, ESP-IDF v6.1, esp32s3). It is the *attach* path,
-not removal: a clean unplug and replug of the same stick did not reproduce it.
-The record said removal for a while, which is worth knowing before anyone goes
-looking for a teardown race. It is in the library's own event loop — a caller's
-only frame in the stack is the `usb_host_lib_handle_events()` call that drives it
-— so nothing in a caller can prevent it, and the cost is the whole board. Checking
-the flag where it is set, or tolerating a second release, would make this a log
-line instead.
-
-**Workaround:** none. Hubs cannot be turned off here — this board cannot power a
-device from the OTG socket, so the hub is how anything is plugged in at all.
 
 ### A failed SCSI write discards its sense data
 
@@ -1238,8 +1148,7 @@ somewhere else on the medium entirely.
 So `FF_LBA64` widens FatFs's arithmetic and nothing else. A volume larger than
 2^32 sectors — 2TiB at a 512-byte sector, which is the size that motivates exFAT
 in the first place — mounts, reads at low LBAs, and silently returns wrong data
-above the boundary. It is the same class of failure as the `size_t` partition
-offset in `esp_blockdev_generic_partition_get()` above, one layer further down.
+above the boundary.
 
 `FF_LBA64` also cannot be enabled alone: `ff.h:81` fails the build with
 `#error exFAT needs to be enabled when enable 64-bit LBA`, so every route to this

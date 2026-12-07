@@ -983,10 +983,8 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
      * `lsblk` prints. Nothing is copied, and nothing is read until the
      * filesystem asks.
      *
-     * espix's own view rather than IDF's esp_blockdev_generic_partition_get():
-     * that one takes its offsets as `size_t`, so a 30GB partition on a 32-bit
-     * target mounts as the low 32 bits of itself and fails later rather than
-     * here. part.c has the arithmetic.
+     * espix's own view rather than IDF's esp_blockdev_generic_partition_get(),
+     * which asserts where part.c returns an error.
      */
     esp_blockdev_handle_t disk_bdl = espix_usb_dev_blockdev(disk->name);
     if (disk_bdl == NULL) {

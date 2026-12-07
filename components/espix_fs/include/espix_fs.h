@@ -227,10 +227,8 @@ size_t espix_fs_unmount_all(int64_t deadline_us);
  * than `sda`. Released with its own ops->release, which frees the view and
  * leaves the parent alone -- the parent belongs to whoever made it.
  *
- * IDF's esp_blockdev_generic_partition_get() does the same thing with 32-bit
- * offsets, which cannot express a partition larger than 4GB on an ESP32 target.
- * Since that is one FAT32 volume on an ordinary stick, this is 64-bit; see
- * part.c.
+ * IDF's esp_blockdev_generic_partition_get() asserts where this returns an
+ * error; see part.c.
  *
  * `readonly` marks the *view*, not the parent: this is how a read-only mount is
  * carried, because the only handle espix owns here is the view. The USB disk

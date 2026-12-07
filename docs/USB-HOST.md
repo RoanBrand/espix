@@ -246,11 +246,6 @@ the command exists before mounting does: silence would read as an empty disk.
 - **Four device slots.** `sda`…`sdd`; a fifth device is refused with a log line
   rather than silently displacing one. A name stays with a device for as long as
   it is plugged in.
-- **Sizes above 2 TiB are reported *wrong*, not refused.** The MSC layer reads
-capacity with SCSI `READ CAPACITY(10)`, whose block count is 32 bits, so a 4 TB
-drive reports exactly 2 TiB: measured on a Samsung PSSD T9, `2199023255040` bytes
-`= 2³² × 512`. Nothing warns; the number simply looks plausible. `READ
-CAPACITY(16)` would fix it and the class driver does not use it.
 - **One storage device at a time.** Not a policy — the number of host channels the
 S3's USB core has, and what a hub plus two drives would need. See below.
 
@@ -642,9 +637,9 @@ partitions each), so no sequence of attaches can fragment the heap or outgrow it
   size, per SBC-2 the signal to retry with the 64-bit command. `tools/patch-msc.py`
   adds `scsi_cmd_read_capacity_16`/`scsi_cmd_read16`/`scsi_cmd_write16` to
   `espressif/usb_host_msc` (`0x9E`/`0x88`/`0x8A`), tried only when `(10)`
-  saturates — a device that answers `(10)` cleanly costs nothing extra, and one
-  that has no `(16)` at all still gets its `(10)` answer rather than failing
-  outright. `espix_usb_dev_t.size` reads the blockdev's own 64-bit
+  saturates — a device that answers `(10)` cleanly costs nothing extra. One that
+  saturates `(10)` and then fails `(16)` is refused: the component returns no
+  block size with the saturated answer. `espix_usb_dev_t.size` reads the blockdev's own 64-bit
   `geometry.disk_size` rather than the public `sector_count` field (which stays
   32-bit; it is public API and the patch leaves it alone), because a partition
   past 2 TiB would otherwise fail every "is this inside the device" bounds
