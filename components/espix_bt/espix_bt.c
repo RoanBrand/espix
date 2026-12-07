@@ -701,9 +701,16 @@ static esp_err_t a2d_pick_pref_mcc(const esp_a2d_mcc_t *caps, esp_a2d_mcc_t *out
     return ESP_OK;
 }
 
+static volatile bool s_a2d_deinited;
+
 static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
 {
     switch (event) {
+    case ESP_A2D_PROF_STATE_EVT:
+        if (param->a2d_prof_stat.init_state == ESP_A2D_DEINIT_SUCCESS) {
+            s_a2d_deinited = true;
+        }
+        break;
     case ESP_A2D_CONNECTION_STATE_EVT: {
         const esp_a2d_connection_state_t st = param->conn_stat.state;
         const int i = dev_find((const uint8_t *)param->conn_stat.remote_bda);
@@ -828,7 +835,18 @@ static void bt_unwind(int stage)
     /* AVRCP before A2DP: Bluedroid asks for that order, not the reverse of init. */
     if (stage >= BT_UP_AVRC_TG)    { (void)esp_avrc_tg_deinit(); }
     if (stage >= BT_UP_AVRC_CT)    { (void)esp_avrc_ct_deinit(); }
-    if (stage >= BT_UP_A2D)        { (void)esp_a2d_source_deinit(); }
+    if (stage >= BT_UP_A2D) {
+        /* Deinit finishes on the BTC task; the stack must stay up until it does. */
+        s_a2d_deinited = false;
+        if (esp_a2d_source_deinit() == ESP_OK) {
+            for (int i = 0; i < 100 && !s_a2d_deinited; i++) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+            }
+            if (!s_a2d_deinited) {
+                espix_klog(ESPIX_KLOG_WARN, TAG, "a2dp deinit not confirmed after 1 s");
+            }
+        }
+    }
     if (stage >= BT_UP_TIMER && s_retry != NULL) {
         esp_timer_delete(s_retry);
         s_retry = NULL;
@@ -956,12 +974,6 @@ esp_err_t espix_bt_init(void)
     stage = BT_UP_AVRC_TG;
     (void)esp_avrc_tg_register_callback(avrc_tg_cb);
 
-    /*
-     * No AVRCP target. A source is an AVRCP controller; enabling the target
-     * role too is what espix did and the stock a2dp_source example does not,
-     * and it is the last structural difference between them. CT alone is what
-     * a source needs.
-     */
     err = esp_a2d_source_init();
     if (err != ESP_OK) {
         goto fail;
