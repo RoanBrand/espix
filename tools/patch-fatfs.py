@@ -90,7 +90,7 @@ import re
 import sys
 from pathlib import Path
 
-EXPECTED_IDF = "6.1.0"
+EXPECTED_IDF = "6.1.1"
 
 # Each insertion is guarded by a symbol unique to *it*: one shared "patched"
 # marker would make a second insertion look like a repeat of the first, which is

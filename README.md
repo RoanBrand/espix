@@ -92,7 +92,7 @@ which is also where the one build option hardware decides today is explained.
 
 ## Long list
 
-<sub>Run on ESP32-S3N16R8 and ESP32-S31 (WROOM-3) with ESP-IDF v6.1; the ESP32-P4 is planned</sub>
+<sub>Run on ESP32-S3N16R8 and ESP32-S31 (WROOM-3) with ESP-IDF v6.1.1; the ESP32-P4 is planned</sub>
 
 | Category | | | |
 |---|---|---|---|
@@ -156,31 +156,27 @@ which is also where the one build option hardware decides today is explained.
 
 ## Getting started
 
-**Requires ESP-IDF v6.1.**
+**Requires ESP-IDF v6.1.1**, the tag: espix is built and tested on it. The
+`release/v6.1` branch past it is not, yet: at 1c8a2feb81 the S31's internal
+heap runs out under the test suite's load, where v6.1.1 keeps 19 KB.
 
-- **S3:** the `v6.1` tag or the `release/v6.1` branch -- either works.
-- **S31:** the `release/v6.1` branch. The tag fails to link it (`cannot move
-  location counter backwards`); only the branch's S31 linker script fits
-  `.ext_ram.bss` beside PSRAM.
+Older releases will not work: espix's SSH and password hashing are written
+against PSA Crypto, which arrives with Mbed TLS 4.x in 6.1, and the v6.1 tag
+cannot link the S31. `main/idf_component.yml` declares `idf: ">=6.1.1"`, so an
+older one is refused with a single clear line rather than failing halfway
+through a compile.
 
-Older releases will not work: espix's SSH and
-password hashing are written against PSA Crypto, which arrives with Mbed TLS 4.x
-in 6.1, and `espix_kernel` names `CHIP_ESP32S31`, added in the same release.
-`main/idf_component.yml` declares `idf: ">=6.1"`, so an older one is refused
-with a single clear line rather than failing halfway through a compile.
-
-The classic install, if you have no IDF yet (the EIM installer works too). The
-branch covers both targets:
+The classic install, if you have no IDF yet (the EIM installer works too):
 
 ```bash
-git clone -b release/v6.1 --recursive https://github.com/espressif/esp-idf ~/esp/esp-idf
+git clone -b v6.1.1 --recursive https://github.com/espressif/esp-idf ~/esp/esp-idf
 ~/esp/esp-idf/install.sh esp32s3,esp32s31
 ```
 
 Nothing needs sourcing afterwards: `tools/idf.sh` finds an IDF in
 `~/.espressif/*/esp-idf`, `~/esp/esp-idf`, `~/esp/*/esp-idf`, `~/esp-idf*` or
-`/opt/esp-idf`, or wherever `IDF_PATH` points, and activates it itself. With the
-tag and the branch both installed it picks the branch. Build
+`/opt/esp-idf`, or wherever `IDF_PATH` points, and activates it itself. Of two
+at the same version it picks the one in a `release-<version>` directory. Build
 through `make`, not a bare `idf.py`: that writes `build/` and `sdkconfig`, which
 nothing here reads.
 

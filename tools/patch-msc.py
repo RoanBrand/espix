@@ -17,10 +17,8 @@ follows exactly that rule (sys/cam/scsi/scsi_da.c).
 
 This adds the three commands to msc_scsi_bot.c/.h, following the (10) versions
 already there byte for byte -- same CBW_BASE_INIT, same bswap-into-CDB shape --
-and switches msc_host_install_device() to try READ CAPACITY(16) first, falling
-back to (10) for a device that does not support it (indicated by non-ESP_OK,
-which covers both a STALL and a device that understood the opcode but rejected
-it). msc_bdl.c's geometry.disk_size already carries a uint64_t and needed no
+and makes msc_host_install_device() ask READ CAPACITY(16) when (10) reports the
+last LBA 0xFFFFFFFF. msc_bdl.c's geometry.disk_size already carries a uint64_t and needed no
 change; its read/write paths gain a 64-bit LBA check and call the (16) command
 when the address needs more than 32 bits, since the great majority of reads on
 any disk are within the first 2TiB and do not need the extra command overhead.
@@ -52,7 +50,7 @@ import re
 import sys
 from pathlib import Path
 
-EXPECTED_VERSION = "1.3.0"
+EXPECTED_VERSION = "1.3.1"
 COMPONENT = "espressif__usb_host_msc"
 
 MARK_HEADER = "scsi_cmd_read_capacity_16"
@@ -63,7 +61,7 @@ MARK_SOURCE = "scsi_cmd_read_capacity_16("
 # marker the second checks for -- exactly the bug patch-littlefs.py's own
 # history warns about. Each gets a marker unique to itself.
 MARK_INSTALL_LOCALS = "uint64_t block_count_16 = 0;"
-MARK_INSTALL_CAPACITY = "block_count_16) == ESP_OK"
+MARK_INSTALL_CAPACITY = "cap10 == ESP_ERR_NOT_SUPPORTED"
 HEADER_ANCHOR = (
     "esp_err_t scsi_cmd_read_capacity(msc_host_device_handle_t device,\n"
     "                                 uint32_t *block_size,\n"
@@ -264,11 +262,11 @@ INSTALL_ADDITION = (
 
 # scsi_cmd_read_capacity() stays first: every device answers it, and it is one
 # command instead of two on the overwhelming majority of drives that are under
-# 2TiB. (16) is tried only when (10) reports the 0xFFFFFFFF SBC-2 uses to mean
-# "ask again with the bigger command" -- exactly the sequence FreeBSD's da(4)
-# follows in scsi_da.c. A device that STALLs or errors on (16) is not fatal:
-# the (10) result stands, so the drive is usable up to 2TiB rather than not at
-# all, which is the honest degrade for old media that predates the command.
+# 2TiB. (16) is tried only when (10) reports the last LBA 0xFFFFFFFF SBC-2 uses
+# to mean "ask again with the bigger command" -- exactly the sequence FreeBSD's
+# da(4) follows in scsi_da.c. The component returns ESP_ERR_NOT_SUPPORTED for
+# that value without the block size, so a device that then fails (16) cannot be
+# installed.
 CAPACITY_ANCHOR = (
     "    MSC_GOTO_ON_ERROR( scsi_cmd_read_capacity(msc_device, &block_size, &block_count) );\n"
     "\n"
@@ -284,7 +282,16 @@ CAPACITY_ANCHOR = (
 )
 
 CAPACITY_ADDITION = (
-    "    MSC_GOTO_ON_ERROR( scsi_cmd_read_capacity(msc_device, &block_size, &block_count) );\n"
+    "    // SBC-2: a last LBA of 0xFFFFFFFF from (10), which the component returns\n"
+    "    // as ESP_ERR_NOT_SUPPORTED, means \"ask again with (16)\".\n"
+    "    esp_err_t cap10 = scsi_cmd_read_capacity(msc_device, &block_size, &block_count);\n"
+    "    if (cap10 == ESP_ERR_NOT_SUPPORTED) {\n"
+    "        MSC_GOTO_ON_ERROR( scsi_cmd_read_capacity_16(msc_device, &block_size, &block_count_16) );\n"
+    "        block_count = UINT32_MAX;\n"
+    "    } else {\n"
+    "        MSC_GOTO_ON_ERROR( cap10 );\n"
+    "        block_count_16 = block_count;\n"
+    "    }\n"
     "\n"
     "    // Validate peer-controlled block size before FatFS sizes fs->win from a\n"
     "    // truncated WORD while reads use the full uint32_t length (BBP 574).\n"
@@ -293,19 +300,8 @@ CAPACITY_ADDITION = (
     "                      (block_size & (block_size - 1)) == 0,\n"
     "                      ESP_ERR_INVALID_SIZE);\n"
     "\n"
-    "    // SBC-2: 0xFFFFFFFF from the (10) command means \"ask again with (16)\".\n"
-    "    // A device that does not support (16) keeps the (10) answer -- usable up\n"
-    "    // to 2TiB, which is what it was before this patch existed.\n"
-    "    if (block_count == 0xFFFFFFFF &&\n"
-    "        scsi_cmd_read_capacity_16(msc_device, &block_size, &block_count_16) == ESP_OK &&\n"
-    "        block_size >= 512 && block_size <= 4096 &&\n"
-    "        (block_size & (block_size - 1)) == 0) {\n"
-    "        msc_device->disk.block_size = block_size;\n"
-    "        msc_device->disk.block_count_64 = block_count_16;\n"
-    "    } else {\n"
-    "        msc_device->disk.block_size = block_size;\n"
-    "        msc_device->disk.block_count_64 = block_count;\n"
-    "    }\n"
+    "    msc_device->disk.block_size = block_size;\n"
+    "    msc_device->disk.block_count_64 = block_count_16;\n"
     "    msc_device->disk.block_count = block_count;"
 )
 

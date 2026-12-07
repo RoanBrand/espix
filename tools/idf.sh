@@ -56,6 +56,7 @@ espix_target_is_preview() {
 
 espix_idf_want_major=6
 espix_idf_want_minor=1
+espix_idf_want_patch=1
 
 warn() { printf 'idf.sh: %s\n' "$*" >&2; }
 die()  { printf 'idf.sh: %s\n' "$*" >&2; exit 1; }
@@ -65,7 +66,7 @@ idf_valid() {
     [ -n "${1:-}" ] && [ -f "$1/tools/idf.py" ]
 }
 
-# The version an IDF checkout calls itself, e.g. "v6.1" or "v6.1-beta1".
+# The version an IDF checkout calls itself, e.g. "v6.1.1" or "v6.2-beta1".
 idf_version() {
     local dir="$1" v=""
     if [ -f "$dir/version.txt" ]; then
@@ -85,16 +86,16 @@ idf_version() {
     printf '%s' "$v"
 }
 
-# 6.1.x, and nothing else. Written as a glob rather than a version parse
-# because the only question is whether the minimum espix needs is met, and
-# main/idf_component.yml already refuses anything older with a clearer message.
+# 6.1.1 or a later 6.1.x, and nothing else.
 idf_version_ok() {
+    local mm="v$espix_idf_want_major.$espix_idf_want_minor" patch
     case "$1" in
-        v$espix_idf_want_major.$espix_idf_want_minor|\
-        v$espix_idf_want_major.$espix_idf_want_minor.*|\
-        v$espix_idf_want_major.$espix_idf_want_minor-*) return 0 ;;
+        "$mm".[0-9]*) ;;
         *) return 1 ;;
     esac
+    patch=${1#"$mm".}
+    patch=${patch%%[!0-9]*}
+    [ "$patch" -ge "$espix_idf_want_patch" ]
 }
 
 # A pre-release: -beta, -rc, -dev. Usable, but only when nothing else is.
@@ -106,11 +107,9 @@ idf_is_prerelease() {
 
 # How strongly to prefer a candidate at the same version.
 #
-# A `release-<version>` checkout is the branch this project actually builds
-# against -- it carries fixes the plain tag lacks (the S31 Bluetooth ones, and a
-# linker script that can place .ext_ram.bss beside the S31's PSRAM XIP). The tag
-# and the branch both report "v6.1", so version alone cannot choose between
-# them, and picking the tag produces confusing link failures.
+# A `release-<version>` checkout is the one this project builds against, and an
+# installer's copy of the same release reports the same version, so version
+# alone cannot choose between them.
 #
 #   2  a release-<version> directory, i.e. the branch install
 #   1  any other checkout that is on a git branch (not detached)
@@ -127,7 +126,7 @@ idf_pref() {
     printf '0'
 }
 
-# Print "version<TAB>preference<TAB>path" for every 6.1.x install found, stable
+# Print "version<TAB>preference<TAB>path" for every usable install found, stable
 # first. The preference breaks ties between equal versions; sort -Vr orders by
 # version first, then by preference (2 before 0 in reverse).
 idf_candidates() {
@@ -164,7 +163,8 @@ espix_find_idf() {
     local line ver dir
     line=$(idf_candidates | head -1)
     if [ -z "$line" ]; then
-        printf 'idf.sh: no ESP-IDF v%s.%s found.\n' \
+        printf 'idf.sh: no ESP-IDF v%s.%s.%s or later %s.%s.x found.\n' \
+               "$espix_idf_want_major" "$espix_idf_want_minor" "$espix_idf_want_patch" \
                "$espix_idf_want_major" "$espix_idf_want_minor" >&2
         printf 'idf.sh: looked in ~/.espressif/*/esp-idf, ~/esp/*/esp-idf, ~/esp-idf*, /opt/esp-idf\n' >&2
         printf 'idf.sh: set IDF_PATH=... to point at one.\n' >&2

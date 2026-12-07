@@ -31,7 +31,7 @@ import os
 import sys
 from pathlib import Path
 
-EXPECTED_IDF = "v6.1"
+EXPECTED_IDF = "v6.1.1"
 
 # The same call in both engines; ppa_fill.c already does this correctly, which
 # is the shape of the bug rather than a coincidence.

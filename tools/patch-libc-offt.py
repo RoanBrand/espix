@@ -30,7 +30,7 @@ import os
 import sys
 from pathlib import Path
 
-EXPECTED_IDF = "v6.1"
+EXPECTED_IDF = "v6.1.1"
 
 _LSEEK_R = """/*
  * A 32-bit ABI, deliberately, and not an alias for esp_vfs_lseek.

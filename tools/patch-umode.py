@@ -34,7 +34,7 @@ import os
 import sys
 from pathlib import Path
 
-EXPECTED_IDF = "v6.1"
+EXPECTED_IDF = "v6.1.1"
 MARK = "CONFIG_ESPIX_UMODE"
 
 VECTORS = "components/riscv/vectors.S"
