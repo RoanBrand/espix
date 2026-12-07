@@ -94,33 +94,41 @@ static void remove_tree(const char *path)
     rmdir(path);
 }
 
+/* In batches of 32 names, until a batch removes nothing. */
 static void clear_tmp(void)
 {
     char names[32][64];
-    size_t n = 0;
 
-    DIR *d = opendir("/tmp");
-    if (d == NULL) {
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL && n < 32) {
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
-            continue;
+    for (;;) {
+        size_t n = 0;
+        DIR *d = opendir("/tmp");
+        if (d == NULL) {
+            return;
         }
-        strlcpy(names[n], de->d_name, sizeof(names[n]));
-        n++;
-    }
-    closedir(d);
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL && n < 32) {
+            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
+                continue;
+            }
+            strlcpy(names[n], de->d_name, sizeof(names[n]));
+            n++;
+        }
+        closedir(d);
 
-    for (size_t i = 0; i < n; i++) {
-        char child[320];
-        snprintf(child, sizeof(child), "/tmp/%s", names[i]);
-        struct stat st;
-        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
-            remove_tree(child);
-        } else {
-            unlink(child);
+        size_t removed = 0;
+        for (size_t i = 0; i < n; i++) {
+            char child[320];
+            snprintf(child, sizeof(child), "/tmp/%s", names[i]);
+            struct stat st;
+            if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+                remove_tree(child);
+            } else {
+                unlink(child);
+            }
+            removed += (stat(child, &st) != 0);
+        }
+        if (n < 32 || removed == 0) {
+            return;
         }
     }
 }
