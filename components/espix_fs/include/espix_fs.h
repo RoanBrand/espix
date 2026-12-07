@@ -36,10 +36,29 @@ typedef struct {
 } espix_fs_info_t;
 
 /*
- * Mount the rootfs, formatting it if it will not mount, then ensure the
- * standard directory skeleton exists and set the CWD to "/".
+ * Mount the rootfs and ensure the standard directory skeleton exists. A blank
+ * partition is formatted first. One holding a filesystem that will not mount
+ * is left alone: the root is then an empty, read-only "/" (ESPIX_FS_ROOT_ABSENT)
+ * and this still returns ESP_OK.
  */
 esp_err_t espix_fs_mount_root(void);
+
+typedef enum {
+    ESPIX_FS_ROOT_ABSENT,   /* the rootfs would not mount */
+    ESPIX_FS_ROOT_RO,       /* mounted; changes answer EROFS */
+    ESPIX_FS_ROOT_RW,
+} espix_fs_root_t;
+
+espix_fs_root_t espix_fs_root_state(void);
+
+/* True when the partition has never been formatted (its first blocks are erased). */
+bool espix_fs_partition_blank(const char *label);
+
+/*
+ * Create an empty littlefs on the rootfs partition. ESP_ERR_INVALID_STATE while
+ * it is mounted, ESP_ERR_NOT_FOUND for any other label.
+ */
+esp_err_t espix_fs_mkfs(const char *label);
 
 /*
  * The metadata of the entry the last readdir returned on a mounted volume.

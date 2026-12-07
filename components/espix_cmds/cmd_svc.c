@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "espix_cmds_priv.h"
+#include "espix_fs.h"
 #include "espix_svc.h"
 
 static const char *state_of(const espix_svc_info_t *u)
@@ -40,7 +41,10 @@ static int cmd_service(espix_session_t *s, int argc, char **argv)
 {
     if (argc == 1) {
         const int n = espix_svc_count();
-        if (espix_svc_safe_mode()) {
+        if (espix_fs_root_state() == ESPIX_FS_ROOT_ABSENT) {
+            espix_printf(s, "emergency mode: no rootfs; units are not started "
+                            "(see dmesg)\n");
+        } else if (espix_svc_safe_mode()) {
             espix_printf(s, "safe mode: a core dump is stored; units are not "
                             "started (coredump erase, then service reload)\n");
         }

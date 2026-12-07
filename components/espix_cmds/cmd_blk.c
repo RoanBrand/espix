@@ -1,5 +1,5 @@
 /*
- * Block devices: lsblk, blkid, mount and umount.
+ * Block devices: lsblk, blkid, mount, umount and mkfs.
  *
  * The first two describe the storage the USB host found: which device, how big,
  * which filesystems are on it, and, for the ones espix has no driver for, saying
@@ -13,7 +13,7 @@
  * about both: which device and partition a name refers to, the block device view
  * over it, and the record that lets `umount` give that view back.
  *
- * All four commands exist in a build without the USB host, and explain
+ * All of them exist in a build without the USB host, and explain
  * themselves. A command that vanishes when an option is off leaves the user
  * comparing their device against documentation and guessing.
  */
@@ -43,6 +43,7 @@
 #define MOUNT_USAGE \
     "usage: mount [-o uid=<id>[,gid=<id>][,ro|rw]] [device|/dev/device path]\n"
 #define UMOUNT_USAGE "usage: umount path|device...\n"
+#define MKFS_USAGE   "usage: mkfs [-F] " ESPIX_FS_ROOT_PARTITION "\n"
 
 /*
  * Column widths. NAME and FSTYPE are measured per listing, the way `ls` measures
@@ -1596,6 +1597,67 @@ void espix_blk_device_added(const char *dev)
     fstab_apply(devs, n, dev);
 }
 
+/*
+ * The one way espix formats its rootfs: on request, while it is not mounted
+ * (emergency mode). Asks first unless the partition is blank or -F is given,
+ * as mke2fs does when it finds a filesystem.
+ */
+static int cmd_mkfs(espix_session_t *s, int argc, char **argv)
+{
+    bool        force = false;
+    const char *dev   = NULL;
+
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-F") == 0) {
+            force = true;
+        } else if (argv[i][0] == '-' || dev != NULL) {
+            espix_eprintf(s, MKFS_USAGE);
+            return 2;
+        } else {
+            dev = argv[i];
+        }
+    }
+    if (dev == NULL) {
+        espix_eprintf(s, MKFS_USAGE);
+        return 2;
+    }
+    if (s == NULL || s->uid != 0) {
+        espix_eprintf(s, "mkfs: only root can format a partition\n");
+        return 1;
+    }
+    if (strcmp(dev, ESPIX_FS_ROOT_PARTITION) != 0) {
+        espix_eprintf(s, "mkfs: %s: only the rootfs partition, %s, can be "
+                         "formatted\n", dev, ESPIX_FS_ROOT_PARTITION);
+        return 1;
+    }
+    if (espix_fs_root_state() != ESPIX_FS_ROOT_ABSENT) {
+        espix_eprintf(s, "mkfs: %s is mounted as /\n", dev);
+        return 1;
+    }
+    if (!force && !espix_fs_partition_blank(dev)) {
+        char ans[8];
+        espix_printf(s, "%s holds a filesystem that will not mount; formatting "
+                        "loses its files.\n", dev);
+        if (s->read_line == NULL ||
+            s->read_line(s, "Proceed anyway? [y/N] ", ans, sizeof(ans)) < 0) {
+            espix_eprintf(s, "mkfs: no answer\n");
+            return 1;
+        }
+        if (ans[0] != 'y' && ans[0] != 'Y') {
+            espix_printf(s, "mkfs: cancelled\n");
+            return 1;
+        }
+    }
+
+    const esp_err_t err = espix_fs_mkfs(dev);
+    if (err != ESP_OK) {
+        espix_eprintf(s, "mkfs: %s: %s\n", dev, esp_err_to_name(err));
+        return 1;
+    }
+    espix_printf(s, "%s: new littlefs; reboot to mount it\n", dev);
+    return 0;
+}
+
 static espix_cmd_t s_blk_cmds[] = {
     { .name = "lsblk", .fn = cmd_lsblk,
       /* The MBR limitation belongs where someone will read it, which is the
@@ -1632,6 +1694,9 @@ static espix_cmd_t s_blk_cmds[] = {
       /* Symmetric with mount but shallower: lwext4_umount measured 2524 bytes
        * read-only and 2704 read-write, and 4096 still leaves a clear margin. */
       .stack = 4096 },
+    { .name = "mkfs", .fn = cmd_mkfs,
+      .help = "make a new, empty littlefs on the rootfs partition (root, unmounted)",
+      .usage = "mkfs [-F] " ESPIX_FS_ROOT_PARTITION },
 };
 
 void espix_cmds_register_blk(void)

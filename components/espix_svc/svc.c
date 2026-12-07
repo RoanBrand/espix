@@ -87,6 +87,8 @@ static int               s_count;
 static SemaphoreHandle_t s_lock;
 static bool              s_started;
 static bool              s_safe_mode;
+/* No rootfs: nothing starts, sshd included, as no account file guards it. */
+static bool              s_emergency;
 
 /* ------------------------------------------------------------ the stdio --- */
 
@@ -419,7 +421,8 @@ static bool parse_success(svc_unit_t *u, const char *v)
 }
 
 /* One line, file or built-in. Mutates the line. */
-/* sshd is how a board in safe mode is reached, so it starts there too. */
+/* sshd is how a board in safe mode is reached, so it starts there too --
+ * except in emergency mode. */
 static bool unit_is_sshd(const char *cmdline)
 {
     return strncmp(cmdline, "sshd", 4) == 0 &&
@@ -489,7 +492,7 @@ static void units_parse(svc_unit_t *fresh, int *n, char *line)
     strlcpy(u.name, name, sizeof(u.name));
     strlcpy(u.cmdline, p, sizeof(u.cmdline));
     u.always      = (strcmp(restart, "always") == 0);
-    u.enabled     = !s_safe_mode || unit_is_sshd(p);
+    u.enabled     = !s_safe_mode || (unit_is_sshd(p) && !s_emergency);
     u.pid         = ESPIX_PID_NONE;
     u.next_due_us = esp_timer_get_time() + SVC_FIRST_DUE_US;
     fresh[(*n)++] = u;
@@ -802,7 +805,12 @@ esp_err_t espix_svc_init(void)
     const bool crashed = (why == ESP_RST_PANIC || why == ESP_RST_TASK_WDT ||
                           why == ESP_RST_INT_WDT || why == ESP_RST_WDT);
 
-    if (have_dump || crashed) {
+    if (espix_fs_root_state() == ESPIX_FS_ROOT_ABSENT) {
+        s_safe_mode = true;
+        s_emergency = true;
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "emergency mode: no rootfs; no units start, sshd included");
+    } else if (have_dump || crashed) {
         s_safe_mode = true;
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "safe mode: %s; units are not started",

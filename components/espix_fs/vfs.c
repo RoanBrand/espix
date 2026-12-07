@@ -135,6 +135,8 @@ typedef struct {
      * Cheap on purpose: nothing in the op path had to change to become safe.
      */
     bool                     dead;
+    /* Changes answer EROFS: the root with no filesystem, or after a flash error. */
+    bool                     read_only;
 } lower_t;
 
 static lower_t s_mounts[ESPIX_FS_MAX_MOUNTS];
@@ -793,6 +795,15 @@ static int ebadf(void)
     return -1;
 }
 
+static bool refuse_ro(const lower_t *l)
+{
+    if (l->read_only) {
+        errno = EROFS;
+        return true;
+    }
+    return false;
+}
+
 /*
  * Resolve a path the caller gave us against the caller's working directory,
  * and refuse it if the caller's process may not name it.
@@ -938,6 +949,12 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
     struct stat before;
     const bool  creating = (flags & O_CREAT) && stat(p, &before) != 0;
 
+    /* As Linux: an existing file opens read-only on a read-only mount. */
+    if (((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) || creating) &&
+        refuse_ro(l)) {
+        return -1;
+    }
+
     const int fd = l->ops->open_p(l->ctx, p, flags, mode);
 
     /*
@@ -1037,6 +1054,9 @@ static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
         return ebadf();
     }
     const lower_t *l = mount_of_slot(&slot);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->ops->write_p)
                ? enosys() : l->ops->write_p(l->ctx, slot.lower_fd, data, size);
 }
@@ -1070,6 +1090,9 @@ static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
         return ebadf();
     }
     const lower_t *l = mount_of_slot(&slot);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->ops->pwrite_p)
                ? enosys()
                : l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off);
@@ -1265,6 +1288,9 @@ static int vfs_unlink(void *ctx, const char *path)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->dir->unlink_p) ? enosys()
                                       : l->dir->unlink_p(l->ctx, p);
 }
@@ -1307,6 +1333,9 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     const lower_t *l = mount_by_path(abs_src);
     if (mount_by_path(abs_dst) != l) {
         errno = EXDEV;
+        return -1;
+    }
+    if (refuse_ro(l)) {
         return -1;
     }
 
@@ -1443,6 +1472,9 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     if (NO_LOWER(l->dir->mkdir_p)) {
         return enosys();
     }
@@ -1471,6 +1503,9 @@ static int vfs_rmdir(void *ctx, const char *name)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->dir->rmdir_p) ? enosys() : l->dir->rmdir_p(l->ctx, p);
 }
 
@@ -1490,6 +1525,9 @@ static int vfs_truncate(void *ctx, const char *path, off_t length)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->dir->truncate_p)
                ? enosys() : l->dir->truncate_p(l->ctx, p, length);
 }
@@ -1508,6 +1546,9 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
         return ebadf();
     }
     const lower_t *l = mount_of_slot(&slot);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->dir->ftruncate_p)
                ? enosys() : l->dir->ftruncate_p(l->ctx, slot.lower_fd, length);
 }
@@ -1522,6 +1563,9 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
+    if (refuse_ro(l)) {
+        return -1;
+    }
     return NO_LOWER(l->dir->utime_p) ? enosys()
                                      : l->dir->utime_p(l->ctx, p, times);
 }
@@ -1781,6 +1825,18 @@ const espix_fs_meta_ops_t *espix_vfs_meta_ops(const char *abs_path)
     const lower_t *l = mount_by_path(abs_path);
 
     return (l == NULL) ? NULL : l->meta;
+}
+
+void espix_vfs_root_set_read_only(bool read_only)
+{
+    portENTER_CRITICAL(&s_mount_lock);
+    s_mounts[0].read_only = read_only;
+    portEXIT_CRITICAL(&s_mount_lock);
+}
+
+bool espix_vfs_read_only(const char *abs_path)
+{
+    return mount_by_path(abs_path)->read_only;
 }
 
 bool espix_fs_on_rootfs(const char *abs_path)

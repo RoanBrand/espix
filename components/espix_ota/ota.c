@@ -1215,10 +1215,15 @@ esp_err_t espix_ota_init(void)
         return ESP_OK;
     }
 
-    mkdir(ESPIX_OTA_BOOT_DIR, 0755);
-
     char self[ESPIX_OTA_NAME_MAX];
-    if (espix_ota_archive_self(self, sizeof(self)) == ESP_OK) {
+    const bool writable = espix_fs_root_state() == ESPIX_FS_ROOT_RW;
+    if (writable) {
+        mkdir(ESPIX_OTA_BOOT_DIR, 0755);
+    }
+    if (!writable) {
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "no writable rootfs; this image is not archived in /boot");
+    } else if (espix_ota_archive_self(self, sizeof(self)) == ESP_OK) {
         espix_klog(ESPIX_KLOG_INFO, TAG, "running %s, archived as /boot/%s",
                    espix_ota_running_slot_name(), self);
     } else {

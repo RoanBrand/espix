@@ -5,11 +5,13 @@
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "esp_littlefs.h"
+#include "esp_partition.h"
 #include "esp_vfs.h"
 
 #include "espix_fs.h"
@@ -135,6 +137,155 @@ static void ensure_skeleton(void)
     }
 }
 
+/*
+ * The root when the rootfs will not mount: an empty "/" that refuses changes,
+ * so the serial console, /dev and /proc still work and nothing is formatted.
+ */
+static int absent_open(void *ctx, const char *path, int flags, int mode)
+{
+    (void)ctx; (void)path; (void)flags; (void)mode;
+    errno = ENOENT;
+    return -1;
+}
+
+static int absent_stat(void *ctx, const char *path, struct stat *st)
+{
+    (void)ctx;
+    if (strcmp(path, "/") != 0) {
+        errno = ENOENT;
+        return -1;
+    }
+    memset(st, 0, sizeof(*st));
+    st->st_mode = S_IFDIR | 0755;
+    return 0;
+}
+
+static DIR *absent_opendir(void *ctx, const char *name)
+{
+    (void)ctx;
+    if (strcmp(name, "/") != 0) {
+        errno = ENOENT;
+        return NULL;
+    }
+    DIR *d = calloc(1, sizeof(DIR));
+    if (d == NULL) {
+        errno = ENOMEM;
+    }
+    return d;
+}
+
+static struct dirent *absent_readdir(void *ctx, DIR *d)
+{
+    (void)ctx; (void)d;
+    return NULL;
+}
+
+static int absent_readdir_r(void *ctx, DIR *d, struct dirent *e,
+                            struct dirent **out)
+{
+    (void)ctx; (void)d; (void)e;
+    *out = NULL;
+    return 0;
+}
+
+static int absent_closedir(void *ctx, DIR *d)
+{
+    (void)ctx;
+    free(d);
+    return 0;
+}
+
+static const esp_vfs_dir_ops_t s_absent_dir = {
+    .stat_p      = absent_stat,
+    .opendir_p   = absent_opendir,
+    .readdir_p   = absent_readdir,
+    .readdir_r_p = absent_readdir_r,
+    .closedir_p  = absent_closedir,
+};
+
+static const esp_vfs_fs_ops_t s_absent_ops = {
+    .open_p = absent_open,
+    .dir    = &s_absent_dir,
+};
+
+static int s_absent_ctx;            /* identity only */
+
+static const esp_partition_t *root_partition(const char *label)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                    ESP_PARTITION_SUBTYPE_ANY, label);
+}
+
+/* Never formatted: all 0xFF where littlefs keeps its two superblocks. */
+static bool partition_blank(const esp_partition_t *part)
+{
+    uint32_t buf[64];
+
+    for (size_t off = 0; off < 2 * 4096 && off < part->size; off += sizeof(buf)) {
+        if (esp_partition_read(part, off, buf, sizeof(buf)) != ESP_OK) {
+            return false;
+        }
+        for (size_t i = 0; i < sizeof(buf) / sizeof(buf[0]); i++) {
+            if (buf[i] != 0xFFFFFFFFu) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool espix_fs_partition_blank(const char *label)
+{
+    const esp_partition_t *part = root_partition(label);
+    return part != NULL && partition_blank(part);
+}
+
+static const char *mount_reason(int why)
+{
+    switch (why) {
+    case EBADMSG: return "it is corrupt";
+    case EIO:     return "the flash could not be read";
+    case EINVAL:  return "its superblock or size does not fit the partition";
+    case ENOMEM:  return "out of memory";
+    case 0:       return "no reason given";
+    default:      return strerror(why);
+    }
+}
+
+espix_fs_root_t espix_fs_root_state(void)
+{
+    if (!s_mounted) {
+        return ESPIX_FS_ROOT_ABSENT;
+    }
+    return espix_vfs_read_only("/") ? ESPIX_FS_ROOT_RO : ESPIX_FS_ROOT_RW;
+}
+
+esp_err_t espix_fs_mkfs(const char *label)
+{
+    if (label == NULL || strcmp(label, ESPIX_FS_ROOT_PARTITION) != 0) {
+        return ESP_ERR_NOT_FOUND;
+    }
+    if (s_mounted) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_err_t err = esp_littlefs_format(label);
+    espix_klog(err == ESP_OK ? ESPIX_KLOG_INFO : ESPIX_KLOG_ERROR, TAG,
+               "mkfs %s: %s", label, err == ESP_OK ? "done" : esp_err_to_name(err));
+    return err;
+}
+
+/* What the root is when there is no rootfs. Never fails boot over it. */
+static esp_err_t mount_absent(void)
+{
+    const esp_err_t err = espix_vfs_register_root(&s_absent_ops, &s_absent_ctx);
+    if (err != ESP_OK) {
+        return err;
+    }
+    espix_vfs_root_set_read_only(true);
+    (void)espix_fs_wake_init();
+    return ESP_OK;
+}
+
 esp_err_t espix_fs_mount_root(void)
 {
     if (s_mounted) {
@@ -161,27 +312,51 @@ esp_err_t espix_fs_mount_root(void)
      *
      * base_path is "" rather than NULL so the port's F_GETPATH answers with
      * the same absolute paths espix uses.
+     *
+     * Only a blank partition is formatted, which is first boot. A filesystem
+     * that will not mount is left as it is, as Linux leaves a root it cannot
+     * mount: the files may still be recoverable, and `mkfs` is the user's call.
      */
-    const esp_vfs_littlefs_conf_t conf = {
+    esp_vfs_littlefs_conf_t conf = {
         .base_path              = "",
         .partition_label        = ESPIX_FS_ROOT_PARTITION,
-        .format_if_mount_failed = true,
+        .format_if_mount_failed = false,
         .grow_on_mount          = true,
     };
 
     const esp_vfs_fs_ops_t *lower_ops = NULL;
     void                   *lower_ctx = NULL;
 
+    errno = 0;
     esp_err_t err = esp_littlefs_mount(&conf, &lower_ops, &lower_ctx);
     if (err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_ERROR, TAG, "rootfs mount failed: %s",
-                   esp_err_to_name(err));
-        return err;
+        const int why = errno;
+        const esp_partition_t *part = root_partition(ESPIX_FS_ROOT_PARTITION);
+
+        if (part != NULL && partition_blank(part)) {
+            espix_klog(ESPIX_KLOG_INFO, TAG, "%s is blank; creating a filesystem",
+                       ESPIX_FS_ROOT_PARTITION);
+            conf.format_if_mount_failed = true;
+            err = esp_littlefs_mount(&conf, &lower_ops, &lower_ctx);
+        } else if (part == NULL) {
+            espix_klog(ESPIX_KLOG_ERROR, TAG, "no partition named %s",
+                       ESPIX_FS_ROOT_PARTITION);
+        } else {
+            espix_klog(ESPIX_KLOG_ERROR, TAG, "rootfs will not mount: %s",
+                       mount_reason(why));
+        }
     }
 
     /* Before the root is registered, so the first open cannot race the table's
      * mutex being created. */
     espix_synth_init();
+
+    if (err != ESP_OK) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG,
+                   "running without a rootfs; nothing was formatted. "
+                   "`mkfs %s` makes a new, empty one", ESPIX_FS_ROOT_PARTITION);
+        return mount_absent();
+    }
 
     err = espix_vfs_register_root(lower_ops, lower_ctx);
     if (err != ESP_OK) {

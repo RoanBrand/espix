@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Add a custom-attribute API and a mount-only entry point to the downloaded
-joltwallet/littlefs.
+joltwallet/littlefs, and make its mount report errors instead of asserting.
 
 Why this exists
 ---------------
@@ -94,7 +94,9 @@ MOUNT_ADDITION = '''esp_err_t esp_littlefs_mount(const esp_vfs_littlefs_conf_t *
 
     esp_err_t err = esp_littlefs_init(conf, &index);
     if (err != ESP_OK) {
+        const int why = errno;
         ESP_LOGE(ESP_LITTLEFS_TAG, "Failed to initialize LittleFS");
+        errno = why;
         return err;
     }
 
@@ -176,6 +178,9 @@ esp_err_t esp_littlefs_removeattr(const char *partition_label, const char *path,
  *                  argument.
  *
  * @return ESP_OK, or the error esp_vfs_littlefs_register() would have given.
+ *         When the mount itself failed, errno says why: EBADMSG for a corrupt
+ *         filesystem, EIO for a flash error, EINVAL for a bad superblock or a
+ *         partition smaller than the filesystem.
  */
 esp_err_t esp_littlefs_mount(const esp_vfs_littlefs_conf_t *conf,
                              const esp_vfs_fs_ops_t **out_ops, void **out_ctx);
@@ -247,6 +252,52 @@ esp_err_t esp_littlefs_removeattr(const char *partition_label, const char *path,
 }
 
 '''
+
+# A failed mount says why in errno, so the caller can name the reason.
+MOUNT_ERR_ANCHOR = '''        if (res != LFS_ERR_OK) {
+            ESP_LOGE(ESP_LITTLEFS_TAG, "mount failed, %s (%i)", esp_littlefs_errno(res), res);
+            err = ESP_FAIL;
+            goto exit;
+        }'''
+
+MOUNT_ERR_REPLACEMENT = '''        if (res != LFS_ERR_OK) {
+            ESP_LOGE(ESP_LITTLEFS_TAG, "mount failed, %s (%i)", esp_littlefs_errno(res), res);
+            errno = lfs_errno_remap(res);   /* espix: the mount's reason */
+            err = ESP_FAIL;
+            goto exit;
+        }'''
+
+MARK_MOUNT_ERR = "espix: the mount's reason"
+
+# lfs_fs_grow() asserts when the partition is smaller than the filesystem, which
+# is what a shrunken partition table produces. Refuse the mount instead.
+GROW_ANCHOR = '''            {
+                res = lfs_fs_grow(efs->fs, efs->partition->size / efs->cfg.block_size);
+            }
+            if (res != LFS_ERR_OK) {
+                ESP_LOGE(ESP_LITTLEFS_TAG, "FS grow failed, %s (%i)", esp_littlefs_errno(res), res);
+                err = ESP_FAIL;
+                goto exit;
+            }'''
+
+GROW_REPLACEMENT = '''            {
+                const lfs_size_t part_blocks = efs->partition->size / efs->cfg.block_size;
+                if (part_blocks < efs->fs->block_count) {    /* espix: never shrink */
+                    ESP_LOGE(ESP_LITTLEFS_TAG, "filesystem has %u blocks, its partition %u",
+                             (unsigned)efs->fs->block_count, (unsigned)part_blocks);
+                    res = LFS_ERR_INVAL;
+                } else {
+                    res = lfs_fs_grow(efs->fs, part_blocks);
+                }
+            }
+            if (res != LFS_ERR_OK) {
+                ESP_LOGE(ESP_LITTLEFS_TAG, "FS grow failed, %s (%i)", esp_littlefs_errno(res), res);
+                errno = lfs_errno_remap(res);
+                err = ESP_FAIL;
+                goto exit;
+            }'''
+
+MARK_GROW = "espix: never shrink"
 
 
 def die(msg):
@@ -335,6 +386,10 @@ def main():
                      MARK_ATTRS),
         insert_after(source, MOUNT_ANCHOR, MOUNT_ADDITION, "source mount",
                      MARK_MOUNT),
+        insert_after(source, MOUNT_ERR_ANCHOR, "", "mount errno",
+                     MARK_MOUNT_ERR, replacement=MOUNT_ERR_REPLACEMENT),
+        insert_after(source, GROW_ANCHOR, "", "grow guard",
+                     MARK_GROW, replacement=GROW_REPLACEMENT),
     ]
 
     if any(done):

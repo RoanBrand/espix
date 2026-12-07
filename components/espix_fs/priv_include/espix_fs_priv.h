@@ -177,6 +177,10 @@ const espix_fs_meta_ops_t *espix_vfs_meta_ops(const char *abs_path);
  */
 bool espix_vfs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid);
 
+/* Changes to the root, or to the mount holding a path, answer EROFS. */
+void espix_vfs_root_set_read_only(bool read_only);
+bool espix_vfs_read_only(const char *abs_path);
+
 /* True once espix_fs_mount_dead() has marked a mount's device gone. fat.c asks
  * before syncing a volume on unmount, which is the write that would otherwise go
  * through a released block device. */

@@ -286,6 +286,11 @@ static esp_err_t attr_store(const char *abs_path, const struct stat *st,
         return ESP_ERR_NOT_ALLOWED;
     }
 
+    if (espix_vfs_read_only(abs_path)) {
+        errno = EROFS;
+        return ESP_FAIL;
+    }
+
     espix_fs_posix_attr_t rule;
     attr_from_rule(abs_path, st, &rule);
 

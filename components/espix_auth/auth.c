@@ -1727,29 +1727,37 @@ esp_err_t espix_auth_init(void)
      * is a rounding error against the 20000 a login pays. */
     pbkdf2_selftest();
 
+    /* Nothing is written to a root that cannot take it; boot goes on without. */
+    const bool writable = espix_fs_root_state() == ESPIX_FS_ROOT_RW;
+
     if (find_record(DEFAULT_USER, &rec)) {
         /* Detect the shipped password so we can nag, without storing a marker:
          * verifying it is cheap and cannot be wrong. */
         s_is_default = espix_auth_verify(DEFAULT_USER, DEFAULT_PASS);
+    } else if (!writable) {
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "no writable rootfs: no accounts, only the serial console");
     } else {
         const esp_err_t err = write_record(DEFAULT_USER, DEFAULT_PASS,
                                            ESPIX_UID_FIRST, ESPIX_UID_FIRST,
                                            DEFAULT_HOME);
         if (err != ESP_OK) {
             espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot create %s: %s",
-                       PASSWD_PATH, esp_err_to_name(err));
-            return err;
+                       PASSWD_PATH, strerror(errno));
+        } else {
+            s_is_default = true;
+            espix_klog(ESPIX_KLOG_INFO, TAG, "created %s with user '%s'",
+                       PASSWD_PATH, DEFAULT_USER);
         }
-        s_is_default = true;
-        espix_klog(ESPIX_KLOG_INFO, TAG, "created %s with user '%s'",
-                   PASSWD_PATH, DEFAULT_USER);
     }
 
     /* Every boot, not only the one that creates the account: the record and the
      * directory are separate pieces of state, and a filesystem replaced under a
      * surviving /etc/passwd would otherwise leave the account homeless. Cheap --
      * mkdir returning EEXIST is the usual answer. */
-    ensure_home(DEFAULT_HOME, ESPIX_UID_FIRST);
+    if (writable) {
+        ensure_home(DEFAULT_HOME, ESPIX_UID_FIRST);
+    }
 
     /*
      * root, locked.
@@ -1760,20 +1768,22 @@ esp_err_t espix_auth_init(void)
      * console never authenticated in the first place. `passwd root` from the
      * console would unlock it, which is a deliberate act and reads like one.
      */
-    if (!find_record(ROOT_USER, &rec)) {
+    if (writable && !find_record(ROOT_USER, &rec)) {
         const esp_err_t err = write_record(ROOT_USER, NULL, ESPIX_UID_ROOT,
                                            ESPIX_UID_ROOT, ROOT_HOME);
         if (err != ESP_OK) {
             espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot add '%s' to %s: %s",
-                       ROOT_USER, PASSWD_PATH, esp_err_to_name(err));
-            return err;
+                       ROOT_USER, PASSWD_PATH, strerror(errno));
+        } else {
+            espix_klog(ESPIX_KLOG_INFO, TAG, "added locked account '%s' (uid %d)",
+                       ROOT_USER, ESPIX_UID_ROOT);
         }
-        espix_klog(ESPIX_KLOG_INFO, TAG, "added locked account '%s' (uid %d)",
-                   ROOT_USER, ESPIX_UID_ROOT);
     }
 
-    ensure_groups();
-    ensure_sudoers();
+    if (writable) {
+        ensure_groups();
+        ensure_sudoers();
+    }
 
     /*
      * Nobody but root reads this file directly.
@@ -1785,7 +1795,7 @@ esp_err_t espix_auth_init(void)
      * opens the file: lookups, logins and `passwd` all come through here and
      * raise privilege for the open.
      */
-    const esp_err_t mode_err = espix_fs_chmod(PASSWD_PATH, 0600);
+    const esp_err_t mode_err = writable ? espix_fs_chmod(PASSWD_PATH, 0600) : ESP_OK;
     if (mode_err != ESP_OK) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "cannot restrict %s: %s",
                    PASSWD_PATH, esp_err_to_name(mode_err));
