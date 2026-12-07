@@ -281,10 +281,20 @@ check_build_matches() {
     return 1
 }
 
+# A board may start the desktop and VNC at boot (/etc/units). They hold internal
+# RAM the suites need, and the screen suites start them themselves.
+stop_screen() {
+    dev_run "desktop stop" >/dev/null 2>&1
+    dev_run "vnc stop" >/dev/null 2>&1
+    dev_run "display stop" >/dev/null 2>&1
+    return 0
+}
+
 # One session for the whole preflight: the health baseline and the test app,
 # which between them used to cost four logins before a single assertion ran.
 if dev_session_start; then
     check_build_matches || { dev_session_stop; exit 2; }
+    stop_screen
     dev_health_begin
     # The test app goes over once, here, before any worker exists. Four suites
     # used to sync it themselves, which is a race the moment two of them run at
@@ -341,6 +351,7 @@ else
     printf '  %s no preflight session; health baseline taken over one-shots\n' \
            "$(_espix_dim note:)"
     check_build_matches || exit 2
+    stop_screen
     dev_health_begin
 fi
 
