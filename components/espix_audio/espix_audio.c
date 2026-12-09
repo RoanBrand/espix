@@ -683,6 +683,8 @@ struct espix_audio_stream {
     int                  volume;      /* 0-100, this stream's own level */
     bool                 mute;        /* kept apart from volume, so unmute restores */
     volatile bool        stop;        /* no further writes; the owner will close */
+    uint8_t             *pend;        /* a block being filled from the ring */
+    size_t               pend_len;
     void                *owner;       /* the task that opened it; see the reaper */
 };
 
@@ -756,7 +758,6 @@ static void mixer_task(void *arg)
 {
     (void)arg;
     int16_t *out = malloc(MIX_BYTES);
-    int16_t *in  = malloc(MIX_BYTES);
 
     /*
      * End to end instrumentation, and it is the wall clock or it is nothing.
@@ -776,7 +777,7 @@ static void mixer_task(void *arg)
     uint32_t iters  = 0, full = 0, part = 0;
 #endif
 
-    while (out != NULL && in != NULL && !s_mixer_stop) {
+    while (out != NULL && !s_mixer_stop) {
         memset(out, 0, MIX_BYTES);
 
         /*
@@ -798,37 +799,30 @@ static void mixer_task(void *arg)
                 continue;
             }
             /*
-             * A timeout, and it is the fix, not a tweak.
+             * A staging block per stream, filled from the ring and mixed only
+             * when it is whole.
              *
-             * The ring is created with STREAM_CHUNK as its trigger level --
-             * which is what unblocks a *waiting* receiver -- and 0 as the
-             * timeout means never waiting, so the level never applied and this
-             * read whatever happened to be there. A producer writing blocks
-             * smaller than MIX_BYTES then had its audio laid into the front of
-             * each output block with silence behind it: half of every block was
-             * gap, which is heard as the sound stretching and doubling over
-             * itself, and it is why the sink's callback reported the ring dry
-             * on a third of its calls while the link itself ran at exactly
-             * realtime.
-             *
-             * Waiting for the level is what makes the producer's block size its
-             * own business. The timeout is what keeps a genuine gap a gap: four
-             * ticks is comfortably longer than the block period of anything
-             * here, and a stream that really has nothing still contributes
-             * silence rather than holding the others back.
+             * The producer's block size is its own business -- the engine's
+             * tone writes 512 frames, an app may write 1024, a decoder
+             * anything -- and a short read must not become a short block with
+             * silence behind it. That was the rasp: the old receive took
+             * whatever the ring had after a few ticks, mixed it into the
+             * front of a full block and padded the rest, so a 512-frame
+             * producer got half of every block as gap.
              */
-            const size_t n = xStreamBufferReceive(st->sb, in, MIX_BYTES,
-                                                  pdMS_TO_TICKS(4));
-            if (n > 0) {
+            if (st->pend_len < MIX_BYTES) {
+                st->pend_len += xStreamBufferReceive(st->sb, st->pend + st->pend_len,
+                                                     MIX_BYTES - st->pend_len,
+                                                     pdMS_TO_TICKS(1));
+            }
+            if (st->pend_len >= MIX_BYTES) {
                 any = true;
 #if CONFIG_ESPIX_AUDIO_TRACE
-                if (n < MIX_BYTES) {
-                    part++;
-                } else {
-                    full++;
-                }
+                full++;
 #endif
-                mix_add(out, in, n / 4, st->mute ? 0 : st->volume);
+                mix_add(out, (const int16_t *)st->pend, MIX_FRAMES,
+                        st->mute ? 0 : st->volume);
+                st->pend_len = 0;
             }
             s_mixing = NULL;
         }
@@ -878,7 +872,6 @@ static void mixer_task(void *arg)
     }
 
     free(out);
-    free(in);
     espix_task_exited(&s_mixer_exit);
 }
 
@@ -968,8 +961,13 @@ espix_audio_stream_t *espix_audio_stream_open(const espix_audio_format_t *fmt)
      * task to whoever needs it -- see espix_pm_task_gone for the same shape.
      */
     st->owner  = (void *)xTaskGetCurrentTaskHandle();
+    st->pend   = heap_caps_malloc(MIX_BYTES, MALLOC_CAP_SPIRAM);
     st->sb     = xStreamBufferCreateWithCaps(STREAM_RING, STREAM_CHUNK, MALLOC_CAP_SPIRAM);
-    if (st->sb == NULL) {
+    if (st->pend == NULL || st->sb == NULL) {
+        if (st->sb != NULL) {
+            vStreamBufferDeleteWithCaps(st->sb);
+        }
+        free(st->pend);
         free(st);
         return NULL;
     }
@@ -993,6 +991,7 @@ espix_audio_stream_t *espix_audio_stream_open(const espix_audio_format_t *fmt)
     if (!espix_task_exit_init(&s_mixer_exit)) {
         s_streams[slot] = NULL;
         vStreamBufferDeleteWithCaps(st->sb);
+        free(st->pend);
         free(st);
         return NULL;
     }
@@ -1007,6 +1006,7 @@ espix_audio_stream_t *espix_audio_stream_open(const espix_audio_format_t *fmt)
         s_mixer_up        = false;
         s_streams[slot]   = NULL;
         vStreamBufferDeleteWithCaps(st->sb);
+        free(st->pend);
         free(st);
         return NULL;
     }
@@ -1142,6 +1142,7 @@ esp_err_t espix_audio_stream_close(espix_audio_stream_t *st)
     }
     vStreamBufferDeleteWithCaps(st->sb);
     audio_asrc_free(st->asrc);
+    free(st->pend);
     free(st);
 
     if (stream_any_open()) {
