@@ -54,7 +54,9 @@ fi
 
 incs=(-I"$root/user/include" -I"$root/user/include/common" -include "$root/cmake/offt64.h")
 # picolibc's headers declare the pthread subset IDF implements; libespix implements barriers and spinlocks too.
-posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -DESPIX_POSIX_APP=1)
+# __ESPIX__ names the platform, as __ZEPHYR__ and __NuttX__ do for theirs: it is what a ported library's
+# platform chain tests, rather than guessing from __unix__ that espix has every Unix call.
+posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -DESPIX_POSIX_APP=1 -D__ESPIX__=1)
 
 if [[ $target == esp32s31 ]]; then
     # No PIE or hardware-loop extensions: only core 1 has them.

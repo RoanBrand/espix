@@ -149,7 +149,8 @@ os_opt=()
 [[ -f "$os_names" ]] && os_opt=(--os-names "$os_names")
 exports="$root/user/libc.exports.$target"
 split="$out/split"
-deps=("$out/lib/libc.a" "$espix_lib" "$root/tools/libc-split.py" "$root/user/libc.dynlist" "$0")
+deps=("$out/lib/libc.a" "$espix_lib" "$root/tools/libc-split.py" "$root/user/libc.dynlist"
+      "$root/user/libgcc/divdi3.c" "$0")
 [[ -f "$os_names" ]] && deps+=("$os_names")
 [[ -f "$espix_pic" ]] && deps+=("$espix_pic")
 if [[ $update_exports == no && -f "$split/libc.so" &&
@@ -205,6 +206,11 @@ else
     for m in "$rt"/gcc/*.o; do
         if pos_dep "$m"; then rm -f "$m"; fi
     done
+    # 64-bit division, which libgcc's and compiler-rt's own helpers both lose to the
+    # filter above (they are built with absolute relocations), leaving __udivmoddi4
+    # undefined in the first shared object that divides a 64-bit value. One PIC
+    # implementation, carried by each such object as libgcc's own would be.
+    "$gcc" "${arch[@]}" -fPIC -Os -Wall -c "$root/user/libgcc/divdi3.c" -o "$rt/gcc/divdi3.o"
     rm -f "$split/libgcc-pic.a" "$split/librt-pic.a"
     "$bin/${tool}ar" rcs "$split/libgcc-pic.a" "$rt"/gcc/*.o
     rtlibs=("$split/libgcc-pic.a")

@@ -1,25 +1,12 @@
-/* Compiler helpers libc.so needs that neither libgcc nor compiler-rt builds position-independent here. */
+/*
+ * Compiler helpers libc.so needs that neither libgcc nor compiler-rt builds
+ * position-independent here. The 64-bit division helpers are not among them any
+ * more: they live in user/libgcc/divdi3.c, in libgcc-pic.a, so that a shared
+ * object that divides a 64-bit value carries them itself rather than binding to
+ * libc.so for them.
+ */
 #ifdef ESPIX_LIBC_SO
 #pragma GCC visibility push(hidden)
-
-unsigned long long __udivdi3(unsigned long long a, unsigned long long b);
-unsigned long long __umoddi3(unsigned long long a, unsigned long long b);
-
-long long __divdi3(long long a, long long b)
-{
-    const unsigned long long ua = (a < 0) ? -(unsigned long long)a : (unsigned long long)a;
-    const unsigned long long ub = (b < 0) ? -(unsigned long long)b : (unsigned long long)b;
-    const unsigned long long q = __udivdi3(ua, ub);
-    return ((a < 0) != (b < 0)) ? -(long long)q : (long long)q;
-}
-
-long long __moddi3(long long a, long long b)
-{
-    const unsigned long long ua = (a < 0) ? -(unsigned long long)a : (unsigned long long)a;
-    const unsigned long long ub = (b < 0) ? -(unsigned long long)b : (unsigned long long)b;
-    const unsigned long long r = __umoddi3(ua, ub);
-    return (a < 0) ? -(long long)r : (long long)r;
-}
 
 int __ffssi2(int x)
 {
