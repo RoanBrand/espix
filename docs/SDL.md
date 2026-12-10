@@ -62,6 +62,16 @@ window, over VNC.
 Threads (pthreads), timers, the filesystem, signals and the dynapi table are
 SDL's own.
 
+Sound effects and music that an app asks SDL_mixer for (`Mix_*`) come from a
+second shared object, `libSDL2_mixer.so.2`, built beside SDL2 by
+`tools/fetch-sdl2mixer.py` and `tools/build-sdl2mixer-so.sh` (2.8.1, 181 KB of
+code) and linked with `espix_sdl2_mixer(<target>)` from
+`cmake/espix-sdl2.cmake`. Its vendored decoders are the ones built -- WAV,
+FLAC (dr_flac), MP3 (minimp3), OGG (stb_vorbis) -- so it needs no system codec;
+the codecs it could load from the system and its MIDI synth are not built.
+MIDI-only music is therefore silent, as it is in the native Doom. A tone
+through `Mix_QuickLoad_RAW` plays on the ES8311.
+
 Audio is the espix driver (`user/sdl2/SDL_espixaudio.c`) on
 `espix_audio_stream`: one output device, 16-bit stereo at 44.1 kHz (the engine
 adopts the format if the sink can, or converts; SDL converts the app's), and

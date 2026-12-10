@@ -10,6 +10,25 @@
 
 set(ESPIX_SDL2_DIR "${ESPIX_ROOT}/external/sdl2")
 
+# SDL_mixer for a POSIX app, as /lib/libSDL2_mixer.so.<major>
+# (tools/build-sdl2mixer-so.sh): the satellite library SDL games use for sound
+# effects and music. It links SDL2, so an app that uses it links both.
+set(ESPIX_SDL2MIXER_DIR "${ESPIX_ROOT}/external/sdl2mixer")
+
+function(espix_sdl2_mixer target)
+    if(NOT EXISTS "${ESPIX_SDL2MIXER_DIR}/include/SDL_mixer.h")
+        message(FATAL_ERROR "espix_sdl2_mixer: no SDL_mixer at ${ESPIX_SDL2MIXER_DIR}; tools/fetch-sdl2mixer.py fetches it")
+    endif()
+    execute_process(COMMAND "${ESPIX_ROOT}/tools/build-sdl2mixer-so.sh" ${ESPIX_TARGET} RESULT_VARIABLE rc)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "espix_sdl2_mixer: tools/build-sdl2mixer-so.sh ${ESPIX_TARGET} failed")
+    endif()
+    target_include_directories(${target} PRIVATE "${ESPIX_SDL2MIXER_DIR}/include")
+    target_link_libraries(${target} PRIVATE
+        "${ESPIX_ROOT}/build-sdl2mixer-${ESPIX_TARGET}/libSDL2_mixer.so")
+    espix_sdl2(${target})
+endfunction()
+
 function(espix_sdl2 target)
     if(NOT EXISTS "${ESPIX_SDL2_DIR}/include/SDL.h")
         message(FATAL_ERROR "espix_sdl2: no SDL2 at ${ESPIX_SDL2_DIR}; tools/fetch-sdl2.py fetches it")

@@ -250,7 +250,8 @@ fi
 # The shared libraries beside it, only when an app staged for this target links one
 # (cmake/espix-lvgl.cmake, cmake/espix-sdl2.cmake).
 readelf=$("$root/tools/espix-cc" --target="$target" --tool=readelf)
-for so in "$root/build-lvgl-$target/liblvgl.so.staged" "$root/build-sdl2-$target/libSDL2.so.staged"; do
+for so in "$root/build-lvgl-$target/liblvgl.so.staged" "$root/build-sdl2-$target/libSDL2.so.staged" \
+          "$root/build-sdl2mixer-$target/libSDL2_mixer.so.staged"; do
     [ -f "$so" ] || continue
     soname=$("$readelf" -d "$so" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
     [ -n "$soname" ] || continue
