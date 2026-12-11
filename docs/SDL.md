@@ -72,6 +72,12 @@ the codecs it could load from the system and its MIDI synth are not built.
 MIDI-only music is therefore silent, as it is in the native Doom. A tone
 through `Mix_QuickLoad_RAW` plays on the ES8311.
 
+`libSDL2_net.so.2` is the third: SDL's TCP and UDP sockets (`SDLNet_*`), 7 KB of
+code, built by `tools/fetch-sdl2net.py` and `tools/build-sdl2net-so.sh` and
+linked with `espix_sdl2_net(<target>)`. Its one patch is the reverse resolver
+`SDLNet_ResolveIP` asks for and espix does not have: it returns the numeric
+address.
+
 Audio is the espix driver (`user/sdl2/SDL_espixaudio.c`) on
 `espix_audio_stream`: one output device, 16-bit stereo at 44.1 kHz (the engine
 adopts the format if the sink can, or converts; SDL converts the app's), and

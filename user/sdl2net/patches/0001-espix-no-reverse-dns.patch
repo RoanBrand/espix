@@ -1,0 +1,18 @@
+--- a/SDLnet.c
++++ b/SDLnet.c
+@@ -209,10 +209,15 @@
+     struct hostent *hp;
+     struct in_addr in;
+ 
++#if defined(__ESPIX__)
++    /* No reverse resolver here: the numeric address is the answer. */
++    (void)hp;
++#else
+     hp = gethostbyaddr((const char *)&ip->host, sizeof(ip->host), AF_INET);
+     if ( hp != NULL ) {
+         return hp->h_name;
+     }
++#endif
+ 
+     in.s_addr = ip->host;
+     return inet_ntoa(in);

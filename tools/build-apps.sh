@@ -251,7 +251,8 @@ fi
 # (cmake/espix-lvgl.cmake, cmake/espix-sdl2.cmake).
 readelf=$("$root/tools/espix-cc" --target="$target" --tool=readelf)
 for so in "$root/build-lvgl-$target/liblvgl.so.staged" "$root/build-sdl2-$target/libSDL2.so.staged" \
-          "$root/build-sdl2mixer-$target/libSDL2_mixer.so.staged"; do
+          "$root/build-sdl2mixer-$target/libSDL2_mixer.so.staged" \
+          "$root/build-sdl2net-$target/libSDL2_net.so.staged"; do
     [ -f "$so" ] || continue
     soname=$("$readelf" -d "$so" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
     [ -n "$soname" ] || continue
