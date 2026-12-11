@@ -148,7 +148,13 @@ Haiku, the PSP, the 3DS and the PS2.
 - **Clipboard.** espix has none yet ([ROADMAP.md](ROADMAP.md)).
 - **`SDL_LoadObject`.** `dlopen()` inside an app is a stub by design
   ([ROADMAP.md](ROADMAP.md) has the loader it would need).
-
+- **MIDI music.** SDL_mixer's MIDI needs a synth -- FluidSynth or TiMidity with
+  a soundfont or GUS patches, or a native MIDI device -- and espix has none;
+  the native Doom's music is a stub too. `esp_midi` is an IDF component, not an
+  SDL_mixer plugin, and its SF2 is over 1 MB, so it waits for a rootfs that can
+  carry it. The Linux-like shape would be a kernel MIDI service (a synth plus a
+  raw-MIDI API) with a `Mix_MusicInterface` on top; for Doom alone an OPL
+  emulator with the WAD's GENMIDI is the small route, with no soundfont.
 - **The S3.** Without an MMU a library's writable data is every process's, and
   SDL2 has ~23 KB of globals with no per-process handle. LVGL's `lv_global_t`
   is one (`user/lvgl`); SDL2's is not, so it would need a refactor of SDL

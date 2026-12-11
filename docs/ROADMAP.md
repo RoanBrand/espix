@@ -948,6 +948,11 @@ Phase 1 (Bluetooth speaker playback) is built; [AUDIO.md](AUDIO.md) has what it
 is and what it is not. These are the things it needs next, roughly in the order
 they block.
 
+- **MIDI, if an app needs it.** SDL_mixer's MIDI wants a synth, and espix has
+  none: `esp_midi` (an IDF SF2 synth) would need a kernel service with a
+  raw-MIDI API and an SDL_mixer music interface, plus an SF2 over 1 MB
+  ([SDL.md](SDL.md#what-is-not-there)). For Doom alone, an OPL emulator and the
+  WAD's GENMIDI avoid the soundfont. Both wait for a rootfs with room.
 - **A source layer with read-ahead, above the filesystem.** The engine reads PCM
   with `read()` into a 32 kB chunk it owns in PSRAM, which is correct but
   blocking: the decoder waits on the filesystem, and the filesystem is slow
