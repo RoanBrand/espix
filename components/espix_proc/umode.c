@@ -551,14 +551,21 @@ static int fault_signal(uint32_t code)
 }
 
 /* To the app's handler for the fault's signal, or the end of the process. */
-static void fault(espix_um_thread_t *t, RvExcFrame *f, uint32_t code)
+static void fault(espix_um_thread_t *t, RvExcFrame *f, uint32_t code, uint32_t need)
 {
     espix_proc_slot_t *const slot = t->slot;
     const int sig = fault_signal(code);
     if (espix_um_sig_fault(t, f, sig)) {
         return;
     }
-    const char *what = (sig == SIGILL) ? "Illegal instruction" : (sig == SIGBUS) ? "Bus error"
+    /*
+     * A page the region should have mapped but the frame pool could not fill
+     * is not a bad address: the process ran out of memory, and saying so is the
+     * difference between a bug report and a hunt.
+     */
+    const bool oom = (need != 0) && espix_um_va_reserved(t->proc->as, f->mtval, need);
+    const char *what = oom ? "Out of memory"
+                     : (sig == SIGILL) ? "Illegal instruction" : (sig == SIGBUS) ? "Bus error"
                      : (sig == SIGTRAP) ? "Trace/breakpoint trap" : "Segmentation fault";
 
     espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: %s at pc 0x%08x, address 0x%08x (mcause %u)",
@@ -589,7 +596,7 @@ static void fault(espix_um_thread_t *t, RvExcFrame *f, uint32_t code)
         espix_eprintf(slot->info.session, "%s: ra in %s +0x%x\n", slot->info.name, lib,
                       (unsigned)(f->ra - libbase));
     }
-    espix_um_exit_sig(t, sig);
+    espix_um_exit_sig(t, oom ? SIGKILL : sig);
 }
 
 void espix_um_resume(RvExcFrame *u, uint32_t ms, espix_um_thread_t *t) __attribute__((noreturn));
@@ -638,7 +645,7 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
         t->fpu_used = true;
         fs_set(3);
     } else if (need == 0 || !espix_um_fault(t->proc->as, u->mtval, need)) {
-        fault(t, u, code);
+        fault(t, u, code, need);
     }
     espix_um_resume(u, (uint32_t)u + RV_STK_FRMSZ, t);
 }
@@ -810,7 +817,7 @@ static bool amo_emulate(espix_um_thread_t *t, RvExcFrame *u)
     volatile uint32_t *const k = (va & 3) ? NULL : espix_um_user_pin(p->as, va, PTE_W);
     if (k == NULL) {
         u->mtval = va;
-        fault(t, u, (va & 3) ? 6 : 15);
+        fault(t, u, (va & 3) ? 6 : 15, PTE_W);
         return true;
     }
     uint32_t old = *k, new;

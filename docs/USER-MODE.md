@@ -220,7 +220,7 @@ monitor.
 | cause | goes to |
 |---|---|
 | `ecall` from U (8) | the syscall dispatcher |
-| page fault (12, 13, 15) | map on touch, copy-on-write, stack growth, or SIGSEGV |
+| page fault (12, 13, 15) | map on touch, copy-on-write, stack growth, or SIGSEGV; a page the pool cannot fill is SIGKILL, reported as out of memory |
 | access fault (1, 5, 7) | SIGSEGV or SIGBUS |
 | illegal instruction (2) | an AMO the loader replaced, done here; else SIGILL |
 | breakpoint, misaligned | SIGTRAP, SIGBUS |
@@ -237,6 +237,11 @@ testsprite2: ra 0x6ffd6df8 sp 0x7ffff8d0 fp 0x0002bf60
 testsprite2: pc in /lib/libc.so +0x4cabc
 testsprite2: ra in /lib/libSDL2.so.2 +0x97df8
 ```
+
+An app's pages come from the kernel's frame pool, shared with everything else,
+and there is no per-app budget yet ([APP-MEMORY.md](APP-MEMORY.md)): an app
+that allocates past the free PSRAM takes the whole board's memory, and its next
+touch is the out-of-memory above rather than a `malloc()` returning NULL.
 
 `addr2line -e build-libc-<target>/split/libc.so 0x4cabc` (and the library's own
 build directory for the `ra`) turns those into functions. An app built with

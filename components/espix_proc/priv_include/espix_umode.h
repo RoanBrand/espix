@@ -198,6 +198,8 @@ void     espix_um_tstack_give(espix_um_as_t *as, uint32_t top);
 
 /* A page fault the app took: true when it was a reserved page, now mapped, and the app can resume. */
 bool  espix_um_fault(espix_um_as_t *as, uint32_t va, uint32_t need);
+/* Whether the address is one a region should have mapped: a bad address or no memory. */
+bool  espix_um_va_reserved(espix_um_as_t *as, uint32_t va, uint32_t need);
 
 
 #endif /* CONFIG_ESPIX_UMODE */

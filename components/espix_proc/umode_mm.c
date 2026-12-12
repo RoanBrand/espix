@@ -1284,6 +1284,20 @@ void espix_um_user_unpin(espix_um_as_t *as)
     frames_free(dead);
 }
 
+/*
+ * Whether a fault's address is one a region should have mapped: the difference
+ * between a bad address and a page the frame pool could not fill. Under the
+ * lock, as reserved() is.
+ */
+bool espix_um_va_reserved(espix_um_as_t *as, uint32_t va, uint32_t need)
+{
+    region_t r;
+    xSemaphoreTake(as->lock, portMAX_DELAY);
+    const bool ok = reserved(as, va, &r) && r.flags != 0 && (r.flags & need) == need;
+    xSemaphoreGive(as->lock);
+    return ok;
+}
+
 bool espix_um_fault(espix_um_as_t *as, uint32_t va, uint32_t need)
 {
     xSemaphoreTake(as->lock, portMAX_DELAY);
