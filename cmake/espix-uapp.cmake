@@ -28,3 +28,9 @@ foreach(tool ar ranlib)
 endforeach()
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 set(ESPIX_UAPP ON)
+
+# A Debug build keeps frame pointers -- a fault's backtrace can walk them -- and
+# the symbols the host's addr2line reads. The default build is -O2, as before.
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(CMAKE_C_FLAGS_DEBUG "-g -O0 -fno-omit-frame-pointer")
+endif()

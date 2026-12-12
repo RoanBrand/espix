@@ -147,6 +147,27 @@ static SemaphoreHandle_t s_lock;        /* the library list, and loading: one lo
 static espix_um_lib_t   *s_libs;
 static bool              s_lingering;
 
+/*
+ * The loaded library an address falls in, for a fault's map: its path and its
+ * base, so a pc or a ra can be read as "lib + offset" and resolved on the host.
+ * Best effort: the list is read without the lock, because a fault may hold it.
+ */
+bool espix_um_lib_at(uint32_t addr, const char **path, uint32_t *base)
+{
+    for (const espix_um_lib_t *l = s_libs; l != NULL; l = l->next) {
+        if (addr >= l->base && addr < l->base + l->span) {
+            if (path != NULL) {
+                *path = l->path;
+            }
+            if (base != NULL) {
+                *base = l->base;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void espix_um_dl_init(void)
 {
     s_lock = xSemaphoreCreateMutex();

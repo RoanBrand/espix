@@ -563,8 +563,32 @@ static void fault(espix_um_thread_t *t, RvExcFrame *f, uint32_t code)
 
     espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: %s at pc 0x%08x, address 0x%08x (mcause %u)",
                (int)slot->info.pid, what, (unsigned)f->mepc, (unsigned)f->mtval, (unsigned)code);
+    /*
+     * The registers the trap saved, and where the pc and ra are: without them a
+     * crash is a bare address, and with them the host can say which function
+     * called which (addr2line on the unstripped library or app).
+     */
+    espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: ra 0x%08x sp 0x%08x fp 0x%08x a0 0x%08x a1 0x%08x",
+               (int)slot->info.pid, (unsigned)f->ra, (unsigned)f->sp, (unsigned)f->s0,
+               (unsigned)f->a0, (unsigned)f->a1);
     espix_eprintf(slot->info.session, "%s: %s (pc 0x%08x, address 0x%08x)\n",
                   slot->info.name, what, (unsigned)f->mepc, (unsigned)f->mtval);
+    espix_eprintf(slot->info.session, "%s: ra 0x%08x sp 0x%08x fp 0x%08x\n",
+                  slot->info.name, (unsigned)f->ra, (unsigned)f->sp, (unsigned)f->s0);
+    const char *lib;
+    uint32_t    libbase;
+    if (espix_um_lib_at(f->mepc, &lib, &libbase)) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: pc in %s +0x%x (base 0x%08x)",
+                   (int)slot->info.pid, lib, (unsigned)(f->mepc - libbase), (unsigned)libbase);
+        espix_eprintf(slot->info.session, "%s: pc in %s +0x%x\n", slot->info.name, lib,
+                      (unsigned)(f->mepc - libbase));
+    }
+    if (espix_um_lib_at(f->ra, &lib, &libbase)) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: ra in %s +0x%x (base 0x%08x)",
+                   (int)slot->info.pid, lib, (unsigned)(f->ra - libbase), (unsigned)libbase);
+        espix_eprintf(slot->info.session, "%s: ra in %s +0x%x\n", slot->info.name, lib,
+                      (unsigned)(f->ra - libbase));
+    }
     espix_um_exit_sig(t, sig);
 }
 

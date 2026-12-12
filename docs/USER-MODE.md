@@ -228,6 +228,21 @@ monitor.
 An app's exit, its faults and its fatal signals end the process from task
 context, as an M-mode app's `exit()` does.
 
+A fault that no handler takes is reported with the trap's registers and the
+library each of `pc` and `ra` is in, so the host can resolve them:
+
+```
+testsprite2: Segmentation fault (pc 0x6ff26abc, address 0x65beb000)
+testsprite2: ra 0x6ffd6df8 sp 0x7ffff8d0 fp 0x0002bf60
+testsprite2: pc in /lib/libc.so +0x4cabc
+testsprite2: ra in /lib/libSDL2.so.2 +0x97df8
+```
+
+`addr2line -e build-libc-<target>/split/libc.so 0x4cabc` (and the library's own
+build directory for the `ra`) turns those into functions. An app built with
+`-DCMAKE_BUILD_TYPE=Debug` keeps frame pointers (`-fno-omit-frame-pointer -g`),
+so its own frames can be walked as well.
+
 ## Shared libraries
 
 **An app names the libraries it needs, and the kernel links them at `exec`**
