@@ -43,6 +43,20 @@ extern "C" {
 /* RGB565. */
 typedef uint16_t espix_px_t;
 
+/*
+ * What a surface's pixels are. RGB565 is the display's own: the canvas, the
+ * window buffers and the RFB encoder are 565 end to end. XRGB8888 is for an
+ * app that renders 888 -- the PPA converts it to 565 on present, in hardware,
+ * so the app does not pay a per-pixel conversion in its own blit.
+ */
+typedef enum {
+    ESPIX_FMT_RGB565   = 0,
+    ESPIX_FMT_XRGB8888 = 1,
+} espix_fmt_t;
+
+/* Bytes a pixel takes in that format. */
+size_t espix_fmt_bpp(espix_fmt_t fmt);
+
 typedef struct {
     int x, y, w, h;
 } espix_rect_t;
@@ -295,11 +309,17 @@ typedef struct espix_surface espix_surface_t;
 espix_surface_t *espix_surface_new(int w, int h);
 /* PSRAM only and zeroed, the pixels starting on an align boundary and filling whole multiples of it. */
 espix_surface_t *espix_surface_new_aligned(int w, int h, size_t align);
+/* The same with a format: RGB565 is the default, XRGB8888 an app's own 888 buffer. */
+espix_surface_t *espix_surface_new_fmt(int w, int h, espix_fmt_t fmt);
+espix_surface_t *espix_surface_new_aligned_fmt(int w, int h, espix_fmt_t fmt, size_t align);
 void             espix_surface_free(espix_surface_t *s);
 
 int         espix_surface_width(const espix_surface_t *s);
 int         espix_surface_height(const espix_surface_t *s);
+espix_fmt_t espix_surface_format(const espix_surface_t *s);
+/* The pixels as 565; an 888 surface's are espix_surface_bytes() and 4 bytes a pixel. */
 espix_px_t *espix_surface_pixels(espix_surface_t *s);
+uint8_t    *espix_surface_bytes(espix_surface_t *s);
 
 /* The compositor and the window's own task both touch these pixels. */
 void        espix_surface_lock(espix_surface_t *s);
@@ -309,7 +329,8 @@ void        espix_surface_unlock(espix_surface_t *s);
 void espix_surface_fill(espix_surface_t *s, espix_rect_t r, espix_px_t px);
 /*
  * Scale the whole of `src` into `dst`, which must already be the size it should
- * end up. Both are RGB565.
+ * end up. `dst` is RGB565 (the canvas or a window's buffer); `src` is 565 or
+ * XRGB8888, which the PPA converts on the way.
  *
  * PPA SRM does it where there is hardware -- the hardware that already does the
  * 1:1 blit, at a size rather than at a copy -- and a nearest-neighbour loop does

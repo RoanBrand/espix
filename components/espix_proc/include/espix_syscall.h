@@ -293,6 +293,7 @@ struct espix_ifaddr {
 struct espix_gfx_fb {
     int32_t  w, h, stride;
     uint32_t pixels;
+    uint32_t fmt;               /* espix_fmt_t; last, so an old caller's 0 is RGB565 */
 };
 
 /* espix_input_event_t, fixed-width. */

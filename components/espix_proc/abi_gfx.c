@@ -682,7 +682,7 @@ void espix_gfx_close(espix_gfx_t *g)
 
 espix_gfx_fb_t espix_gfx_lock(espix_gfx_t *g)
 {
-    espix_gfx_fb_t fb = { 0, 0, 0, NULL };
+    espix_gfx_fb_t fb = { 0, 0, 0, NULL, ESPIX_FMT_RGB565 };
     espix_canvas_t *c;
 
     if (g == NULL || !g->open) {
@@ -769,10 +769,10 @@ void espix_gfx_unlock(espix_gfx_t *g)
     }
 }
 
-espix_gfx_surface_t *espix_gfx_surface_new(int w, int h)
+espix_gfx_surface_t *espix_gfx_surface_new_fmt(int w, int h, espix_fmt_t fmt)
 {
     espix_gfx_surface_t *g;
-    espix_surface_t     *s = espix_surface_new(w, h);
+    espix_surface_t     *s = espix_surface_new_fmt(w, h, fmt);
 
     if (s == NULL) {
         return NULL;
@@ -786,6 +786,11 @@ espix_gfx_surface_t *espix_gfx_surface_new(int w, int h)
     return g;
 }
 
+espix_gfx_surface_t *espix_gfx_surface_new(int w, int h)
+{
+    return espix_gfx_surface_new_fmt(w, h, ESPIX_FMT_RGB565);
+}
+
 void espix_gfx_surface_free(espix_gfx_surface_t *g)
 {
     if (g == NULL) {
@@ -797,7 +802,7 @@ void espix_gfx_surface_free(espix_gfx_surface_t *g)
 
 espix_gfx_fb_t espix_gfx_surface_lock(espix_gfx_surface_t *g)
 {
-    espix_gfx_fb_t fb = { 0, 0, 0, NULL };
+    espix_gfx_fb_t fb = { 0, 0, 0, NULL, ESPIX_FMT_RGB565 };
 
     if (g == NULL || g->s == NULL) {
         return fb;
@@ -807,6 +812,7 @@ espix_gfx_fb_t espix_gfx_surface_lock(espix_gfx_surface_t *g)
     fb.h      = espix_surface_height(g->s);
     fb.stride = fb.w;
     fb.pixels = espix_surface_pixels(g->s);
+    fb.fmt    = espix_surface_format(g->s);
     return fb;
 }
 

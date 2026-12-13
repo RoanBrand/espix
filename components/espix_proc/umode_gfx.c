@@ -190,12 +190,13 @@ int32_t um_sys_gfx_surface(um_call_t *c)
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
         return -EINVAL;
     }
-    espix_surface_t *s = espix_surface_new_aligned(w, h, PG);
+    const espix_fmt_t fmt = (c->a[4] == ESPIX_FMT_XRGB8888) ? ESPIX_FMT_XRGB8888 : ESPIX_FMT_RGB565;
+    espix_surface_t *s = espix_surface_new_aligned_fmt(w, h, fmt, PG);
     if (s == NULL) {
         return -ENOMEM;
     }
     const uint32_t va = espix_um_map_lent(c->p->as, espix_surface_pixels(s),
-                                          (size_t)w * h * sizeof(espix_px_t), PTE_R | PTE_W);
+                                          (size_t)w * h * espix_fmt_bpp(fmt), PTE_R | PTE_W);
     if (va == 0) {
         espix_surface_free(s);
         return -ENOMEM;
@@ -205,7 +206,7 @@ int32_t um_sys_gfx_surface(um_call_t *c)
         espix_um_unmap_lent(c->p->as, va, surface_release, s);
         return hd;
     }
-    const struct espix_gfx_fb fb = { .w = w, .h = h, .stride = w, .pixels = va };
+    const struct espix_gfx_fb fb = { .w = w, .h = h, .stride = w, .pixels = va, .fmt = fmt };
     const int32_t r = espix_um_copyout(c->p->as, c->a[2], &fb, sizeof(fb));
     if (r < 0) {
         obj_close(c->p, (uint32_t)hd, ESPIX_UM_OBJ_SURFACE);

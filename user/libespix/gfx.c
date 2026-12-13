@@ -74,19 +74,20 @@ void espix_gfx_close(espix_gfx_t *g)
     free(g);
 }
 
-static espix_gfx_surface_t *surface_new(int w, int h, long gfx)
+static espix_gfx_surface_t *surface_new(int w, int h, long gfx, espix_fmt_t fmt)
 {
     espix_gfx_surface_t *s = calloc(1, sizeof(*s));
     if (s == NULL) {
         return NULL;
     }
     struct espix_gfx_fb fb;
-    s->handle = espix_ret(espix_sys4(ESPIX_SYS_GFX_SURFACE, w, h, &fb, gfx));
+    s->handle = espix_ret(espix_sys6(ESPIX_SYS_GFX_SURFACE, (long)w, (long)h, (long)&fb,
+                                      (long)gfx, (long)fmt, 0));
     if (s->handle < 0) {
         free(s);
         return NULL;
     }
-    s->fb = (espix_gfx_fb_t){ fb.w, fb.h, fb.stride, (uint16_t *)fb.pixels };
+    s->fb = (espix_gfx_fb_t){ fb.w, fb.h, fb.stride, (uint16_t *)fb.pixels, fb.fmt };
     pthread_mutex_init(&s->lock, NULL);
     return s;
 }
@@ -98,8 +99,8 @@ espix_gfx_fb_t espix_gfx_lock(espix_gfx_t *g)
         espix_gfx_surface_free(g->screen);
         g->screen = NULL;
     }
-    if (g == NULL || (g->screen == NULL && (g->screen = surface_new(0, 0, g->handle)) == NULL)) {
-        return (espix_gfx_fb_t){ 0, 0, 0, NULL };
+    if (g == NULL || (g->screen == NULL && (g->screen = surface_new(0, 0, g->handle, ESPIX_FMT_RGB565)) == NULL)) {
+        return (espix_gfx_fb_t){ 0, 0, 0, NULL, ESPIX_FMT_RGB565 };
     }
     return espix_gfx_surface_lock(g->screen);
 }
@@ -129,7 +130,12 @@ void espix_gfx_unlock(espix_gfx_t *g)
 
 espix_gfx_surface_t *espix_gfx_surface_new(int w, int h)
 {
-    return (w > 0 && h > 0) ? surface_new(w, h, -1) : NULL;
+    return espix_gfx_surface_new_fmt(w, h, ESPIX_FMT_RGB565);
+}
+
+espix_gfx_surface_t *espix_gfx_surface_new_fmt(int w, int h, espix_fmt_t fmt)
+{
+    return (w > 0 && h > 0) ? surface_new(w, h, -1, fmt) : NULL;
 }
 
 void espix_gfx_surface_free(espix_gfx_surface_t *s)
@@ -145,7 +151,7 @@ void espix_gfx_surface_free(espix_gfx_surface_t *s)
 espix_gfx_fb_t espix_gfx_surface_lock(espix_gfx_surface_t *s)
 {
     if (s == NULL) {
-        return (espix_gfx_fb_t){ 0, 0, 0, NULL };
+        return (espix_gfx_fb_t){ 0, 0, 0, NULL, ESPIX_FMT_RGB565 };
     }
     pthread_mutex_lock(&s->lock);
     return s->fb;

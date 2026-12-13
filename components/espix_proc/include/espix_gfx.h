@@ -24,10 +24,15 @@
  * terminal's foreground group; an app that clears ISIG (tcsetattr), or one
  * started without a terminal, gets the key.
  *
- * RGB565, not 888: the canvas is 565 end to end, PPA scales it, and the RFB
- * encoder converts it to whatever the viewer asked for. A surface that is not
- * the screen's size is scaled to fill it on present, which is how a renderer
- * keeps a small internal resolution.
+ * RGB565 by default: the canvas is 565 end to end, the PPA scales it, and the
+ * RFB encoder converts it to whatever the viewer asked for. A surface may ask
+ * for XRGB8888 instead (espix_gfx_surface_new_fmt): the app then draws 888 and
+ * the PPA converts it to the canvas's 565 on present. Measured on the S31, a
+ * 320x200 SDL window is faster as 565 (102 fps against 61 with an 888 window),
+ * because the wider blit and the PPA conversion cost more than the CPU
+ * conversion they replace; 888 is for an app whose pixels are 888 already.
+ * A surface that is not the screen's size is scaled to fill it on present,
+ * which is how a renderer keeps a small internal resolution.
  */
 #pragma once
 
@@ -46,6 +51,7 @@ typedef struct espix_gfx espix_gfx_t;
 typedef struct {
     int       w, h, stride;
     uint16_t *pixels;
+    espix_fmt_t fmt;    /* ESPIX_FMT_RGB565 or ESPIX_FMT_XRGB8888; the last field so old callers read 565 */
 } espix_gfx_fb_t;
 
 /* ------------------------------------------------------------------ */
@@ -126,6 +132,8 @@ void           espix_gfx_unlock(espix_gfx_t *g);
 typedef struct espix_gfx_surface espix_gfx_surface_t;
 
 espix_gfx_surface_t *espix_gfx_surface_new(int w, int h);
+/* The same with a format: XRGB8888 for an app that renders 888; the PPA converts on present. */
+espix_gfx_surface_t *espix_gfx_surface_new_fmt(int w, int h, espix_fmt_t fmt);
 void                 espix_gfx_surface_free(espix_gfx_surface_t *s);
 espix_gfx_fb_t       espix_gfx_surface_lock(espix_gfx_surface_t *s);
 void                 espix_gfx_surface_unlock(espix_gfx_surface_t *s);

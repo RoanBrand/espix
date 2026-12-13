@@ -149,9 +149,15 @@ struct espix_canvas {
  */
 struct espix_surface {
     int               w, h, stride;
+    espix_fmt_t       fmt;
     espix_px_t       *px;
     SemaphoreHandle_t lock;
 };
+
+size_t espix_fmt_bpp(espix_fmt_t fmt)
+{
+    return (fmt == ESPIX_FMT_XRGB8888) ? 4u : 2u;
+}
 
 static espix_rect_t rect_clip_wh(espix_rect_t r, int w, int h)
 {
@@ -1275,7 +1281,7 @@ static bool ppa_blit_rect(espix_px_t *dst, int dw, int dh, int dstride,
 }
 
 static bool ppa_scale_rect(espix_px_t *dst, int dw, int dh,
-                           const espix_px_t *src, int sw, int sh)
+                           const espix_px_t *src, int sw, int sh, espix_fmt_t src_fmt)
 {
     if (s_sw_only || sw <= 0 || sh <= 0) {
         return false;
@@ -1299,7 +1305,8 @@ static bool ppa_scale_rect(espix_px_t *dst, int dw, int dh,
             .block_h        = (uint32_t)sh,
             .block_offset_x = 0,
             .block_offset_y = 0,
-            .srm_cm         = PPA_SRM_COLOR_MODE_RGB565,
+            .srm_cm         = (src_fmt == ESPIX_FMT_XRGB8888) ? PPA_SRM_COLOR_MODE_ARGB8888
+                                                             : PPA_SRM_COLOR_MODE_RGB565,
         },
         .out = {
             .buffer         = dst,
@@ -1964,8 +1971,8 @@ void espix_canvas_blit_surface(espix_canvas_t *c, int x, int y,
 }
 
 /* Defined with the surface scaler below; this is the canvas's entry to it. */
-static void sw_scale(espix_px_t *dst, int dw, int dh,
-                     const espix_px_t *src, int sw, int sh);
+static void sw_scale_fmt(espix_px_t *dst, int dw, int dh,
+                         const uint8_t *src, int sw, int sh, espix_fmt_t fmt);
 
 void espix_canvas_scale_surface(espix_canvas_t *c, const espix_surface_t *s)
 {
@@ -1974,12 +1981,12 @@ void espix_canvas_scale_surface(espix_canvas_t *c, const espix_surface_t *s)
     }
 
 #if SOC_PPA_SUPPORTED
-    if (ppa_scale_rect(c->px, c->w, c->h, s->px, s->w, s->h)) {
+    if (ppa_scale_rect(c->px, c->w, c->h, s->px, s->w, s->h, s->fmt)) {
         espix_canvas_damage(c, (espix_rect_t){ 0, 0, c->w, c->h });
         return;
     }
 #endif
-    sw_scale(c->px, c->w, c->h, s->px, s->w, s->h);
+    sw_scale_fmt(c->px, c->w, c->h, (const uint8_t *)s->px, s->w, s->h, s->fmt);
     espix_canvas_damage(c, (espix_rect_t){ 0, 0, c->w, c->h });
 }
 
@@ -1987,7 +1994,7 @@ void espix_canvas_scale_surface(espix_canvas_t *c, const espix_surface_t *s)
 /* Surfaces                                                            */
 /* ------------------------------------------------------------------ */
 
-static espix_surface_t *surface_new(int w, int h, size_t align)
+static espix_surface_t *surface_new(int w, int h, espix_fmt_t fmt, size_t align)
 {
     if (w <= 0 || h <= 0) {
         return NULL;
@@ -1998,7 +2005,7 @@ static espix_surface_t *surface_new(int w, int h, size_t align)
         return NULL;
     }
 
-    const size_t bytes = (size_t)w * h * sizeof(espix_px_t);
+    const size_t bytes = (size_t)w * h * espix_fmt_bpp(fmt);
     s->px = (align == 0) ? buf_alloc(bytes)
                          : heap_caps_aligned_calloc(align, 1, (bytes + align - 1) & ~(align - 1),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -2017,17 +2024,29 @@ static espix_surface_t *surface_new(int w, int h, size_t align)
     s->w = w;
     s->h = h;
     s->stride = w;
+    s->fmt = fmt;
     return s;
 }
 
 espix_surface_t *espix_surface_new(int w, int h)
 {
-    return surface_new(w, h, 0);
+    return surface_new(w, h, ESPIX_FMT_RGB565, 0);
 }
 
 espix_surface_t *espix_surface_new_aligned(int w, int h, size_t align)
 {
-    return (align >= BUF_ALIGN && (align & (align - 1)) == 0) ? surface_new(w, h, align) : NULL;
+    return (align >= BUF_ALIGN && (align & (align - 1)) == 0)
+         ? surface_new(w, h, ESPIX_FMT_RGB565, align) : NULL;
+}
+
+espix_surface_t *espix_surface_new_fmt(int w, int h, espix_fmt_t fmt)
+{
+    return surface_new(w, h, fmt, 0);
+}
+
+espix_surface_t *espix_surface_new_aligned_fmt(int w, int h, espix_fmt_t fmt, size_t align)
+{
+    return (align >= BUF_ALIGN && (align & (align - 1)) == 0) ? surface_new(w, h, fmt, align) : NULL;
 }
 
 void espix_surface_free(espix_surface_t *s)
@@ -2045,6 +2064,8 @@ void espix_surface_free(espix_surface_t *s)
 int         espix_surface_width(const espix_surface_t *s)  { return s->w; }
 int         espix_surface_height(const espix_surface_t *s) { return s->h; }
 espix_px_t *espix_surface_pixels(espix_surface_t *s)       { return s->px; }
+uint8_t    *espix_surface_bytes(espix_surface_t *s)        { return (uint8_t *)s->px; }
+espix_fmt_t espix_surface_format(const espix_surface_t *s) { return s->fmt; }
 
 void espix_surface_lock(espix_surface_t *s)   { xSemaphoreTake(s->lock, portMAX_DELAY); }
 void espix_surface_unlock(espix_surface_t *s) { xSemaphoreGive(s->lock); }
@@ -2072,8 +2093,8 @@ void espix_surface_blit(espix_surface_t *s, int dst_x, int dst_y,
  * the difference is visible mostly on edges that a downscale was going to
  * soften anyway.
  */
-static void sw_scale(espix_px_t *dst, int dw, int dh,
-                     const espix_px_t *src, int sw, int sh)
+static void sw_scale_565(espix_px_t *dst, int dw, int dh,
+                         const espix_px_t *src, int sw, int sh)
 {
     for (int y = 0; y < dh; y++) {
         const espix_px_t *srow = src + (size_t)((int64_t)y * sh / dh) * sw;
@@ -2082,6 +2103,31 @@ static void sw_scale(espix_px_t *dst, int dw, int dh,
         for (int x = 0; x < dw; x++) {
             drow[x] = srow[(int)((int64_t)x * sw / dw)];
         }
+    }
+}
+
+/* An XRGB8888 source: the PPA does this in hardware where there is one; this is its fallback. */
+static void sw_scale_888(espix_px_t *dst, int dw, int dh,
+                         const uint8_t *src, int sw, int sh)
+{
+    for (int y = 0; y < dh; y++) {
+        const uint8_t *srow = src + (size_t)((int64_t)y * sh / dh) * sw * 4;
+        espix_px_t    *drow = dst + (size_t)y * dw;
+
+        for (int x = 0; x < dw; x++) {
+            const uint8_t *p = srow + (size_t)((int64_t)x * sw / dw) * 4;
+            drow[x] = (espix_px_t)(((p[2] & 0xF8) << 8) | ((p[1] & 0xFC) << 3) | (p[0] >> 3));
+        }
+    }
+}
+
+static void sw_scale_fmt(espix_px_t *dst, int dw, int dh,
+                         const uint8_t *src, int sw, int sh, espix_fmt_t fmt)
+{
+    if (fmt == ESPIX_FMT_XRGB8888) {
+        sw_scale_888(dst, dw, dh, src, sw, sh);
+    } else {
+        sw_scale_565(dst, dw, dh, (const espix_px_t *)src, sw, sh);
     }
 }
 
@@ -2095,11 +2141,11 @@ esp_err_t espix_surface_scale(espix_surface_t *dst, const espix_surface_t *src)
     }
 
 #if SOC_PPA_SUPPORTED
-    if (ppa_scale_rect(dst->px, dst->w, dst->h, src->px, src->w, src->h)) {
+    if (ppa_scale_rect(dst->px, dst->w, dst->h, src->px, src->w, src->h, src->fmt)) {
         return ESP_OK;
     }
 #endif
-    sw_scale(dst->px, dst->w, dst->h, src->px, src->w, src->h);
+    sw_scale_fmt(dst->px, dst->w, dst->h, (const uint8_t *)src->px, src->w, src->h, src->fmt);
     return ESP_OK;
 }
 
