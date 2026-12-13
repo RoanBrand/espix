@@ -684,7 +684,7 @@ struct espix_audio_stream {
     bool                 mute;        /* kept apart from volume, so unmute restores */
     volatile bool        stop;        /* no further writes; the owner will close */
     uint8_t             *pend;        /* a block being filled from the ring */
-    size_t               pend_len;
+    volatile size_t      pend_len;    /* the mixer's; close waits for it to empty */
     void                *owner;       /* the task that opened it; see the reaper */
 };
 
@@ -814,6 +814,11 @@ static void mixer_task(void *arg)
                 st->pend_len += xStreamBufferReceive(st->sb, st->pend + st->pend_len,
                                                      MIX_BYTES - st->pend_len,
                                                      pdMS_TO_TICKS(1));
+            }
+            /* A closing stream's last partial block plays too, padded with silence. */
+            if (st->stop && st->pend_len > 0 && st->pend_len < MIX_BYTES && xStreamBufferIsEmpty(st->sb)) {
+                memset(st->pend + st->pend_len, 0, MIX_BYTES - st->pend_len);
+                st->pend_len = MIX_BYTES;
             }
             if (st->pend_len >= MIX_BYTES) {
                 any = true;
@@ -1106,7 +1111,7 @@ uint32_t espix_audio_stream_queued_us(espix_audio_stream_t *st)
     }
     const uint32_t rate  = st->ring_fmt.rate ? st->ring_fmt.rate : 1;
     const uint32_t frame = (uint32_t)st->ring_fmt.channels * (st->ring_fmt.bits / 8);
-    const uint64_t bytes = xStreamBufferBytesAvailable(st->sb) + st->out_pending;
+    const uint64_t bytes = xStreamBufferBytesAvailable(st->sb) + st->out_pending + st->pend_len;
 
     return frame ? (uint32_t)(bytes * 1000000ULL / ((uint64_t)rate * frame)) : 0;
 }
@@ -1124,7 +1129,7 @@ esp_err_t espix_audio_stream_close(espix_audio_stream_t *st)
      * everything short -- the bug fixed once already as "a 3-second tone that
      * finishes in one second and is never heard".
      */
-    for (int i = 0; i < 500 && s_mixer_up && !xStreamBufferIsEmpty(st->sb); i++) {
+    for (int i = 0; i < 500 && s_mixer_up && (!xStreamBufferIsEmpty(st->sb) || st->pend_len > 0); i++) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
