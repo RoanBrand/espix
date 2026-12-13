@@ -907,6 +907,17 @@ static int32_t um_sys_thread_create(um_call_t *c)
     return espix_um_thread_create(c->t, c->a[0], c->a[1], c->a[2], c->a[3], c->a[4]);
 }
 
+/* The scheduling priority of a thread of this process: pthread_setschedparam's syscall. */
+static int32_t um_sys_thread_setprio(um_call_t *c)
+{
+    return espix_proc_thread_setprio(c->t->slot, (espix_pid_t)c->a[0], (int)c->a[1]);
+}
+
+static int32_t um_sys_thread_getprio(um_call_t *c)
+{
+    return espix_proc_thread_getprio(c->t->slot, (espix_pid_t)c->a[0]);
+}
+
 static int32_t um_sys_thread_exit(um_call_t *c)
 {
     espix_um_thread_exit(c->t);
@@ -1534,7 +1545,8 @@ static int32_t um_sys_meminfo(um_call_t *c)
 
 /* What needs an address space, or is the kernel's own API for an app without one (its threads and signals). */
 #define UM_MMU_ONLY(X) \
-    X(THREAD_CREATE, thread_create) X(THREAD_EXIT, thread_exit) X(FUTEX, futex) X(SIGACTION, sigaction) \
+    X(THREAD_CREATE, thread_create) X(THREAD_EXIT, thread_exit) \
+    X(THREAD_SETPRIO, thread_setprio) X(THREAD_GETPRIO, thread_getprio) X(FUTEX, futex) X(SIGACTION, sigaction) \
     X(SIGPROCMASK, sigprocmask) X(SIGPENDING, sigpending) X(SIGSUSPEND, sigsuspend) X(SIGRETURN, sigreturn) \
     X(RAISE, raise) X(BRK, brk) X(FORK, fork) \
     X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_FREE, gfx_free) \

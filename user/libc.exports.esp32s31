@@ -547,6 +547,7 @@ espix_gfx_poll_event
 espix_gfx_present
 espix_gfx_present_rect
 espix_gfx_present_surface
+espix_gfx_present_surface_rect
 espix_gfx_size_hints
 espix_gfx_surface_free
 espix_gfx_surface_lock
@@ -1213,6 +1214,8 @@ scalbnf
 scalbnl
 scandir
 scanf
+sched_get_priority_max
+sched_get_priority_min
 sched_getcpu
 sched_yield
 seed48

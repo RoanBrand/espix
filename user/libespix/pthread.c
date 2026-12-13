@@ -354,7 +354,45 @@ int sched_yield(void)                      { return (int)espix_sys0(ESPIX_SYS_SC
 void pthread_yield(void)                   { sched_yield(); }
 pid_t gettid(void)                         { return (pid_t)espix_sys0(ESPIX_SYS_GETTID); }
 int sched_getcpu(void)                     { return (int)espix_sys0(ESPIX_SYS_GETCPU); }
-int pthread_setconcurrency(int level)      { (void)level; return 0; }
+
+/*
+ * A thread's scheduling priority, over THREAD_SETPRIO and THREAD_GETPRIO. The
+ * band is the one app processes run in (espix_syscall.h), so a thread cannot
+ * reach the drivers; SCHED_OTHER is the only policy there is, and the policy
+ * argument is accepted and ignored.
+ */
+int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p)
+{
+    const struct thread *const th = (const struct thread *)(uintptr_t)t;
+
+    (void)policy;
+    if (th == NULL || p == NULL) {
+        return EINVAL;
+    }
+    const long r = espix_sys2(ESPIX_SYS_THREAD_SETPRIO, th->tid, p->sched_priority);
+    return (r < 0) ? (int)-r : 0;
+}
+
+int pthread_getschedparam(pthread_t t, int *policy, struct sched_param *p)
+{
+    const struct thread *const th = (const struct thread *)(uintptr_t)t;
+
+    if (th == NULL || p == NULL) {
+        return EINVAL;
+    }
+    const long r = espix_sys1(ESPIX_SYS_THREAD_GETPRIO, th->tid);
+    if (r < 0) {
+        return (int)-r;
+    }
+    if (policy != NULL) {
+        *policy = 0;        /* SCHED_OTHER */
+    }
+    p->sched_priority = (int)r;
+    return 0;
+}
+
+int sched_get_priority_min(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MIN; }
+int sched_get_priority_max(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MAX; }int pthread_setconcurrency(int level)      { (void)level; return 0; }
 int pthread_getconcurrency(void)           { return 0; }
 
 #define ATFORK_MAX 16

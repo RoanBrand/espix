@@ -357,6 +357,43 @@ static void kthread_trampoline(void *arg)
     espix_task_end();
 }
 
+/* A thread's task, if tid is one of slot's. The caller holds the proc lock. */
+static void *thread_task_of(const espix_proc_slot_t *slot, espix_pid_t tid)
+{
+    for (size_t i = 0; i < s_threads.cap; i++) {
+        if (s_threads.v[i].slot == slot && s_threads.v[i].tid == tid) {
+            return s_threads.v[i].task;
+        }
+    }
+    return NULL;
+}
+
+int espix_proc_thread_setprio(const espix_proc_slot_t *slot, espix_pid_t tid, int prio)
+{
+    if (prio < ESPIX_THREAD_PRIO_MIN || prio > ESPIX_THREAD_PRIO_MAX) {
+        return -EINVAL;
+    }
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    void *const task = thread_task_of(slot, tid);
+    xSemaphoreGive(g_espix_proc_lock);
+    if (task == NULL) {
+        return -ESRCH;     /* not this process's, or not started yet */
+    }
+    vTaskPrioritySet((TaskHandle_t)task, (UBaseType_t)prio);
+    return 0;
+}
+
+int espix_proc_thread_getprio(const espix_proc_slot_t *slot, espix_pid_t tid)
+{
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    void *const task = thread_task_of(slot, tid);
+    xSemaphoreGive(g_espix_proc_lock);
+    if (task == NULL) {
+        return -ESRCH;
+    }
+    return (int)uxTaskPriorityGet((TaskHandle_t)task);
+}
+
 esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,
                                   const espix_kthread_t *k, TaskHandle_t *out,
                                   espix_pid_t *tid)
