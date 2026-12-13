@@ -11,6 +11,20 @@ menu "espix processes"
             unaffected. Patches IDF's trap vectors (tools/patch-umode.py).
             See docs/USER-MODE.md.
 
+    config ESPIX_UM_FRAME_RESERVE_KB
+        int "PSRAM kept free of U-mode frames (KiB)"
+        depends on ESPIX_UMODE
+        range 0 8192
+        default 256
+        help
+            The frame pool stops growing when a chunk would leave less than
+            this much PSRAM free, so an app that allocates without bound
+            fails as out of memory instead of taking the memory the desktop,
+            the VNC server and the rest of the system need. It is a small
+            cushion for allocations made after the app has grown, not a
+            budget: the big system buffers are made at start-up, and an app
+            may use everything else. 0 disables it.
+
     config ESPIX_UM_KSTACK
         int "Kernel stack of a U-mode app's task (bytes)"
         depends on ESPIX_UMODE

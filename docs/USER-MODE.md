@@ -240,8 +240,16 @@ testsprite2: ra in /lib/libSDL2.so.2 +0x97df8
 
 An app's pages come from the kernel's frame pool, shared with everything else,
 and there is no per-app budget yet ([APP-MEMORY.md](APP-MEMORY.md)): an app
-that allocates past the free PSRAM takes the whole board's memory, and its next
-touch is the out-of-memory above rather than a `malloc()` returning NULL.
+that allocates past the free PSRAM takes the board's memory, and its next touch
+is the out-of-memory above rather than a `malloc()` returning NULL. The pool
+does stop short of the last `CONFIG_ESPIX_UM_FRAME_RESERVE_KB` (256 KB by
+default), so the desktop, the VNC server and the rest keep a cushion for what
+they allocate after an app has grown; a frame it cannot take is logged with the
+pool and heap state:
+
+```
+umode: frame_alloc(fill): no frame: chunks 42, free frames 0, psram 259/70 KiB, internal 88 KiB
+```
 
 `addr2line -e build-libc-<target>/split/libc.so 0x4cabc` (and the library's own
 build directory for the `ra`) turns those into functions. An app built with

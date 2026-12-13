@@ -28,6 +28,9 @@
 #include "riscv/encoding.h"
 
 #include "espix_fs.h"
+#include "espix_kernel.h"
+
+#define TAG "umode"
 #include "espix_proc.h"
 #include "espix_umode.h"
 
@@ -110,12 +113,12 @@ static int               s_nchunks;
 static SemaphoreHandle_t s_frames_lock;
 static uint8_t          *s_zero;        /* mapped by any number of tables, never counted or freed */
 
-static void *frame_alloc(void);
+static void *frame_alloc(const char *why);
 
 void espix_um_frames_init(void)
 {
     s_frames_lock = xSemaphoreCreateMutex();
-    s_zero = frame_alloc();
+    s_zero = frame_alloc("init");
 }
 
 static uint64_t chunk_mask(int n)
@@ -130,7 +133,12 @@ static chunk_t *chunk_new(void)
         return NULL;
     }
     for (int n = CHUNK_FRAMES; n >= 1; n /= 4) {
-        uint8_t *const base = heap_caps_aligned_alloc(PG, (size_t)n * PG, MALLOC_CAP_SPIRAM);
+        const size_t need = (size_t)n * PG;
+        const size_t keep = (size_t)CONFIG_ESPIX_UM_FRAME_RESERVE_KB * 1024u;
+        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < need + keep) {
+            continue;
+        }
+        uint8_t *const base = heap_caps_aligned_alloc(PG, need, MALLOC_CAP_SPIRAM);
         if (base == NULL) {
             continue;
         }
@@ -162,7 +170,19 @@ static chunk_t *chunk_of(const uint8_t *f, int *at)
     return NULL;
 }
 
-static void *frame_alloc(void)
+/* How many frames the pool has free, for a failure that needs saying. Takes the lock itself. */
+static int frames_free_count(void)
+{
+    int n = 0;
+    xSemaphoreTake(s_frames_lock, portMAX_DELAY);
+    for (int i = 0; i < s_nchunks; i++) {
+        n += __builtin_popcountll(s_chunks[i].free);
+    }
+    xSemaphoreGive(s_frames_lock);
+    return n;
+}
+
+static void *frame_alloc(const char *why)
 {
     uint8_t *f = NULL;
     xSemaphoreTake(s_frames_lock, portMAX_DELAY);
@@ -185,6 +205,14 @@ static void *frame_alloc(void)
     xSemaphoreGive(s_frames_lock);
     if (f != NULL) {
         memset(f, 0, PG);
+    } else {
+        /* What the pool and the heaps had, so a failure says why rather than just no. */
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "frame_alloc(%s): no frame: chunks %d, free frames %d, psram %u/%u KiB, internal %u KiB",
+                   why, s_nchunks, frames_free_count(),
+                   (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
+                   (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024),
+                   (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     }
     return f;
 }
@@ -330,7 +358,7 @@ espix_um_as_t *espix_um_as_new(uint32_t asid)
     if (as == NULL) {
         return NULL;
     }
-    as->root = frame_alloc();
+    as->root = frame_alloc(__func__);
     as->lock = xSemaphoreCreateMutex();
     if (as->root == NULL || as->lock == NULL) {
         frame_free(as->root);
@@ -438,7 +466,7 @@ static uint32_t *leaf(espix_um_as_t *as, uint32_t va, bool create)
         if (!create) {
             return NULL;
         }
-        void *l2 = frame_alloc();
+        void *l2 = frame_alloc(__func__);
         if (l2 == NULL) {
             return NULL;
         }
@@ -459,7 +487,7 @@ void *espix_um_map_new(espix_um_as_t *as, uint32_t va, uint32_t pte_flags)
         *pte |= flags;
         return pte_frame(*pte);
     }
-    void *frame = frame_alloc();
+    void *frame = frame_alloc(__func__);
     if (frame == NULL) {
         return NULL;
     }
@@ -826,7 +854,7 @@ static void writeback(espix_um_as_t *as, const region_t *r, uint32_t start, uint
 static uint8_t *fill(espix_um_as_t *as, uint32_t va, const region_t *r)
 {
     uint32_t *pte = leaf(as, va, true);
-    uint8_t *frame = (pte != NULL) ? frame_alloc() : NULL;
+    uint8_t *frame = (pte != NULL) ? frame_alloc(__func__) : NULL;
     if (frame == NULL) {
         return NULL;
     }
@@ -860,7 +888,7 @@ static uint8_t *cow(espix_um_as_t *as, uint32_t va, uint32_t *pte, const region_
         __atomic_store_n(pte, *pte | PTE_W | PTE_D, __ATOMIC_SEQ_CST);
         return old;
     }
-    uint8_t *const copy = frame_alloc();
+    uint8_t *const copy = frame_alloc(__func__);
     dead_t *const d = (old != s_zero) ? malloc(sizeof(*d)) : NULL;
     if (copy == NULL || (old != s_zero && d == NULL)) {
         frame_free(copy);
@@ -1203,7 +1231,7 @@ espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid)
             uint32_t cpte = pte;
             if (!frame_get(frame)) {
                 /* Counted as far as it goes: this one is the child's own copy. */
-                uint8_t *const copy = frame_alloc();
+                uint8_t *const copy = frame_alloc(__func__);
                 ok = copy != NULL;
                 if (ok) {
                     memcpy(copy, frame, PG);
