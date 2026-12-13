@@ -345,8 +345,7 @@ from `cmake/espix-sdl2.cmake` links `/lib/libSDL2.so.2`, which
 `tools/build-sdl2-so.sh` builds from upstream SDL 2.32.10 ([SDL.md](../docs/SDL.md)).
 SDL_mixer (sound effects and music) is a second library, `libSDL2_mixer.so.2`,
 linked with `espix_sdl2_mixer(<target>)`; WAV, FLAC, MP3 and OGG are built in,
-and MIDI is silent for now. SDL2 is built for the S31 alone, so an SDL app is
-S31-only (`targets`). The
-throwaway test app used while porting it is not in the tree, and no app links
-it yet: a second Doom built on SDL was tried, ran slower and without sound
-(no SDL2_mixer), and is parked.
+and MIDI is silent for now. SDL_net is a third, `espix_sdl2_net(<target>)`.
+SDL2 is built for the S31 alone, so an SDL app is S31-only (`targets`), and it
+carries a `manual` marker so the default build neither fetches nor builds SDL.
+No app in the tree links it yet.

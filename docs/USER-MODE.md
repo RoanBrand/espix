@@ -210,10 +210,15 @@ monitor.
   returns: the CLIC keeps them there, and `mret` uses them.
 - **IDF's lazy FPU trap takes FLW and FSW** as a task's first FPU instruction on
   this S31 (`umode flw`), although its EXT_ILL workaround is built for the P4
-  only.
-- **The exit to U** loads the thread's `satp`, flushes a stale ASID, and hands the
-  FPU to the thread eagerly (`fpu_take()`), so U-mode never takes IDF's lazy FPU
-  trap.
+  only. It serves kernel code; U-mode never reaches it.
+- **A thread's FP state is its own** (`fpu[33]` in its thread), as on Linux. An
+  entry from U with FS dirty saves it: a trap in `espix_um_kentry()`, an
+  interrupt in the vector before `rtos_int_enter`. The exit to U loads the
+  thread's `satp`, flushes a stale ASID, and loads its FP state with FS clean,
+  after saving the registers of any kernel task IDF holds in the FPU lazily. A
+  thread that never ran FP code returns with FS off, and its first FP
+  instruction traps to espix, ahead of IDF's coprocessor checks, for zeros.
+  Signal frames, `fork` and `exec` carry, copy and clear it.
 
 **Exceptions from U-mode** are routed before IDF's panic path:
 
@@ -457,9 +462,9 @@ process, gives it a stack span, and enters U at the start routine with the TLS
 block the app passes in `tp`, as Linux's `clone` with `CLONE_SETTLS` does. The
 thread writes its tid into a word the app names before running, and the kernel
 zeroes that word and wakes it when the thread ends (`CLONE_CHILD_CLEARTID`);
-`pthread_join` waits on it. A thread's task is unpinned until it first runs, and
-then stays on that core for the FPU, so threads spread over both cores;
-`sched_getcpu()` (`GETCPU`) says which.
+`pthread_join` waits on it. A thread's task is unpinned and its FP state lives in
+the thread, so threads spread over both cores; `sched_getcpu()` (`GETCPU`) says
+which.
 
 **`exit()` from any thread ends the process**, with that status. Every thread is
 stopped as a kill stops it, and the main thread tears the process down once the
@@ -546,7 +551,7 @@ two meet the same silicon:
 | leaving a trap | `handle_exception` `sret`s to itself before its handlers: only `sret` lowers the CLIC level | the trap `mret`s into `espix_um_kentry()` before any work: an exception taken inside an unretired one locks the core |
 | interrupt level on return | `sret` restores it only from an interrupt-type `scause` | every exit writes an `mcause` with the level |
 | a null syscall | `getpid` 1.1-1.2 µs, trap code (4.6 KiB) run from SRAM | `getppid` 2.9 µs, trap path in SRAM |
-| FPU | off, soft-float: Linux needs D, which the chip lacks | F for U-mode apps (ilp32f), handed over eagerly; IDF's lazy trap takes FLW/FSW and their compressed forms |
+| FPU | off, soft-float: Linux needs D, which the chip lacks | F for U-mode apps (ilp32f), each thread's state saved on entry and loaded on exit |
 | new code | `fence.i` leaves stale lines; OpenSBI writes back D and invalidates I | `esp_cache_msync`, D written back then I invalidated, per executable page |
 | isolation | Sv32 for processes, PMP keeps IDF's core out of Linux memory | Sv32 per process, `cpu_apm` open to U, no PMP (IDF locks it) |
 

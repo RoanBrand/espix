@@ -1188,8 +1188,8 @@ write, or a heartbeat -- and detach, so a reconnect is always possible.
     ESP32-P4 code is the closest start.
   - **Draw threads pinned to separate cores,** if a benchmark says it pays.
     LVGL starts its two unpinned (`xTaskCreate` in the kernel, `pthread_create`
-    in an app), and IDF pins a task to the core it first uses the FPU on, so
-    both can end up on one -- as `lvgl-demo`'s two did on the S31. Pinning needs LVGL's thread layer
+    in an app), and IDF pins a kernel task to the core it first uses the FPU on,
+    so the kernel's two can end up on one. Pinning needs LVGL's thread layer
     (`LV_OS_CUSTOM`) and, for apps, `pthread_attr_setaffinity_np` in libespix.
 - **The rest of the window API.** An app has a window
   (`espix_gfx_open_window()`, apps/README): a buffer the size of its content,
@@ -1212,6 +1212,12 @@ write, or a heartbeat -- and detach, so a reconnect is always possible.
     screen back.
   - A Wayland compatibility layer, the wire protocol for real clients, only
     once a real client wants one.
+  - A full-screen flip, as KMS does: the canvas scans out an app's surface of
+    its size instead of the present copying it. A present costs 2 ms at
+    320x240 (8.5% of Doom's frame), 10 ms at 800x600 and 20 ms at 1280x800 on
+    the S31, against 3.7, 23 and 50 ms to write the frame once; worth it for a
+    double-buffered app at a large mode, which none is yet. Windows already
+    attach (`espix_gfx_attach()`).
 - **raylib and TinyGL or PortableGL, on SDL2.** SDL2 is built as
   /lib/libSDL2.so.2 for the S31 ([SDL.md](SDL.md)); raylib and the software GL
   rasterisers sit on SDL or on a framebuffer. Each is a port of a library, not
