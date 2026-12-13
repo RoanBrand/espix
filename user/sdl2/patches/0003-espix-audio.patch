@@ -1,0 +1,23 @@
+--- a/src/audio/SDL_audio.c
++++ b/src/audio/SDL_audio.c
+@@ -41,6 +41,10 @@
+ static SDL_AudioDevice *open_devices[16];
+ 
+ /* Available audio drivers */
++#ifdef SDL_AUDIO_DRIVER_ESPIX
++extern AudioBootStrap ESPIXAUDIO_bootstrap;
++#endif
++
+ static const AudioBootStrap *const bootstrap[] = {
+ #ifdef SDL_AUDIO_DRIVER_PULSEAUDIO
+     &PULSEAUDIO_bootstrap,
+@@ -132,6 +136,9 @@
+ #ifdef SDL_AUDIO_DRIVER_DISK
+     &DISKAUDIO_bootstrap,
+ #endif
++#ifdef SDL_AUDIO_DRIVER_ESPIX
++    &ESPIXAUDIO_bootstrap,
++#endif
+ #ifdef SDL_AUDIO_DRIVER_DUMMY
+     &DUMMYAUDIO_bootstrap,
+ #endif

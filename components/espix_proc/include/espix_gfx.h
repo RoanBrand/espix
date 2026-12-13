@@ -136,6 +136,15 @@ void                 espix_gfx_surface_unlock(espix_gfx_surface_t *s);
  */
 void espix_gfx_present_surface(espix_gfx_t *g, const espix_gfx_surface_t *s);
 
+/*
+ * A rectangle of one, at the same coordinates: the damage-rectangle present a
+ * renderer that draws into its own surface wants, and the one a window uses to
+ * send what changed rather than all of it. (x, y, w, h) is in the surface's
+ * coordinates and the window's or canvas's are the same.
+ */
+void espix_gfx_present_surface_rect(espix_gfx_t *g, const espix_gfx_surface_t *s,
+                                    int x, int y, int w, int h);
+
 /* ------------------------------------------------------------------ */
 /* Input                                                               */
 /* ------------------------------------------------------------------ */

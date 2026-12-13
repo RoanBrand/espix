@@ -337,3 +337,13 @@ numbers and quits. On the S31 the shared build averages 45 frames a second and
 12-13 ms a render against 43-44 and 16 linked in. `liblvgl.so.9` is 811 KB, so
 it pays from the second LVGL app. On the S3 it may not load
 beside the desktop's Terminal while a viewer is connected (KNOWN-ISSUES).
+
+## SDL apps
+
+An app can use SDL2 instead of espix's own graphics API: `espix_sdl2(<target>)`
+from `cmake/espix-sdl2.cmake` links `/lib/libSDL2.so.2`, which
+`tools/build-sdl2-so.sh` builds from upstream SDL 2.32.10 ([SDL.md](../docs/SDL.md)).
+SDL2 is built for the S31 alone, so an SDL app is S31-only (`targets`). The
+throwaway test app used while porting it is not in the tree, and no app links
+it yet: a second Doom built on SDL was tried, ran slower and without sound
+(no SDL2_mixer), and is parked.

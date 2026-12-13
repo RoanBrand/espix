@@ -1,0 +1,43 @@
+Register espix as an SDL platform, and say what it is.
+
+Four hunks, all of them places where SDL chooses a platform or a compiler
+feature by name. The port itself -- SDL_config_espix.h, the video and audio
+backends -- lives in user/sdl2/ and is compiled against this tree, not patched
+into it.
+
+diff --git a/include/SDL_config.h b/include/SDL_config.h
+--- a/include/SDL_config.h
++++ b/include/SDL_config.h
+@@ -47,6 +47,8 @@
+ #include "SDL_config_emscripten.h"
+ #elif defined(__NGAGE__)
+ #include "SDL_config_ngage.h"
++#elif defined(__ESPIX__)
++#include "SDL_config_espix.h"
+ #else
+ /* This is a minimal configuration just to get SDL running on new platforms. */
+ #include "SDL_config_minimal.h"
+diff --git a/src/SDL.c b/src/SDL.c
+--- a/src/SDL.c
++++ b/src/SDL.c
+@@ -643,7 +643,7 @@
+ #elif defined(__3DS__)
+     return "Nintendo 3DS";
+ #else
+-    return "Unknown (see SDL_platform.h)";
++    return "espix";
+ #endif
+ }
+
+diff --git a/src/dynapi/SDL_dynapi.c b/src/dynapi/SDL_dynapi.c
+--- a/src/dynapi/SDL_dynapi.c
++++ b/src/dynapi/SDL_dynapi.c
+@@ -379,7 +379,7 @@
+     return retval;
+ }
+
+-#elif defined(unix) || defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__) || defined(__QNX__)
++#elif defined(unix) || defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__) || defined(__QNX__) || defined(__ESPIX__)
+ #include <dlfcn.h>
+ static SDL_INLINE void *get_sdlapi_entry(const char *fname, const char *sym)
+ {

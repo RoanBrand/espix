@@ -165,6 +165,15 @@ void espix_gfx_present_surface(espix_gfx_t *g, const espix_gfx_surface_t *s)
     }
 }
 
+/* A rectangle of a surface at the same coordinates: the damage-rect present. */
+void espix_gfx_present_surface_rect(espix_gfx_t *g, const espix_gfx_surface_t *s,
+                                    int x, int y, int w, int h)
+{
+    if (g != NULL && s != NULL && w > 0 && h > 0) {
+        espix_sys6(ESPIX_SYS_GFX_PRESENT, g->handle, s->handle, x, y, w, h);
+    }
+}
+
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
 {
     struct espix_input u;

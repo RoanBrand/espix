@@ -247,11 +247,13 @@ if [ -f "$root/build-libc-$target/split/libc.so.staged" ]; then
     printf '%s\n' "$target" > "$lib_dir/.espix-target-libc.so"
 fi
 
-# LVGL's shared library beside it, only when an app staged for this target links it (cmake/espix-lvgl.cmake).
-lvgl_so="$root/build-lvgl-$target/liblvgl.so.staged"
-if [ -f "$lvgl_so" ]; then
-    readelf=$("$root/tools/espix-cc" --target="$target" --tool=readelf)
-    soname=$("$readelf" -d "$lvgl_so" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
+# The shared libraries beside it, only when an app staged for this target links one
+# (cmake/espix-lvgl.cmake, cmake/espix-sdl2.cmake).
+readelf=$("$root/tools/espix-cc" --target="$target" --tool=readelf)
+for so in "$root/build-lvgl-$target/liblvgl.so.staged" "$root/build-sdl2-$target/libSDL2.so.staged"; do
+    [ -f "$so" ] || continue
+    soname=$("$readelf" -d "$so" | sed -n 's/.*(SONAME).*\[\(.*\)\].*/\1/p')
+    [ -n "$soname" ] || continue
     needed=no
     for stamp in "$stage_dir"/.espix-target-*; do
         [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
@@ -262,9 +264,9 @@ if [ -f "$lvgl_so" ]; then
     done
     if [ "$needed" = yes ]; then
         mkdir -p "$lib_dir"
-        cp "$lvgl_so" "$lib_dir/$soname"
+        cp "$so" "$lib_dir/$soname"
         printf '%s\n' "$target" > "$lib_dir/.espix-target-$soname"
     elif [ -f "$lib_dir/.espix-target-$soname" ] && [ "$(head -n1 "$lib_dir/.espix-target-$soname")" = "$target" ]; then
         rm -f "$lib_dir/$soname" "$lib_dir/.espix-target-$soname"
     fi
-fi
+done

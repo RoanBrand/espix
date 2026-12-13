@@ -1,0 +1,23 @@
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -70,6 +70,10 @@
+ #include <dlfcn.h>
+ #endif
+ 
++#ifdef SDL_VIDEO_DRIVER_ESPIX
++extern VideoBootStrap ESPIX_bootstrap;
++#endif
++
+ /* Available video drivers */
+ static VideoBootStrap *bootstrap[] = {
+ #ifdef SDL_VIDEO_DRIVER_COCOA
+@@ -145,6 +149,9 @@
+ #ifdef SDL_VIDEO_DRIVER_OFFSCREEN
+     &OFFSCREEN_bootstrap,
+ #endif
++#ifdef SDL_VIDEO_DRIVER_ESPIX
++    &ESPIX_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_DUMMY
+     &DUMMY_bootstrap,
+ #ifdef SDL_INPUT_LINUXEV

@@ -1207,8 +1207,8 @@ write, or a heartbeat -- and detach, so a reconnect is always possible.
     screen back.
   - A Wayland compatibility layer, the wire protocol for real clients, only
     once a real client wants one.
-- **SDL2, then raylib and TinyGL or PortableGL, on that API.** SDL2's video
-  backend is a window, a framebuffer and events; raylib and the software GL
+- **raylib and TinyGL or PortableGL, on SDL2.** SDL2 is built as
+  /lib/libSDL2.so.2 for the S31 ([SDL.md](SDL.md)); raylib and the software GL
   rasterisers sit on SDL or on a framebuffer. Each is a port of a library, not
   kernel work.
 - **The music player, on LVGL's music demo.** `lv_demo_music`, which Espressif's
