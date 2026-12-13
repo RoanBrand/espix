@@ -859,6 +859,9 @@ bool espix_gfx_present_rect_of(espix_gfx_t *g, const espix_surface_t *s, int x, 
     if (g == NULL || !g->open || s == NULL) {
         return false;
     }
+    if (espix_surface_format(s) != ESPIX_FMT_RGB565) {
+        w = 0;          /* only the whole-surface scale converts a format; a rectangle is copied as 565 */
+    }
     if (g->win != NULL) {
         espix_gfx_win_t *const cw = g->win;
         const int sw = espix_surface_width(s);
