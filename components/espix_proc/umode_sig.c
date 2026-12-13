@@ -167,7 +167,7 @@ static bool push(espix_um_thread_t *t, RvExcFrame *u, int sig, const struct espi
     f.info = *info;
     f.mask = t->suspended ? t->sig_saved : t->sig_blocked;
     memcpy(f.regs, u, sizeof(f.regs));
-    espix_um_fpu_save(f.fregs);
+    memcpy(f.fregs, t->fpu, sizeof(f.fregs));      /* the trap took it out of the FPU */
     const uint32_t sp = (u->sp - sizeof(f)) & ~15u;
     if (espix_um_copyout(t->proc->as, sp, &f, sizeof(f)) != 0) {
         return false;
@@ -250,7 +250,7 @@ void espix_um_sig_return(espix_um_thread_t *t, RvExcFrame *u)
         bad_frame(t, u->sp);
     }
     memcpy(u, f.regs, sizeof(f.regs));
-    espix_um_fpu_restore(f.fregs);
+    memcpy(t->fpu, f.fregs, sizeof(t->fpu));       /* the return to U loads it */
     t->sig_blocked = f.mask & ~ESPIX_SIG_UNCATCHABLE;
 }
 

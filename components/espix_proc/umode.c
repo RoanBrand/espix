@@ -105,6 +105,10 @@ void espix_um_asid_free(uint32_t asid)
 void espix_um_enter(uint32_t pc, uint32_t usp, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t utp);
 void espix_um_return(void *frame);
 void espix_um_return_to(RvExcFrame *frame, espix_um_thread_t *t);
+void espix_um_fpu_irq_save(void);
+
+extern StaticTask_t *port_uxCoprocOwner[portNUM_PROCESSORS][SOC_CPU_COPROC_NUM];
+RvCoprocSaveArea *pxPortUpdateCoprocOwner(int coreid, int coproc, StaticTask_t *owner);
 
 /* Each core's lockup monitor at boot: its last two traps, the second taken inside the first's handler on a lockup. */
 static uint32_t s_lockup[portNUM_PROCESSORS][2][4];
@@ -244,6 +248,28 @@ static inline void fs_set(uint32_t v)
     RV_WRITE_CSR(mstatus, (RV_READ_CSR(mstatus) & ~FS_MASK) | ((v) << 13));
 }
 
+/* The thread's FP state into this core's FPU, after the registers of a kernel task IDF holds there lazily. */
+static IRAM_ATTR void um_fpu_load(uint32_t core, const espix_um_thread_t *t)
+{
+    fs_set(3);
+    /* Rarely anyone's: IDF's call is not in IRAM, so the table is read first. */
+    if (__atomic_load_n(&port_uxCoprocOwner[core][FPU_COPROC_IDX], __ATOMIC_RELAXED) != NULL) {
+        RvCoprocSaveArea *const former = pxPortUpdateCoprocOwner((int)core, FPU_COPROC_IDX, NULL);
+        if (former != NULL && former != (void *)-1) {
+            espix_um_fpu_save(former->sa_coprocs[FPU_COPROC_IDX]);
+        }
+    }
+    espix_um_fpu_restore(t->fpu);
+}
+
+/* An interrupt from U-mode (the patched vector): a written FP state into the thread before any other task runs. */
+IRAM_ATTR void espix_um_fpu_irq_save(void)
+{
+    if (fs_get() == FS_MASK) {
+        espix_um_fpu_save(espix_um_cur[esp_cpu_get_core_id()]->fpu);
+    }
+}
+
 /* The stack guard's two bound checks in one read-modify-write; the HAL takes one each. */
 static inline void sp_mon(uint32_t core, bool on)
 {
@@ -295,11 +321,12 @@ IRAM_ATTR void espix_um_return_to(RvExcFrame *frame, espix_um_thread_t *t)
         asm volatile ("sfence.vma zero, %0" :: "r"(asid) : "memory");
     }
     if (t->fpu_used) {
-        espix_um_fpu_restore(t->fpu);
-        fs_set(3);              /* dirty: the registers are this thread's */
+        um_fpu_load(core, t);
+        fs_set(2);              /* clean: saved again only once the thread writes them */
     } else {
         fs_set(0);              /* off: its first FP instruction traps, once */
-    }    sp_mon(core, false);
+    }
+    sp_mon(core, false);
 }
 
 static IRAM_ATTR void asid_flush_here(void *arg)
@@ -613,11 +640,12 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
     const uint32_t code = cause & 0xfff;
     const uint32_t need = (code == 12) ? PTE_X : (code == 13) ? PTE_R : (code == 15) ? PTE_W : 0;
 
-    /* The thread's FP state is part of its context: take it out of the FPU
-     * before any kernel code runs, so the kernel and other tasks may use it. */
-    if (fs_get() == FS_MASK) {
-        espix_um_fpu_save(t->fpu);
-        t->fpu_used = true;
+    /* The thread's FP state out of the FPU before any kernel code runs. */
+    const uint32_t fs = fs_get();
+    if (fs != 0) {
+        if (fs == FS_MASK) {
+            espix_um_fpu_save(t->fpu);
+        }
         fs_set(0);
     }
 
@@ -637,13 +665,9 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
 #if CONFIG_ESPIX_UM_AMO_TRAP
     } else if (code == 2 && amo_emulate(t, u)) {
 #endif
-    } else if (code == 2 && fs_get() == 0) {
-        /* The thread's first FP instruction: no state has ever been saved, so
-         * its zeros are what it gets; enable the FPU and re-execute. Any other
-         * illegal instruction traps once more with FS dirty, and faults. */
-        espix_um_fpu_restore(t->fpu);
+    } else if (code == 2 && fs == 0 && !t->fpu_used) {
+        /* Its first FP instruction, with zeros; one illegal for another reason traps again with FS on, and faults. */
         t->fpu_used = true;
-        fs_set(3);
     } else if (need == 0 || !espix_um_fault(t->proc->as, u->mtval, need)) {
         fault(t, u, code, need);
     }
@@ -1553,6 +1577,8 @@ void espix_um_exec_reset(espix_proc_slot_t *slot)
     t->clear_tid   = 0;
     t->stack       = 0;
     t->exit_jmp    = NULL;
+    t->fpu_used    = false;
+    memset(t->fpu, 0, sizeof(t->fpu));
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, NULL);
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     slot->stop_requested = false;

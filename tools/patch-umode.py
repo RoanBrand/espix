@@ -36,13 +36,16 @@ from pathlib import Path
 
 EXPECTED_IDF = "v6.1.1"
 MARK = "CONFIG_ESPIX_UMODE"
+# This script's revision, in the patched vectors.S; a tree patched by an earlier one is moved forward in place.
+REVISION = "patch-umode r2"
+MACROS_LINE_R1 = "/* espix user mode: mscratch is the kernel stack top in U-mode, 0 in M-mode. */\n"
+MACROS_LINE = "/* espix user mode (" + REVISION + "): mscratch is the kernel stack top in U-mode, 0 in M-mode. */\n"
 
 VECTORS = "components/riscv/vectors.S"
 IPC = "components/esp_system/port/arch/riscv/esp_ipc_isr_handler.S"
 
 MACROS = """#if CONFIG_ESPIX_UMODE
-/* espix user mode: mscratch is the kernel stack top in U-mode, 0 in M-mode. */
-    .equ ESPIX_UM_FRAME_USER, 0x1800        /* interrupt frame flag; exception frames hold mstatus */
+""" + MACROS_LINE + """    .equ ESPIX_UM_FRAME_USER, 0x1800        /* interrupt frame flag; exception frames hold mstatus */
     .equ ESPIX_UM_MCAUSE_TO_USER, (1 << 27) /* CLIC mcause: MPIE=1, MPP=U, level 0 */
 
 /* From U-mode: onto the kernel stack, the user's sp and t0 parked above its top. From M-mode: nothing. */
@@ -98,6 +101,80 @@ MACROS = """#if CONFIG_ESPIX_UMODE
 
 """
 
+# Where an exception from U-mode leaves for espix_um_trap: before IDF's coprocessor checks, so the
+# thread's FP state stays umode.c's and IDF's lazy switch never sees a U-mode trap.
+DISPATCH_AT = "    and   s0, s0, t1\n\n#if ( SOC_CPU_COPROC_NUM > 0 )\n"
+DISPATCH = (
+    "#if CONFIG_ESPIX_UMODE\n"
+    "    /* An exception from U-mode is the app's: never a panic, never IDF's coprocessor switch. */\n"
+    "    bltz  s0, 93f\n"
+    "    lw    t0, RV_STK_MSTATUS(sp)\n"
+    "    li    t1, ESPIX_UM_FRAME_USER\n"
+    "    and   t0, t0, t1\n"
+    "    bnez  t0, 93f\n"
+    "#if ( SOC_CPU_COPROC_NUM > 0 )\n"
+    "    csrw  EXT_ILL_CSR, zero\n"
+    "#endif\n"
+    "    mintthresh_csr_restore s5\n"
+    "    mv    a0, sp\n"
+    "    mv    a1, s0\n"
+    "    j     espix_um_trap\n"
+    "93:\n"
+    "#endif\n"
+)
+DISPATCH_AT_NEW = "    and   s0, s0, t1\n\n" + DISPATCH + "#if ( SOC_CPU_COPROC_NUM > 0 )\n"
+
+# The earlier revision's dispatch, after the coprocessor checks.
+DISPATCH_R1_AT = "_panic_handler_not_coproc:\n\n#endif /* ( SOC_CPU_COPROC_NUM > 0 ) */\n"
+DISPATCH_R1 = DISPATCH_R1_AT + (
+    "#if CONFIG_ESPIX_UMODE\n"
+    "    /* An exception from U-mode is the app's, never a panic; espix_um_trap leaves it at once. */\n"
+    "    bltz  s0, 93f\n"
+    "    lw    t0, RV_STK_MSTATUS(sp)\n"
+    "    li    t1, ESPIX_UM_FRAME_USER\n"
+    "    and   t0, t0, t1\n"
+    "    bnez  t0, 93f\n"
+    "    mintthresh_csr_restore s5\n"
+    "    mv    a0, sp\n"
+    "    mv    a1, s0\n"
+    "    j     espix_um_trap\n"
+    "93:\n"
+    "#endif\n"
+)
+
+# An interrupt from U-mode saves the thread's FP state before rtos_int_enter, so no other task can clobber it.
+IRQ_FIX_R1 = "#if CONFIG_ESPIX_UMODE\n    espix_um_entry_fix 1\n#endif\n"
+IRQ_FIX = (
+    "#if CONFIG_ESPIX_UMODE\n"
+    "    espix_um_entry_fix 1\n"
+    "    lw      t0, RV_STK_MSTATUS(sp)\n"
+    "    beqz    t0, 97f\n"
+    "    call    espix_um_fpu_irq_save\n"
+    "97:\n"
+    "#endif\n"
+)
+
+# On the way back to U-mode, FS is what espix_um_return() set for the thread.
+RESUME_FS_R1 = (
+    "    /* espix_um_return() gave the thread the FPU; keep it on (FS=Initial or above). */\n"
+    "    li      t1, 0x2000\n"
+    "    or      a0, a0, t1\n"
+)
+RESUME_CALL_R1 = (
+    "    call    espix_um_return\n"
+    "    mv      a0, s2\n"
+)
+RESUME_CALL = (
+    "    call    espix_um_return\n"
+    "    /* FS as espix_um_return() left it for the thread, not the interrupted task's. */\n"
+    "    csrr    t1, mstatus\n"
+    "    li      t2, 0x6000\n"
+    "    and     t1, t1, t2\n"
+    "    not     t2, t2\n"
+    "    and     a0, s2, t2\n"
+    "    or      a0, a0, t1\n"
+)
+
 VECTORS_EDITS = [
     ("macros",
      "    .global rtos_int_enter\n    .global rtos_int_exit\n",
@@ -121,22 +198,7 @@ VECTORS_EDITS = [
      "    espix_um_entry_fix\n"
      "#endif\n"),
 
-    ("exception dispatch",
-     "_panic_handler_not_coproc:\n\n#endif /* ( SOC_CPU_COPROC_NUM > 0 ) */\n",
-     "_panic_handler_not_coproc:\n\n#endif /* ( SOC_CPU_COPROC_NUM > 0 ) */\n"
-     "#if CONFIG_ESPIX_UMODE\n"
-     "    /* An exception from U-mode is the app's, never a panic; espix_um_trap leaves it at once. */\n"
-     "    bltz  s0, 93f\n"
-     "    lw    t0, RV_STK_MSTATUS(sp)\n"
-     "    li    t1, ESPIX_UM_FRAME_USER\n"
-     "    and   t0, t0, t1\n"
-     "    bnez  t0, 93f\n"
-     "    mintthresh_csr_restore s5\n"
-     "    mv    a0, sp\n"
-     "    mv    a1, s0\n"
-     "    j     espix_um_trap\n"
-     "93:\n"
-     "#endif\n"),
+    ("exception dispatch", DISPATCH_AT, DISPATCH_AT_NEW),
 
     ("exception exit",
      "_return_from_exception:\n    mintthresh_csr_restore s5\n\n    restore_xepc\n",
@@ -182,10 +244,7 @@ VECTORS_EDITS = [
      "#else\n"
      "    addi    a0, sp, CONTEXT_SIZE /* restore sp with the value when interrupt happened */\n"
      "#endif\n"
-     "\n    /* Save SP former value */\n    sw      a0, RV_STK_SP(sp)\n"
-     "#if CONFIG_ESPIX_UMODE\n"
-     "    espix_um_entry_fix 1\n"
-     "#endif\n"),
+     "\n    /* Save SP former value */\n    sw      a0, RV_STK_SP(sp)\n" + IRQ_FIX),
 
     ("interrupt resume",
      "    call    rtos_int_exit\n",
@@ -203,18 +262,13 @@ VECTORS_EDITS = [
      "    xor     s1, s1, t2\n"
      "    beqz    t0, 95f\n"
      "    ori     a0, a0, 0x80\n"
-     "    /* espix_um_return() gave the thread the FPU; keep it on (FS=Initial or above). */\n"
-     "    li      t1, 0x2000\n"
-     "    or      a0, a0, t1\n"
      "    /* Back to U-mode: MPIE set, interrupt level 0. */\n"
      "    li      t1, ~(0xff << 16)\n"
      "    and     s1, s1, t1\n"
      "    li      t1, ESPIX_UM_MCAUSE_TO_USER\n"
      "    or      s1, s1, t1\n"
      "    mv      s2, a0\n"
-     "    mv      a0, sp\n"
-     "    call    espix_um_return\n"
-     "    mv      a0, s2\n"
+     "    mv      a0, sp\n" + RESUME_CALL +
      "    lw      t0, RV_STK_SP(sp)\n"
      "    csrw    mscratch, t0\n"
      "    csrw    mcause, s1\n"
@@ -341,12 +395,32 @@ def check_version(idf):
         die(f"ESP-IDF is not {EXPECTED_IDF}; check the anchors in tools/patch-umode.py first")
 
 
-def patch(idf, rel, edits):
+# Revision 1 to this one, in a tree it patched: each old text for its new one.
+VECTORS_UPGRADES = [
+    ("macros", MACROS_LINE_R1, MACROS_LINE),
+    ("dispatch out", DISPATCH_R1, DISPATCH_R1_AT),
+    ("dispatch in", DISPATCH_AT, DISPATCH_AT_NEW),
+    ("interrupt frame", IRQ_FIX_R1, IRQ_FIX),
+    ("resume FS", RESUME_FS_R1, ""),
+    ("resume call", RESUME_CALL_R1, RESUME_CALL),
+]
+
+
+def patch(idf, rel, edits, revision=None, upgrades=()):
     target = idf / rel
     if not target.is_file():
         die(f"{target} does not exist; is the IDF path right?")
     text = target.read_text(encoding="utf-8")
     if MARK in text:
+        if revision is None or revision in text:
+            return
+        for name, old, new in upgrades:
+            if text.count(old) != 1:
+                die(f"{rel}: patched by an earlier revision, but its '{name}' text is not there once; "
+                    f"restore {rel} from IDF and build again")
+            text = text.replace(old, new)
+        target.write_text(text, encoding="utf-8")
+        print(f"patch-umode: {rel}: moved to {revision}")
         return
     check_version(idf)
     for name, old, new in edits:
@@ -359,7 +433,7 @@ def patch(idf, rel, edits):
 
 def main():
     idf = idf_root(sys.argv)
-    patch(idf, VECTORS, VECTORS_EDITS)
+    patch(idf, VECTORS, VECTORS_EDITS, REVISION, VECTORS_UPGRADES)
     patch(idf, IPC, IPC_EDITS)
     return 0
 
