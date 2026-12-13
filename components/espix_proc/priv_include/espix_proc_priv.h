@@ -640,12 +640,13 @@ esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,
                                   const espix_kthread_t *k, TaskHandle_t *out,
                                   espix_pid_t *tid);
 
-/* A thread's scheduling priority, by tid, when it is one of `slot`'s: 0, or -ESRCH.
- * THREAD_SETPRIO and THREAD_GETPRIO; the band is espix_syscall.h's. */
+/* A thread's scheduling priority, by tid, when it is one of `slot`'s (THREAD_SETPRIO/GETPRIO): -EINVAL
+ * outside espix_syscall.h's band, -EPERM above the process's own unless root, -ESRCH for no such thread. */
 int espix_proc_thread_setprio(const espix_proc_slot_t *slot, espix_pid_t tid, int prio);
 int espix_proc_thread_getprio(const espix_proc_slot_t *slot, espix_pid_t tid);
 
-/* Ask every task of `slot` to stop, as a kill's grace does, and wake them to see it. */void espix_proc_stop_tasks(espix_proc_slot_t *slot);
+/* Ask every task of `slot` to stop, as a kill's grace does, and wake them to see it. */
+void espix_proc_stop_tasks(espix_proc_slot_t *slot);
 
 /* The group a new process `pid` joins: `asked` if set; else a shell's or the
  * kernel's child leads its own job, and anyone else's joins its parent's. */

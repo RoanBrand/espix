@@ -1520,6 +1520,19 @@ int main(int argc, char **argv)
         *p = 1;
         return 0;
     }
+    if (strcmp(mode, "prio") == 0) {
+        /* The main thread raised to the top of the band, lowered, and read back. */
+        struct sched_param sp = { .sched_priority = sched_get_priority_max(SCHED_OTHER) };
+        const int up = pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+        sp.sched_priority = 2;
+        const int down = pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+        int policy;
+        sp.sched_priority = 0;
+        (void)pthread_getschedparam(pthread_self(), &policy, &sp);
+        printf("uapp: prio raise %s, lower %s, now %d\n", up == 0 ? "ok" : up == EPERM ? "EPERM" : strerror(up),
+               down == 0 ? "ok" : strerror(down), sp.sched_priority);
+        return 0;
+    }
     if (strcmp(mode, "ill") == 0 || strcmp(mode, "ill-fp") == 0) {
         /* An illegal instruction, before or after the thread's first FP one: SIGILL either way. */
         if (mode[3] == '-') {

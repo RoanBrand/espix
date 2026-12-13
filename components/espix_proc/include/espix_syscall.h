@@ -126,7 +126,7 @@
     X(VFORK,         vfork,         2093)        /* (): fork, the child borrowing the caller's memory and the caller waiting until it execs or ends */ \
     X(GFX_WINDOW,    gfx_window,    2094)        /* (title or 0, w, h, flags): a handle, | ESPIX_SYS_GFX_WINDOWED for a window rather than the screen */ \
     X(GFX_HINTS,     gfx_hints,     2095)        /* (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none */ \
-    X(THREAD_SETPRIO, thread_setprio, 2096)      /* (tid, priority): 0, or -EINVAL / -ESRCH; 1..10, the band apps run in */ \
+    X(THREAD_SETPRIO, thread_setprio, 2096)      /* (tid, priority 1..10): 0, -EINVAL, -ESRCH, or -EPERM above the process's own unless root */ \
     X(THREAD_GETPRIO, thread_getprio, 2097)      /* (tid): its task's priority, or -ESRCH */ \
     X(GFX_SURFACE_FMT, gfx_surface_fmt, 2098)    /* (w, h, fb, gfx, espix_fmt_t): gfx_surface in a format, or -EINVAL */
 
@@ -166,11 +166,7 @@ struct espix_dl {
 /* GFX_WINDOW's result for a window: the desktop's, not the screen. */
 #define ESPIX_SYS_GFX_WINDOWED 0x100
 
-/*
- * THREAD_SETPRIO's band: the levels CONFIG_ESPIX_PROC_PRIORITY is chosen from, so
- * an app's threads stay below the drivers (18 and up) and above idle. 3 is the
- * process's own priority; SDL's audio thread asks for the top of the band.
- */
+/* THREAD_SETPRIO's band, the one CONFIG_ESPIX_PROC_PRIORITY is chosen from; above that is root's. */
 #define ESPIX_THREAD_PRIO_MIN 1
 #define ESPIX_THREAD_PRIO_MAX 10
 enum {

@@ -272,7 +272,7 @@ have closed. It is the first thing to fix when the reentrant line editor lands.
 | `vfork` | 2093 | espix's own | (): fork, the child borrowing the caller's memory and the caller waiting until it execs or ends |
 | `gfx_window` | 2094 | espix's own | (title or 0, w, h, flags): a handle, \| ESPIX_SYS_GFX_WINDOWED for a window rather than the screen |
 | `gfx_hints` | 2095 | espix's own | (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none |
-| `thread_setprio` | 2096 | espix's own | (tid, priority): 0, or -EINVAL / -ESRCH; 1..10, the band apps run in |
+| `thread_setprio` | 2096 | espix's own | (tid, priority 1..10): 0, -EINVAL, -ESRCH, or -EPERM above the process's own unless root |
 | `thread_getprio` | 2097 | espix's own | (tid): its task's priority, or -ESRCH |
 | `gfx_surface_fmt` | 2098 | espix's own | (w, h, fb, gfx, espix_fmt_t): gfx_surface in a format, or -EINVAL |
 <!-- syscalls.py: end -->

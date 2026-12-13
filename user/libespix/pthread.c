@@ -355,12 +355,7 @@ void pthread_yield(void)                   { sched_yield(); }
 pid_t gettid(void)                         { return (pid_t)espix_sys0(ESPIX_SYS_GETTID); }
 int sched_getcpu(void)                     { return (int)espix_sys0(ESPIX_SYS_GETCPU); }
 
-/*
- * A thread's scheduling priority, over THREAD_SETPRIO and THREAD_GETPRIO. The
- * band is the one app processes run in (espix_syscall.h), so a thread cannot
- * reach the drivers; SCHED_OTHER is the only policy there is, and the policy
- * argument is accepted and ignored.
- */
+/* A thread's priority over THREAD_SETPRIO/GETPRIO; SCHED_OTHER is the only policy, so policy is ignored. */
 int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p)
 {
     const struct thread *const th = (const struct thread *)(uintptr_t)t;
@@ -369,7 +364,7 @@ int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p)
     if (th == NULL || p == NULL) {
         return EINVAL;
     }
-    const long r = espix_sys2(ESPIX_SYS_THREAD_SETPRIO, th->tid, p->sched_priority);
+    const long r = espix_sys2(ESPIX_SYS_THREAD_SETPRIO, (th == &s_main) ? gettid() : th->tid, p->sched_priority);
     return (r < 0) ? (int)-r : 0;
 }
 
@@ -380,7 +375,7 @@ int pthread_getschedparam(pthread_t t, int *policy, struct sched_param *p)
     if (th == NULL || p == NULL) {
         return EINVAL;
     }
-    const long r = espix_sys1(ESPIX_SYS_THREAD_GETPRIO, th->tid);
+    const long r = espix_sys1(ESPIX_SYS_THREAD_GETPRIO, (th == &s_main) ? gettid() : th->tid);
     if (r < 0) {
         return (int)-r;
     }
@@ -392,7 +387,8 @@ int pthread_getschedparam(pthread_t t, int *policy, struct sched_param *p)
 }
 
 int sched_get_priority_min(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MIN; }
-int sched_get_priority_max(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MAX; }int pthread_setconcurrency(int level)      { (void)level; return 0; }
+int sched_get_priority_max(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MAX; }
+int pthread_setconcurrency(int level)      { (void)level; return 0; }
 int pthread_getconcurrency(void)           { return 0; }
 
 #define ATFORK_MAX 16

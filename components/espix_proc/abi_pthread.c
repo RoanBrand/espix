@@ -357,9 +357,12 @@ static void kthread_trampoline(void *arg)
     espix_task_end();
 }
 
-/* A thread's task, if tid is one of slot's. The caller holds the proc lock. */
+/* A thread's task, if tid is one of slot's; the main thread's tid is the pid. The caller holds the proc lock. */
 static void *thread_task_of(const espix_proc_slot_t *slot, espix_pid_t tid)
 {
+    if (tid == slot->info.pid) {
+        return slot->info.task;
+    }
     for (size_t i = 0; i < s_threads.cap; i++) {
         if (s_threads.v[i].slot == slot && s_threads.v[i].tid == tid) {
             return s_threads.v[i].task;
@@ -373,25 +376,27 @@ int espix_proc_thread_setprio(const espix_proc_slot_t *slot, espix_pid_t tid, in
     if (prio < ESPIX_THREAD_PRIO_MIN || prio > ESPIX_THREAD_PRIO_MAX) {
         return -EINVAL;
     }
+    /* As on Linux, anyone may lower a thread's priority; only root may raise it above a process's own. */
+    if (prio > CONFIG_ESPIX_PROC_PRIORITY && slot->info.uid != 0) {
+        return -EPERM;
+    }
+    /* Under the lock: a thread leaves the table under it before its task is deleted. */
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     void *const task = thread_task_of(slot, tid);
-    xSemaphoreGive(g_espix_proc_lock);
-    if (task == NULL) {
-        return -ESRCH;     /* not this process's, or not started yet */
+    if (task != NULL) {
+        vTaskPrioritySet((TaskHandle_t)task, (UBaseType_t)prio);
     }
-    vTaskPrioritySet((TaskHandle_t)task, (UBaseType_t)prio);
-    return 0;
+    xSemaphoreGive(g_espix_proc_lock);
+    return (task != NULL) ? 0 : -ESRCH;
 }
 
 int espix_proc_thread_getprio(const espix_proc_slot_t *slot, espix_pid_t tid)
 {
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     void *const task = thread_task_of(slot, tid);
+    const int prio = (task != NULL) ? (int)uxTaskPriorityGet((TaskHandle_t)task) : -ESRCH;
     xSemaphoreGive(g_espix_proc_lock);
-    if (task == NULL) {
-        return -ESRCH;
-    }
-    return (int)uxTaskPriorityGet((TaskHandle_t)task);
+    return prio;
 }
 
 esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,

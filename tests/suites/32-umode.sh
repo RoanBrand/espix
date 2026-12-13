@@ -201,6 +201,9 @@ assert_contains "and it ends with 0 when the last one does" "rc=0" "$out"
 assert_eq "SIGTERM ends threads asleep in the kernel" "143" "$(um_kill tsleep TERM)"
 assert_eq "SIGKILL ends threads computing on both cores" "137" "$(um_kill tspin KILL)"
 # A U-mode AMO here can lose an update, so the kernel does them; LR/SC is native.
+assert_contains "a thread may lower its priority, not raise it above the process's" \
+    "raise EPERM, lower ok, now 2" "$(dev_run "$UAPP prio")"
+assert_contains "and root may raise it" "raise ok, lower ok, now 2" "$(dev_run "sudo $UAPP prio")"
 amo_out=$(dev_run "$UAPP amo")
 assert_contains "an AMO add from both cores loses nothing (${amo_out#uapp: })" "amoadd lost 0 " "$amo_out"
 assert_contains "and an LR/SC add" "lr/sc lost 0 " "$amo_out"
