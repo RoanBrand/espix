@@ -240,6 +240,7 @@ struct espix_gfx_win {
     espix_rect_t      commit;       /* changed, and not yet taken by the WM */
     espix_rect_t      deferred;     /* what the WM found the app drawing */
     bool              drawing, reading;
+    bool              attached;     /* buf is the app's surface, a reference (espix_gfx_attach) */
     bool              lost;
     bool              close_asked;
     espix_gfx_win_t  *next;
@@ -395,6 +396,42 @@ static void win_end(espix_gfx_win_t *c, espix_rect_t r)
     c->commit   = rect_join(c->commit, r);
     taskEXIT_CRITICAL(&s_win_mux);
     espix_surface_free(old);
+
+    const espix_gfx_wm_t *wm = s_wm;
+    if (!rect_empty(r) && wm != NULL) {
+        wm->wake();
+    }
+}
+
+/* The app's own surface is the window's content from now on, having changed r; the old buffer goes. */
+static void win_attach(espix_gfx_win_t *c, espix_surface_t *s, espix_rect_t r)
+{
+    espix_surface_t *old, *stale;
+
+    (void)espix_surface_ref(s);
+    for (;;) {
+        taskENTER_CRITICAL(&s_win_mux);
+        if (!c->reading && !c->drawing) {
+            break;
+        }
+        taskEXIT_CRITICAL(&s_win_mux);
+        vTaskDelay(1);
+    }
+    if (c->buf != s) {
+        old    = c->buf;
+        c->buf = s;
+        r      = (espix_rect_t){ 0, 0, INT16_MAX, INT16_MAX };
+    } else {
+        old = s;                /* already shown: the reference just taken goes back */
+    }
+    stale       = c->next_buf;
+    c->next_buf = NULL;
+    c->attached = true;
+    r           = rect_clip(r, espix_surface_width(s), espix_surface_height(s));
+    c->commit   = rect_join(c->commit, r);
+    taskEXIT_CRITICAL(&s_win_mux);
+    espix_surface_free(old);
+    espix_surface_free(stale);
 
     const espix_gfx_wm_t *wm = s_wm;
     if (!rect_empty(r) && wm != NULL) {
@@ -597,6 +634,12 @@ bool espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
         return false;
     }
     if (same) {
+        return true;
+    }
+    if (c->attached) {
+        /* The app draws its own surfaces: it is told, and attaches one at the new size. */
+        const espix_input_event_t ev = { .kind = ESPIX_INPUT_RESIZE, .x = (int16_t)w, .y = (int16_t)h };
+        (void)xQueueSend(c->g.events, &ev, 0);
         return true;
     }
     espix_surface_t *nb = espix_surface_new(w, h);
@@ -869,7 +912,9 @@ bool espix_gfx_present_rect_of(espix_gfx_t *g, const espix_surface_t *s, int x, 
                                   : rect_clip((espix_rect_t){ x, y, w, h }, MIN(sw, espix_surface_width(cw->buf)),
                                               MIN(espix_surface_height(s), espix_surface_height(cw->buf)));
         win_begin(cw);
-        if (w == 0) {
+        if (s == cw->buf) {
+            /* The surface the window shows already: nothing to copy. */
+        } else if (w == 0) {
             (void)espix_surface_scale(cw->buf, s);
         } else if (!rect_empty(r)) {
             espix_surface_blit(cw->buf, r.x, r.y,
@@ -898,6 +943,25 @@ void espix_gfx_present_surface_rect(espix_gfx_t *g, const espix_gfx_surface_t *s
 {
     if (s != NULL && w > 0 && h > 0) {
         (void)espix_gfx_present_rect_of(g, s->s, x, y, w, h);
+    }
+}
+
+bool espix_gfx_attach_of(espix_gfx_t *g, espix_surface_t *s, int x, int y, int w, int h)
+{
+    if (g == NULL || !g->open || s == NULL) {
+        return false;
+    }
+    if (g->win == NULL || espix_surface_format(s) != ESPIX_FMT_RGB565) {
+        return espix_gfx_present_rect_of(g, s, x, y, w, h);     /* the screen, or a format the WM cannot composite */
+    }
+    win_attach(g->win, s, (w == 0) ? (espix_rect_t){ 0, 0, INT16_MAX, INT16_MAX } : (espix_rect_t){ x, y, w, h });
+    return true;
+}
+
+void espix_gfx_attach(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y, int w, int h)
+{
+    if (s != NULL) {
+        (void)espix_gfx_attach_of(g, s->s, x, y, w, h);
     }
 }
 
@@ -948,6 +1012,7 @@ static esp_elf_symbol_table_t s_gfx_syms[] = {
     ESP_ELFSYM_EXPORT(espix_gfx_surface_unlock),
     ESP_ELFSYM_EXPORT(espix_gfx_present_surface),
     ESP_ELFSYM_EXPORT(espix_gfx_present_surface_rect),
+    ESP_ELFSYM_EXPORT(espix_gfx_attach),
     ESP_ELFSYM_EXPORT(espix_gfx_poll_event),
     /* A key arrives as a keysym; this is how an app turns it into a character. */
     ESP_ELFSYM_EXPORT(espix_keysym_char),

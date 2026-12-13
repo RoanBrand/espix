@@ -2354,10 +2354,97 @@ static int gfx_two(int w, int h, int secs)
     return 0;
 }
 
+/* A surface drawn in halves and attached to the window: what the desktop shows with no copy. */
+static espix_gfx_surface_t *gfx_attach_halves(espix_gfx_t *g, int w, int h)
+{
+    espix_gfx_surface_t *s = espix_gfx_surface_new(w, h);
+    if (s == NULL) {
+        return NULL;
+    }
+    const espix_gfx_fb_t fb = espix_gfx_surface_lock(s);
+    for (int y = 0; y < fb.h; y++) {
+        uint16_t *row = fb.pixels + y * fb.stride;
+        for (int x = 0; x < fb.w; x++) {
+            row[x] = (x < fb.w / 2) ? 0x041F : 0xFD20;
+        }
+    }
+    espix_gfx_surface_unlock(s);
+    espix_gfx_attach(g, s, 0, 0, 0, 0);
+    printf("gfx: attach %dx%d\n", w, h);
+    return s;
+}
+
+/*
+ * A window that attaches its own surface (espix_gfx_attach), drawing again only when resized. "free"
+ * frees it once attached and waits; "close" closes the window and goes on writing into the surface.
+ */
+static int cmd_gfx_attach(const char *how, int w, int h, int secs)
+{
+    espix_gfx_t *g = espix_gfx_open_window(NULL, w, h, 0);
+    if (g == NULL) {
+        printf("gfx: no display\n");
+        return 1;
+    }
+    espix_gfx_surface_t *s = gfx_attach_halves(g, w, h);
+    if (s == NULL) {
+        printf("gfx: no surface\n");
+        espix_gfx_close(g);
+        return 1;
+    }
+    if (strcmp(how, "attach-free") == 0) {
+        espix_gfx_surface_free(s);
+        printf("gfx: freed\n");
+        sleep((unsigned)secs);
+        espix_gfx_close(g);
+        return 0;
+    }
+    if (strcmp(how, "attach-close") == 0) {
+        espix_gfx_close(g);
+        const espix_gfx_fb_t fb = espix_gfx_surface_lock(s);
+        for (int i = 0; i < 50; i++) {
+            for (int y = 0; y < fb.h; y++) {
+                for (int x = 0; x < fb.w; x++) {
+                    fb.pixels[y * fb.stride + x] = (uint16_t)(i * 1000 + x);
+                }
+            }
+        }
+        espix_gfx_surface_unlock(s);
+        espix_gfx_surface_free(s);
+        printf("gfx: wrote after close\n");
+        return 0;
+    }
+
+    const int end = now_ms() + secs * 1000;
+    const char *why = "timeout";
+    while (why[0] == 't' && !s_stop && now_ms() - end < 0) {
+        espix_input_event_t ev;
+        while (why[0] == 't' && espix_gfx_poll_event(g, &ev)) {
+            if (ev.kind == ESPIX_INPUT_RESIZE) {
+                printf("gfx: resize %dx%d\n", ev.x, ev.y);
+                espix_gfx_surface_t *const n = gfx_attach_halves(g, ev.x, ev.y);
+                if (n != NULL) {
+                    espix_gfx_surface_free(s);
+                    s = n;
+                }
+            } else if (ev.kind == ESPIX_INPUT_CLOSE) {
+                why = "close";
+            }
+        }
+        usleep(5000);
+    }
+    printf("gfx: end by %s\n", s_stop ? "SIGTERM" : why);
+    espix_gfx_surface_free(s);
+    espix_gfx_close(g);
+    return 0;
+}
+
 /* The screen, animated through a scaled surface, or a window drawn in halves; a line per event. */
 static int cmd_gfx(int argc, char **argv)
 {
     const char *how = argv[0];
+    if (strncmp(how, "attach", 6) == 0) {
+        return (argc >= 3) ? cmd_gfx_attach(how, atoi(argv[1]), atoi(argv[2]), (argc > 3) ? atoi(argv[3]) : 60) : 2;
+    }
     const bool hinted = strcmp(how, "hinted") == 0;
     const bool win    = strcmp(how, "window") == 0 || strcmp(how, "fixed") == 0 || hinted;
     const bool mode = strcmp(how, "mode") == 0;

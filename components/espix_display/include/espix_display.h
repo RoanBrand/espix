@@ -312,6 +312,8 @@ espix_surface_t *espix_surface_new_aligned(int w, int h, size_t align);
 /* The same with a format: RGB565 is the default, XRGB8888 an app's own 888 buffer. */
 espix_surface_t *espix_surface_new_fmt(int w, int h, espix_fmt_t fmt);
 espix_surface_t *espix_surface_new_aligned_fmt(int w, int h, espix_fmt_t fmt, size_t align);
+/* Surfaces are counted: a reference more, and free drops one; the last frees the pixels. */
+espix_surface_t *espix_surface_ref(espix_surface_t *s);
 void             espix_surface_free(espix_surface_t *s);
 
 int         espix_surface_width(const espix_surface_t *s);

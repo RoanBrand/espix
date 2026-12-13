@@ -151,6 +151,17 @@ void espix_gfx_present_surface(espix_gfx_t *g, const espix_gfx_surface_t *s);
 void espix_gfx_present_surface_rect(espix_gfx_t *g, const espix_gfx_surface_t *s,
                                     int x, int y, int w, int h);
 
+/*
+ * The window shows s from now on, as a Wayland compositor shows a client's
+ * buffer: the desktop composites the app's own surface, with no copy and no
+ * buffer of the window's, and keeps it while the app is idle or after it frees
+ * s. (x, y, w, h) changed, w 0 for all of it. When this returns, the surface
+ * attached before is the app's to draw again; a resize asks for one at the new
+ * size. Not between espix_gfx_lock() and its present. The screen copies, as
+ * espix_gfx_present_surface_rect() does.
+ */
+void espix_gfx_attach(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y, int w, int h);
+
 /* ------------------------------------------------------------------ */
 /* Input                                                               */
 /* ------------------------------------------------------------------ */

@@ -152,6 +152,7 @@ struct espix_surface {
     espix_fmt_t       fmt;
     espix_px_t       *px;
     SemaphoreHandle_t lock;
+    uint32_t          refs;       /* its owner's, and a window's that shows it (espix_gfx_attach) */
 };
 
 size_t espix_fmt_bpp(espix_fmt_t fmt)
@@ -2025,6 +2026,7 @@ static espix_surface_t *surface_new(int w, int h, espix_fmt_t fmt, size_t align)
     s->h = h;
     s->stride = w;
     s->fmt = fmt;
+    s->refs = 1;
     return s;
 }
 
@@ -2049,9 +2051,17 @@ espix_surface_t *espix_surface_new_aligned_fmt(int w, int h, espix_fmt_t fmt, si
     return (align >= BUF_ALIGN && (align & (align - 1)) == 0) ? surface_new(w, h, fmt, align) : NULL;
 }
 
+espix_surface_t *espix_surface_ref(espix_surface_t *s)
+{
+    if (s != NULL) {
+        __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);
+    }
+    return s;
+}
+
 void espix_surface_free(espix_surface_t *s)
 {
-    if (s == NULL) {
+    if (s == NULL || __atomic_sub_fetch(&s->refs, 1, __ATOMIC_ACQ_REL) != 0) {
         return;
     }
     if (s->lock != NULL) {

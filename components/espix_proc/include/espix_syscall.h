@@ -128,7 +128,8 @@
     X(GFX_HINTS,     gfx_hints,     2095)        /* (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none */ \
     X(THREAD_SETPRIO, thread_setprio, 2096)      /* (tid, priority 1..10): 0, -EINVAL, -ESRCH, or -EPERM above the process's own unless root */ \
     X(THREAD_GETPRIO, thread_getprio, 2097)      /* (tid): its task's priority, or -ESRCH */ \
-    X(GFX_SURFACE_FMT, gfx_surface_fmt, 2098)    /* (w, h, fb, gfx, espix_fmt_t): gfx_surface in a format, or -EINVAL */
+    X(GFX_SURFACE_FMT, gfx_surface_fmt, 2098)    /* (w, h, fb, gfx, espix_fmt_t): gfx_surface in a format, or -EINVAL */ \
+    X(GFX_ATTACH,    gfx_attach,    2099)        /* (gfx, surface, x, y, w, h): the window shows the surface; w 0 for all of it */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 

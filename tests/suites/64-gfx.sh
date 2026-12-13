@@ -191,6 +191,88 @@ gfx: end by close" "$(printf '%s\n' "$out" | grep -E '^gfx: (resize|end)' | tail
     fi
     assert_eq "and the window goes" "" "$(gfx_window)"
 
+    # A window the app attaches its own surface to (espix_gfx_attach): the desktop composites the
+    # app's pixels with no copy, shows them again by itself, and the app attaches anew when resized.
+    dev_once "$APP gfx attach 480 320 60; echo rc=\$?" > "$GFX_DIR/attach" 2>&1 &
+    bg=$!
+    gfx_pid testapp >/dev/null
+    sleep 2
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    cx=$((wx + 1)); cy=$((wy + 27))
+    left=$(gfx_px $((cx + 170)) $((cy + 100)))
+    right=$(gfx_px $((cx + 300)) $((cy + 100)))
+    if [ -n "$left" ] && [ -n "$right" ] && [ "$left" != "$right" ]; then
+        espix_pass "an attached surface is what the desktop shows ($left, $right)"
+    else
+        espix_fail "an attached surface is what the desktop shows" "left $left, right $right"
+    fi
+    task=$(dev_desk_at task testapp)
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$task" "sleep:0.5" "click:$task" "sleep:1" >/dev/null 2>&1
+    if [ "$(gfx_px $((cx + 170)) $((cy + 100)))" = "$left" ] && [ "$(gfx_px $((cx + 300)) $((cy + 100)))" = "$right" ]; then
+        espix_pass "minimised and back, it is shown again while the app draws nothing"
+    else
+        espix_fail "minimised and back, it is shown again while the app draws nothing" \
+            "x 170: $(gfx_px $((cx + 170)) $((cy + 100))), x 300: $(gfx_px $((cx + 300)) $((cy + 100)))"
+    fi
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "drag:$((wx + ww - 1)),$((wy + 100)),-20,0,6" >/dev/null 2>&1
+    sleep 1
+    now_left=$(gfx_px $((cx + 170)) $((cy + 100)))
+    now_right=$(gfx_px $((cx + 190)) $((cy + 100)))
+    if [ "$now_left" = "$left" ] && [ "$now_right" = "$right" ]; then
+        espix_pass "narrowed, it attaches a surface at the new width"
+    else
+        espix_fail "narrowed, it attaches a surface at the new width" "x 170: $now_left, x 190: $now_right"
+    fi
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    "$GFX_PY" "$GFX_VK" "$ESPIX_HOST" "click:$((wx + ww - 16)),$((wy + 13))" >/dev/null 2>&1
+    wait "$bg"
+    out=$(cat "$GFX_DIR/attach")
+    assert_contains "and is told the size it was resized to" "gfx: resize 360x320
+gfx: attach 360x320" "$(printf '%s\n' "$out" | tr -d '\r')"
+    assert_contains "its close button ends it cleanly" "gfx: end by close" "$out"
+    assert_contains "with 0" "rc=0" "$out"
+
+    # The window keeps the pixels of a surface its app freed, and an app that closes its window
+    # while it still draws into the surface writes only its own memory.
+    dev_once "$APP gfx attach-free 320 240 4; echo rc=\$?" > "$GFX_DIR/attach-free" 2>&1 &
+    bg=$!
+    gfx_pid testapp >/dev/null
+    sleep 2
+    read -r wx wy ww <<EOF
+$(gfx_geom)
+EOF
+    freed_left=$(gfx_px $((wx + 1 + 100)) $((wy + 27 + 100)))
+    freed_right=$(gfx_px $((wx + 1 + 220)) $((wy + 27 + 100)))
+    wait "$bg"
+    if [ "$freed_left" = "$left" ] && [ "$freed_right" = "$right" ]; then
+        espix_pass "a freed surface is still shown while it is attached"
+    else
+        espix_fail "a freed surface is still shown while it is attached" "x 100: $freed_left, x 220: $freed_right"
+    fi
+    assert_contains "and the app ends with 0" "rc=0" "$(cat "$GFX_DIR/attach-free")"
+    assert_contains "a window closed before its surface is freed" "gfx: wrote after close" \
+        "$(dev_run "$APP gfx attach-close 320 240")"
+    assert_contains "and the board is still up" "up " "$(dev_run uptime)"
+    before=$(dev_run "grep PsramFree /proc/meminfo" | tr -dc '0-9')
+    for _ in 1 2 3 4 5; do
+        dev_once "$APP gfx attach 320 240 30" > /dev/null 2>&1 &
+        bg=$!
+        pid=$(gfx_pid testapp)
+        sleep 1
+        [ -n "$pid" ] && dev_run "kill -9 $pid" >/dev/null
+        wait "$bg"
+    done
+    after=$(dev_run "grep PsramFree /proc/meminfo" | tr -dc '0-9')
+    if [ -n "$before" ] && [ -n "$after" ] && [ "$((before - after))" -lt 300 ]; then
+        espix_pass "an attached surface is given back when its app is killed ($before KB, then $after KB)"
+    else
+        espix_fail "an attached surface is given back when its app is killed" "$before KB, then $after KB"
+    fi
+
     # A fixed window keeps its size, and goes with its killed process.
     dev_once "$APP gfx fixed 320 240 60; echo rc=\$?" > "$GFX_DIR/fixed" 2>&1 &
     bg=$!

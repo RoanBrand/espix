@@ -4,15 +4,12 @@
  * SDL's model is a window with a framebuffer the application draws into, and
  * events. espix's is the same: espix_gfx_open_window() is the window (or the
  * screen, where there is no desktop), an espix_gfx_surface is the framebuffer,
- * and espix_gfx_present_surface_rect() sends what changed. So the backend is a
- * translation, not an emulation: SDL renders into the surface it is given, and
- * a present copies the damaged rectangles.
- *
- * The surface is the app's own, not the window's kernel buffer: an app draws
- * whenever it likes and presents when it has finished a frame, which is how
- * SDL's software renderer works and what the window's lock is not for. The
- * kernel copies the rectangles in, and the desktop or the encoder reads them
- * afterwards.
+ * and espix_gfx_attach() makes it the window's content and says what changed.
+ * The desktop composites the app's surface itself, as a Wayland compositor
+ * reads a client's buffer: no copy, and no buffer of the window's. SDL draws
+ * into its one framebuffer whenever it likes, so a recomposite mid-render may
+ * show a torn frame, as on X11 without a compositor. The screen copies on
+ * present instead, scaled to the canvas.
  *
  * What espix delivers is an X11 keysym per key and an absolute pointer (a
  * viewer) or a delta (a local mouse), so the key table below is the only
@@ -227,12 +224,11 @@ static int ESPIX_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
         return -1;
     }
     if (numrects <= 0) {
-        espix_gfx_present_surface_rect(wd->g, wd->surf, 0, 0, wd->w, wd->h);
+        espix_gfx_attach(wd->g, wd->surf, 0, 0, wd->w, wd->h);
     } else {
         for (int i = 0; i < numrects; i++) {
             if (rects[i].w > 0 && rects[i].h > 0) {
-                espix_gfx_present_surface_rect(wd->g, wd->surf, rects[i].x, rects[i].y,
-                                               rects[i].w, rects[i].h);
+                espix_gfx_attach(wd->g, wd->surf, rects[i].x, rects[i].y, rects[i].w, rects[i].h);
             }
         }
     }

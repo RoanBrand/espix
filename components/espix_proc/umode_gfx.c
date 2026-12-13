@@ -249,6 +249,23 @@ int32_t um_sys_gfx_present(um_call_t *c)
     return ok ? 0 : -ENODEV;
 }
 
+int32_t um_sys_gfx_attach(um_call_t *c)
+{
+    espix_um_obj_t *g = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
+    if (g == NULL) {
+        return -EBADF;
+    }
+    espix_um_obj_t *o = obj_get(c->p, c->a[1], ESPIX_UM_OBJ_SURFACE);
+    if (o == NULL) {
+        obj_put(c->p, g);
+        return -EBADF;
+    }
+    const bool ok = espix_gfx_attach_of(g->obj, o->obj, (int)c->a[2], (int)c->a[3], (int)c->a[4], (int)c->a[5]);
+    obj_put(c->p, o);
+    obj_put(c->p, g);
+    return ok ? 0 : -ENODEV;
+}
+
 int32_t um_sys_gfx_poll(um_call_t *c)
 {
     espix_um_obj_t     *g = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);

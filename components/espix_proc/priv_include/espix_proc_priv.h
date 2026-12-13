@@ -579,6 +579,7 @@ void espix_gfx_gone(espix_pid_t pid);
 struct espix_surface;
 struct espix_gfx;
 bool espix_gfx_present_rect_of(struct espix_gfx *g, const struct espix_surface *s, int x, int y, int w, int h);
+bool espix_gfx_attach_of(struct espix_gfx *g, struct espix_surface *s, int x, int y, int w, int h);
 /* What g draws on: its window's content, or the canvas. */
 void espix_gfx_size(struct espix_gfx *g, int *w, int *h);
 

@@ -188,6 +188,13 @@ void espix_gfx_present_surface_rect(espix_gfx_t *g, const espix_gfx_surface_t *s
     }
 }
 
+void espix_gfx_attach(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y, int w, int h)
+{
+    if (g != NULL && s != NULL) {
+        espix_sys6(ESPIX_SYS_GFX_ATTACH, g->handle, s->handle, x, y, w, h);
+    }
+}
+
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
 {
     struct espix_input u;
