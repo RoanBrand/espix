@@ -37,8 +37,8 @@ void        espix_um_exec_reset(espix_proc_slot_t *slot);
 
 void espix_um_release(espix_proc_slot_t *slot);
 
-/* The loaded library an address falls in (a fault's map): its path and base. */
-bool espix_um_lib_at(uint32_t addr, const char **path, uint32_t *base);
+/* The loaded library an address falls in (a fault's map): its path, copied into path, and its base. */
+bool espix_um_lib_at(uint32_t addr, char *path, size_t len, uint32_t *base);
 
 /* Ends the process with status: the calling thread leaves, and the main one tears the process down. */
 void espix_um_exit_group(espix_um_thread_t *t, int status) __attribute__((noreturn));

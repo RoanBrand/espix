@@ -609,15 +609,15 @@ static void fault(espix_um_thread_t *t, RvExcFrame *f, uint32_t code, uint32_t n
                   slot->info.name, what, (unsigned)f->mepc, (unsigned)f->mtval);
     espix_eprintf(slot->info.session, "%s: ra 0x%08x sp 0x%08x fp 0x%08x\n",
                   slot->info.name, (unsigned)f->ra, (unsigned)f->sp, (unsigned)f->s0);
-    const char *lib;
-    uint32_t    libbase;
-    if (espix_um_lib_at(f->mepc, &lib, &libbase)) {
+    char     lib[ESPIX_SYS_PATH_MAX];
+    uint32_t libbase;
+    if (espix_um_lib_at(f->mepc, lib, sizeof(lib), &libbase)) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: pc in %s +0x%x (base 0x%08x)",
                    (int)slot->info.pid, lib, (unsigned)(f->mepc - libbase), (unsigned)libbase);
         espix_eprintf(slot->info.session, "%s: pc in %s +0x%x\n", slot->info.name, lib,
                       (unsigned)(f->mepc - libbase));
     }
-    if (espix_um_lib_at(f->ra, &lib, &libbase)) {
+    if (espix_um_lib_at(f->ra, lib, sizeof(lib), &libbase)) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: ra in %s +0x%x (base 0x%08x)",
                    (int)slot->info.pid, lib, (unsigned)(f->ra - libbase), (unsigned)libbase);
         espix_eprintf(slot->info.session, "%s: ra in %s +0x%x\n", slot->info.name, lib,
