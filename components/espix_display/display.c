@@ -2583,16 +2583,7 @@ static bool            s_up;
 /* The one owner of the screen, or NULL when nothing does. */
 static const espix_screen_t *s_owner;
 
-/*
- * Who had the screen before the current owner, so giving it up can put it back.
- *
- * A screen that takes the canvas over does not destroy the one it displaced --
- * the desktop keeps its windows and its state -- so the displaced one is what
- * the user expects to see again when the app closes. Without this, a game run
- * from the desktop's terminal left a bare console behind. A screen that stops
- * while displaced calls espix_display_forget(), so a restore cannot call into
- * freed state.
- */
+/* Who had the screen before the current owner, so giving it up puts the last one back; a release takes a screen out. */
 #define ESPIX_SCREEN_PREV_MAX 4
 static const espix_screen_t *s_prev[ESPIX_SCREEN_PREV_MAX];
 static int                   s_prev_n;
@@ -2830,9 +2821,7 @@ esp_err_t espix_display_claim(const espix_screen_t *screen)
         espix_canvas_cursor_at(s_canvas, 0, 0, false);
         espix_canvas_unlock(s_canvas);
     }
-    /* Whoever had it goes back when this one gives it up. The oldest is dropped if
-     * the stack is full: a screen displaced that many times deep is a bug, not a
-     * stack overflow to be careful about. */
+    /* Whoever had it goes back when this one gives it up; past the depth the oldest is dropped. */
     if (s_owner != NULL && s_owner != screen) {
         if (s_prev_n < ESPIX_SCREEN_PREV_MAX) {
             s_prev[s_prev_n++] = s_owner;
@@ -2865,9 +2854,25 @@ void espix_display_hold(bool on)
     s_hold_default = on;
 }
 
+/* screen taken out of the restore stack: one that gives up the screen while displaced is never put back. */
+static void prev_drop(const espix_screen_t *screen)
+{
+    int n = 0;
+    for (int i = 0; i < s_prev_n; i++) {
+        if (s_prev[i] != screen) {
+            s_prev[n++] = s_prev[i];
+        }
+    }
+    for (int i = n; i < s_prev_n; i++) {
+        s_prev[i] = NULL;
+    }
+    s_prev_n = n;
+}
+
 void espix_display_release(const espix_screen_t *screen)
 {
     if (s_owner != screen) {
+        prev_drop(screen);
         return;
     }
 
@@ -2886,18 +2891,12 @@ void espix_display_release(const espix_screen_t *screen)
      */
     mode_restore();
 
-    /*
-     * The screen that had it before comes back -- the desktop an app was run from,
-     * or the console -- unless it stopped meanwhile and was forgotten. This is what
-     * makes closing an app return to where it was started from.
-     */
-    while (s_prev_n > 0) {
-        const espix_screen_t *prev = s_prev[--s_prev_n];
+    /* The screen that had it before comes back: the desktop an app was run from, or the console. */
+    prev_drop(screen);
+    if (s_prev_n > 0) {
+        const espix_screen_t *const prev = s_prev[--s_prev_n];
 
         s_prev[s_prev_n] = NULL;
-        if (prev == NULL || prev == screen) {
-            continue;
-        }
         s_owner = prev;
         display_owner_mode(prev);
         if (prev->repaint != NULL) {
@@ -2948,20 +2947,6 @@ void espix_display_release(const espix_screen_t *screen)
         espix_canvas_lock(s_canvas);
         espix_canvas_fill(s_canvas, all, COL_BG);
         espix_canvas_unlock(s_canvas);
-    }
-}
-
-/*
- * A screen that is going away: it must not be restored when the screen frees.
- * The struct is the caller's and stays valid (the desktop's and the console's are
- * static), but what their repaint draws is not.
- */
-void espix_display_forget(const espix_screen_t *screen)
-{
-    for (int i = 0; i < s_prev_n; i++) {
-        if (s_prev[i] == screen) {
-            s_prev[i] = NULL;
-        }
     }
 }
 

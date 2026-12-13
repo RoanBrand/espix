@@ -454,7 +454,6 @@ static void con_task(void *arg)
     s_con.up = false;
     espix_task_exited(&s_exit);
     espix_display_release(&s_console_screen);
-    espix_display_forget(&s_console_screen);
 }
 
 esp_err_t espix_console_canvas_start(void)

@@ -430,7 +430,6 @@ static void stop_call(void *arg)
     }
     appwin_stop();
     espix_display_release(&s_screen);
-    espix_display_forget(&s_screen);
     desk_win_close_all();
     shell_stop();
     comp_reset();

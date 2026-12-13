@@ -590,8 +590,6 @@ typedef struct {
 
 esp_err_t   espix_display_claim(const espix_screen_t *screen);
 void        espix_display_release(const espix_screen_t *screen);
-/* A screen that is going away: never restored when the screen frees. */
-void        espix_display_forget(const espix_screen_t *screen);
 const char *espix_display_owner(void);   /* "" when the default content is up */
 /* Whether the screen's owner asked for its pixels exactly; see espix_screen_t. */
 bool        espix_display_lossless(void);

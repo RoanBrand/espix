@@ -167,9 +167,9 @@ Three preconditions when starting the editor here, each of which cost a bug:
 `components/espix_desktop` is a screen owner like the console. An owner that
 takes the canvas over -- a game claiming the screen -- does not stop the
 desktop: it keeps its windows and its state, and is restored when the app
-releases the screen (`espix_display_claim()`/`release()` remember the previous
-owner; a screen that stops meanwhile says so with `espix_display_forget()`).
-LVGL 9.6
+releases the screen. `espix_display_claim()` remembers the owner it displaced,
+and `release()` puts the last one back; a screen released while displaced is
+never put back. LVGL 9.6
 (`components/espix_lvgl`) draws everything inside a surface; espix's own
 compositor does everything between surfaces. Both are build options,
 `CONFIG_ESPIX_DESKTOP` and `CONFIG_ESPIX_LVGL`, on by default: what is linked
