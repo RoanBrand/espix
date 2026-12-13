@@ -1363,57 +1363,86 @@ static void *exec_thread(void *arg)
     return NULL;
 }
 
-/*
- * Two threads and the main one all running FP code, each checked against the
- * same work done single-threaded. It is the per-thread FP state (umode.c):
- * two threads using the FPU used to hang, and a state clobbered by a switch
- * computes a different answer here.
- */
-static double fpu_work(int seed)
+/* Single-precision work, checked against the same work done alone: double is soft-float here. */
+static float fpu_work(int seed)
 {
-    double x = 0.5 + seed;
+    float x = 0.5f + (float)seed;
 
     for (int i = 0; i < 200000; i++) {
-        x = x * 1.0000001 + 0.0000001;
-        if (x > 1000.0) {
-            x = 0.5;
+        x = x * 1.0000001f + 0.0000001f;
+        if (x > 1000.0f) {
+            x = 0.5f;
         }
         if ((i & 0x1fff) == 0) {
-            sched_yield();      /* interleave the threads' FP use */
+            sched_yield();
         }
     }
     return x;
 }
 
+/* Values held in FP registers and fcsr across ~0.3 s of integer work with no syscall: the ticks must keep them. */
+static bool fpu_hold(uint32_t magic)
+{
+    uint32_t f0, f1, f2;
+    unsigned long n = 100000000ul;
+
+    __asm__ volatile(
+        "fmv.w.x fs0, %4\n"
+        "fmv.w.x ft11, %5\n"
+        "fmv.w.x fa0, %6\n"
+        "fsrmi 3\n"
+        "1: addi %3, %3, -1\n"
+        "bnez %3, 1b\n"
+        "fmv.x.w %0, fs0\n"
+        "fmv.x.w %1, ft11\n"
+        "fmv.x.w %2, fa0\n"
+        "frrm %3\n"
+        "fsrmi 0\n"
+        : "=&r"(f0), "=&r"(f1), "=&r"(f2), "+r"(n)
+        : "r"(magic), "r"(~magic), "r"(magic ^ 0x5a5a5a5au)
+        : "fs0", "ft11", "fa0");
+    if (f0 != magic || f1 != ~magic || f2 != (magic ^ 0x5a5a5a5au) || n != 3) {
+        printf("uapp: fpu: tid %d held %08x %08x %08x frm 3, got %08x %08x %08x frm %lu\n",
+               (int)gettid(), (unsigned)magic, (unsigned)~magic, (unsigned)(magic ^ 0x5a5a5a5au),
+               (unsigned)f0, (unsigned)f1, (unsigned)f2, n);
+        return false;
+    }
+    return true;
+}
+
 typedef struct {
-    int    seed;
-    double got;
+    int      seed;
+    float    got;
+    uint32_t magic;
+    bool     held;
 } fpu_job_t;
 
 static void *fpu_run(void *arg)
 {
     fpu_job_t *j = arg;
 
-    j->got = fpu_work(j->seed);
+    j->held = fpu_hold(j->magic);
+    j->got  = fpu_work(j->seed);
     return NULL;
 }
 
 static int cmd_fpu(void)
 {
-    const double ref1 = fpu_work(1);
-    const double ref2 = fpu_work(2);
-    fpu_job_t    a = { 1, 0.0 }, b = { 2, 0.0 };
-    pthread_t    ta, tb;
+    const float ref1 = fpu_work(1);
+    const float ref2 = fpu_work(2);
+    fpu_job_t   a = { 1, 0.0f, 0x3f8ccccdu, false }, b = { 2, 0.0f, 0x40490fdbu, false };
+    pthread_t   ta, tb;
 
     if (pthread_create(&ta, NULL, fpu_run, &a) != 0 ||
         pthread_create(&tb, NULL, fpu_run, &b) != 0) {
         printf("uapp: fpu: no thread\n");
         return 1;
     }
+    const bool held = fpu_hold(0xc2f6e979u);
     pthread_join(ta, NULL);
     pthread_join(tb, NULL);
 
-    const int ok = a.got == ref1 && b.got == ref2;
+    const int ok = held && a.held && b.held && a.got == ref1 && b.got == ref2;
     printf("uapp: fpu %s\n", ok ? "ok" : "FAIL");
     return ok ? 0 : 1;
 }
@@ -1514,8 +1543,16 @@ int main(int argc, char **argv)
             }
             n++;
         }
+        /* The same n steps again: a tick that lost FP state makes the two differ. */
+        float y = 1.0f;
+        for (unsigned long i = 0; i < n; i++) {
+            y = y * 1.0000001f + 0.5f;
+            if (y > 1e6f) {
+                y = 1.0f;
+            }
+        }
         if (strcmp(mode, "spin") == 0) {
-            printf("uapp: spun %lu iterations, x %d\n", n, (int)x);
+            printf("uapp: spun %lu iterations, x %d, fp %s\n", n, (int)x, (x == y) ? "ok" : "FAIL");
         }
         return (int)(n & 1);
     }
