@@ -127,7 +127,8 @@
     X(GFX_WINDOW,    gfx_window,    2094)        /* (title or 0, w, h, flags): a handle, | ESPIX_SYS_GFX_WINDOWED for a window rather than the screen */ \
     X(GFX_HINTS,     gfx_hints,     2095)        /* (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none */ \
     X(THREAD_SETPRIO, thread_setprio, 2096)      /* (tid, priority): 0, or -EINVAL / -ESRCH; 1..10, the band apps run in */ \
-    X(THREAD_GETPRIO, thread_getprio, 2097)      /* (tid): its task's priority, or -ESRCH */
+    X(THREAD_GETPRIO, thread_getprio, 2097)      /* (tid): its task's priority, or -ESRCH */ \
+    X(GFX_SURFACE_FMT, gfx_surface_fmt, 2098)    /* (w, h, fb, gfx, espix_fmt_t): gfx_surface in a format, or -EINVAL */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 
@@ -293,7 +294,6 @@ struct espix_ifaddr {
 struct espix_gfx_fb {
     int32_t  w, h, stride;
     uint32_t pixels;
-    uint32_t fmt;               /* espix_fmt_t; last, so an old caller's 0 is RGB565 */
 };
 
 /* espix_input_event_t, fixed-width. */

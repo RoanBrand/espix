@@ -1549,7 +1549,7 @@ static int32_t um_sys_meminfo(um_call_t *c)
     X(THREAD_SETPRIO, thread_setprio) X(THREAD_GETPRIO, thread_getprio) X(FUTEX, futex) X(SIGACTION, sigaction) \
     X(SIGPROCMASK, sigprocmask) X(SIGPENDING, sigpending) X(SIGSUSPEND, sigsuspend) X(SIGRETURN, sigreturn) \
     X(RAISE, raise) X(BRK, brk) X(FORK, fork) \
-    X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_FREE, gfx_free) \
+    X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) X(GFX_FREE, gfx_free) \
     X(GFX_PRESENT, gfx_present) X(GFX_POLL, gfx_poll) X(GFX_WINDOW, gfx_window) X(GFX_HINTS, gfx_hints) X(AUDIO_OPEN, audio_open) X(AUDIO_WRITE, audio_write) \
     X(AUDIO_CTL, audio_ctl) X(AUDIO_CLOSE, audio_close)
 

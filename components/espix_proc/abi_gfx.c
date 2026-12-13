@@ -682,7 +682,7 @@ void espix_gfx_close(espix_gfx_t *g)
 
 espix_gfx_fb_t espix_gfx_lock(espix_gfx_t *g)
 {
-    espix_gfx_fb_t fb = { 0, 0, 0, NULL, ESPIX_FMT_RGB565 };
+    espix_gfx_fb_t fb = { 0, 0, 0, NULL };
     espix_canvas_t *c;
 
     if (g == NULL || !g->open) {
@@ -791,6 +791,11 @@ espix_gfx_surface_t *espix_gfx_surface_new(int w, int h)
     return espix_gfx_surface_new_fmt(w, h, ESPIX_FMT_RGB565);
 }
 
+espix_fmt_t espix_gfx_surface_format(const espix_gfx_surface_t *g)
+{
+    return (g != NULL && g->s != NULL) ? espix_surface_format(g->s) : ESPIX_FMT_RGB565;
+}
+
 void espix_gfx_surface_free(espix_gfx_surface_t *g)
 {
     if (g == NULL) {
@@ -802,7 +807,7 @@ void espix_gfx_surface_free(espix_gfx_surface_t *g)
 
 espix_gfx_fb_t espix_gfx_surface_lock(espix_gfx_surface_t *g)
 {
-    espix_gfx_fb_t fb = { 0, 0, 0, NULL, ESPIX_FMT_RGB565 };
+    espix_gfx_fb_t fb = { 0, 0, 0, NULL };
 
     if (g == NULL || g->s == NULL) {
         return fb;
@@ -812,7 +817,6 @@ espix_gfx_fb_t espix_gfx_surface_lock(espix_gfx_surface_t *g)
     fb.h      = espix_surface_height(g->s);
     fb.stride = fb.w;
     fb.pixels = espix_surface_pixels(g->s);
-    fb.fmt    = espix_surface_format(g->s);
     return fb;
 }
 
@@ -887,6 +891,13 @@ bool espix_gfx_present_rect_of(espix_gfx_t *g, const espix_surface_t *s, int x, 
     return true;
 }
 
+void espix_gfx_present_surface_rect(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y, int w, int h)
+{
+    if (s != NULL && w > 0 && h > 0) {
+        (void)espix_gfx_present_rect_of(g, s->s, x, y, w, h);
+    }
+}
+
 void espix_gfx_size(espix_gfx_t *g, int *w, int *h)
 {
     espix_canvas_t *c = espix_display_canvas();
@@ -927,10 +938,13 @@ static esp_elf_symbol_table_t s_gfx_syms[] = {
     ESP_ELFSYM_EXPORT(espix_gfx_present_rect),
     ESP_ELFSYM_EXPORT(espix_gfx_unlock),
     ESP_ELFSYM_EXPORT(espix_gfx_surface_new),
+    ESP_ELFSYM_EXPORT(espix_gfx_surface_new_fmt),
+    ESP_ELFSYM_EXPORT(espix_gfx_surface_format),
     ESP_ELFSYM_EXPORT(espix_gfx_surface_free),
     ESP_ELFSYM_EXPORT(espix_gfx_surface_lock),
     ESP_ELFSYM_EXPORT(espix_gfx_surface_unlock),
     ESP_ELFSYM_EXPORT(espix_gfx_present_surface),
+    ESP_ELFSYM_EXPORT(espix_gfx_present_surface_rect),
     ESP_ELFSYM_EXPORT(espix_gfx_poll_event),
     /* A key arrives as a keysym; this is how an app turns it into a character. */
     ESP_ELFSYM_EXPORT(espix_keysym_char),

@@ -549,9 +549,11 @@ espix_gfx_present_rect
 espix_gfx_present_surface
 espix_gfx_present_surface_rect
 espix_gfx_size_hints
+espix_gfx_surface_format
 espix_gfx_surface_free
 espix_gfx_surface_lock
 espix_gfx_surface_new
+espix_gfx_surface_new_fmt
 espix_gfx_surface_unlock
 espix_gfx_unlock
 espix_keysym_char
