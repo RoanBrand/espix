@@ -1363,6 +1363,61 @@ static void *exec_thread(void *arg)
     return NULL;
 }
 
+/*
+ * Two threads and the main one all running FP code, each checked against the
+ * same work done single-threaded. It is the per-thread FP state (umode.c):
+ * two threads using the FPU used to hang, and a state clobbered by a switch
+ * computes a different answer here.
+ */
+static double fpu_work(int seed)
+{
+    double x = 0.5 + seed;
+
+    for (int i = 0; i < 200000; i++) {
+        x = x * 1.0000001 + 0.0000001;
+        if (x > 1000.0) {
+            x = 0.5;
+        }
+        if ((i & 0x1fff) == 0) {
+            sched_yield();      /* interleave the threads' FP use */
+        }
+    }
+    return x;
+}
+
+typedef struct {
+    int    seed;
+    double got;
+} fpu_job_t;
+
+static void *fpu_run(void *arg)
+{
+    fpu_job_t *j = arg;
+
+    j->got = fpu_work(j->seed);
+    return NULL;
+}
+
+static int cmd_fpu(void)
+{
+    const double ref1 = fpu_work(1);
+    const double ref2 = fpu_work(2);
+    fpu_job_t    a = { 1, 0.0 }, b = { 2, 0.0 };
+    pthread_t    ta, tb;
+
+    if (pthread_create(&ta, NULL, fpu_run, &a) != 0 ||
+        pthread_create(&tb, NULL, fpu_run, &b) != 0) {
+        printf("uapp: fpu: no thread\n");
+        return 1;
+    }
+    pthread_join(ta, NULL);
+    pthread_join(tb, NULL);
+
+    const int ok = a.got == ref1 && b.got == ref2;
+    printf("uapp: fpu %s\n", ok ? "ok" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 /* exec from a thread that is not the main one: the main thread goes too, and the process becomes the program. */
 static int exec_thread_mode(const char *self)
 {
@@ -1379,6 +1434,9 @@ int main(int argc, char **argv)
 {
     const char *mode = (argc > 1) ? argv[1] : "hello";
 
+    if (strcmp(mode, "fpu") == 0) {
+        return cmd_fpu();
+    }
     if (strcmp(mode, "hello") == 0) {
         printf("uapp: hello from U-mode, argc %d\n", argc);
         return 0;

@@ -115,6 +115,8 @@ typedef struct {
     espix_pid_t        tid;
     uint32_t           clear_tid;   /* holds the tid while the thread runs, zeroed and woken when it ends */
     uint32_t           stack;       /* the top of the stack the kernel gave it, or 0 */
+    uint32_t           fpu[33];     /* f0-f31 and fcsr, its own, saved on a trap */
+    bool               fpu_used;    /* it has run FP code; the FPU state is not zero */
     jmp_buf           *exit_jmp;    /* a thread's way out; NULL for the main thread, which ends the process */
     uint32_t           entry, arg, usp, utp;    /* where a new thread starts */
 } espix_um_thread_t;

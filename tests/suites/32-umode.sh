@@ -42,6 +42,9 @@ assert_contains "the board is still up after the faults" "up " "$(dev_run uptime
 
 # Preemption and the FPU in U-mode, one app and then two sharing a core.
 assert_contains "floating point survives preemption" "uapp: spun" "$(dev_run "$UAPP spin 1")"
+# Two threads and the main one in FP code at once: their own state, not the
+# kernel's or another thread's (umode.c's per-thread FP save).
+assert_contains "two threads using the FPU keep their own state" "uapp: fpu ok" "$(dev_run "$UAPP fpu")"
 # Their own connections: dev_run's session is one shell, and two commands in it interleave.
 dev_once "$UAPP spin 1" > "$UM_DIR/a" 2>&1 & um_a=$!
 dev_once "$UAPP spin 1" > "$UM_DIR/b" 2>&1 & um_b=$!

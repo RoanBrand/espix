@@ -148,10 +148,6 @@ void espix_um_init(void)
                (unsigned)s_boot_mscratch[0], (unsigned)s_boot_mscratch[portNUM_PROCESSORS - 1]);
 }
 
-extern StaticTask_t *port_uxCoprocOwner[portNUM_PROCESSORS][SOC_CPU_COPROC_NUM];
-RvCoprocSaveArea *pxPortGetCoprocArea(StaticTask_t *task, bool allocate, int coproc);
-RvCoprocSaveArea *pxPortUpdateCoprocOwner(int coreid, int coproc, StaticTask_t *owner);
-void vPortTaskPinToCore(StaticTask_t *task, int coreid);
 
 IRAM_ATTR void espix_um_fpu_save(void *area)
 {
@@ -233,24 +229,19 @@ IRAM_ATTR void espix_um_fpu_restore(const void *area)
     asm volatile ("csrw fcsr, %0" :: "r"(((const uint32_t *)area)[32]));
 }
 
-static const uint32_t s_fpu_zero[33];
+/* mstatus.FS: 0 off, 1 initial, 2 clean, 3 dirty. The thread's FP state is part
+ * of its context, saved on the trap into the kernel and restored on the way
+ * back, as Linux does: a thread that never runs FP code costs nothing. */
+#define FS_MASK 0x6000u
 
-/* The FPU becomes the U-mode thread's before it runs, never through IDF's lazy trap from U-mode. */
-static IRAM_ATTR void fpu_take(uint32_t core, const espix_um_thread_t *t)
+static inline uint32_t fs_get(void)
 {
-    StaticTask_t *const self = t->task;
-    RV_SET_CSR(mstatus, 1u << 13);
-    if (port_uxCoprocOwner[core][FPU_COPROC_IDX] == self) {
-        return;
-    }
-    RvCoprocSaveArea *const former = pxPortUpdateCoprocOwner(core, FPU_COPROC_IDX, self);
-    if (former != NULL && former != (void *)-1) {
-        espix_um_fpu_save(former->sa_coprocs[FPU_COPROC_IDX]);
-    }
-    vPortTaskPinToCore(self, core);
-    RvCoprocSaveArea *const sa = pxPortGetCoprocArea(self, false, FPU_COPROC_IDX);
-    espix_um_fpu_restore((sa->sa_enable & (1u << FPU_COPROC_IDX)) ? sa->sa_coprocs[FPU_COPROC_IDX] : s_fpu_zero);
-    sa->sa_enable |= 1u << FPU_COPROC_IDX;
+    return RV_READ_CSR(mstatus) & FS_MASK;
+}
+
+static inline void fs_set(uint32_t v)
+{
+    RV_WRITE_CSR(mstatus, (RV_READ_CSR(mstatus) & ~FS_MASK) | ((v) << 13));
 }
 
 /* The stack guard's two bound checks in one read-modify-write; the HAL takes one each. */
@@ -303,8 +294,12 @@ IRAM_ATTR void espix_um_return_to(RvExcFrame *frame, espix_um_thread_t *t)
         __atomic_fetch_and(&s_asid_stale[core][asid / 32], ~bit, __ATOMIC_SEQ_CST);
         asm volatile ("sfence.vma zero, %0" :: "r"(asid) : "memory");
     }
-    fpu_take(core, t);
-    sp_mon(core, false);
+    if (t->fpu_used) {
+        espix_um_fpu_restore(t->fpu);
+        fs_set(3);              /* dirty: the registers are this thread's */
+    } else {
+        fs_set(0);              /* off: its first FP instruction traps, once */
+    }    sp_mon(core, false);
 }
 
 static IRAM_ATTR void asid_flush_here(void *arg)
@@ -587,6 +582,14 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
     const uint32_t code = cause & 0xfff;
     const uint32_t need = (code == 12) ? PTE_X : (code == 13) ? PTE_R : (code == 15) ? PTE_W : 0;
 
+    /* The thread's FP state is part of its context: take it out of the FPU
+     * before any kernel code runs, so the kernel and other tasks may use it. */
+    if (fs_get() == FS_MASK) {
+        espix_um_fpu_save(t->fpu);
+        t->fpu_used = true;
+        fs_set(0);
+    }
+
     sp_mon(esp_cpu_get_core_id(), true);
     if (code == 12 && u->mepc == UM_KICK_PC && t->diverted) {
         t->diverted = false;
@@ -603,6 +606,13 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
 #if CONFIG_ESPIX_UM_AMO_TRAP
     } else if (code == 2 && amo_emulate(t, u)) {
 #endif
+    } else if (code == 2 && fs_get() == 0) {
+        /* The thread's first FP instruction: no state has ever been saved, so
+         * its zeros are what it gets; enable the FPU and re-execute. Any other
+         * illegal instruction traps once more with FS dirty, and faults. */
+        espix_um_fpu_restore(t->fpu);
+        t->fpu_used = true;
+        fs_set(3);
     } else if (need == 0 || !espix_um_fault(t->proc->as, u->mtval, need)) {
         fault(t, u, code);
     }
@@ -1281,6 +1291,7 @@ typedef struct espix_um_fork {
     espix_um_proc_t *proc;
     uint32_t         sig_blocked;
     bool             vfork;
+    bool             fpu_used;
 } um_fork_t;
 
 static void fork_drop(um_fork_t *ctx)
@@ -1325,7 +1336,10 @@ int32_t espix_um_fork(espix_um_thread_t *t, RvExcFrame *f, bool vfork)
         }
         return -ENOMEM;
     }
-    espix_um_fpu_save(ctx->fpu);
+    if (t->fpu_used) {
+        memcpy(ctx->fpu, t->fpu, sizeof(ctx->fpu));
+        ctx->fpu_used = true;
+    }
     ctx->frame       = *f;
     ctx->frame.a0    = 0;
     ctx->sig_blocked = t->sig_blocked;
@@ -1436,10 +1450,9 @@ const char *espix_um_fork_run(espix_proc_slot_t *slot)
         espix_um_as_count(p->as, &slot->um_pages);
     }
 
-    /* The parent's FPU registers are this thread's, restored as it first enters U. */
-    RvCoprocSaveArea *const sa = pxPortGetCoprocArea(t->task, true, FPU_COPROC_IDX);
-    memcpy(sa->sa_coprocs[FPU_COPROC_IDX], ctx->fpu, sizeof(ctx->fpu));
-    sa->sa_enable |= 1u << FPU_COPROC_IDX;
+    /* The parent's FP state is this thread's, restored as it first enters U. */
+    memcpy(t->fpu, ctx->fpu, sizeof(t->fpu));
+    t->fpu_used = ctx->fpu_used;
 
     /* The frame at the kernel stack top for later traps, two scratch words above it. */
     uint32_t area[RV_STK_FRMSZ / 4 + 8] __attribute__((aligned(16)));
