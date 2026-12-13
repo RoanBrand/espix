@@ -38,6 +38,8 @@ assert_status   "a write to address 0 ends the app with SIGSEGV" 139 dev_status 
 assert_contains "and the fault is reported"  "Segmentation fault" "$(dev_run "$UAPP null")"
 assert_status   "kernel memory is out of reach"                  139 dev_status "$UAPP kernel"
 assert_status   "the app's own data does not execute"            139 dev_status "$UAPP exec-data"
+assert_status   "an illegal instruction is SIGILL"               132 dev_status "$UAPP ill"
+assert_status   "and after the thread's first FP instruction"    132 dev_status "$UAPP ill-fp"
 assert_contains "the board is still up after the faults" "up " "$(dev_run uptime)"
 
 # Preemption and the FPU in U-mode, one app and then two sharing a core.

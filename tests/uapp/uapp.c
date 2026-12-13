@@ -1520,6 +1520,15 @@ int main(int argc, char **argv)
         *p = 1;
         return 0;
     }
+    if (strcmp(mode, "ill") == 0 || strcmp(mode, "ill-fp") == 0) {
+        /* An illegal instruction, before or after the thread's first FP one: SIGILL either way. */
+        if (mode[3] == '-') {
+            volatile float f = 1.5f;
+            f = f * 2.0f;
+        }
+        __asm__ volatile(".4byte 0");
+        return 0;
+    }
     if (strcmp(mode, "kernel") == 0) {
         volatile unsigned *p = (volatile unsigned *)0x2f000000;
         printf("uapp: kernel memory says 0x%08x\n", *p);
