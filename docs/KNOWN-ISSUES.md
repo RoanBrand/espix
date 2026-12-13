@@ -992,6 +992,14 @@ Alone it passed 15 runs of 15.
 
 ## Display and desktop
 
+**A VNC viewer that dies without closing wedges the listener.** After a viewer
+is killed (not closed), `vnc stop` then `vnc start` fails with `ESP_FAIL`: the
+display still says "vnc attached", the listener's socket is not released, and
+the desktop stays unreachable until the board is rebooted. A viewer that
+closes its connection -- `rfb.py`'s `close()` -- does not do it. Workaround
+while developing: keep the viewer alive, close it cleanly, and reboot if it is
+already wedged.
+
 - **Each killed run of Doom on the S3 leaks about 5 KB of internal RAM**
   (112 → 107, 106 → 101, 101 → 96 KB over three runs). A killed test app leaks
   nothing, so it is something only Doom does (its audio or the screen). Not

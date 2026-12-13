@@ -1125,6 +1125,12 @@ The desktop is LVGL on espix's compositor, with its apps built in
 ([DISPLAY.md](DISPLAY.md#the-desktop)). What would come next, roughly in the
 order of what each unlocks:
 
+**The VNC listener's attachment, so a dead viewer does not wedge it.** A
+viewer killed without closing leaves the display "attached" and `vnc start`
+failing until a reboot ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)). The listener
+should notice the socket is gone -- a read of zero, an error on the next
+write, or a heartbeat -- and detach, so a reconnect is always possible.
+
 - **LVGL for apps that are not built in.** A program on the filesystem cannot
   draw with the kernel's LVGL: it gets a surface through `espix_gfx` and draws
   pixels. The kernel's LVGL is the desktop's, configured for what the desktop
