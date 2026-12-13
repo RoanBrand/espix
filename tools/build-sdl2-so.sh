@@ -32,7 +32,7 @@ target=${args[0]:-$(head -n1 "$root/.espix/active" 2>/dev/null || echo esp32s31)
 case "$target" in
     esp32s31) triple=riscv32-esp-elf; gname=riscv32-esp-elf-gcc; tool=riscv32-esp-elf-
               arch=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
-              cflags=(-fPIC -ftls-model=initial-exec) ;;
+              cflags=(-fPIC -ftls-model=initial-exec -fvisibility=hidden) ;;
     esp32s3)
         echo "build-sdl2-so: SDL2 is not built for the S3 yet." >&2
         echo "  Without an MMU a library's writable data is every process's, and SDL2 has ~23 KB of" >&2
@@ -111,7 +111,7 @@ srcs=(
     "$sdl"/src/timer/*.c "$sdl"/src/timer/unix/*.c
     "$sdl"/src/video/*.c "$sdl"/src/video/dummy/*.c "$sdl"/src/video/yuv2rgb/*.c
 )
-# The port's own sources: the espix video and audio backends, when they land.
+# The port's own sources: the espix video and audio backends.
 for f in "$conf"/*.c; do [[ -f $f ]] && srcs+=("$f"); done
 
 export ESPIX_SDL_CC="$root/tools/espix-cc" ESPIX_SDL_TARGET="$target" ESPIX_SDL_OBJ="$obj"

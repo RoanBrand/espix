@@ -4,10 +4,10 @@ Fetch SDL2 at a pinned release into the gitignored external/sdl2.
 
 The tree is upstream's, except for the patches in user/sdl2/patches/, which are
 applied here. Their contents are part of the stamp, so adding or editing one
-refetches and reapplies rather than looking finished. The patches are four lines
-that name espix as a platform -- SDL_config.h's config chain, the platform
-string, dynapi's dlopen list and the pthread backend's thread-priority list --
-and the intent is to send them upstream, after which they can be dropped.
+refetches and reapplies rather than looking finished. 0001 names espix as a
+platform -- SDL_config.h's config chain, the platform string, dynapi off -- and
+0002/0003 add the two drivers to SDL's bootstrap lists; the intent is to send
+them upstream, after which they can be dropped.
 
 What is not patched in: the port itself. SDL_config_espix.h and the espix video
 and audio backends live in user/sdl2/ and are compiled against this tree, so a

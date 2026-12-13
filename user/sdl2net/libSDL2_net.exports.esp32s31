@@ -8,7 +8,6 @@ SDLNet_FreePacket
 SDLNet_FreePacketV
 SDLNet_FreeSocketSet
 SDLNet_GetError
-SDLNet_GetLastError
 SDLNet_GetLocalAddresses
 SDLNet_Init
 SDLNet_Linked_Version
@@ -19,7 +18,6 @@ SDLNet_ResizePacket
 SDLNet_ResolveHost
 SDLNet_ResolveIP
 SDLNet_SetError
-SDLNet_SetLastError
 SDLNet_TCP_Accept
 SDLNet_TCP_Close
 SDLNet_TCP_GetPeerAddress

@@ -1,9 +1,7 @@
-Register espix as an SDL platform, and say what it is.
-
-Four hunks, all of them places where SDL chooses a platform or a compiler
-feature by name. The port itself -- SDL_config_espix.h, the video and audio
-backends -- lives in user/sdl2/ and is compiled against this tree, not patched
-into it.
+Register espix as an SDL platform: SDL_config.h's config chain, the platform
+string, and dynapi off, since dlopen() is a stub inside an app. The port itself
+-- SDL_config_espix.h, the video and audio backends -- lives in user/sdl2/ and is
+compiled against this tree, not patched into it.
 
 diff --git a/include/SDL_config.h b/include/SDL_config.h
 --- a/include/SDL_config.h
@@ -20,24 +18,24 @@ diff --git a/include/SDL_config.h b/include/SDL_config.h
 diff --git a/src/SDL.c b/src/SDL.c
 --- a/src/SDL.c
 +++ b/src/SDL.c
-@@ -643,7 +643,7 @@
+@@ -642,6 +642,8 @@
+     return "Nokia N-Gage";
  #elif defined(__3DS__)
      return "Nintendo 3DS";
- #else
--    return "Unknown (see SDL_platform.h)";
++#elif defined(__ESPIX__)
 +    return "espix";
+ #else
+     return "Unknown (see SDL_platform.h)";
  #endif
- }
-
-diff --git a/src/dynapi/SDL_dynapi.c b/src/dynapi/SDL_dynapi.c
---- a/src/dynapi/SDL_dynapi.c
-+++ b/src/dynapi/SDL_dynapi.c
-@@ -379,7 +379,7 @@
-     return retval;
- }
-
--#elif defined(unix) || defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__) || defined(__QNX__)
-+#elif defined(unix) || defined(__unix__) || defined(__APPLE__) || defined(__HAIKU__) || defined(__QNX__) || defined(__ESPIX__)
- #include <dlfcn.h>
- static SDL_INLINE void *get_sdlapi_entry(const char *fname, const char *sym)
- {
+diff --git a/src/dynapi/SDL_dynapi.h b/src/dynapi/SDL_dynapi.h
+--- a/src/dynapi/SDL_dynapi.h
++++ b/src/dynapi/SDL_dynapi.h
+@@ -67,6 +67,8 @@
+ #define SDL_DYNAMIC_API 0 /* The N-Gage doesn't support dynamic linking either */
+ #elif defined(__3DS__)
+ #define SDL_DYNAMIC_API 0 /* devkitARM doesn't support dynamic linking */
++#elif defined(__ESPIX__)
++#define SDL_DYNAMIC_API 0 /* dlopen() is a stub inside an app */
+ #elif defined(DYNAPI_NEEDS_DLOPEN) && !defined(HAVE_DLOPEN)
+ #define SDL_DYNAMIC_API 0 /* we need dlopen(), but don't have it.... */
+ #endif
