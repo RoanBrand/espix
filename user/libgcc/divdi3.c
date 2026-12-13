@@ -34,6 +34,12 @@ uint64_t __udivmoddi4(uint64_t n, uint64_t d, uint64_t *rem)
         }
         return 0;
     }
+    if ((n >> 32) == 0 && (d >> 32) == 0) {     /* both fit: rv32's own divu and remu */
+        if (rem != NULL) {
+            *rem = (uint32_t)n % (uint32_t)d;
+        }
+        return (uint32_t)n / (uint32_t)d;
+    }
 
     uint64_t q = 0;
     uint64_t r = 0;
