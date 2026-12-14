@@ -37,9 +37,22 @@ from pathlib import Path
 EXPECTED_IDF = "v6.1.1"
 MARK = "CONFIG_ESPIX_UMODE"
 # This script's revision, in the patched vectors.S; a tree patched by an earlier one is moved forward in place.
-REVISION = "patch-umode r2"
+REVISION = "patch-umode r3"
 MACROS_LINE_R1 = "/* espix user mode: mscratch is the kernel stack top in U-mode, 0 in M-mode. */\n"
-MACROS_LINE = "/* espix user mode (" + REVISION + "): mscratch is the kernel stack top in U-mode, 0 in M-mode. */\n"
+MACROS_LINE_R2 = "/* espix user mode (patch-umode r2): mscratch is the kernel stack top in U-mode, 0 in M-mode. */\n"
+# The interrupt entry's FP save, a no-op unless umode.c defines it: the IDF tree is shared with
+# branches whose umode.c predates it, and they must still link.
+FPU_SAVE_WEAK = (
+    "    .pushsection .iram1.espix_um_fpu_irq_save, \"ax\"\n"
+    "    .weak   espix_um_fpu_irq_save\n"
+    "    .type   espix_um_fpu_irq_save, @function\n"
+    "espix_um_fpu_irq_save:\n"
+    "    ret\n"
+    "    .size   espix_um_fpu_irq_save, . - espix_um_fpu_irq_save\n"
+    "    .popsection\n"
+)
+MACROS_LINE = ("/* espix user mode (" + REVISION + "): mscratch is the kernel stack top in U-mode, 0 in M-mode. */\n"
+               + FPU_SAVE_WEAK)
 
 VECTORS = "components/riscv/vectors.S"
 IPC = "components/esp_system/port/arch/riscv/esp_ipc_isr_handler.S"
@@ -395,18 +408,24 @@ def check_version(idf):
         die(f"ESP-IDF is not {EXPECTED_IDF}; check the anchors in tools/patch-umode.py first")
 
 
-# Revision 1 to this one, in a tree it patched: each old text for its new one.
-VECTORS_UPGRADES = [
-    ("macros", MACROS_LINE_R1, MACROS_LINE),
-    ("dispatch out", DISPATCH_R1, DISPATCH_R1_AT),
-    ("dispatch in", DISPATCH_AT, DISPATCH_AT_NEW),
-    ("interrupt frame", IRQ_FIX_R1, IRQ_FIX),
-    ("resume FS", RESUME_FS_R1, ""),
-    ("resume call", RESUME_CALL_R1, RESUME_CALL),
-]
+# An earlier revision to this one, in a tree it patched: each old text for its new one, by the
+# revision's mark (r1 has none).
+VECTORS_UPGRADES = {
+    "patch-umode r2": [
+        ("macros", MACROS_LINE_R2, MACROS_LINE),
+    ],
+    None: [
+        ("macros", MACROS_LINE_R1, MACROS_LINE),
+        ("dispatch out", DISPATCH_R1, DISPATCH_R1_AT),
+        ("dispatch in", DISPATCH_AT, DISPATCH_AT_NEW),
+        ("interrupt frame", IRQ_FIX_R1, IRQ_FIX),
+        ("resume FS", RESUME_FS_R1, ""),
+        ("resume call", RESUME_CALL_R1, RESUME_CALL),
+    ],
+}
 
 
-def patch(idf, rel, edits, revision=None, upgrades=()):
+def patch(idf, rel, edits, revision=None, upgrades=None):
     target = idf / rel
     if not target.is_file():
         die(f"{target} does not exist; is the IDF path right?")
@@ -414,7 +433,8 @@ def patch(idf, rel, edits, revision=None, upgrades=()):
     if MARK in text:
         if revision is None or revision in text:
             return
-        for name, old, new in upgrades:
+        steps = next((v for k, v in upgrades.items() if k is not None and k in text), upgrades[None])
+        for name, old, new in steps:
             if text.count(old) != 1:
                 die(f"{rel}: patched by an earlier revision, but its '{name}' text is not there once; "
                     f"restore {rel} from IDF and build again")
