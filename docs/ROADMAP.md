@@ -11,16 +11,8 @@ and use real ports to find what is missing.
 
 ## Next
 
-1. **A SquareLine Studio board and a short guide.** An `espix` board in
-   SquareLine's new-project wizard (a descriptor and a template zip under
-   `~/SquareLine/boards/`, the shape of its own boards), so a new project is
-   already an espix app: the `ui/` export, a `main.c` over `lv_espix`, an
-   `lv_conf.h`, a desktop entry and a CMake project on `cmake/espix-uapp.cmake`.
-   espix's LVGL is 9.6, which SquareLine 1.6 exports for, and `apps/c3mini`
-   shows a third-party export runs unchanged. To check: that the wizard lists a
-   board it did not download, and a run on the S3.
-2. **OTA rollback** ([Platform](#platform)): `flash-ota` cannot keep a
-   known-good kernel today, so a bad one needs a serial flash.
+- **OTA rollback** ([Platform](#platform)): `flash-ota` cannot keep a
+  known-good kernel today, so a bad one needs a serial flash.
 
 The rest is unordered. [KNOWN-ISSUES](KNOWN-ISSUES.md) has the open crashes,
 the S3's under load first.

@@ -338,6 +338,28 @@ numbers and quits. On the S31 the shared build averages 45 frames a second and
 it pays from the second LVGL app. On the S3 it may not load
 beside the desktop's Terminal while a viewer is connected (KNOWN-ISSUES).
 
+### SquareLine Studio
+
+`tools/squareline/install.sh` adds espix to SquareLine Studio's new-project
+wizard as a board (`~/SquareLine/boards/espix/`), so a project made from it is
+already an espix app:
+
+1. *Create > espix*: LVGL 9.6, 16-bit colour, the window's size (up to
+   1280x800).
+2. Design the UI, then *Export > Create Template Project* once, and
+   *Export > Export UI Files* after each change. `ui/` is SquareLine's; the
+   project's `main.c`, `lv_conf.h` and `CMakeLists.txt` are its own.
+3. `sh build.sh` (`sh build.sh esp32s3` for the S3), then
+   `sh deploy.sh esp@<board>` or an ssh alias (`sh deploy.sh s3 esp32s3`): one
+   sftp login puts the app in `~/.local/bin` and its desktop entry in
+   `~/.local/share/applications`, so it is under Start > Applications.
+
+The window keeps the project's size (`LV_ESPIX_FIXED`). Every built-in
+Montserrat size is enabled; the link keeps those the UI uses. A project builds
+against the checkout the board was installed from, or `ESPIX_ROOT`, whose
+firmware has been built once. UI files exported for another board build too:
+`compat/` answers their `#include "lvgl/lvgl.h"`.
+
 ## SDL apps
 
 An app can use SDL2 instead of espix's own graphics API: `espix_sdl2(<target>)`
