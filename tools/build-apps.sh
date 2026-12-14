@@ -238,6 +238,16 @@ for name in "${names[@]}"; do
     echo "build-apps: staged $name ($(wc -c < "$staged" | tr -d ' ') bytes)"
 done
 
+# An app that left apps/ leaves the rootfs too, or the test run tries to install it.
+for stamp in "$stage_dir"/.espix-target-*; do
+    [ -f "$stamp" ] || continue
+    gone=${stamp##*/.espix-target-}
+    if [ ! -d "$apps_dir/$gone" ]; then
+        rm -f "$stage_dir/$gone" "$stamp"
+        echo "build-apps: $gone: no longer in apps/, unstaged"
+    fi
+done
+
 # Every app shares one /lib/libc.so (tools/build-libc.sh), this target's, beside /bin as the
 # manifests are: a release's root without it runs no app.
 lib_dir="$(dirname "$stage_dir")/lib"
