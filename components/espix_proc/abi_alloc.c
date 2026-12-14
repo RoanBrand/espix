@@ -537,6 +537,24 @@ void *espix_abi_realloc(void *p, size_t n)
             xSemaphoreGive(s_region_lock);
             return q;
         }
+
+        /* An escaped block: its record must follow it, or exit frees the old address. */
+        espix_proc_slot_t *const owner = espix_proc_self();
+
+        for (int i = 0; owner != NULL && i < owner->nescaped; i++) {
+            if (owner->escaped[i] == p) {
+                void *q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (q == NULL) {
+                    q = realloc(p, n);
+                }
+                if (q != NULL) {
+                    owner->escaped[i]      = q;
+                    owner->escaped_size[i] = n;
+                }
+                xSemaphoreGive(s_region_lock);
+                return q;
+            }
+        }
         xSemaphoreGive(s_region_lock);
     }
 

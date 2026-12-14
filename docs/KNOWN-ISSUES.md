@@ -52,13 +52,14 @@ of these.
   `make test-panic`, which holds the UART.
 
 - **The PSRAM heap's free list was found corrupt (S3).** A wild store:
-  `tests/run.sh -j 2 --seed 36501` aborted in about 120 s, repeatably; serial
-  runs never did. The panic lands in whichever task is hot (lwIP, littlefs,
-  mbedtls, FreeRTOS's counts), so a watchpoint has no stable target. Ruled out:
-  stack overflow, a kill holding the arena lock, stream teardown, PSRAM stacks
-  with the cache off, frees outside an arena, and the PSRAM/DMA cache-line
-  spill. Don't arm `CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK` while the ABI
-  watchpoint is on: they share the two watchpoint registers.
+  `tests/run.sh -j 2 --seed 36501` once aborted in about 120 s, repeatably, and
+  on 2026-12-14 ran clean on main (538 passed); the cause was never found. The
+  panic landed in whichever task was hot (lwIP, littlefs, mbedtls, FreeRTOS's
+  counts), so a watchpoint had no stable target. Ruled out: stack overflow, a
+  kill holding the arena lock, stream teardown, PSRAM stacks with the cache off,
+  frees outside an arena, and the PSRAM/DMA cache-line spill. Don't arm
+  `CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK` while the ABI watchpoint is on: they
+  share the two watchpoint registers.
 
 - **Something once wrote past the process table (S3)**, disabling half the ABI
   resolver: apps failed with `undefined symbol: getenv` until a reboot. The word
@@ -122,9 +123,6 @@ Defects the code allows, with nothing yet observed.
 - **An S3 app killed while it holds the canvas lock orphans it**, leaving the
   canvas unlocked for the rest of the boot. SIGTERM ends an app between frames;
   a lock its dead holder's process can give back would end it.
-- **An S3 app's `realloc` of an escaped block** -- one taken from the global heap
-  because no arena region fit -- can move it while the record keeps the old
-  pointer, and exit then frees memory no longer the app's (`abi_alloc.c`).
 - **Loading an app on the S31 could fault the cache**: elf_loader writes the
   cache back outside the flash lock
   ([UPSTREAM](UPSTREAM.md#the-s31s-flush-writes-back-the-cache-outside-the-lock-it-then-takes)).
@@ -146,9 +144,11 @@ Defects the code allows, with nothing yet observed.
   grace runs it; SIGKILL, or a SIGTERM ignored past the grace, does not.
 - **Each killed run of Doom on the S3 leaks about 5 KB of internal RAM**; a
   killed test app leaks nothing.
-- **Deleting a task preempted in U-mode leaks about 1 KB of internal RAM.** A
-  TLS deletion callback on `ESPIX_TLS_UM_IDX` would free it and the thread's
-  `espix_um_thread_t`.
+- **A U-mode thread still running 2 s after its process ends is deleted, and
+  leaks its ~280-byte record in internal RAM** (`THREADS_GONE_MS` in
+  `umode.c`). A SIGKILL's threads leave in time and leak nothing. Freeing the
+  record from a FreeRTOS deletion callback made exiting processes hang on their
+  address space's lock, in a test that forced every deletion; not understood.
 
 ## Storage
 
@@ -197,6 +197,10 @@ Defects the code allows, with nothing yet observed.
   (`esptool --after hard-reset`, which a coredump read does), though the link
   and the address come up. A soft `reboot` or an OTA is fine; a power cycle
   clears it.
+- **Received Ethernet frames landed in freed heap memory after a panic reset
+  (S31)**: within a second of booting, a heap-debug build found freed memory
+  overwritten with a broadcast IPv4 frame. Likely the EMAC's DMA still running
+  from before the reset; seen once.
 - **Low internal RAM turns errors into the wrong ones (S31).** A full run at
   `-j 4` takes the internal heap from 115 KB to 27-31 KB. sshd then resets
   logins at key exchange, a spawn fails with ENOMEM, an exec is refused as
