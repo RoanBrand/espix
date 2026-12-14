@@ -32,11 +32,10 @@ environment purpose-built for ESP-IDF.
 Design notes and the reasoning behind the structure are in
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). What is not done yet lives beside
 it: [ROADMAP.md](docs/ROADMAP.md) for work espix might take on,
-[KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) for behaviour that will surprise you,
-[UPSTREAM.md](docs/UPSTREAM.md) for defects that belong to ESP-IDF, and
-[GOTCHAS.md](docs/GOTCHAS.md) for the ESP32/IDF surprises — where the platform
-differs from what a POSIX or FreeRTOS habit expects, and what may not be used
-together.
+[KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md) for what is wrong today, and
+[UPSTREAM.md](docs/UPSTREAM.md) for defects that belong to ESP-IDF.
+ARCHITECTURE.md also has the platform rules: where ESP32 and ESP-IDF differ
+from what a POSIX or FreeRTOS habit expects.
 
 ## Features
 - USB hosting: Mass storage devices, hubs, keyboard, mouse.
@@ -84,7 +83,7 @@ Use cases:
 | Display | parallel RGB and i8080 (`LCD_CAM`) | **MIPI DSI (1080p/30)**, RGB, i8080 and PARLIO | RGB, i8080 and PARLIO; **no** MIPI (**weaker than P4**) |
 | Runs today | **yes** | no | **yes** |
 
-The MMU rows rest on what is written down in [Hardware Targets](#hardware-targets),
+The MMU rows rest on what is written down in [Targets](#targets),
 which is also where the one build option hardware decides today is explained.
 
 *The Unix surface, row by row, with what is deliberate and what is **no** —
@@ -114,9 +113,9 @@ which is also where the one build option hardware decides today is explained.
 | Programs | A root for one app — `confine` | **yes** | it cannot *name* a path outside |
 | Programs | Serve a web UI or an API | **planned** | an app behind `confine`, serving out of its own view of the filesystem |
 | Programs | USB keyboard and mouse | **yes** | boot-protocol HID on the host port, decoded to X11 keysyms and fed to the same input path a viewer's events use; a keyboard and a wireless receiver's mouse both verified — [USB-HOST.md](docs/USB-HOST.md) |
-| Programs | A game as an app | **partial** | `apps/doom` runs the shareware's levels, launched from a desktop icon, keyboard and mouse, with its WAD fetched on the first launch instead of shipped; its memory is a region of its own now and comes back on exit or kill. The frame rate is the RFB encoder's (hextile on game imagery is ~50x its desktop cost), not the engine's, and the showcase target has moved to Quake 2 — which builds, loads and runs to the map, then meets the PSRAM wall — [ROADMAP.md](docs/ROADMAP.md#a-game-as-the-showcase-app) |
+| Programs | A game as an app | **partial** | `apps/doom` runs the shareware's levels, launched from a desktop icon, keyboard and mouse, with its WAD fetched on the first launch instead of shipped; its memory is a region of its own now and comes back on exit or kill. The frame rate is the RFB encoder's (hextile on game imagery is ~50x its desktop cost), not the engine's, and the showcase target has moved to Quake 2 — which builds, loads and runs to the map, then meets the PSRAM wall — [ROADMAP.md](docs/ROADMAP.md#apps-and-ports) |
 | Programs | Fetching a file over HTTP(S) | **yes** | `fetch <url> <path>`, sharing `upgrade`'s HTTP and TLS stack and certificate bundle; checks room first and says where to get some back. An app declares its data in `/etc/apps/<name>.conf` and the launcher — desktop icon or command line — fetches anything missing before it starts, so no program holds a network handle of its own |
-| Programs | Arduino sketches as apps | **partial** | `apps/neopixel` is a sketch with an app-side shim; a runtime shared by every sketch, and an Arduino IDE board that deploys over `scp`, are in [ROADMAP.md](docs/ROADMAP.md#further-out) |
+| Programs | Arduino sketches as apps | **partial** | `apps/neopixel` is a sketch with an app-side shim; a runtime shared by every sketch, and an Arduino IDE board that deploys over `scp`, are in [ROADMAP.md](docs/ROADMAP.md#apps-and-ports) |
 | Shell | Serial console and SSH, same commands | **yes** | 89 commands |
 | System | Services and timers that outlive a login | **yes** | `/etc/units` is written on the first boot from a self-documenting template at 0600: `always`, `once` or `every <interval>` units (a program or a shell builtin), each a process, with `success=` exit statuses and `requires=` ordering, a supervisor task, `service` to manage them, and safe mode after a fault; `sshd` (which safe mode still starts) and the update check `autoupdate` are on by default |
 | System | `reboot`, `poweroff` | **yes** | one sequence for both: the units are asked to stop, every process is signalled and waited for, every volume is flushed and unmounted, and then the reset. `poweroff` is deep sleep with a 10-minute timer, because the chip cannot cut its own power; both are root only — [POSIX.md](docs/POSIX.md#processes) |
@@ -388,7 +387,7 @@ device.
 
 espix does **not** provide MMU-based memory isolation between apps on chips that
 lack a real MMU (S3, and P4 to a lesser extent — see
-[Hardware Targets](#hardware-targets)). This is a deliberate, accepted tradeoff,
+[Targets](#targets)). This is a deliberate, accepted tradeoff,
 conceptually similar to nommu Linux: apps run in a shared address space and are
 expected to be trusted, self-compiled code, not a security sandbox for untrusted
 binaries.

@@ -353,9 +353,8 @@ static int cmd_free(espix_session_t *s, int argc, char **argv)
      * Cache_WriteBack_Addr when SSH crypto is running at the same time.
      *
      * Nothing else about the system looks different when that happens, which
-     * is why it is printed rather than assumed. See docs/GOTCHAS.md, "What a
-     * flash write actually stops", and tests/suites/65-flashstall.sh, which
-     * asserts it.
+     * is why it is printed rather than assumed. See docs/ARCHITECTURE.md, Platform
+     * rules, and tests/suites/65-flashstall.sh, which asserts it.
      */
     const bool mapped = flash_mmap_remain();
 

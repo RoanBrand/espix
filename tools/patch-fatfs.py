@@ -271,7 +271,7 @@ MARK_FRESULT_ERRNO = "case FR_INT_ERR:        return EBADMSG;"
 # on any target -- the build uses port/freertos/ffsystem.c -- and the class
 # driver copies through its own URB anyway, so a caller's buffer is never a DMA
 # target. The port allocator already takes cache alignment from
-# CONFIG_FATFS_ALLOC_PREFER_ALIGNED_WORK_BUFFERS. See docs/GOTCHAS.md.
+# CONFIG_FATFS_ALLOC_PREFER_ALIGNED_WORK_BUFFERS. See docs/USB-HOST.md.
 
 MARK_FFCONF = "CONFIG_ESPIX_FS_EXFAT"
 

@@ -42,7 +42,7 @@ erase it, so every later write to that block pays an erase first — and `df`
 reporting 0% used says nothing about how many blocks are dirty. Moving code into
 PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`) raised upload to about 122KB/s by taking
 the system-wide stall out of the erase; the mechanism is in
-[GOTCHAS.md](GOTCHAS.md#what-a-flash-write-actually-stops-and-what-xip-gives-back).
+[ARCHITECTURE.md](ARCHITECTURE.md#flash).
 
 | storage partition | upload KB/s | download KB/s | when |
 |---|---|---|---|

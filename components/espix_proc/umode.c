@@ -808,7 +808,7 @@ uint32_t espix_um_amo_scan(uint8_t *image, size_t size, uint32_t *table)
     return n;
 }
 
-/* The image's AMOs become UNIMP, for amo_emulate() to do as LR/SC (docs/GOTCHAS.md). */
+/* The image's AMOs become UNIMP, for amo_emulate() to do as LR/SC (docs/USER-MODE.md). */
 static bool amo_rewrite(espix_um_proc_t *p, uint8_t *image, size_t size)
 {
     const uint32_t n = espix_um_amo_scan(image, size, NULL);

@@ -363,12 +363,9 @@ CONFIG_TINYUSB_DESC_PRODUCT_STRING="espix USB Ethernet"
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 
 
-# USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM is not set here, and cannot be: its
-# Kconfig says `depends on IDF_TARGET_ESP32P4 && SPIRAM`, because only the P4's
-# USB-DWC internal DMA can reach external RAM. On the S3 every USB buffer has to
-# be internal, which is why the reads in espix_usb/host.c ask for MALLOC_CAP_DMA
-# rather than taking the cheapest heap. On a P4 board this is the line to add,
-# and it is worth adding there: it moves the DMA buffers off the scarce heap.
+# USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM is left off: it exists only on the P4 and
+# the S31 (untried there), whose USB DMA can reach PSRAM. On the S3 every USB
+# buffer is internal, hence MALLOC_CAP_DMA in espix_usb/host.c.
 
 #
 # espix

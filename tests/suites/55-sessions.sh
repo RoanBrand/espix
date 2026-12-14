@@ -49,7 +49,7 @@ sess_count() { dev_run 'ps' | awk '$2 == "sshd:conn" && $3 != "D"' | grep -c .; 
 # different questions: sess_count() says whether the slot came back, this says
 # whether the *memory* has. IDLE frees the stacks of self-deleted tasks, so
 # starving it -- which eight concurrent PBKDF2 logins reliably do -- holds those
-# stacks after the sessions are gone. See docs/GOTCHAS.md.
+# stacks after the sessions are gone. See docs/ARCHITECTURE.md.
 sess_pending() { dev_run 'ps' | awk '$2 == "sshd:conn" && $3 == "D"' | grep -c .; }
 
 # Is the session this suite counts through still there?

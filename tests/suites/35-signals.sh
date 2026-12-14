@@ -22,7 +22,7 @@ fi
 APP="/home/$ESPIX_USER/testapp"
 
 # `ps` prints running tasks, then a `finished:` section -- but that section is
-# the completed log the process table now keeps (WORKLIST R-P1.5) and holds at
+# the completed log the process table keeps and holds at
 # most ESPIX_PROC_DONE_MAX (8) entries, so by the time this suite runs the
 # earlier ones have filled it. So how a process *ended* is read from dmesg,
 # which is a ring rather than a fixed array, and whose wording is the exact

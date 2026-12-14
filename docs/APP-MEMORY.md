@@ -122,7 +122,7 @@ the whole reason to prefer them.
    them in an arena the app can exhaust would make loading fail when the app is
    merely busy.
 3. **DMA.** An arena in PSRAM means more app buffers are in PSRAM, so more apps
-   meet the cache/DMA contract in GOTCHAS.md. Nothing here changes that rule;
+   meet the cache/DMA rules ([ARCHITECTURE.md](ARCHITECTURE.md#memory-cache-and-dma)). Nothing here changes them;
    it makes it more likely to be met, and the docs should say so where an app
    author will read it.
 4. **Threads.** An app's pthreads share its arena — which is correct — but the

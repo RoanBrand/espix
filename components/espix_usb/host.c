@@ -1,20 +1,11 @@
 /*
- * The host role: install the stack, watch for mass-storage devices, and keep a
- * table of what is attached.
+ * The host role: install the stack, read each disk's partition table, and keep a
+ * table of what is attached. Mounting is cmd_blk.c's; docs/USB-HOST.md has the
+ * design.
  *
- * Stage 1 reads the partition table and stops there: sector 0 for an MBR, and
- * for a GPT disk the entry array at LBA 1. The partition table is what makes
- * `lsblk` worth having, and reading it is not a mount: no filesystem driver is
- * consulted, nothing is registered with the VFS, and a stick espix cannot drive
- * is described just as carefully as one it can. A mount is a different piece of
- * work and a more dangerous one -- see docs/USB-HOST.md.
- *
- * Everything USB happens on the two tasks the stack brings with it. The host
- * library needs one calling usb_host_lib_handle_events() forever, or it stops
- * enumerating; the MSC driver starts its own and calls back from it, so the
- * callback context is a task and not an interrupt, and the disk reads happen
- * there. That is what Espressif's own example does, and it is the only way to
- * know a device's geometry before publishing it.
+ * Tasks: usb:lib pumps the host library and the MSC class driver, whose
+ * callbacks only queue; usb:dev does the work that blocks on transfers; usb:mon
+ * watches hotplug; the MSC driver's own task delivers transfer completions.
  */
 
 #include <inttypes.h>
@@ -46,12 +37,7 @@
 
 #define TAG "usb"
 
-/*
- * The host library's task: it blocks in usb_host_lib_handle_events() and wakes
- * for port changes, which is the cheap half. Since R-P5.2 it also pumps the MSC
- * class driver, whose callbacks only queue and return; the half that blocks on
- * USB transfers and does the reading is usb:work's, as it always was.
- */
+/* usb:lib blocks in usb_host_lib_handle_events() and pumps the MSC driver; the reading is usb:dev's. */
 #define HOST_TASK_STACK 4096
 #define HOST_TASK_PRIO  5           /* usb:lib -- the library's one caller */
 #define MON_TASK_PRIO   4           /* usb:mon -- hotplug, human timescale */
@@ -181,7 +167,7 @@ static volatile bool s_msc_up;
  * does that up to fifty times, and a device takes minutes to fail -- with no log
  * line until it does.
  *
- * So the callback only notes the address and returns; `usb:work` does the
+ * So the callback only notes the address and returns; `usb:dev` does the
  * install, where the driver's event loop is free to deliver the completions.
  */
 #define WORK_QUEUE_LEN  8
@@ -576,8 +562,7 @@ static void guid_format(char *dst, size_t dst_len, const uint8_t *raw)
  * (SOC_CACHE_INTERNAL_MEM_VIA_L1CACHE is ESP32-P4 only), the DMA lands in the
  * class driver's own URB buffer rather than in this one, and esp_cache_msync()
  * cannot act on internal S3 RAM in any case. It stays because it is free and
- * would matter on a part whose internal memory is cached. See docs/GOTCHAS.md,
- * which had this backwards.
+ * would matter on a part whose internal memory is cached (docs/USB-HOST.md).
  */
 static void *read_buffer(size_t len)
 {
@@ -863,7 +848,7 @@ static void ext_identity(usb_dev_t *d, uint64_t base, size_t unit,
      * aligned: it is free and correct on a part whose internal memory is cached.
      * It is not required on the ESP32-S3 -- the DMA lands in the class driver's
      * URB buffer, not here, and the host's cache sync is compiled out. See
-     * read_buffer() and docs/GOTCHAS.md. */
+     * read_buffer(). */
     uint8_t      local[1024] __attribute__((aligned(64)));
     const uint8_t *sb;
 

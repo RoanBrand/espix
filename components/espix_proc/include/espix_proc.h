@@ -39,7 +39,7 @@ extern "C" {
 
 /*
  * How many completed processes the process table remembers. See
- * espix_proc_history() and docs/WORKLIST.md R-P1.5: this is the zombie store,
+ * espix_proc_history(): this is the zombie store,
  * sized to what a person reads rather than to concurrency, and separated from
  * the live table so a finished process stops competing for a slot the moment
  * it finishes.

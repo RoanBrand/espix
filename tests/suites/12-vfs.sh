@@ -26,7 +26,7 @@
 #    the only thing registered at the root; this is the assertion that fails if a
 #    second registration ever claims a prefix, or if the root registration loses
 #    its path (a path-less one receives no paths at all -- that cost a boot loop
-#    once, see docs/GOTCHAS.md).
+#    once, see docs/ARCHITECTURE.md).
 assert_contains "an ordinary account cannot write into /etc" "denied" \
                 "$(dev_run 'cp /etc/hostname /etc/vfs-probe 2>&1')"
 assert_contains "and can still read it" "esp32" "$(dev_run 'cat /etc/hostname')"

@@ -196,7 +196,7 @@ static portMUX_TYPE s_mount_lock = portMUX_INITIALIZER_UNLOCKED;
  * permanent (vfs.c:679); and, to free it, an unregister call from inside this
  * VFS's close -- which runs under whatever locks the caller holds. lwIP holds a
  * spinlock when it closes a socket, and taking a mutex from there asserts. Both
- * symptoms are in docs/GOTCHAS.md.
+ * rules are in docs/ARCHITECTURE.md, Platform rules.
  *
  * The range sits below the device fds, which are handed out directly and never
  * appear here.

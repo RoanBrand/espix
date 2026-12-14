@@ -108,7 +108,7 @@ else
                "check CONFIG_SPIRAM_FETCH_INSTRUCTIONS and CONFIG_SPIRAM_RODATA --" \
                "note that clearing CONFIG_SPIRAM_XIP_FROM_PSRAM alone does nothing," \
                "because Kconfig select does not un-select what it selected" \
-               "see docs/GOTCHAS.md, 'What a flash write actually stops'"
+               "see docs/ARCHITECTURE.md, Platform rules, Flash"
 fi
 
 # ---------------------------------------------------------------------------

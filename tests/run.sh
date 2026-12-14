@@ -748,7 +748,7 @@ if [ -s "$RUNDIR/watchdog.log" ]; then
     if [ "$ours" = 1 ]; then
         printf '  a core was held long enough to starve its IDLE task; nothing rebooted\n'
         printf '  (CONFIG_ESP_TASK_WDT_PANIC is off), but IDLE is what frees the stacks\n'
-        printf '  of self-deleted tasks, so this defers reclamation. See docs/GOTCHAS.md.\n'
+        printf '  of self-deleted tasks, so this defers reclamation. See docs/ARCHITECTURE.md.\n'
     else
         printf '  all of these name an app, i.e. a program using the CPU it was given --\n'
         printf '  35-signals runs a compute loop on purpose.\n'
@@ -803,7 +803,7 @@ case "${_pending:-}" in ''|*[!0-9-]*) _pending=-1 ;; esac
 if [ "$_pending" -gt 0 ]; then
     printf '\n%d task(s) had exited but were not yet reclaimed when this was read;\n' \
            "$_pending"
-    printf 'their stacks are still counted as used. See docs/GOTCHAS.md on IDLE.\n'
+    printf 'their stacks are still counted as used. See docs/ARCHITECTURE.md on IDLE.\n'
 fi
 
 if [ "$health_ok" = no ]; then

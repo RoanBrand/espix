@@ -44,7 +44,7 @@ menu "espix processes"
             the other core; LR/SC is. The loader rewrites each AMO in an app's
             code to a form that traps, and the kernel does it as LR/SC, at the
             cost of a trap per atomic. Turn it off only to measure the
-            hardware (uapp amo). See docs/GOTCHAS.md.
+            hardware (uapp amo). See docs/USER-MODE.md.
 
     config ESPIX_PROC_MAX
         int "Maximum tracked processes"

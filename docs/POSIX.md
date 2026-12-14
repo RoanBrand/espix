@@ -1,13 +1,10 @@
 # The Unix surface, and where espix differs
 
-The deviations that are *deliberate* are written down twice, and this file is
-neither of them: [ROADMAP.md](ROADMAP.md) carries the surface table with the
-honest answer for each, and the code sites carry an `ESPIX_NOT_POSIX:` marker that
-`grep -rn` finds. What follows is the inventory, not the argument.
-
 What works today, against the Unix surface people expect. **planned** means
 intended but not built yet; **no** means deliberately out of scope rather than
-merely missing.
+merely missing. [Deviations](#deviations) lists where a call exists and
+behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
+`grep -rn` finds.
 
 ### Shell
 
@@ -45,7 +42,7 @@ merely missing.
 | `fork()`, `vfork()`, the `exec` family, `wait`/`waitpid` | **yes**, POSIX apps on both, but `fork` ENOSYS on S3 as on a Linux without an MMU | U-mode apps: `fork` on copy-on-write, `vfork` lending the parent's memory until the child's `exec` or end, `exec` in place keeping the pid and the descriptors not marked close-on-exec, and Linux's wait statuses; `posix_spawn`, `system`, `popen` and `daemon` on top ([USER-MODE.md](USER-MODE.md#processes-fork-vfork-exec-wait)). S3 apps: `vfork`'s child runs on the parent's task, `exec` reloads on the process's own, and `posix_spawn`, `system` and `popen` work over them ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)) |
 | `pipe`, `pipe2` for apps | **yes**, POSIX apps (`espix-cc`) on both | a kernel pipe of 4 KB between two descriptors, blocking until data, room or the other end's close, with EPIPE and SIGPIPE; `PIPE_BUF` is 512 |
 | `setsid`, `setpgid`, `getpgid`, `umask` | **yes**, POSIX apps on both | `setsid` leaves the shell's session, its streams becoming the terminal's own, so a daemon outlives the login that started it |
-| MMU-backed process isolation | **no** on S3, **yes** on S31 | a U-mode app has its own address space, and its fault ends only it; see [hardware targets](../README.md#hardware-targets) and [crash handling](../README.md#crash-handling-and-isolation) |
+| MMU-backed process isolation | **no** on S3, **yes** on S31 | a U-mode app has its own address space, and its fault ends only it; see [hardware targets](../README.md#targets) and [crash handling](../README.md#crash-handling-and-isolation) |
 | setuid / setgid / sticky | **yes** | all three consulted; setuid is a guardrail on S3 and a boundary on S31 |
 | `reboot`, `poweroff` | **yes** | one sequence for both: every process, the units' daemons included, is SIGTERM'd and waited for — with no forced kill, because a task deleted while holding a lock is how a clean stop becomes a corrupt volume — every volume is flushed and unmounted, and then the reset. `poweroff` is deep sleep with a 10-minute timer, because the chip cannot cut its own power; both are root only |
 | `shutdown(8)`, `wall`, a scheduled shutdown | **no** | `poweroff [minutes]` is the whole surface. Nothing broadcasts, and no protocol is told: an NFS hard mount just waits for the server to come back — [NFS](NFS.md#limits) |
@@ -61,7 +58,7 @@ merely missing.
 | Per-session working directory | **yes** | your `cd` is not someone else's |
 | File timestamps | **yes** | `ls -l` and `sftp ls -l` show mtime; files from the flashed image have none; a FAT volume reports the time it stores — two-second resolution, no access time — and an NFS client's SETATTR sets a file's time |
 | `/proc` and `/sys` | **yes** | Linux's formats where Linux has the file: `stat`, `loadavg`, `meminfo`, `cpuinfo`, `uptime`, `version`, and per process (and `self`) `stat`, `statm`, `status`, `comm`, `cmdline`, an `exe` link and `task/<tid>/`; `/sys/devices/system/cpu/` and a thermal zone. Generated on read from one snapshot shared for 200 ms, and stored nowhere |
-| `mount`, `umount` | **yes** | `mount sda1 /mnt` puts a FAT32/FAT16 volume from a USB device into the namespace, reached through espix's own VFS so the permission check applies to it. Root only; nothing on a volume is ever formatted; `mount -o remount,ro|rw /` for the rootfs; unplug while mounted is a gap; `mount -o uid=,gid=` hands the volume to a user without root, and `-o ro` mounts it read-only — [USB-HOST](USB-HOST.md#stage-2--mounting) |
+| `mount`, `umount` | **yes** | `mount sda1 /mnt` puts a FAT, exFAT or ext volume from a USB device into the namespace, reached through espix's own VFS so the permission check applies to it. Root, or the mount point's owner; nothing on a volume is ever formatted; `mount -o remount,ro|rw /` for the rootfs; unplug while mounted is a gap; `mount -o uid=,gid=` hands the volume to a user without root, and `-o ro` mounts it read-only — [USB-HOST](USB-HOST.md#mounting) |
 | `/etc/fstab` | **yes** | applied on attach and undone on removal: the device column takes a name, a wildcard, or an identity from `blkid` (`LABEL=`, `UUID=`, `PARTUUID=`); the owner column — or `uid=`/`gid=` in the Linux-style options column, which also takes `noauto` and `ro` — becomes the volume's owner, and an entry naming none mounts as `esp` — [USB-HOST](USB-HOST.md) |
 | `lsblk`, `blkid` | **yes** | USB storage is enumerated, identified and its partition table read — including the filesystems espix has no driver for, and disks with no partition table at all (a superfloppy's own volume is named). **Four device slots**, which is what a hub needs; two FAT volumes at once — [USB-HOST](USB-HOST.md) |
 | Mode bits, `chmod` | **yes** | all twelve, octal or symbolic; `ls -l` and `sftp ls -l` show the same thing; `open` and `mkdir` apply their mode through the process's umask, `022` unless it sets another, so `cp` keeps a program runnable and a private file private |
@@ -158,6 +155,32 @@ argument — so a prompt would print the thing it was protecting. The session is
 already authenticated, and sudo(8)'s timestamp caching means a real one often
 does not re-ask either, but an unattended terminal is a way in that Linux would
 have closed. It is the first thing to fix when the reentrant line editor lands.
+
+### Deviations
+
+Where a POSIX call exists and answers differently, through espix's VFS, with
+the layer a fix would belong to.
+
+| surface | espix today | what would change it |
+|---|---|---|
+| `fstat().st_uid`, `.st_gid` | `0`: the owner rule is path-based and a descriptor has no path | remember the path on the descriptor |
+| `stat().st_blksize`, `.st_blocks` | plausible constants | a real value from the filesystem |
+| `link()`, `symlink()` | unsupported | the VFS, then each filesystem |
+| `select()` on a file descriptor in IDF's VFS | `ENOSYS` | a select in the VFS, or owning the syscalls (below) |
+| `/dev/<disk>` opened as a file | `EOPNOTSUPP`: a name, not a stream | raw block I/O as a feature of its own |
+| a volume whose device was pulled | `ENOSYS` from every call | deliberate; `EIO` needs a refusing helper per call |
+| `chmod`/`chown` on FAT | refused: nowhere to store it | `-o fmode=`/`dmode=` mount options ([ROADMAP](ROADMAP.md#filesystem)) |
+| a file descriptor's number | espix's own key (128 up), not the lower filesystem's | deliberate: a descriptor is opaque |
+| `.` and `..` in a listing | absent, though `..` resolves in a path | the VFS could synthesise them |
+
+**Owning the syscalls** is the fix several rows share: libc's entry points
+answered by espix with a descriptor table of its own, permissions at one entry,
+and no prefix matching. Sockets are the obstacle, since lwIP's live in IDF's
+table, so it starts with a mapping between espix's descriptors and IDF's
+socket ones. It is worth doing once device files need real reads and writes,
+sockets must share a `select()` with files, or mounts become per process.
+Shadowing IDF's `vfs` component with a patched copy is the alternative, at the
+price of re-merging ~58 KB of core code at every IDF upgrade.
 
 ### Syscalls
 

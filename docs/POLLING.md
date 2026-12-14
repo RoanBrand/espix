@@ -1,6 +1,6 @@
 # Polling and sleeps: every place espix waits
 
-Companion to WORKLIST R-P7.1. The rule this is measured against:
+The rule this is measured against:
 
 **A consumer should block on the thing it is waiting for. A timeout is a
 backstop for a notification that could be missed, never the mechanism. A fixed

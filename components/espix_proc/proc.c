@@ -54,8 +54,7 @@ static espix_pid_t s_next_pid = 2;     /* 1 is init's; see spawn_fn */
  * A reaped entry stays listed: this is a history as well as the zombie store,
  * and 'reaped' only decides whether a wait will return it again. The oldest
  * entry is written over, except one a living app or kernel process (init,
- * which waits for its units) has yet to wait for, which goes last. The whole
- * design is recorded in docs/WORKLIST.md under R-P1.5.
+ * which waits for its units) has yet to wait for, which goes last.
  */
 static espix_proc_record_t s_done[ESPIX_PROC_DONE_MAX];
 static uint32_t            s_done_seq;    /* total finishes */

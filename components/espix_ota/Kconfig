@@ -6,7 +6,7 @@ menu "espix OTA"
         default n
         help
             Compiles the `upgrade` command and the background update check.
-            The partition table must have ota_0 (the kernel), ota_1 (the loader)
+            The partition table must have ota_0 (the loader), ota_1 (the kernel)
             and otadata, which both the 8MB and 16MB tables do. A build with
             this on and no loader slot refuses to update and says so.
 
