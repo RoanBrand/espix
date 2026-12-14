@@ -373,9 +373,11 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 - **`/dev/factory` does not exist on the 16 MB table**: `/dev/ota0` and
   `/dev/ota1` take its place, and `upgrade --slots` says which is running.
-- **An OTA can lose its rollback**: when the staged and the known-good kernel do
-  not both fit on the rootfs, `flash-ota` removes the known-good copy and says
-  so ([ROADMAP](ROADMAP.md#platform)).
+- **The S31's rootfs has no room for a second kernel** (3.9 MB): `upgrade`
+  refuses with "no room", and `flash-ota` removes the known-good copy, and with
+  it the rollback, and says so. Rollback works where there is room, as on the
+  S3. A rootfs on a disk would give it room
+  ([ROADMAP](ROADMAP.md#packages-and-storage)).
 - **The update cache is root's to write**: `upgrade --check` as a user reports
   without recording; `sudo upgrade --check` records it.
 - **A same-version rebuild counts as an update**: a newer semver, or the same

@@ -318,8 +318,8 @@ by Microsoft patents; the licence question is open in
   different news.
 - **Unsupported types are refused in `lsblk`'s words**: `exfat/ntfs is not
   supported`, `iso9660 is not supported`. NTFS is recognised and never mounted.
-- **ext2/3/4** mounts writable only with a journal, and writes go through
-  lwext4's experimental extent code
+- **ext2/3/4 mounts read-only unless `-o rw`** (fstab: `rw`). Writable needs a
+  journal, and writes go through lwext4's experimental extent code
   ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#filesystem)).
 - **FAT has no modes.** FatFs reports `0777`; the VFS replaces that with
   espix's own rule and keeps the type bits. A stick reads
@@ -372,7 +372,7 @@ so nothing mounts by default:
     device       what lsblk prints: sda1, or sd*1 for partition 1 of any disk
     mount point  a template; %s becomes the device name
     owner        an account name, a uid, or - for root; esp if left out
-    options      comma-separated: noauto, ro, uid=, gid=
+    options      comma-separated: noauto, ro, rw, uid=, gid=
 
 - **Options** parse as Linux's do. An unknown option is skipped. `uid=` and
   `gid=` win over the owner column. With no owner, the volume is esp's, not

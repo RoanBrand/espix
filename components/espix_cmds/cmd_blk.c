@@ -627,6 +627,13 @@ static bool mountable(bool foreign, const char *fstype)
 #endif
 }
 
+/* `ro` is 1 or 0 when ro or rw was given, -1 when neither was. ext writes go
+ * through lwext4's experimental extent code, so ext is read-only unless asked. */
+static bool mount_readonly(int ro, const char *fstype)
+{
+    return (ro >= 0) ? (ro != 0) : espix_usb_fstype_is_ext(fstype);
+}
+
 /*
  * Who mounts a type, and who unmounts it.
  *
@@ -671,7 +678,7 @@ static esp_err_t unmount_by_type(const char *fstype, const char *path)
  * parser, which has to resolve them anyway and can share cmd_fs.c's resolver.
  */
 static bool parse_mount_opts(espix_session_t *s, const char *arg,
-                             uint16_t *uid, uint16_t *gid, bool *readonly)
+                             uint16_t *uid, uint16_t *gid, int *ro)
 {
     char buf[64];
 
@@ -687,11 +694,11 @@ static bool parse_mount_opts(espix_session_t *s, const char *arg,
          * malformed id.
          */
         if (strcmp(tok, "ro") == 0) {
-            *readonly = true;
+            *ro = 1;
             continue;
         }
         if (strcmp(tok, "rw") == 0) {
-            *readonly = false;
+            *ro = 0;
             continue;
         }
 
@@ -731,7 +738,7 @@ static bool parse_mount_opts(espix_session_t *s, const char *arg,
  * than looking like a broken driver, which is the same reason the column exists.
  */
 static int mount_over(espix_session_t *s, int argc, char **argv,
-                      uint16_t owner_uid, uint16_t owner_gid, bool readonly,
+                      uint16_t owner_uid, uint16_t owner_gid, int ro,
                       espix_usb_dev_t *devs);
 
 /* `mount -o remount,ro|rw /`: the rootfs, which needs no USB host. */
@@ -828,7 +835,7 @@ static int cmd_mount(espix_session_t *s, int argc, char **argv)
      */
     uint16_t owner_uid = (s != NULL) ? s->uid : 0;
     uint16_t owner_gid = (s != NULL) ? s->gid : 0;
-    bool     readonly  = false;
+    int      ro        = -1;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") != 0) {
@@ -842,8 +849,7 @@ static int cmd_mount(espix_session_t *s, int argc, char **argv)
             espix_eprintf(s, "mount: -o is root's to use\n");
             return 1;
         }
-        if (!parse_mount_opts(s, argv[i + 1], &owner_uid, &owner_gid,
-                              &readonly)) {
+        if (!parse_mount_opts(s, argv[i + 1], &owner_uid, &owner_gid, &ro)) {
             return 1;
         }
 
@@ -873,13 +879,13 @@ static int cmd_mount(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    const int rc = mount_over(s, argc, argv, owner_uid, owner_gid, readonly, devs);
+    const int rc = mount_over(s, argc, argv, owner_uid, owner_gid, ro, devs);
     free(devs);
     return rc;
 }
 
 static int mount_over(espix_session_t *s, int argc, char **argv,
-                      uint16_t owner_uid, uint16_t owner_gid, bool readonly,
+                      uint16_t owner_uid, uint16_t owner_gid, int ro,
                       espix_usb_dev_t *devs)
 {
     char devbuf[ESPIX_USB_NAME_MAX];
@@ -914,6 +920,7 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
         espix_eprintf(s, "mount: %s: %s is not supported\n", devname, fstype);
         return 1;
     }
+    const bool readonly = mount_readonly(ro, fstype);
 
     /*
      * The mount point has to be there already. Making it would be a directory
@@ -1224,7 +1231,8 @@ static const char FSTAB_TEMPLATE[] =
     "# device       sda1, sd*1, or an identity blkid prints: LABEL=, UUID=, PARTUUID=\n"
     "# mount point  %s becomes the device name\n"
     "# owner        an account name, a uid, or - for root; " FSTAB_DEFAULT_OWNER " if left out\n"
-    "# options      comma-separated, as Linux writes them: noauto, ro, uid=, gid=\n"
+    "# options      comma-separated, as Linux writes them: noauto, ro, rw, uid=, gid=;\n"
+    "#              an ext volume is read-only unless rw is given\n"
     "#\n"
     "# An identity must match exactly one volume.\n"
     "#\n"
@@ -1396,7 +1404,7 @@ static bool fstab_mkdirs(const char *path)
  */
 static void fstab_mount(const espix_usb_dev_t *disk,
                         const espix_usb_part_t *part,
-                        const char *path, uint16_t uid, uint16_t gid, bool ro,
+                        const char *path, uint16_t uid, uint16_t gid, int ro,
                         bool templated)
 {
     const char *fstype  = (part != NULL) ? part->fstype : disk->fstype;
@@ -1407,6 +1415,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
                    fstype[0] != '\0' ? fstype : "unrecognised");
         return;
     }
+    const bool readonly = mount_readonly(ro, fstype);
 
     struct stat st;
     const bool absent = (stat(path, &st) != 0);
@@ -1433,11 +1442,11 @@ static void fstab_mount(const espix_usb_dev_t *disk,
 
     /* The same rule as cmd_mount: a view for a partition, and for a read-only
      * mount on a whole disk, so the flag lands on a handle espix owns. */
-    if (part != NULL || ro) {
+    if (part != NULL || readonly) {
         const uint64_t start = (part != NULL) ? part->start : 0;
         const uint64_t size  = (part != NULL) ? part->size
                                               : disk_bdl->geometry.disk_size;
-        if (espix_fs_partition_view(disk_bdl, start, size, ro, &view) != ESP_OK) {
+        if (espix_fs_partition_view(disk_bdl, start, size, readonly, &view) != ESP_OK) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "%s: cannot read the partition",
                        path);
             return;
@@ -1445,7 +1454,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
         dev = view;
     }
 
-    const esp_err_t err = mount_by_type(fstype, path, dev, uid, gid, ro);
+    const esp_err_t err = mount_by_type(fstype, path, dev, uid, gid, readonly);
     if (err != ESP_OK) {
         if (view != NULL) {
             view->ops->release(view);
@@ -1469,7 +1478,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
              (part != NULL) ? part->name : disk->name);
     snprintf(rec->path, sizeof(rec->path), "%s", path);
     snprintf(rec->fstype, sizeof(rec->fstype), "%s", fstype);
-    rec->readonly = ro;
+    rec->readonly = readonly;
     /*
      * `uid` is the *owner*, not a mounter, because there is no session here --
      * and that is also who may unmount it, which is what an fstab `user` entry
@@ -1540,7 +1549,7 @@ static void fstab_apply(const espix_usb_dev_t *devs, size_t n, const char *dev)
          * nothing in it is needed to mount. uid=/gid= name the owner the way the
          * owner column does and win over it, because a Linux-minded line will
          * have written them there. */
-        bool ro = false;
+        int  ro = -1;
         bool noauto = false;
 
         for (char *o = opts; *o != '\0'; ) {
@@ -1555,7 +1564,9 @@ static void fstab_apply(const espix_usb_dev_t *devs, size_t n, const char *dev)
                 /* Passed down to the mount, not acted on here: the enforcement
                  * is the block device's, and this only decides what the mount is
                  * made read-only as. */
-                ro = true;
+                ro = 1;
+            } else if (strcmp(o, "rw") == 0) {
+                ro = 0;
             } else if (strncmp(o, "uid=", 4) == 0) {
                 (void)fstab_u16(o + 4, &uid);
             } else if (strncmp(o, "gid=", 4) == 0) {

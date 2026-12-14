@@ -225,6 +225,12 @@ else
         assert_contains "a directory the volume keeps private is refused to esp" \
                         "cannot open" "$(dev_run "ls $ext_mnt/lost+found 2>&1")"
         dev_run "sudo umount $ext_mnt" >/dev/null 2>&1
+
+        # Asked for neither ro nor rw: ext writes go through experimental code, so read-only.
+        dev_run "sudo mount -o uid=1000,gid=1000 $ext_part $ext_mnt" >/dev/null 2>&1
+        assert_contains "an ext volume mounted without ro or rw is read-only" \
+                        "$ext_mnt type ext4 (ro)" "$(dev_run "mount")"
+        dev_run "sudo umount $ext_mnt" >/dev/null 2>&1
     fi
     dev_run "sudo rmdir $ext_mnt" >/dev/null 2>&1
 fi

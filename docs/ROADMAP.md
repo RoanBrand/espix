@@ -11,11 +11,8 @@ and use real ports to find what is missing.
 
 ## Next
 
-- **OTA rollback** ([Platform](#platform)): `flash-ota` cannot keep a
-  known-good kernel today, so a bad one needs a serial flash.
-
-The rest is unordered. [KNOWN-ISSUES](KNOWN-ISSUES.md) has the open crashes,
-the S3's under load first.
+The open bugs in [KNOWN-ISSUES](KNOWN-ISSUES.md) come first; what follows is
+unordered.
 
 ## Contents
 
@@ -52,9 +49,10 @@ the S3's under load first.
   offers, with install and remove, once `pkg` exists.
 - **A root filesystem on a USB disk or an SD card.** The S31's flash rootfs has
   about 1.5 MB to spare, and `/bin` and `/lib` are most of what fills it, so
-  they move with it. One option beside it: `/etc` kept on flash (littlefs),
-  since it decides what starts at boot and how espix behaves, which should hold
-  with the disk unplugged. It waits on ext4 that can carry a root
+  they move with it. That also gives the S31 room for a second kernel, which
+  `upgrade` and rollback need. One option beside it: `/etc` kept on flash
+  (littlefs), since it decides what starts at boot and how espix behaves, which
+  should hold with the disk unplugged. It waits on ext4 that can carry a root
   ([Filesystem](#filesystem)): lwext4's listing bug fixed, crash and pull
   tests, and USB storage throughput measured. FAT has no owners or modes to
   give a rootfs.
@@ -353,10 +351,6 @@ and permission chapters are still unpublished.
 
 ## Platform
 
-- **OTA headroom on the rootfs.** The staged and the known-good kernel no longer
-  both fit, so `flash-ota` drops the known-good copy and that flash has no
-  rollback. Stage a compressed image, keep one kernel and stream the other, or
-  give the rootfs more of the flash.
 - **IDF past v6.1.1**: bisect the S31 heap regression on `release/v6.1`
   ([README](../README.md)) before espix follows the branch again.
 - **Flash auto-suspend where the chip can**: a `tools/flash-caps.sh` that reads
