@@ -170,6 +170,23 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   filesystem, and hardlinks and symlinks, which need `link()` and resolution in
   the VFS. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
+- **Disk I/O that is not one command per block.** Writing to an ext volume runs
+  at about 115 KB/s: lwext4 commits a journal transaction per write, the port
+  syncs the device after each, and nothing in espix caches blocks, inodes or
+  names (IDF's VFS has no such layer; lwext4 keeps 8 blocks, FatFs one sector).
+  Measure first (USB commands, their sizes, syncs per MB), then in order:
+  - lwext4's own levers: a larger block cache in PSRAM, its write-back mode
+    around each espix write, and a device sync at transaction commit only.
+  - A block cache under every disk filesystem (FAT, exFAT, ext, SD later), as
+    Linux's buffer cache is: LRU in PSRAM, read-ahead on sequential access,
+    contiguous dirty blocks merged into one large USB write, written back on a
+    timer and at sync and unmount, with a flush a journal can ask for.
+  - A name and attribute cache in espix's VFS, so a lookup or `stat()` stops
+    reaching the filesystem every time.
+
+  PSRAM only, sized from the free pool and given back under pressure (the
+  reclaimable-cache registry in [Memory](#memory)). The audio read-ahead in
+  [Audio](#audio) becomes a user of it.
 - **ext4 extended attributes**, once espix has `getxattr()` and its family:
   FreeBSD's `ext2_extattr.c` (BSD-2-Clause, about 1,000 lines) ported behind
   lwext4's xattr API, as the extent code was; upstream's `ext4_xattr.c` is GPL.

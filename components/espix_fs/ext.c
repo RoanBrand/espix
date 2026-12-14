@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -125,6 +126,11 @@ static ext_handle_t s_handles[EXT_MAX_HANDLES];
 
 /* See the locking note at the top of the file. NULL until the first mount. */
 static SemaphoreHandle_t s_lock;
+
+static uint32_t ext_now(void)
+{
+    return (uint32_t)time(NULL);
+}
 
 /* lwext4 reaches these through ext4_mount_setup_locks(). No context argument,
  * which is why there is one lock and not one per mount. */
@@ -1581,6 +1587,8 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
             mount_release(m);
             return ESP_ERR_NO_MEM;
         }
+        /* lwext4 has no clock of its own; without one every time stays zero. */
+        ext4_time_source_set(ext_now);
     }
 
     /* Named from the slot index, which is unique while the mount lasts, and well

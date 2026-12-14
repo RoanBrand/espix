@@ -1,0 +1,181 @@
+diff --git a/include/ext4.h b/include/ext4.h
+index 008d393..9625e18 100644
+--- a/include/ext4.h
++++ b/include/ext4.h
+@@ -422,6 +422,15 @@ int ext4_inode_exist(const char *path, int type);
+  * @return  Standard error code.*/
+ int ext4_mode_set(const char *path, uint32_t mode);
+ 
++/**@brief Set the wall clock lwext4 stamps inodes with.
++ *
++ * With a source, new inodes, writes, truncation, links, unlinks and mode and
++ * owner changes update the times Linux does. Without one (the default) inode
++ * times are left as the caller sets them.
++ *
++ * @param now Seconds since the epoch, or NULL for none.*/
++void ext4_time_source_set(uint32_t (*now)(void));
++
+ 
+ /**@brief Get file/directory/link mode bits.
+  *
+diff --git a/include/ext4_fs.h b/include/ext4_fs.h
+index c7b80f7..15df5ff 100644
+--- a/include/ext4_fs.h
++++ b/include/ext4_fs.h
+@@ -204,6 +204,18 @@ uint32_t ext4_fs_correspond_inode_mode(int filetype);
+ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
+ 			int filetype);
+ 
++#define EXT4_STAMP_ATIME  0x1
++#define EXT4_STAMP_MTIME  0x2
++#define EXT4_STAMP_CTIME  0x4
++#define EXT4_STAMP_CRTIME 0x8
++
++/**@brief Set the given times of an i-node to now, if a time source is set
++ *        (ext4_time_source_set()); otherwise do nothing.
++ * @param inode_ref I-node to stamp
++ * @param what      EXT4_STAMP_* bits
++ */
++void ext4_fs_inode_stamp(struct ext4_inode_ref *inode_ref, unsigned what);
++
+ /**@brief Release i-node and mark it as free.
+  * @param inode_ref I-node to be released
+  * @return Error code
+diff --git a/src/ext4.c b/src/ext4.c
+index b9edc53..89c6a73 100644
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -226,6 +226,8 @@ static int ext4_link(struct ext4_mountpoint *mp, struct ext4_inode_ref *parent,
+ 	int r = ext4_dir_add_entry(parent, n, len, ch);
+ 	if (r != EOK)
+ 		return r;
++	ext4_fs_inode_stamp(parent, EXT4_STAMP_MTIME | EXT4_STAMP_CTIME);
++	ext4_fs_inode_stamp(ch, EXT4_STAMP_CTIME);
+ 
+ 	/* Fill new dir -> add '.' and '..' entries.
+ 	 * Also newly allocated inode should have 0 link count.
+@@ -336,21 +338,8 @@ static int ext4_unlink(struct ext4_mountpoint *mp,
+ 		parent->dirty = true;
+ 	}
+ 
+-	/*
+-	 * TODO: Update timestamps of the parent
+-	 * (when we have wall-clock time).
+-	 *
+-	 * ext4_inode_set_change_inode_time(parent->inode, (uint32_t) now);
+-	 * ext4_inode_set_modification_time(parent->inode, (uint32_t) now);
+-	 * parent->dirty = true;
+-	 */
+-
+-	/*
+-	 * TODO: Update timestamp for inode.
+-	 *
+-	 * ext4_inode_set_change_inode_time(child->inode,
+-	 *     (uint32_t) now);
+-	 */
++	ext4_fs_inode_stamp(parent, EXT4_STAMP_MTIME | EXT4_STAMP_CTIME);
++	ext4_fs_inode_stamp(child, EXT4_STAMP_CTIME);
+ 	if (ext4_inode_get_links_cnt(child->inode)) {
+ 		ext4_fs_inode_links_count_dec(child);
+ 		child->dirty = true;
+@@ -1669,6 +1658,7 @@ static int ext4_ftruncate_no_lock(ext4_file *file, uint64_t size)
+ 		file->fsize = size;
+ 		if (file->fpos > size)
+ 			file->fpos = size;
++		ext4_fs_inode_stamp(&ref, EXT4_STAMP_MTIME | EXT4_STAMP_CTIME);
+ 	}
+ 
+ 	/*Stop write back cache mode, also when the truncation failed*/
+@@ -2074,6 +2064,8 @@ out_fsize:
+ 	/* Everything up to fpos is written and accounted for: keep it, also
+ 	 * when the rest did not fit (r is ENOSPC then). */
+ 	commit = true;
++	if (size)
++		ext4_fs_inode_stamp(&ref, EXT4_STAMP_MTIME | EXT4_STAMP_CTIME);
+ 
+ Finish:
+ 	rr = ext4_fs_put_inode_ref(&ref);
+@@ -2239,6 +2231,7 @@ int ext4_mode_set(const char *path, uint32_t mode)
+ 	orig_mode &= ~0xFFF;
+ 	orig_mode |= mode & 0xFFF;
+ 	ext4_inode_set_mode(&mp->fs.sb, inode_ref.inode, orig_mode);
++	ext4_fs_inode_stamp(&inode_ref, EXT4_STAMP_CTIME);
+ 
+ 	inode_ref.dirty = true;
+ 	r = ext4_trans_put_inode_ref(mp, &inode_ref);
+@@ -2269,6 +2262,7 @@ int ext4_owner_set(const char *path, uint32_t uid, uint32_t gid)
+ 
+ 	ext4_inode_set_uid(inode_ref.inode, uid);
+ 	ext4_inode_set_gid(inode_ref.inode, gid);
++	ext4_fs_inode_stamp(&inode_ref, EXT4_STAMP_CTIME);
+ 
+ 	inode_ref.dirty = true;
+ 	r = ext4_trans_put_inode_ref(mp, &inode_ref);
+@@ -2357,6 +2351,8 @@ int ext4_atime_set(const char *path, uint32_t atime)
+ 		goto Finish;
+ 
+ 	ext4_inode_set_access_time(inode_ref.inode, atime);
++	/* Setting a time is a change, as utimes() is on Linux. */
++	ext4_fs_inode_stamp(&inode_ref, EXT4_STAMP_CTIME);
+ 	inode_ref.dirty = true;
+ 	r = ext4_trans_put_inode_ref(mp, &inode_ref);
+ 
+@@ -2385,6 +2381,8 @@ int ext4_mtime_set(const char *path, uint32_t mtime)
+ 		goto Finish;
+ 
+ 	ext4_inode_set_modif_time(inode_ref.inode, mtime);
++	/* Setting a time is a change, as utimes() is on Linux. */
++	ext4_fs_inode_stamp(&inode_ref, EXT4_STAMP_CTIME);
+ 	inode_ref.dirty = true;
+ 	r = ext4_trans_put_inode_ref(mp, &inode_ref);
+ 
+diff --git a/src/ext4_fs.c b/src/ext4_fs.c
+index 60b5205..ce4f400 100644
+--- a/src/ext4_fs.c
++++ b/src/ext4_fs.c
+@@ -978,10 +978,45 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
+ 
+ 	memset(inode->blocks, 0, sizeof(inode->blocks));
+ 	inode_ref->dirty = true;
++	ext4_fs_inode_stamp(inode_ref, EXT4_STAMP_ATIME | EXT4_STAMP_MTIME |
++					   EXT4_STAMP_CTIME | EXT4_STAMP_CRTIME);
+ 
+ 	return EOK;
+ }
+ 
++static uint32_t (*ext4_fs_now)(void);
++
++void ext4_time_source_set(uint32_t (*now)(void))
++{
++	ext4_fs_now = now;
++}
++
++void ext4_fs_inode_stamp(struct ext4_inode_ref *inode_ref, unsigned what)
++{
++	struct ext4_inode *inode = inode_ref->inode;
++	struct ext4_sblock *sb = &inode_ref->fs->sb;
++	uint32_t now;
++
++	if (!ext4_fs_now)
++		return;
++	now = ext4_fs_now();
++
++	if (what & EXT4_STAMP_ATIME)
++		ext4_inode_set_access_time(inode, now);
++	if (what & EXT4_STAMP_MTIME)
++		ext4_inode_set_modif_time(inode, now);
++	if (what & EXT4_STAMP_CTIME)
++		ext4_inode_set_change_inode_time(inode, now);
++	/* crtime lives in the extra space, which a 128-byte inode lacks. */
++	if ((what & EXT4_STAMP_CRTIME) &&
++	    ext4_get16(sb, inode_size) > EXT4_GOOD_OLD_INODE_SIZE &&
++	    ext4_inode_get_extra_isize(sb, inode) >=
++		    offsetof(struct ext4_inode, crtime) + sizeof(inode->crtime) -
++			    EXT4_GOOD_OLD_INODE_SIZE)
++		ext4_inode_set_crtime(inode, now);
++	inode_ref->dirty = true;
++}
++
+ /* The start of an extended attribute block's header, little endian on disk. */
+ #define EXT4_FS_XATTR_BLOCK_MAGIC 0xEA020000
+ struct ext4_fs_xattr_block_head {

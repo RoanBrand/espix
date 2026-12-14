@@ -634,6 +634,16 @@ Linux had set.
 does, and restores the state the mount found.
 **Upstream:** not reported.
 
+### lwext4 never sets a time
+
+A new inode's times are zero, and nothing updates them on a write, a link or an
+unlink: the code for it is commented out, waiting for a wall clock.
+
+**espix:** `tools/lwext4-times.patch` adds `ext4_time_source_set()`. With a
+source, lwext4 stamps the times Linux does, inside the transaction already
+open; without one it is unchanged. `ext.c` sets `time()` at its first mount.
+**Upstream:** not reported.
+
 ### `lwext4-generic` overflows a 128-byte path
 
 `fs_test/lwext4_generic.c` copies `-i` into `char input_name[128]` with

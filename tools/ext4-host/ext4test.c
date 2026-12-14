@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 void *ext4_user_malloc(size_t n) { return malloc(n); }
 void *ext4_user_calloc(size_t c, size_t n) { return calloc(c, n); }
@@ -78,10 +79,17 @@ static void die(const char *what, int r)
 
 #define CHECK(call) do { int _r = (call); if (_r != EOK) die(#call, _r); } while (0)
 
-/* As components/espix_fs/ext.c mounts: journal present, replay, then start. */
+static uint32_t now(void)
+{
+	return (uint32_t)time(NULL);
+}
+
+/* As components/espix_fs/ext.c mounts: a clock, journal present, replay, then start. */
 static void mount_rw(const char *img)
 {
 	struct ext4_sblock *sb;
+
+	ext4_time_source_set(now);
 
 	file_dev_name_set(img);
 	s_inner = file_dev_get();

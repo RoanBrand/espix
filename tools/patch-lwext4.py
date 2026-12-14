@@ -30,6 +30,10 @@ same bytes:
   Linux as one with errors; and an unmount wrote "valid" over any error flag
   Linux had set. It now clears the valid flag, as Linux does, and an unmount
   restores the state the mount found.
+- **lwext4-times.patch** (core). lwext4 never stamped a time: new inodes, writes,
+  links and unlinks left them at zero. With a source set by
+  ext4_time_source_set(), it stamps the times Linux does; without one it is
+  unchanged.
 - **esp_lwext4-extent-csum-seed.patch** (port). The port's extent blocks were
   checksummed from the UUID, as the core's were.
 
@@ -60,6 +64,7 @@ PATCHES = [
     ("lwext4-journal-features.patch", "core", "src/ext4_journal.c",
      "~JBD_KNOWN_INCOMPAT_FEATURES"),
     ("lwext4-mount-state.patch", "core", "src/ext4_fs.c", "fs->mount_state = tmp;"),
+    ("lwext4-times.patch", "core", "src/ext4_fs.c", "ext4_time_source_set"),
     ("esp_lwext4-extent-csum-seed.patch", "port", "port/lwext4_extent.c",
      "ext4_sb_csum_seed(&inode_ref->fs->sb)"),
 ]

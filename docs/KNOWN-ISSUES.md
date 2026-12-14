@@ -161,9 +161,6 @@ Defects the code allows, with nothing yet observed.
   on the same stick listed all 300. On a PC, 300-entry directories made by
   e2fsprogs, plain and indexed, list in full with today's lwext4; that volume
   has not been rechecked. The fix belongs in lwext4.
-- **Files espix creates or writes on an ext volume carry no times**, so they
-  read as 1970: lwext4 leaves a new inode's times at zero and never updates
-  them, and `ext.c` does not set them through `ext4_mtime_set()` and its family.
 - **A read on the 3.1 TB Samsung T9 returns different bytes when repeated**,
   about one in sixteen, near the partition's start just after a mount, reported
   as success. GPT sectors are re-read until two agree; an exFAT directory scan
@@ -313,7 +310,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **Writes to ext4 go through lwext4's experimental extent code** (the port's
   `doc/CAVEATS.md`): a writable mount needs a journal, writing into an unwritten
   extent is ENOTSUP, and every write is a transaction. Read-only is the default.
-  Extended attributes are neither read nor written.
+  Extended attributes are neither read nor written, and reads do not update a
+  file's access time, as with Linux's `noatime`.
 - **A uid above 65535 on an ext volume is truncated** to its low 16 bits.
 - **An NTFS volume's label is not read**: it lives in `$Volume`, not sector 0.
 
