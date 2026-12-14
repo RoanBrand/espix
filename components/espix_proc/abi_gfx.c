@@ -58,8 +58,14 @@ struct espix_gfx {
 };
 
 struct espix_gfx_surface {
-    espix_surface_t *s;
+    espix_surface_t            *s;
+    espix_pid_t                 owner;  /* the process that made it, which frees it if it dies holding it */
+    struct espix_gfx_surface   *next;
 };
+
+/* An app's surfaces, so its end frees what it did not (espix_gfx_gone()). */
+static portMUX_TYPE          s_surf_mux = portMUX_INITIALIZER_UNLOCKED;
+static espix_gfx_surface_t  *s_surfs;
 
 static struct espix_gfx s_gfx;
 
@@ -111,6 +117,24 @@ void espix_gfx_gone(espix_pid_t pid)
     }
     for (espix_gfx_win_t *c; (c = win_of(pid)) != NULL;) {
         win_close(c);
+    }
+    /* And the surfaces it held, after the windows that may show them. */
+    for (;;) {
+        espix_gfx_surface_t *g = NULL;
+        taskENTER_CRITICAL(&s_surf_mux);
+        for (espix_gfx_surface_t **pp = &s_surfs; *pp != NULL; pp = &(*pp)->next) {
+            if ((*pp)->owner == pid) {
+                g   = *pp;
+                *pp = g->next;
+                break;
+            }
+        }
+        taskEXIT_CRITICAL(&s_surf_mux);
+        if (g == NULL) {
+            break;
+        }
+        espix_surface_free(g->s);
+        free(g);
     }
 }
 
@@ -826,6 +850,13 @@ espix_gfx_surface_t *espix_gfx_surface_new_fmt(int w, int h, espix_fmt_t fmt)
         return NULL;
     }
     g->s = s;
+    if (espix_proc_self() != NULL) {
+        g->owner = espix_proc_self_pid();
+        taskENTER_CRITICAL(&s_surf_mux);
+        g->next = s_surfs;
+        s_surfs = g;
+        taskEXIT_CRITICAL(&s_surf_mux);
+    }
     return g;
 }
 
@@ -844,6 +875,14 @@ void espix_gfx_surface_free(espix_gfx_surface_t *g)
     if (g == NULL) {
         return;
     }
+    taskENTER_CRITICAL(&s_surf_mux);
+    for (espix_gfx_surface_t **pp = &s_surfs; *pp != NULL; pp = &(*pp)->next) {
+        if (*pp == g) {
+            *pp = g->next;
+            break;
+        }
+    }
+    taskEXIT_CRITICAL(&s_surf_mux);
     espix_surface_free(g->s);
     free(g);
 }
