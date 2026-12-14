@@ -28,9 +28,9 @@
  * argument, every mutating op below consults the same flag, and the adapter is
  * built read-only or writable to match -- so the three agree by construction
  * rather than by discipline. A writable mount additionally needs a journal, which
- * espix starts (lwext4's ext4_mount() does not) and which is also where journal
- * recovery happens; a volume without one is refused rather than quietly mounted
- * read-only. docs/ROADMAP.md has the caveats this rests on.
+ * espix replays and starts (lwext4's ext4_mount() does neither); a volume without
+ * one is refused rather than quietly mounted read-only. docs/ROADMAP.md has the
+ * caveats this rests on.
  *
  * Locking is one recursive mutex for every mount, because lwext4's own lock
  * hooks (struct ext4_lock) take no context argument -- so a per-mount lock
@@ -1683,11 +1683,11 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
     }
 
     /*
-     * A writable mount needs the journal running, and starting it is espix's job:
-     * lwext4's ext4_mount() does not, and every mutation is answered ENOTSUP until
-     * something does -- fail-closed, which is the right direction to find this out
-     * in. It is also where journal recovery happens, so a volume pulled mid-write
-     * is put right here rather than at the first write after it.
+     * A writable mount needs the journal replayed and then running, and both are
+     * espix's job: lwext4's ext4_mount() does neither, and every mutation is
+     * answered ENOTSUP until the journal runs. Starting it only resets it, so
+     * ext4_recover() comes first, or a volume Linux (or a pull) left dirty would
+     * lose what its journal holds.
      *
      * A volume with no journal cannot be written through this port at all. That is
      * reported as "cannot write" rather than mounted read-only behind the caller's
@@ -1695,14 +1695,34 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
      * take them.
      */
     if (!read_only) {
+        struct ext4_sblock *sb = NULL;
+
+        if (ext4_get_sblock(m->mp, &sb) != EOK || sb == NULL ||
+            (sb->features_compatible & EXT4_FCOM_HAS_JOURNAL) == 0) {
+            espix_klog(ESPIX_KLOG_ERROR, TAG,
+                       "%s: no journal, so it cannot be written -- mount it "
+                       "read-only, or give the volume one", path);
+            err = ESP_ERR_NOT_SUPPORTED;
+            goto fail_mount;
+        }
+
+        /* ENOTSUP here is a journal feature lwext4 does not know. */
+        const int rrc = ext4_recover(m->mp);
+
+        if (rrc != EOK) {
+            espix_klog(ESPIX_KLOG_ERROR, TAG,
+                       "%s: its journal cannot be replayed (%d) -- mount it "
+                       "read-only, or check it with e2fsck", path, rrc);
+            err = (rrc == ENOTSUP) ? ESP_ERR_NOT_SUPPORTED : ESP_FAIL;
+            goto fail_mount;
+        }
+
         const int jrc = ext4_journal_start(m->mp);
 
         if (jrc != EOK) {
             espix_klog(ESPIX_KLOG_ERROR, TAG,
-                       "%s: no journal (%d), so it cannot be written -- mount it "
-                       "read-only, or give the volume one",
-                       path, jrc);
-            err = ESP_ERR_NOT_SUPPORTED;
+                       "%s: its journal cannot be started (%d)", path, jrc);
+            err = ESP_FAIL;
             goto fail_mount;
         }
 
@@ -1714,10 +1734,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
          * the other half of that choice, and a mount that never asks for rw never
          * reaches any of it.
          */
-        struct ext4_sblock *sb = NULL;
-
-        if (ext4_get_sblock(m->mp, &sb) == EOK && sb != NULL &&
-            (sb->features_incompatible & EXT4_FINCOM_EXTENTS) != 0) {
+        if ((sb->features_incompatible & EXT4_FINCOM_EXTENTS) != 0) {
             espix_klog(ESPIX_KLOG_INFO, TAG,
                        "%s: writable, and its extent tree is handled by the "
                        "experimental port -- see esp_lwext4/doc/CAVEATS.md",

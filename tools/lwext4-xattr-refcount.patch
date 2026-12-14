@@ -1,0 +1,81 @@
+diff --git a/src/ext4_fs.c b/src/ext4_fs.c
+index d8ff2ba..878a8f1 100644
+--- a/src/ext4_fs.c
++++ b/src/ext4_fs.c
+@@ -980,6 +980,67 @@ int ext4_fs_alloc_inode(struct ext4_fs *fs, struct ext4_inode_ref *inode_ref,
+ 	return EOK;
+ }
+ 
++/* The start of an extended attribute block's header, little endian on disk. */
++#define EXT4_FS_XATTR_BLOCK_MAGIC 0xEA020000
++struct ext4_fs_xattr_block_head {
++	uint32_t magic;
++	uint32_t refcount;
++	uint32_t blocks;
++	uint32_t hash;
++	uint32_t checksum;
++};
++
++/**@brief Drop an inode's reference to its extended attribute block. Linux
++ *        shares one block between inodes with identical attributes, so the
++ *        block is freed only with its last reference.
++ * @param inode_ref inode giving the block up
++ * @param blk       the attribute block
++ * @return standard error code*/
++static int ext4_fs_put_xattr_block(struct ext4_inode_ref *inode_ref,
++				   ext4_fsblk_t blk)
++{
++	struct ext4_fs *fs = inode_ref->fs;
++	struct ext4_fs_xattr_block_head *head;
++	struct ext4_block b;
++	uint32_t refcount;
++	int rc;
++
++	rc = ext4_trans_block_get(fs->bdev, &b, blk);
++	if (rc != EOK)
++		return rc;
++
++	head = (struct ext4_fs_xattr_block_head *)b.data;
++	if (to_le32(head->magic) != EXT4_FS_XATTR_BLOCK_MAGIC) {
++		/* Not an attribute block: a leak is safer than freeing a block
++		 * that may be something else's. */
++		ext4_block_set(fs->bdev, &b);
++		return EOK;
++	}
++
++	refcount = to_le32(head->refcount);
++	if (refcount <= 1) {
++		ext4_block_set(fs->bdev, &b);
++		return ext4_balloc_free_block(inode_ref, blk);
++	}
++
++	head->refcount = to_le32(refcount - 1);
++#if CONFIG_META_CSUM_ENABLE
++	if (ext4_sb_feature_ro_com(&fs->sb, EXT4_FRO_COM_METADATA_CSUM)) {
++		uint64_t le64_blk = to_le64(blk);
++		uint32_t checksum;
++
++		head->checksum = 0;
++		checksum = ext4_crc32c(ext4_sb_csum_seed(&fs->sb), &le64_blk,
++				       sizeof(le64_blk));
++		checksum = ext4_crc32c(checksum, b.data,
++				       ext4_sb_get_block_size(&fs->sb));
++		head->checksum = to_le32(checksum);
++	}
++#endif
++	ext4_trans_set_block_dirty(b.buf);
++	return ext4_block_set(fs->bdev, &b);
++}
++
+ int ext4_fs_free_inode(struct ext4_inode_ref *inode_ref)
+ {
+ 	struct ext4_fs *fs = inode_ref->fs;
+@@ -1107,7 +1168,7 @@ finish:
+ 	ext4_fsblk_t xattr_block =
+ 	    ext4_inode_get_file_acl(inode_ref->inode, &fs->sb);
+ 	if (xattr_block) {
+-		int rc = ext4_balloc_free_block(inode_ref, xattr_block);
++		int rc = ext4_fs_put_xattr_block(inode_ref, xattr_block);
+ 		if (rc != EOK)
+ 			return rc;
+ 

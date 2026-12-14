@@ -163,11 +163,16 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   stick can be executable.
 - **`SERIAL=` in `/etc/fstab`**, once it is decided how a rule names one
   partition of a disk.
-- **ext4 writes that can be trusted.** A block-device wrapper that fails the Nth
-  write, then `e2fsck -f -n` on a PC, would test the abort path; so would a
-  pull during a write. Then `statvfs` for every filesystem, and hardlinks and
-  symlinks, which need `link()` and resolution in the VFS. The port's MIT
-  extent code keeps the firmware BSD/MIT; upstream's would make it GPL-2.0.
+- **ext4 writes that can be trusted.** Power cuts are covered on a PC
+  (`tools/ext4-host`): espix's lwext4 build, run against e2fsprogs images with a
+  cut after the Nth write, replays cleanly in lwext4 and in `e2fsck`. Still to do: writes that fail with
+  an I/O error rather than vanish, pulls on a board, then `statvfs` for every
+  filesystem, and hardlinks and symlinks, which need `link()` and resolution in
+  the VFS. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
+  would make it GPL-2.0.
+- **ext4 extended attributes**, once espix has `getxattr()` and its family:
+  FreeBSD's `ext2_extattr.c` (BSD-2-Clause, about 1,000 lines) ported behind
+  lwext4's xattr API, as the extent code was; upstream's `ext4_xattr.c` is GPL.
 - **exFAT's licence** (Microsoft's patents) checked before it ships on by
   default.
 - **SD cards on both chips**: mounted as a USB disk is, and a rootfs option of

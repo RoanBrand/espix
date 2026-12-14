@@ -599,6 +599,49 @@ the superblock's feature words.
 **Upstream:** `gkostka/lwext4`. When the fix lands, drop the patch and its entry
 in `tools/patch-lwext4.py`, and bump the pinned revisions.
 
+The core is upstream's HEAD (b2d8fe0, 2026-11-21), not the 2022 commit
+esp_lwext4's submodule records: the 2026 fixes include journal checksums written
+in host byte order, which Linux and e2fsck refused to replay. The entries below
+are still open at that HEAD; each is a patch in `tools/` until it lands.
+
+### Deleting a file frees an xattr block other files share
+
+Linux gives inodes with identical attributes one xattr block and counts them in
+`h_refcount`. `ext4_fs_free_inode()` frees the block whatever the count, leaving
+the other inodes pointing at a free block.
+
+**espix:** `tools/lwext4-xattr-refcount.patch` decrements a shared block and
+re-checksums it, and frees only the last reference.
+**Upstream:** not reported.
+
+### Unknown journal features are not checked
+
+`JBD_KNOWN_INCOMPAT_FEATURES` is defined and never consulted, so a journal with
+fast commits, say, would be replayed and written as if it had none.
+
+**espix:** `tools/lwext4-journal-features.patch` refuses such a journal in
+`jbd_get_fs()`, which recovery and journal start share.
+**Upstream:** not reported.
+
+### A writable mount sets the error flag as its "mounted" mark
+
+`ext4_fs_init()` sets `EXT4_SUPERBLOCK_STATE_ERROR_FS` on a writable mount and
+`ext4_fs_fini()` writes `VALID_FS` back. A volume pulled while mounted therefore
+comes back to Linux as one with errors, and a clean unmount erases an error flag
+Linux had set.
+
+**espix:** `tools/lwext4-mount-state.patch` clears `VALID_FS` instead, as Linux
+does, and restores the state the mount found.
+**Upstream:** not reported.
+
+### `lwext4-generic` overflows a 128-byte path
+
+`fs_test/lwext4_generic.c` copies `-i` into `char input_name[128]` with
+`strcpy()`. macOS's fortified `strcpy()` traps on a longer path, which fails
+`test_fs_test_tools` and `ci/scripts/fs-roundtrip.sh` when the build directory's
+path is long. Run the round trip with a relative build directory.
+**Upstream:** not reported.
+
 ## LVGL (9.6.0)
 
 ### A moving pointer's hover is looked up on the default display

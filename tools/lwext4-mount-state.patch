@@ -1,0 +1,43 @@
+diff --git a/include/ext4_fs.h b/include/ext4_fs.h
+index b76be6c..c7b80f7 100644
+--- a/include/ext4_fs.h
++++ b/include/ext4_fs.h
+@@ -59,6 +59,9 @@ struct ext4_fs {
+ 	struct ext4_blockdev *bdev;
+ 	struct ext4_sblock sb;
+ 
++	/* The superblock state found at mount, written back at a clean unmount. */
++	uint16_t mount_state;
++
+ 	uint64_t inode_block_limits[4];
+ 	uint64_t inode_blocks_per_level[4];
+ 
+diff --git a/src/ext4_fs.c b/src/ext4_fs.c
+index 878a8f1..60b5205 100644
+--- a/src/ext4_fs.c
++++ b/src/ext4_fs.c
+@@ -114,9 +114,11 @@ int ext4_fs_init(struct ext4_fs *fs, struct ext4_blockdev *bdev,
+ 				"last umount error: superblock fs_error flag\n");
+ 
+ 
++	fs->mount_state = tmp;
+ 	if (!fs->read_only) {
+-		/* Mark system as mounted */
+-		ext4_set16(&fs->sb, state, EXT4_SUPERBLOCK_STATE_ERROR_FS);
++		/* Mounted, as Linux marks it: not valid until a clean unmount. The
++		 * error flag means errors were found, and is left as it is. */
++		ext4_set16(&fs->sb, state, tmp & ~EXT4_SUPERBLOCK_STATE_VALID_FS);
+ 		r = ext4_sb_write(fs->bdev, &fs->sb);
+ 		if (r != EOK)
+ 			return r;
+@@ -132,8 +134,8 @@ int ext4_fs_fini(struct ext4_fs *fs)
+ {
+ 	ext4_assert(fs);
+ 
+-	/*Set superblock state*/
+-	ext4_set16(&fs->sb, state, EXT4_SUPERBLOCK_STATE_VALID_FS);
++	/* Back to the state the mount found, so an error flag survives. */
++	ext4_set16(&fs->sb, state, fs->mount_state);
+ 
+ 	if (!fs->read_only)
+ 		return ext4_sb_write(fs->bdev, &fs->sb);

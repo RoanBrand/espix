@@ -1,0 +1,18 @@
+diff --git a/port/lwext4_extent.c b/port/lwext4_extent.c
+index a325246..6068a1d 100644
+--- a/port/lwext4_extent.c
++++ b/port/lwext4_extent.c
+@@ -1540,11 +1540,11 @@ static int remove_middle_of_extent(struct ext4_inode_ref *inode_ref, uint32_t fr
+ 
+ static uint32_t extent_block_checksum(struct ext4_inode_ref *inode_ref, const uint8_t *data, uint32_t tail_offset)
+ {
+-    uint32_t checksum = EXT4_CRC32_INIT;
+     uint32_t ino_index = inode_ref->index;
+     uint32_t ino_gen = inode_ref->inode->generation;
+ 
+-    checksum = ext4_crc32c(checksum, inode_ref->fs->sb.uuid, UUID_SIZE);
++    /* The seed, not the UUID: they differ once a csum_seed volume's UUID changes. */
++    uint32_t checksum = ext4_sb_csum_seed(&inode_ref->fs->sb);
+     checksum = ext4_crc32c(checksum, &ino_index, 4);
+     checksum = ext4_crc32c(checksum, &ino_gen, 4);
+     checksum = ext4_crc32c(checksum, data, tail_offset);

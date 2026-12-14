@@ -1,0 +1,21 @@
+diff --git a/src/ext4_journal.c b/src/ext4_journal.c
+index df42f08..728efca 100644
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -491,6 +491,16 @@ int jbd_get_fs(struct ext4_fs *fs,
+ 		goto Error;
+ 	}
+ 
++	/* A journal feature this code does not know (fast commits, say) means
++	 * records it would misread at replay or write over at commit. */
++	if ((jbd_get32(&jbd_fs->sb, feature_incompat) &
++	     ~JBD_KNOWN_INCOMPAT_FEATURES) ||
++	    (jbd_get32(&jbd_fs->sb, feature_ro_compat) &
++	     ~JBD_KNOWN_ROCOMPAT_FEATURES)) {
++		rc = ENOTSUP;
++		goto Error;
++	}
++
+ 	if (rc == EOK)
+ 		jbd_fs->bdev = fs->bdev;
+ 

@@ -156,9 +156,14 @@ Defects the code allows, with nothing yet observed.
   every later call into `/` waits. Reboot. The S31 checks an app's buffers first
   and answers EFAULT.
 - **An ext listing cannot tell its end from a failure**: lwext4's
-  `ext4_dir_entry_next()` returns NULL for both. A directory a Linux host lists
-  as 300 entries lists as 226 here, a scattered subset, while FAT and exFAT on
-  the same stick list all 300. The fix belongs in the vendored lwext4.
+  `ext4_dir_entry_next()` takes both as the end. A directory a Linux host listed
+  as 300 entries once listed as 226 here, a scattered subset, while FAT and exFAT
+  on the same stick listed all 300. On a PC, 300-entry directories made by
+  e2fsprogs, plain and indexed, list in full with today's lwext4; that volume
+  has not been rechecked. The fix belongs in lwext4.
+- **Files espix creates or writes on an ext volume carry no times**, so they
+  read as 1970: lwext4 leaves a new inode's times at zero and never updates
+  them, and `ext.c` does not set them through `ext4_mtime_set()` and its family.
 - **A read on the 3.1 TB Samsung T9 returns different bytes when repeated**,
   about one in sixteen, near the partition's start just after a mount, reported
   as success. GPT sectors are re-read until two agree; an exFAT directory scan
@@ -168,9 +173,9 @@ Defects the code allows, with nothing yet observed.
   v6.1.1, which fixes the transfer size limit (341aaf12f).
 - **An ext mount whose device is pulled keeps one of lwext4's two mount slots**
   until a reboot: freeing it would flush through the released device.
-- **Pulling a writable ext volume costs what is in its journal.** After a pull,
-  and a replay that then failed partway, a new file came back with its entry
-  and a zero inode. `umount` first.
+- **A writable ext volume pulled mid-write is untested on a board.** On a PC,
+  power cuts across a workload replay cleanly, in lwext4 and in `e2fsck`.
+  `umount` first.
 
 ## Display
 
@@ -308,6 +313,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **Writes to ext4 go through lwext4's experimental extent code** (the port's
   `doc/CAVEATS.md`): a writable mount needs a journal, writing into an unwritten
   extent is ENOTSUP, and every write is a transaction. Read-only is the default.
+  Extended attributes are neither read nor written.
 - **A uid above 65535 on an ext volume is truncated** to its low 16 bits.
 - **An NTFS volume's label is not read**: it lives in `$Volume`, not sector 0.
 

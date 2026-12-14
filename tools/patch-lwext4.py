@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-Fetch esp_lwext4 and its lwext4 core at pinned revisions, and teach the core the
-two things it needs that upstream lacks.
+Fetch esp_lwext4 and its lwext4 core at pinned revisions, and patch both.
 
 **Why not the component manager.** It hashes every file of a git dependency,
 including the submodule's `lwext4/.git` file -- and that file holds a relative
@@ -10,35 +9,33 @@ matched on the machine that wrote it. Fetching by commit id here gives the same
 guarantee (git verifies the content) without that. The result goes to the
 gitignored external/esp_lwext4, which CMakeLists.txt adds as a component.
 
-The changes are patch files, applied to the *core* -- the lwext4 submodule the
-component carries, not the port around it. Applying patch files rather than doing
-the same surgery in Python, as the other scripts here do, is deliberate and is
-where this file differs from them: between them the changes are ten files and eight
-functions plus a two-line fix, so a second copy in Python would be one more thing
-to keep in step, and this way the applied change and the artefact that goes
-upstream are the same bytes.
+The core is gkostka/lwext4's own HEAD rather than the 2022 commit the port's
+submodule records: upstream's 2026 fixes include the journal's checksums, which
+it wrote in host byte order, so Linux and e2fsck refused to replay any
+transaction lwext4 journaled.
 
-**lwext4-csum-seed.patch** is why an ext4 volume made by a current Linux could not
-be read at all. A volume made by e2fsprogs 1.47 or later sets INCOMPAT_CSUM_SEED
-(0x2000), because mke2fs now enables metadata_csum_seed by default, and every
-metadata checksum on such a volume is seeded from the superblock's
-s_checksum_seed instead of from the filesystem UUID. The core seeded from the UUID
-in eight places, so it refused the volume at mount -- correctly, since the feature
-was not implemented. See docs/KNOWN-ISSUES.md.
+The changes are patch files, so the applied change and what goes upstream are the
+same bytes:
 
-**lwext4-fwrite-error.patch** is the one that matters before anything writes to an
-ext volume. `ext4_fwrite()` assigns the result of `ext4_fs_put_inode_ref()` to `r`
-at its `Finish` label, discarding the error that sent it there -- so a failed block
-write can commit its transaction instead of aborting, and the caller is told the
-operation succeeded. That is why the write milestone is read-only until this
-lands, and why it is fixed here rather than worked around: see docs/ROADMAP.md.
+- **lwext4-csum-seed.patch** (core). e2fsprogs 1.47 and later set
+  INCOMPAT_CSUM_SEED, and every metadata checksum on such a volume is seeded from
+  s_checksum_seed rather than the UUID. Without it no current Linux volume mounts.
+- **lwext4-xattr-refcount.patch** (core). Linux shares one xattr block between
+  inodes with identical attributes; freeing an inode freed the block whatever its
+  reference count, under the other inodes still pointing at it.
+- **lwext4-journal-features.patch** (core). A journal with a feature lwext4 does
+  not know (fast commits, say) is refused rather than replayed or written.
+- **lwext4-mount-state.patch** (core). A writable mount set the superblock's
+  error flag as its "mounted" mark, so a volume pulled while mounted came back to
+  Linux as one with errors; and an unmount wrote "valid" over any error flag
+  Linux had set. It now clears the valid flag, as Linux does, and an unmount
+  restores the state the mount found.
+- **esp_lwext4-extent-csum-seed.patch** (port). The port's extent blocks were
+  checksummed from the UUID, as the core's were.
 
-Runs on every configure. A stamp naming both revisions and both patches makes
+Runs on every configure. A stamp naming both revisions and every patch makes
 that a no-op; when any of them changes, the tree is fetched and patched afresh.
-
-**Temporary by construction.** Both patches belong to gkostka/lwext4, and the
-port would pick them up by bumping its submodule. When they land, drop the
-patching here and the two patch files.
+The core patches belong upstream; drop each one as it lands.
 """
 
 import hashlib
@@ -50,19 +47,21 @@ from pathlib import Path
 COMPONENT = "esp_lwext4"
 PORT_REPO = "https://github.com/huming2207/esp_lwext4.git"
 PORT_REVISION = "d774c178f0211d62d3f0d49e9164aa655573ecfe"
-# The submodule commit PORT_REVISION records; check it when bumping the port.
+# gkostka/lwext4's HEAD, newer than the 58bcf89 PORT_REVISION's submodule records.
 CORE_REPO = "https://github.com/gkostka/lwext4.git"
-CORE_REVISION = "58bcf89a121b72d4fb66334f1693d3b30e4cb9c5"
+CORE_REVISION = "b2d8fe025940cf4091fc40334aedd64d56034cdc"
 
 STAMP = ".espix-stamp"
 
-# (patch file, file in the core, a string that only exists once it is applied).
+# (patch file, "core" or "port", file it changes, a string only there once applied).
 PATCHES = [
-    # INCOMPAT_CSUM_SEED, without which no current ext4 volume mounts.
-    ("lwext4-csum-seed.patch", "include/ext4_super.h", "ext4_sb_csum_seed"),
-    # A failed write must abort its transaction, not commit over the failure.
-    ("lwext4-fwrite-error.patch", "src/ext4.c",
-     "const int released = ext4_fs_put_inode_ref(&ref);"),
+    ("lwext4-csum-seed.patch", "core", "include/ext4_super.h", "ext4_sb_csum_seed"),
+    ("lwext4-xattr-refcount.patch", "core", "src/ext4_fs.c", "ext4_fs_put_xattr_block"),
+    ("lwext4-journal-features.patch", "core", "src/ext4_journal.c",
+     "~JBD_KNOWN_INCOMPAT_FEATURES"),
+    ("lwext4-mount-state.patch", "core", "src/ext4_fs.c", "fs->mount_state = tmp;"),
+    ("esp_lwext4-extent-csum-seed.patch", "port", "port/lwext4_extent.c",
+     "ext4_sb_csum_seed(&inode_ref->fs->sb)"),
 ]
 
 TOOLS = Path(__file__).resolve().parent
@@ -90,19 +89,19 @@ def fetch(repo, revision, into):
         die(f"{repo} gave {got}, not {revision}")
 
 
-def apply(core, name):
+def apply(tree, name, label):
     patch = str(TOOLS / name)
-    check = subprocess.run(["git", "apply", "--check", patch], cwd=core,
+    check = subprocess.run(["git", "apply", "--check", patch], cwd=tree,
                            capture_output=True, text=True)
     if check.returncode != 0:
-        die(f"{name} does not apply to {CORE_REVISION}:\n{check.stderr}")
-    git("apply", patch, cwd=core)
-    print(f"patch-lwext4: applied {name} to the lwext4 core")
+        die(f"{name} does not apply to the {label}:\n{check.stderr}")
+    git("apply", patch, cwd=tree)
+    print(f"patch-lwext4: applied {name} to the {label}")
 
 
 def stamp_text():
     parts = [PORT_REVISION, CORE_REVISION]
-    for name, _, _ in PATCHES:
+    for name, _, _, _ in PATCHES:
         parts.append(hashlib.sha256((TOOLS / name).read_bytes()).hexdigest())
     return " ".join(parts) + "\n"
 
@@ -126,12 +125,13 @@ def main():
     core = work / "lwext4"
     fetch(CORE_REPO, CORE_REVISION, core)
 
-    for name, where, marker in PATCHES:
-        target = core / where
+    trees = {"core": core, "port": work}
+    for name, which, where, marker in PATCHES:
+        target = trees[which] / where
         if not target.is_file():
-            die(f"{core} has no {where}; the core is not the tree this expects.")
+            die(f"the {which} has no {where}; it is not the tree this expects.")
         if marker not in target.read_text(encoding="utf-8"):
-            apply(core, name)
+            apply(trees[which], name, which)
 
     (work / STAMP).write_text(want)
     shutil.rmtree(dest, ignore_errors=True)
