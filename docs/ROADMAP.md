@@ -175,8 +175,6 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   lwext4 commits a journal transaction per call, writes the journal superblock
   twice per commit, and puts the metadata in place at once. Nothing in espix
   caches blocks, inodes or names. In order:
-  - SFTP uploads reach the file in the pieces the network delivers (`scp` about
-    135 KB/s): one call per WRITE request.
   - lwext4's write-back mode held for the mount, which defers the in-place
     writes: measured 150 → 210 KB/s in 4 KB calls and 1.3 → 1.5 MB/s in 64 KB
     calls. The power-cut harness first.

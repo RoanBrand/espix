@@ -24,6 +24,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -122,6 +123,9 @@ enum {
  */
 #define SFTP_WRITE_MAX (256 * 1024 + 1024)
 
+/* A WRITE's payload is gathered up to this much per write(), as OpenSSH's server writes a request whole. */
+#define SFTP_WRITE_CHUNK (64 * 1024)
+
 typedef struct {
     bool  used;
     bool  is_dir;
@@ -157,20 +161,22 @@ typedef struct {
     /*
      * A WRITE being streamed to disk.
      *
-     * The payload of a write is bounded only by the client's buffer size —
-     * OpenSSH sends 32KB by default and -B raises it — so it is written as it
-     * arrives instead of being reassembled. That is what makes an upload
-     * independent of any buffer here.
+     * The payload is gathered in w_buf and written SFTP_WRITE_CHUNK at a time,
+     * the rest when the request ends, so a filesystem sees the client's request
+     * size rather than SSH packets. Without w_buf it is written as it arrives.
      *
      * While w_active, incoming bytes are file contents and must never be
-     * parsed as packets. w_file is NULL once the request has been refused or a
+     * parsed as packets. w_fd is -1 once the request has been refused or a
      * write has failed: the payload is then discarded rather than abandoned,
      * because the stream has to stay in step to report the error at all.
      */
     bool          w_active;
-    FILE         *w_file;
+    int           w_fd;
     uint32_t      w_id;
+    off_t         w_off;        /* where w_buf's first byte goes */
     size_t        w_left;       /* payload bytes still expected */
+    uint8_t      *w_buf;
+    size_t        w_len;
     const char   *w_error;      /* NULL while the write is still good */
 } sftp_t;
 
@@ -731,7 +737,8 @@ static size_t write_begin(sftp_t *s, uint8_t *pkt, size_t avail, size_t plen)
 
     s->w_active = true;
     s->w_id     = id;
-    s->w_file   = NULL;
+    s->w_fd     = -1;
+    s->w_len    = 0;
     s->w_error  = NULL;
 
     if (in.bad) {
@@ -752,13 +759,30 @@ static size_t write_begin(sftp_t *s, uint8_t *pkt, size_t avail, size_t plen)
         /* Refused rather than truncated, for the reason the read handler gives:
          * the transfer path's seek is stdio's, and stdio's is 32 bits. */
         s->w_error = "offset beyond 4 GiB (transfer path is 32-bit)";
-    } else if (fseek(h->file, (long)offset, SEEK_SET) != 0) {
-        s->w_error = "seek failed";
     } else {
-        s->w_file = h->file;
+        s->w_fd  = fileno(h->file);
+        s->w_off = (off_t)offset;
+        if (s->w_buf == NULL) {
+            s->w_buf = heap_caps_malloc(SFTP_WRITE_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        }
     }
 
     return in.pos;
+}
+
+/* Writes n bytes where the request has reached; on failure the rest of it is discarded. */
+static void write_at(sftp_t *s, const uint8_t *p, size_t n)
+{
+    if (s->w_fd < 0 || n == 0) {
+        return;
+    }
+    if (lseek(s->w_fd, s->w_off, SEEK_SET) != s->w_off ||
+        write(s->w_fd, p, n) != (ssize_t)n) {
+        s->w_fd    = -1;
+        s->w_error = "write failed";
+        return;
+    }
+    s->w_off += (off_t)n;
 }
 
 /* Hand payload to the file. Returns how much of `data` belonged to this write;
@@ -767,10 +791,19 @@ static size_t write_feed(sftp_t *s, const uint8_t *data, size_t len)
 {
     const size_t take = (len < s->w_left) ? len : s->w_left;
 
-    if (s->w_file != NULL && take > 0 &&
-        fwrite(data, 1, take, s->w_file) != take) {
-        s->w_file  = NULL;              /* keep draining, but stop writing */
-        s->w_error = "write failed";
+    if (s->w_buf == NULL) {
+        write_at(s, data, take);
+    } else {
+        for (size_t done = 0; s->w_fd >= 0 && done < take;) {
+            const size_t n = MIN(take - done, SFTP_WRITE_CHUNK - s->w_len);
+            memcpy(s->w_buf + s->w_len, data + done, n);
+            s->w_len += n;
+            done += n;
+            if (s->w_len == SFTP_WRITE_CHUNK) {
+                write_at(s, s->w_buf, s->w_len);
+                s->w_len = 0;
+            }
+        }
     }
     s->w_left -= take;
     return take;
@@ -778,11 +811,14 @@ static size_t write_feed(sftp_t *s, const uint8_t *data, size_t len)
 
 static esp_err_t write_finish(sftp_t *s)
 {
+    write_at(s, s->w_buf, s->w_len);
+
     const uint32_t id  = s->w_id;
     const char    *err = s->w_error;
 
     s->w_active = false;
-    s->w_file   = NULL;
+    s->w_fd     = -1;
+    s->w_len    = 0;
     s->w_error  = NULL;
 
     if (err != NULL) {
@@ -1114,6 +1150,7 @@ esp_err_t espix_sftp_run(ssh_conn_t *c, espix_session_t *session)
     }
     s->conn    = c;
     s->session = session;
+    s->w_fd    = -1;
 
     /*
      * Make it this task's current session, which is how espix_fs_access_check()
@@ -1175,6 +1212,7 @@ esp_err_t espix_sftp_run(ssh_conn_t *c, espix_session_t *session)
     espix_shell_set_current(NULL);
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "sftp session for %s ended", c->user);
+    free(s->w_buf);
     free(s);
     return ESP_OK;
 }
