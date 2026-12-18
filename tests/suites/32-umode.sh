@@ -281,8 +281,9 @@ if [ -n "$idle_ms" ] && [ "$idle_ms" -ge 300 ] && [ "$idle_ms" -lt 2000 ]; then
 else
     espix_fail "poll times out with nothing to read" "got: $nb_out"
 fi
-assert_contains "a datagram over a page boundary, and its sender" \
-    "udp sent 3000, got 3000 intact from 127.0.0.1" "$(dev_run "$UAPP udp")"
+udp_out=$(dev_run "$UAPP udp")
+assert_contains "a datagram over a page boundary, and its sender" "got 3000 intact from 127.0.0.1" "$udp_out"
+assert_contains "FIONREAD says how much is waiting" "udp sent 3000, FIONREAD 3000," "$udp_out"
 names_out=$(dev_run "$UAPP names")
 assert_contains "IPv6 text both ways" "v6 2001:db8::8:800:200c:417a -> 2001:db8::8:800:200c:417a" "$names_out"
 assert_contains "and a v4-mapped address" "v6 ::ffff:10.0.0.7 -> ::ffff:10.0.0.7" "$names_out"

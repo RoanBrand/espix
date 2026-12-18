@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <spawn.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -711,11 +712,16 @@ static int net_udp(void)
         s_out[4090 + i] = (char)i;
     }
     const ssize_t sent = sendto(c, s_out + 4090, 3000, 0, (struct sockaddr *)&a, sizeof(a));
+    struct pollfd p = { .fd = fd, .events = POLLIN };
+    int avail = -1;
+    if (poll(&p, 1, 1000) != 1 || ioctl(fd, FIONREAD, &avail) != 0) {
+        avail = -errno;
+    }
     socklen_t flen = sizeof(from);
     const ssize_t got = recvfrom(fd, s_in + 4090, 4000, 0, (struct sockaddr *)&from, &flen);
     char ip[INET_ADDRSTRLEN] = "?";
     inet_ntop(AF_INET, &from.sin_addr, ip, sizeof(ip));
-    printf("uapp: udp sent %d, got %d %s from %s\n", (int)sent, (int)got,
+    printf("uapp: udp sent %d, FIONREAD %d, got %d %s from %s\n", (int)sent, avail, (int)got,
            (got == 3000 && memcmp(s_in + 4090, s_out + 4090, 3000) == 0) ? "intact" : "WRONG", ip);
     return 0;
 }

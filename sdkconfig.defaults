@@ -188,6 +188,16 @@ CONFIG_LWIP_IPV6_AUTOCONFIG=y
 # this table hands out, and are never registered here.
 CONFIG_LWIP_MAX_SOCKETS=40
 
+# Sockets as Linux has them: FIONREAD (lwIP compiles it only with SO_RCVBUF),
+# SO_LINGER, fragmented datagrams reassembled, every address a name has, and
+# more live TCP connections than the default 16.
+CONFIG_LWIP_SO_RCVBUF=y
+CONFIG_LWIP_SO_LINGER=y
+CONFIG_LWIP_IP4_REASSEMBLY=y
+CONFIG_LWIP_IP6_REASSEMBLY=y
+CONFIG_LWIP_DNS_MAX_HOST_IP=4
+CONFIG_LWIP_MAX_ACTIVE_TCP=32
+
 #
 # Execute from PSRAM instead of flash.
 #
@@ -362,6 +372,10 @@ CONFIG_TINYUSB_DESC_PRODUCT_STRING="espix USB Ethernet"
 # the feature work. Multi-level hubs (a hub behind a hub) already default on.
 CONFIG_USB_HOST_HUBS_SUPPORTED=y
 
+# A device's whole configuration descriptor: webcams and audio interfaces send
+# more than the default 256 bytes and are otherwise refused at enumeration.
+CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
+
 
 # USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM is left off: it exists only on the P4 and
 # the S31 (untried there), whose USB DMA can reach PSRAM. On the S3 every USB
@@ -409,6 +423,9 @@ CONFIG_ESP_TASK_WDT_TIMEOUT_S=60
 # components/espix_fs/Kconfig for what it patches in IDF and the licensing note
 # that goes with it -- so a build that wants it says so explicitly.
 CONFIG_ESPIX_FS_EXFAT=y
+
+# FAT and exFAT names as UTF-8, as Linux's vfat and exfat give them.
+CONFIG_FATFS_API_ENCODING_UTF_8=y
 
 # ext2/3/4, via the vendored esp_lwext4 component. The feature set has to be
 # ext4 for a real Linux volume — an ext4 filesystem carries the `extents`
