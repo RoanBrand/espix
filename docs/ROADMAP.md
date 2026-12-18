@@ -170,13 +170,18 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   filesystem, and hardlinks and symlinks, which need `link()` and resolution in
   the VFS. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
-- **Disk I/O that is not one command per block.** Writing to an ext volume runs
-  at about 115 KB/s: lwext4 commits a journal transaction per write, the port
-  syncs the device after each, and nothing in espix caches blocks, inodes or
-  names (IDF's VFS has no such layer; lwext4 keeps 8 blocks, FatFs one sector).
-  Measure first (USB commands, their sizes, syncs per MB), then in order:
-  - lwext4's own levers: a larger block cache in PSRAM, its write-back mode
-    around each espix write, and a device sync at transaction commit only.
+- **Fewer ext writes per `write()`.** On a USB stick an ext volume reads at
+  11 MB/s and writes at 1.3 MB/s in 64 KB calls, but at 150 KB/s in 4 KB calls.
+  lwext4 commits a journal transaction per call, writes the journal superblock
+  twice per commit, and puts the metadata in place at once. Nothing in espix
+  caches blocks, inodes or names. In order:
+  - SFTP uploads reach the file in the pieces the network delivers (`scp` about
+    135 KB/s): one call per WRITE request.
+  - lwext4's write-back mode held for the mount, which defers the in-place
+    writes: measured 150 → 210 KB/s in 4 KB calls and 1.3 → 1.5 MB/s in 64 KB
+    calls. The power-cut harness first.
+  - Transactions that span calls, committed on a timer and at `fsync`, as JBD2's
+    are.
   - A block cache under every disk filesystem (FAT, exFAT, ext, SD later), as
     Linux's buffer cache is: LRU in PSRAM, read-ahead on sequential access,
     contiguous dirty blocks merged into one large USB write, written back on a
@@ -186,7 +191,8 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
   PSRAM only, sized from the free pool and given back under pressure (the
   reclaimable-cache registry in [Memory](#memory)). The audio read-ahead in
-  [Audio](#audio) becomes a user of it.
+  [Audio](#audio) becomes a user of it. A larger lwext4 cache (8 to 256 blocks)
+  changed nothing measured.
 - **A page cache, and file mappings that share it (S31).** Each process reads a
   mapped file into frames of its own, so two processes mapping one file each
   see their own pages; only a program's text is shared, matched by CRC

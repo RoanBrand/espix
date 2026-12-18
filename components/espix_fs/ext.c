@@ -1623,14 +1623,11 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
 
     const lwext4_port_bdl_config_t cfg = {
         .physical_block_size = bs,
-        /* DMA-capable internal memory: the lower device is USB MSC or SDMMC, both
-         * of which DMA this buffer, and neither of which can DMA from PSRAM. */
-        .buffer_caps      = MALLOC_CAP_DMA | MALLOC_CAP_8BIT,
+        /* PSRAM: USB MSC copies through a DMA buffer of its own. */
+        .buffer_caps      = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
         .buffer_alignment = bs,
-        /* One block. Wider transfers are a throughput question and this is a
-         * correctness-first first version; the adapter's own default is the
-         * same, spelled out because zero and one are not obviously the same. */
-        .transfer_buffer_blocks = 1,
+        /* 64 KB a command: a USB stick's cost is per command, not per byte. */
+        .transfer_buffer_blocks = (64 * 1024) / bs,
         .read_only        = read_only,
         /* Conservative, and it costs: every write is handed to the device rather
          * than left in the adapter. The port says to disable it only when the lower

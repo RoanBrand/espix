@@ -412,10 +412,13 @@ CONFIG_ESPIX_FS_EXFAT=y
 
 # ext2/3/4, via the vendored esp_lwext4 component. The feature set has to be
 # ext4 for a real Linux volume — an ext4 filesystem carries the `extents`
-# incompatible feature, so the ext3 set would not accept it. Everything else the
-# component needs (the MIT extents implementation, journaling, the internal-SRAM
-# allocator) is already its default.
+# incompatible feature, so the ext3 set would not accept it. The MIT extents
+# implementation and journaling are already its defaults.
 CONFIG_LWEXT4_FEATURE_SET_EXT4=y
+
+# lwext4's block cache and structures in PSRAM: nothing DMAs them, and internal
+# RAM is the scarce pool.
+CONFIG_LWEXT4_USE_PSRAM=y
 
 # The driver that uses it. Off in the Kconfig, on here, like exFAT above: it is
 # the third filesystem and the point of bringing lwext4 in, so a build of this
