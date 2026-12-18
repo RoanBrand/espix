@@ -20,7 +20,7 @@ Checked against ESP-IDF v6.1.1 and the esp-15.2.0_20251204 toolchains.
 - [ESP-IDF: FatFs](#esp-idf-fatfs): mounting without a path, `FF_USE_LABEL`,
   64-bit sectors, and `readdir` errors.
 - [ESP-IDF: drivers and Bluetooth](#esp-idf-drivers-and-bluetooth): the 2D-DMA
-  reset spin, and A2DP on the S31.
+  reset spin, DMAs left running across a restart, and A2DP on the S31.
 - [USB host](#usb-host-usb-and-usb_host_msc)
 - [USB device](#usb-device-esp_tinyusb)
 - [Partition tables](#partition-tables-esp_ext_part_tables)
@@ -336,6 +336,18 @@ channel's reset-available bit, with no time limit given.
 [KNOWN-ISSUES.md](KNOWN-ISSUES.md#crashes-and-corruption) describes the arbiter
 and the PPA fallback.
 **Upstream:** a reset that gives up, so the failure becomes a failed decode.
+
+### A restart leaves the EMAC, USB and SD DMAs running (S3, S31)
+
+`esp_restart()` and a panic reset only the CPUs. In v6.1.1 the S31's EMAC, USB
+OTG 2.0 and SD host DMAs, and the S3's USB OTG DMA, keep running into the next
+boot. On the S31 after a soft `reboot`, the EMAC's receive DMA was still on,
+pointed at the old boot's descriptor ring in internal RAM, until espix started
+Ethernet about 6 s later. A heap-debug build caught a received frame in freed
+heap.
+**espix:** `tools/patch-restart-dma.py` applies upstream's fix to the IDF tree.
+**Upstream:** fixed on release/v6.1 after v6.1.1 (1a675fde28). The script skips
+itself once IDF has it; delete it when espix moves past v6.1.1.
 
 ### An A2DP source cannot open against some sinks (issue #19130)
 

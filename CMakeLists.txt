@@ -232,6 +232,20 @@ if(NOT espix_umode_patch_result EQUAL 0)
     message(FATAL_ERROR "tools/patch-umode.py failed; see the message above")
 endif()
 
+# Stop the EMAC, USB OTG and SD DMAs on a restart, which otherwise write into the
+# next boot's heap: upstream's fix after v6.1.1. See tools/patch-restart-dma.py.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${IDF_PATH}/components/esp_system/port/soc/esp32s3/system_internal.c"
+    "${IDF_PATH}/components/esp_system/port/soc/esp32s31/system_internal.c")
+execute_process(
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch-restart-dma.py"
+            --idf-path "${IDF_PATH}"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    RESULT_VARIABLE espix_restart_dma_patch_result)
+if(NOT espix_restart_dma_patch_result EQUAL 0)
+    message(FATAL_ERROR "tools/patch-restart-dma.py failed; see the message above")
+endif()
+
 # Add READ CAPACITY(16), READ(16) and WRITE(16) to espressif/usb_host_msc,
 # which speaks only the (10) commands and their 32-bit LBAs -- unreadable past
 # 2TiB, and READ CAPACITY(10) itself saturates there rather than reporting the

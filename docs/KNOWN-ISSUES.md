@@ -197,10 +197,6 @@ Defects the code allows, with nothing yet observed.
   (`esptool --after hard-reset`, which a coredump read does), though the link
   and the address come up. A soft `reboot` or an OTA is fine; a power cycle
   clears it.
-- **Received Ethernet frames landed in freed heap memory after a panic reset
-  (S31)**: within a second of booting, a heap-debug build found freed memory
-  overwritten with a broadcast IPv4 frame. Likely the EMAC's DMA still running
-  from before the reset; seen once.
 - **Low internal RAM turns errors into the wrong ones (S31).** A full run at
   `-j 4` takes the internal heap from 115 KB to 27-31 KB. sshd then resets
   logins at key exchange, a spawn fails with ENOMEM, an exec is refused as
