@@ -187,6 +187,15 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   PSRAM only, sized from the free pool and given back under pressure (the
   reclaimable-cache registry in [Memory](#memory)). The audio read-ahead in
   [Audio](#audio) becomes a user of it.
+- **A page cache, and file mappings that share it (S31).** Each process reads a
+  mapped file into frames of its own, so two processes mapping one file each
+  see their own pages; only a program's text is shared, matched by CRC
+  ([USER-MODE.md](USER-MODE.md#mappings)). Instead, one cached copy of each file
+  page, mapped by every process: `MAP_SHARED` coherent with `read()` and
+  `write()`, text shared by file, and clean pages dropped under pressure. Needs
+  a stable file ID from each filesystem, a fault path that looks there first,
+  and write-back; built on the block cache above. The S3, with no MMU, keeps
+  copying.
 - **ext4 extended attributes**, once espix has `getxattr()` and its family:
   FreeBSD's `ext2_extattr.c` (BSD-2-Clause, about 1,000 lines) ported behind
   lwext4's xattr API, as the extent code was; upstream's `ext4_xattr.c` is GPL.
