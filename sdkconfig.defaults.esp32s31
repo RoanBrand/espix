@@ -185,3 +185,6 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 #
 CONFIG_LWIP_IPV6_NUM_ADDRESSES=12
 
+# WiFi's beacon-wake code in flash: in IRAM it only lowers modem-sleep current,
+# and IRAM is internal heap here.
+# CONFIG_ESP_WIFI_SLP_IRAM_OPT is not set
