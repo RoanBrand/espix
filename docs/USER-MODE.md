@@ -307,7 +307,9 @@ process. `espix_um_resume()` then `mret`s back to U.
   copy and clear it.
 
 **User pointers go through a software page walk**, a page at a time, mapping an
-untouched page on the way. The dispatcher runs in the calling thread's task, on
+untouched page on the way. A file's `read`, `write`, `pread` and `pwrite` copy
+through a kernel buffer of up to 64 KB, so the filesystem sees the app's sizes,
+not pages. The dispatcher runs in the calling thread's task, on
 its kernel stack, with interrupts on, so a syscall that blocks is an ordinary
 FreeRTOS block.
 

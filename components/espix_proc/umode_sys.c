@@ -336,6 +336,102 @@ static int32_t pipe_io(um_call_t *c, int kfd, uint32_t uva, uint32_t len, bool o
     return (int32_t)done;
 }
 
+/* The most of an app's buffer one file call carries: a filesystem sees the app's sizes, not pages. */
+#define UM_FILE_CHUNK (64u * 1024u)
+
+static ssize_t file_call(int kfd, void *k, uint32_t n, bool out, int64_t off)
+{
+    if (off < 0) {
+        return out ? write(kfd, k, n) : read(kfd, k, n);
+    }
+    return out ? pwrite(kfd, k, n, (off_t)off) : pread(kfd, k, n, (off_t)off);
+}
+
+/* Copies between an app's buffer and k, a page at a time; the bytes copied. */
+static uint32_t user_copy(espix_um_as_t *as, uint32_t uva, uint8_t *k, uint32_t len, bool to_user)
+{
+    uint32_t done = 0;
+    while (done < len) {
+        const uint32_t va = uva + done;
+        uint8_t *const u = espix_um_user_pin(as, va, to_user ? PTE_W : PTE_R);
+        if (u == NULL) {
+            break;
+        }
+        const uint32_t n = MIN(len - done, PG - (va & (PG - 1)));
+        memcpy(to_user ? u : k + done, to_user ? k + done : u, n);
+        espix_um_user_unpin(as);
+        done += n;
+    }
+    return done;
+}
+
+/* A file's read or write of an app's buffer, at off or (off < 0) its own offset. */
+static int32_t file_rw(um_call_t *c, int kfd, uint32_t uva, uint32_t len, bool out, int64_t off)
+{
+    espix_um_as_t *const as = c->p->as;
+    const uint32_t first = PG - (uva & (PG - 1));
+    uint8_t *const b = (len > first) ? heap_caps_malloc(MIN(len, UM_FILE_CHUNK), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+                                     : NULL;
+    uint32_t done = 0;
+    int32_t err = 0;
+    while (done < len) {
+        const uint32_t va = uva + done;
+        const int64_t at = (off < 0) ? off : off + done;
+        uint32_t asked, want;
+        ssize_t n;
+        if (b == NULL) {
+            /* A page at a time, straight from the app's frame. */
+            void *const k = espix_um_user_pin(as, va, out ? PTE_R : PTE_W);
+            if (k == NULL) {
+                err = -EFAULT;
+                break;
+            }
+            asked = want = MIN(len - done, PG - (va & (PG - 1)));
+            n = file_call(kfd, k, want, out, at);
+            espix_um_user_unpin(as);
+        } else if (out) {
+            asked = MIN(len - done, UM_FILE_CHUNK);
+            want  = user_copy(as, va, b, asked, false);
+            if (want == 0) {
+                err = -EFAULT;
+                break;
+            }
+            n = file_call(kfd, b, want, out, at);
+        } else {
+            asked = want = MIN(len - done, UM_FILE_CHUNK);
+            /* The first page checked before the file gives anything up. */
+            if (espix_um_user_pin(as, va, PTE_W) == NULL) {
+                err = -EFAULT;
+                break;
+            }
+            espix_um_user_unpin(as);
+            n = file_call(kfd, b, want, out, at);
+            if (n > 0) {
+                const uint32_t put = user_copy(as, va, b, (uint32_t)n, true);
+                if (put < (uint32_t)n) {
+                    /* What the app cannot take stays in the file, as Linux leaves it. */
+                    if (off < 0) {
+                        (void)lseek(kfd, -(off_t)((uint32_t)n - put), SEEK_CUR);
+                    }
+                    done += put;
+                    err = -EFAULT;
+                    break;
+                }
+            }
+        }
+        if (n < 0) {
+            err = -errno;
+            break;
+        }
+        done += (uint32_t)n;
+        if ((uint32_t)n < want || want < asked) {
+            break;
+        }
+    }
+    free(b);
+    return done ? (int32_t)done : err;
+}
+
 static int32_t um_sys_read(um_call_t *c)
 {
     espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
@@ -359,25 +455,7 @@ static int32_t um_sys_read(um_call_t *c)
     if (espix_pipe_is(e->kfd)) {
         return pipe_io(c, e->kfd, uva, len, false);
     }
-    uint32_t done = 0;
-    while (done < len) {
-        const uint32_t va = uva + done;
-        void *k = espix_um_user_pin(c->p->as, va, PTE_W);
-        if (k == NULL) {
-            return done ? (int32_t)done : -EFAULT;
-        }
-        const uint32_t want = MIN(len - done, PG - (va & (PG - 1)));
-        const ssize_t got = read(e->kfd, k, want);
-        espix_um_user_unpin(c->p->as);
-        if (got < 0) {
-            return done ? (int32_t)done : -errno;
-        }
-        done += (uint32_t)got;
-        if ((uint32_t)got < want) {
-            break;
-        }
-    }
-    return (int32_t)done;
+    return file_rw(c, e->kfd, uva, len, false, -1);
 }
 
 static int32_t um_sys_write(um_call_t *c)
@@ -396,7 +474,10 @@ static int32_t um_sys_write(um_call_t *c)
     if (e->kind == ESPIX_UM_FD_FILE && espix_pipe_is(e->kfd)) {
         return pipe_io(c, e->kfd, uva, len, true);
     }
-    FILE *const out = (e->kind == ESPIX_UM_FD_STD) ? um_std_stream(c, e->std) : NULL;
+    if (e->kind != ESPIX_UM_FD_STD) {
+        return file_rw(c, e->kfd, uva, len, true, -1);
+    }
+    FILE *const out = um_std_stream(c, e->std);
     uint32_t done = 0;
     while (done < len) {
         const uint32_t va = uva + done;
@@ -408,7 +489,7 @@ static int32_t um_sys_write(um_call_t *c)
             break;
         }
         const uint32_t want = MIN(len - done, PG - (va & (PG - 1)));
-        const ssize_t put = out ? (ssize_t)fwrite(k, 1, want, out) : write(e->kfd, k, want);
+        const ssize_t put = (ssize_t)fwrite(k, 1, want, out);
         espix_um_user_unpin(c->p->as);
         if (put < 0) {
             if (done == 0) {
@@ -421,13 +502,11 @@ static int32_t um_sys_write(um_call_t *c)
             break;
         }
     }
-    if (out != NULL) {
-        fflush(out);
-    }
+    fflush(out);
     return (int32_t)done;
 }
 
-/* pread and pwrite: a file's bytes at an offset, a page of the app's buffer at a time, its own offset untouched. */
+/* pread and pwrite: a file's bytes at an offset, its own offset untouched. */
 static int32_t file_at(um_call_t *c, bool out)
 {
     const espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
@@ -442,26 +521,7 @@ static int32_t file_at(um_call_t *c, bool out)
     if (off < 0) {
         return -EINVAL;
     }
-    uint32_t done = 0;
-    while (done < len) {
-        const uint32_t va = uva + done;
-        void *k = espix_um_user_pin(c->p->as, va, out ? PTE_R : PTE_W);
-        if (k == NULL) {
-            return done ? (int32_t)done : -EFAULT;
-        }
-        const uint32_t want = MIN(len - done, PG - (va & (PG - 1)));
-        const ssize_t n = out ? pwrite(e->kfd, k, want, (off_t)(off + done))
-                              : pread(e->kfd, k, want, (off_t)(off + done));
-        espix_um_user_unpin(c->p->as);
-        if (n < 0) {
-            return done ? (int32_t)done : -errno;
-        }
-        done += (uint32_t)n;
-        if ((uint32_t)n < want) {
-            break;
-        }
-    }
-    return (int32_t)done;
+    return file_rw(c, e->kfd, uva, len, out, off);
 }
 
 static int32_t um_sys_pread(um_call_t *c)  { return file_at(c, false); }
