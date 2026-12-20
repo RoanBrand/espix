@@ -26,6 +26,7 @@
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
 
+#include "espix_auth.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_proc.h"
@@ -1055,6 +1056,43 @@ static int32_t um_sys_getgroups(um_call_t *c)
     }
     return (espix_um_copyout(c->p->as, c->a[1], list, in->ngroups * sizeof(list[0])) < 0) ? -EFAULT
                                                                                         : in->ngroups;
+}
+
+_Static_assert(ESPIX_SYS_NGROUPS_MAX == ESPIX_NGROUPS_MAX, "sysconf(_SC_NGROUPS_MAX) is the kernel's");
+
+static int32_t um_sys_setuid(um_call_t *c) { return espix_proc_setuid(c->a[0]); }
+static int32_t um_sys_setgid(um_call_t *c) { return espix_proc_setgid(c->a[0]); }
+
+/* Linux's order: whether the caller may, then the size, then the list. */
+static int32_t um_sys_setgroups(um_call_t *c)
+{
+    const int32_t n = (int32_t)c->a[0];
+    if (c->t->slot->info.uid != 0 || n < 0 || n > ESPIX_NGROUPS_MAX) {
+        return espix_proc_setgroups(n, NULL);
+    }
+    uint32_t list[ESPIX_NGROUPS_MAX];
+    if (n > 0 && espix_um_copyin(c->p->as, list, c->a[1], (size_t)n * sizeof(list[0])) < 0) {
+        return -EFAULT;
+    }
+    return espix_proc_setgroups(n, list);
+}
+
+/* Every group a user belongs to, primary first, as 32-bit ids: the count, of which size land. */
+static int32_t um_sys_getgrouplist(um_call_t *c)
+{
+    char name[ESPIX_USER_MAX];
+    const int r = espix_um_strin(c->p->as, name, c->a[0], sizeof(name));
+    if (r < 0) {
+        return r;
+    }
+    espix_gid_t ids[32];
+    const size_t n = espix_auth_groups(name, ids, sizeof(ids) / sizeof(ids[0]));
+    uint32_t out[sizeof(ids) / sizeof(ids[0])];
+    const size_t copy = MIN(n, (size_t)c->a[2]);
+    for (size_t i = 0; i < copy; i++) {
+        out[i] = ids[i];
+    }
+    return (copy > 0 && espix_um_copyout(c->p->as, c->a[1], out, copy * sizeof(out[0])) < 0) ? -EFAULT : (int32_t)n;
 }
 
 /* capget(): uid 0 holds every capability, as Linux's root does, and anyone else none; Linux's versions and errors. */

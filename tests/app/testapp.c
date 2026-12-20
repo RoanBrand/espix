@@ -19,8 +19,11 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,6 +36,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <sys/utsname.h>
 #include <sys/syscall.h>
 #include <linux/capability.h>
@@ -1735,6 +1739,103 @@ static int cmd_caps(int argc, char **argv)
     return 0;
 }
 
+enum { SETID_GROUPS = 32 };
+
+static const char *s_setid_path;
+static int          s_setid_uid, s_setid_errno;
+
+/* A thread's view of the credentials: its uid, and whether it may open the path. */
+static void *setid_thread(void *arg)
+{
+    (void)arg;
+    s_setid_uid = (int)getuid();
+    const int fd = open(s_setid_path, O_RDONLY);
+    s_setid_errno = (fd < 0) ? errno : 0;
+    if (fd >= 0) {
+        close(fd);
+    }
+    return NULL;
+}
+
+static void setid_report(const char *what, int rc)
+{
+    printf("setid: %s rc %d errno %d\n", what, rc, (rc < 0) ? errno : 0);
+}
+
+static void setid_access(const char *self)
+{
+    errno = 0;
+    const int fd = open(s_setid_path, O_RDONLY);
+    printf("setid: open errno %d\n", (fd < 0) ? errno : 0);
+    if (fd >= 0) {
+        close(fd);
+    }
+    pthread_t t;
+    if (pthread_create(&t, NULL, setid_thread, NULL) == 0) {
+        pthread_join(t, NULL);
+        printf("setid: thread uid %d open errno %d\n", s_setid_uid, s_setid_errno);
+    }
+    char *const av[] = { (char *)self, "id", NULL };
+    pid_t pid;
+    fflush(stdout);
+    if (posix_spawn(&pid, self, NULL, NULL, av, NULL) == 0) {
+        int st;
+        waitpid(pid, &st, 0);
+    }
+}
+
+/*
+ * setuid, setgid, setgroups and initgroups by Linux's rules. With a user, the caller is root and
+ * becomes that user; without, it tries to become root. Either way the path is one only root reads.
+ */
+static int cmd_setid(const char *self, const char *path, const char *user)
+{
+    s_setid_path = path;
+    if (user == NULL) {
+        setid_report("setuid(0)", setuid(0));
+        setid_report("setuid(self)", setuid(getuid()));
+        setid_report("setgid(0)", setgid(0));
+        setid_report("setgid(self)", setgid(getgid()));
+        const gid_t none[1] = { 0 };
+        setid_report("setgroups", setgroups(0, none));
+        setid_access(self);
+        return 0;
+    }
+    const struct passwd *pw = getpwnam(user);
+    if (pw == NULL) {
+        printf("setid: no user %s\n", user);
+        return 1;
+    }
+    const uid_t uid = pw->pw_uid;
+    const gid_t gid = pw->pw_gid;
+    const int max = (int)sysconf(_SC_NGROUPS_MAX);
+    printf("setid: NGROUPS_MAX %d\n", max);
+    gid_t many[SETID_GROUPS] = { 0 };
+    setid_report("setgroups(too many)", setgroups(max + 1, many));
+    setid_report("setgroups(65535)", setgroups(1, (const gid_t[]){ 65535 }));
+    setid_report("setuid(65535)", setuid(65535));
+    gid_t list[SETID_GROUPS];
+    int n = SETID_GROUPS;
+    printf("setid: getgrouplist %d (%d)\n", getgrouplist(user, gid, list, &n), n);
+    int small = 0;
+    printf("setid: getgrouplist, no room %d (%d)\n", getgrouplist(user, gid, list, &small), small);
+    setid_report("initgroups", initgroups(user, gid));
+    n = getgroups(SETID_GROUPS, list);
+    printf("setid: groups %d:", n);
+    for (int i = 0; i < n; i++) {
+        printf(" %d", (int)list[i]);
+    }
+    printf("\n");
+    setid_report("setgid", setgid(gid));
+    setid_report("setuid", setuid(uid));
+    printf("setid: now uid %d euid %d gid %d egid %d\n", (int)getuid(), (int)geteuid(), (int)getgid(),
+           (int)getegid());
+    setid_report("setuid(0) after", setuid(0));
+    setid_report("setgroups after", setgroups(0, list));
+    setid_access(self);
+    return 0;
+}
+
 /* The *at calls, /proc's links and the machine, as a process viewer uses them. */
 static int cmd_at(void)
 {
@@ -1943,9 +2044,7 @@ static int fault(const char *kind)
     return 1;
 }
 
-#include <spawn.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
 
 static int mmap_fail(const char *what)
 {
@@ -2714,6 +2813,7 @@ static void usage(void)
            "  probe <path>...     open each path, report ok or errno\n"
            "  stat <path>         stat and fstat, with the app own uid\n"
            "  id                  uid, gid, euid and egid as the ABI answers them\n"
+           "  setid <path> [user] setuid and friends; with a user, as root, become them\n"
            "  chmod <path> <oct>  chmod, report ok or errno\n"
            "  cd <path>           chdir then getcwd\n"
            "  write <path> <text> create and write\n"
@@ -2901,6 +3001,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "caps") == 0) {
         return cmd_caps(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "setid") == 0 && argc > 2) {
+        return cmd_setid(argv[0], argv[2], (argc > 3) ? argv[3] : NULL);
     }
     if (strcmp(cmd, "at") == 0) {
         return cmd_at();

@@ -113,7 +113,8 @@ whose death is the system's; the panic path; and the tasks ESP-IDF owns.
 A process's working directory is its own, and its credentials are copied from
 the session at spawn (following the session's pointer would be a
 use-after-free, because a backgrounded process outlives the frame that holds
-it). A finished process leaves an entry in a fixed eight-entry ring, separate
+it), or from the parent at fork. Every thread of a process shares them, and
+`setuid`, `setgid` and `setgroups` change them for all of it. A finished process leaves an entry in a fixed eight-entry ring, separate
 from the live table (`ESPIX_PROC_DONE_MAX`): `wait` consumes it once, `ps`
 shows it until the ring wraps, and a spawn never fails for history.
 

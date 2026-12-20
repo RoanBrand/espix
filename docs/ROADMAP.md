@@ -98,10 +98,8 @@ unordered.
   delete the task, and `exit()` from a thread ending the process then work on
   the S3 too. The same goes for an M-mode app's blocking `recv()` and
   `accept()`, which U-mode's socket wrappers already make interruptible.
-- **Changing credentials, then capabilities.** `setuid()`, `setgid()`,
-  `setgroups()` and `initgroups()` with Linux's rules, which retires mosquitto's
-  seam; then `capset()` with a capability set that privileged checks consult;
-  then saved uids.
+- **Capabilities, then saved uids.** `capset()` with a capability set that
+  privileged checks consult; then saved uids, for `seteuid()` and `setresuid()`.
 - **`dlopen()`.** For M-mode apps through elf_loader's
   `CONFIG_ELF_DYNAMIC_LOAD_SHARED_OBJECT`, resolving the app's own symbols for a
   plugin's callbacks; for U-mode apps by a syscall into the kernel's linker,

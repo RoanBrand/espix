@@ -63,4 +63,29 @@ if dev_testapp_present; then
     got=$(printf '%s\n' "$out" | sed -n 's/^caps: groups [0-9]* (count [0-9]*)://p' | tr ' ' '\n' | sed '/^$/d' |
           sort -n | tr '\n' ' ')
     assert_eq "getgroups() lists the groups id does" "$want" "$got"
+
+    # setuid and friends, by Linux's rules: a user may only name what they hold. /etc/passwd is root's alone.
+    SETID="/home/$ESPIX_USER/testapp setid /etc/passwd"
+    uid=$(dev_run 'id -u')
+    gid=$(dev_run 'id -g')
+    out=$(dev_run "$SETID")
+    assert_contains "setuid(0) is refused to a user" "setuid(0) rc -1 errno 1" "$out"
+    assert_contains "a user may setuid to their own uid" "setuid(self) rc 0 errno 0" "$out"
+    assert_contains "setgid(0) is refused to a user" "setgid(0) rc -1 errno 1" "$out"
+    assert_contains "setgroups is root's" "setgroups rc -1 errno 1" "$out"
+    assert_contains "an app's thread is held to its process's permissions" \
+        "thread uid $uid open errno 13" "$out"
+
+    # Root becomes the user, as a daemon's drop_privileges() does; it holds for good, for threads and children.
+    out=$(dev_run "sudo $SETID $ESPIX_USER")
+    assert_contains "setgroups refuses more than NGROUPS_MAX" "setgroups(too many) rc -1 errno 22" "$out"
+    assert_contains "initgroups succeeds for root" "initgroups rc 0 errno 0" "$out"
+    got=$(printf '%s\n' "$out" | sed -n 's/^setid: groups [0-9]*://p' | tr ' ' '\n' | sed '/^$/d' |
+          sort -n | tr '\n' ' ')
+    assert_eq "initgroups gives the groups id lists" "$want" "$got"
+    assert_contains "root's setgid and setuid take" "now uid $uid euid $uid gid $gid egid $gid" "$out"
+    assert_contains "a uid root gave up is gone" "setuid(0) after rc -1 errno 1" "$out"
+    assert_contains "the dropped process cannot read root's file" "setid: open errno 13" "$out"
+    assert_contains "nor can its thread" "thread uid $uid open errno 13" "$out"
+    assert_contains "its child runs as the user" "uid=$uid gid=$gid euid=$uid egid=$gid" "$out"
 fi

@@ -39,13 +39,11 @@ It is an ABI exercise. The broker is a real Unix daemon -- sockets, `poll()`,
 timers, syslog -- and it was taken **unmodified**: not one line of mosquitto is
 patched, and none is vendored.
 
-The broker's own `main()` is the entry, so there is no wrapper. What espix
-does not have yet is `components/mosquitto_espix/`: `espix_platform.c`, which
-answers `setuid`, `setgid`, `setgroups` and `initgroups` with "already that
-user" (no process credential is writable yet, and an app runs as the user that
-started it), and a `<cjson/cJSON.h>` include fix for cJSON's layout. Everything
-else (sockets, `poll`, name lookup, `getifaddrs`, `syslog`, the user database,
-`fork` and `setsid` for `-d`) is libespix's syscalls.
+The broker's own `main()` is the entry, so there is no wrapper. The one
+addition is `components/mosquitto_espix/include/`, a `<cjson/cJSON.h>` include
+fix for cJSON's layout. Everything else (sockets, `poll`, name lookup,
+`getifaddrs`, `syslog`, the user database, `fork` and `setsid` for `-d`, and the
+`setuid`/`setgid`/`initgroups` of its `user` option) is libespix's syscalls.
 
 ## What is off
 

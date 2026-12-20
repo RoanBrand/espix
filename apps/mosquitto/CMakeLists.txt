@@ -18,7 +18,7 @@ include("${APP}/sources.cmake")
 
 set(CJSON "${APP}/third_party/cJSON")
 
-add_executable(mosquitto ${MOSQ_SRC} "${CJSON}/cJSON.c" "${APP}/components/mosquitto_espix/espix_platform.c")
+add_executable(mosquitto ${MOSQ_SRC} "${CJSON}/cJSON.c")
 target_include_directories(mosquitto PRIVATE
     "${MOSQ}/include" ${MOSQ_INC} "${APP}/components/mosquitto_espix/include" "${CJSON}")
 target_compile_definitions(mosquitto PRIVATE ${MOSQ_DEFS})

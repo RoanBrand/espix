@@ -1,5 +1,6 @@
 /* Process identity, signals to processes, and the end of one. */
 #include <signal.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/resource.h>
@@ -35,6 +36,20 @@ int getgroups(int size, gid_t list[])
     return got;
 }
 
+int setuid(uid_t uid) { return (int)espix_ret(espix_sys1(ESPIX_SYS_SETUID, uid)); }
+int setgid(gid_t gid) { return (int)espix_ret(espix_sys1(ESPIX_SYS_SETGID, gid)); }
+
+/* The kernel refuses a size it cannot take, after asking whether the caller may set them at all. */
+int setgroups(int size, const gid_t *list)
+{
+    uint32_t ids[ESPIX_SYS_NGROUPS_MAX];
+    const bool fits = (size >= 0 && size <= ESPIX_SYS_NGROUPS_MAX);
+    for (int i = 0; fits && i < size; i++) {
+        ids[i] = list[i];
+    }
+    return (int)espix_ret(espix_sys2(ESPIX_SYS_SETGROUPS, size, fits ? ids : NULL));
+}
+
 pid_t getsid(pid_t pid)
 {
     return (pid_t)espix_ret(espix_sys1(ESPIX_SYS_GETSID, pid));
@@ -62,6 +77,8 @@ long sysconf(int name)
         return mem_pages(name);
     case _SC_OPEN_MAX:
         return ESPIX_OPEN_MAX;
+    case _SC_NGROUPS_MAX:
+        return ESPIX_SYS_NGROUPS_MAX;
     case _SC_PAGESIZE:
         return 4096;
     case _SC_NPROCESSORS_ONLN:

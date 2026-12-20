@@ -3,8 +3,12 @@
 #include <pwd.h>
 #include <stdint.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "sys.h"
+
+/* The most groups getgrouplist() reports. */
+#define GROUPLIST_MAX 32
 
 /* The record for name, or for id when name is NULL: 0 or an errno. */
 static int fetch(long nr, const char *name, uint32_t id, struct espix_pwent *e, size_t len)
@@ -129,4 +133,38 @@ struct group *getgrgid(gid_t gid)
     struct group *r;
     errno = gr_r(NULL, gid, &s_gr, s_grbuf, sizeof(s_grbuf), &r);
     return r;
+}
+
+/* group first, then the rest of user's groups as the kernel lists them; -1 when more than *ngroups. */
+int getgrouplist(const char *user, gid_t group, gid_t *groups, int *ngroups)
+{
+    uint32_t ids[GROUPLIST_MAX];
+    long n = espix_sys3(ESPIX_SYS_GETGROUPLIST, user, ids, GROUPLIST_MAX);
+    if (n < 0) {
+        n = 0;
+    }
+    int want = 1;
+    if (*ngroups > 0) {
+        groups[0] = group;
+    }
+    for (long i = 0; i < n && i < GROUPLIST_MAX; i++) {
+        if (ids[i] != (uint32_t)group) {
+            if (want < *ngroups) {
+                groups[want] = (gid_t)ids[i];
+            }
+            want++;
+        }
+    }
+    const int room = *ngroups;
+    *ngroups = want;
+    return (want > room) ? -1 : want;
+}
+
+/* As glibc's: as many as the kernel holds, the rest left out. */
+int initgroups(const char *user, gid_t group)
+{
+    gid_t list[GROUPLIST_MAX + 1];
+    int n = GROUPLIST_MAX + 1;
+    getgrouplist(user, group, list, &n);
+    return setgroups((n < ESPIX_SYS_NGROUPS_MAX) ? n : ESPIX_SYS_NGROUPS_MAX, list);
 }

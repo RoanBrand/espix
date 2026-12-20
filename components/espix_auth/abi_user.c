@@ -17,11 +17,6 @@
  * an account names; a program that tries to exec the field should fail on "no
  * program" rather than on a path that exists and is not what it thinks. Nothing
  * in espix reads it.
- *
- * What is deliberately NOT here: setuid, setgid and setgroups. Those need the
- * process's credentials to be *writable*, and espix_proc exposes only
- * espix_proc_cred_of_task() -- getters. That is a priv check and a proc API,
- * not a lookup, and it arrives when something needs it rather than before.
  */
 
 #include <errno.h>

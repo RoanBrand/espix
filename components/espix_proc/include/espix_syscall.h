@@ -37,11 +37,14 @@
     X(SCHED_YIELD,   sched_yield,    124)        /* () */ \
     X(KILL,          kill,           129)        /* (pid, sig) */ \
     X(SIGRETURN,     sigreturn,      139)        /* (): a handler's restorer; its frame is at sp; Linux's rt_sigreturn */ \
+    X(SETGID,        setgid,         144)        /* (gid): root's to change; anyone may name their own */ \
+    X(SETUID,        setuid,         146)        /* (uid): root's to change, for good; anyone may name their own */ \
     X(SETPGID,       setpgid,        154)        /* (pid, pgid) */ \
     X(GETPGID,       getpgid,        155)        /* (pid) */ \
     X(GETSID,        getsid,         156)        /* (pid) */ \
     X(SETSID,        setsid,         157)        /* (): the new session's id */ \
     X(GETGROUPS,     getgroups,      158)        /* (size, uint32_t *list): the count; size 0 only counts */ \
+    X(SETGROUPS,     setgroups,      159)        /* (size, const uint32_t *list): root only */ \
     X(UNAME,         uname,          160)        /* (struct espix_utsname *): Linux's struct new_utsname */ \
     X(UMASK,         umask,          166)        /* (mask): the old one */ \
     X(GETPID,        getpid,         172)        /* () */ \
@@ -129,7 +132,8 @@
     X(THREAD_SETPRIO, thread_setprio, 2096)      /* (tid, priority 1..10): 0, -EINVAL, -ESRCH, or -EPERM above the process's own unless root */ \
     X(THREAD_GETPRIO, thread_getprio, 2097)      /* (tid): its task's priority, or -ESRCH */ \
     X(GFX_SURFACE_FMT, gfx_surface_fmt, 2098)    /* (w, h, fb, gfx, espix_fmt_t): gfx_surface in a format, or -EINVAL */ \
-    X(GFX_ATTACH,    gfx_attach,    2099)        /* (gfx, surface, x, y, w, h): the window shows the surface; w 0 for all of it */
+    X(GFX_ATTACH,    gfx_attach,    2099)        /* (gfx, surface, x, y, w, h): the window shows the surface; w 0 for all of it */ \
+    X(GETGROUPLIST,  getgrouplist,  2100)        /* (name, uint32_t *list, size): user's groups, the count; size 0 only counts */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 
@@ -204,6 +208,9 @@ struct espix_utsname {
 
 /* A process's descriptors: sysconf(_SC_OPEN_MAX). */
 #define ESPIX_OPEN_MAX 32
+
+/* A process's supplementary groups: sysconf(_SC_NGROUPS_MAX), and setgroups' limit. */
+#define ESPIX_SYS_NGROUPS_MAX 8
 
 /* A terminal's ioctls on fds 0-2, Linux's numbers; the termios they carry is IDF's layout (user/include/sys/termios.h). */
 #define ESPIX_TCGETS     0x5401

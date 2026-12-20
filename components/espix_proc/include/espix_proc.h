@@ -449,11 +449,20 @@ espix_pid_t espix_proc_parent_of(espix_pid_t pid);
  * The credentials of the process running on `task`, or false if that task is
  * not a process -- the console, an SSH connection task, SNTP, the WiFi driver.
  *
- * Takes no lock. It runs on the path of every file operation in the system, and
- * the fields it reads are written once, before the process is admitted.
+ * Takes no lock. It runs on the path of every file operation in the system;
+ * the setters below store uid and gid whole and empty the group set first.
  */
 bool espix_proc_cred_of_task(TaskHandle_t task, uint16_t *uid, uint16_t *gid,
                              uint16_t *groups, uint8_t *ngroups);
+
+/*
+ * The calling process's credentials, by Linux's rules for a process with no
+ * saved ids: root may set any, and a uid it gives up is gone; anyone else may
+ * only name what they hold. setgroups is root's. 0 or -EPERM, -EINVAL.
+ */
+int espix_proc_setuid(uint32_t uid);
+int espix_proc_setgid(uint32_t gid);
+int espix_proc_setgroups(int n, const uint32_t *groups);
 
 /*
  * The calling process's working directory, or "/" for a task that is not a

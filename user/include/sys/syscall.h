@@ -23,11 +23,14 @@
 #define SYS_sched_yield 124
 #define SYS_kill 129
 #define SYS_rt_sigreturn 139
+#define SYS_setgid 144
+#define SYS_setuid 146
 #define SYS_setpgid 154
 #define SYS_getpgid 155
 #define SYS_getsid 156
 #define SYS_setsid 157
 #define SYS_getgroups 158
+#define SYS_setgroups 159
 #define SYS_uname 160
 #define SYS_umask 166
 #define SYS_getpid 172

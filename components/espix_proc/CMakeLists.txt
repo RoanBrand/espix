@@ -73,6 +73,8 @@ idf_component_register(
         lwip
         # A session's terminal: proc.c lends it signals and the wait a signal ends.
         espix_tty
+        # GETGROUPLIST: a user's groups.
+        espix_auth
         heap
         esp_driver_rmt
         esp_driver_gpio

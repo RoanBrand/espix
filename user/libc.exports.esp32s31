@@ -720,6 +720,7 @@ getgrgid
 getgrgid_r
 getgrnam
 getgrnam_r
+getgrouplist
 getgroups
 gethostbyname
 gethostname
@@ -788,6 +789,7 @@ inet_ntop
 inet_pton
 infinity
 infinityf
+initgroups
 ioctl
 ip4addr_ntoa
 ipaddr_addr
@@ -1238,6 +1240,8 @@ set_fortify_handler
 setbuf
 setbuffer
 setenv
+setgid
+setgroups
 setitimer
 setjmp
 setlinebuf
@@ -1248,6 +1252,7 @@ setpgrp
 setpriority
 setsid
 setsockopt
+setuid
 setvbuf
 shutdown
 sig2str
