@@ -1911,6 +1911,44 @@ static int cmd_dup_onto(const char *path, int target)
     return 0;
 }
 
+/* A device's and a /proc file's descriptors duplicate as a file's do: one offset, open until the last close. */
+static int cmd_dupdev(void)
+{
+    const int n = open("/dev/null", O_RDWR);
+    errno = 0;
+    const int r0 = dup2(n, 0);
+    printf("dupdev: /dev/null onto 0 rc=%d errno=%d\n", r0, (r0 < 0) ? errno : 0);
+    char c;
+    printf("dupdev: stdin reads %d\n", (r0 == 0) ? (int)read(0, &c, 1) : -1);
+
+    char ref[16], x[8], y[8];
+    const int f = open("/proc/meminfo", O_RDONLY);
+    const bool have = (f >= 0 && read(f, ref, sizeof(ref)) == (ssize_t)sizeof(ref));
+    close(f);
+    const int a = open("/proc/meminfo", O_RDONLY);
+    const int b = dup(a);
+    const bool shared = have && b >= 0 && read(a, x, sizeof(x)) == (ssize_t)sizeof(x) &&
+                        read(b, y, sizeof(y)) == (ssize_t)sizeof(y) && memcmp(y, ref + 8, sizeof(y)) == 0;
+    close(a);
+    const bool survives = b >= 0 && lseek(b, 0, SEEK_SET) == 0 && read(b, y, sizeof(y)) == (ssize_t)sizeof(y) &&
+                          memcmp(y, ref, sizeof(y)) == 0;
+    close(b);
+    printf("dupdev: offset shared %d, open after the first close %d\n", shared, survives);
+
+    errno = 0;
+    const pid_t pid = fork();
+    if (pid == 0) {
+        _exit(0);
+    }
+    int st = -1;
+    if (pid > 0) {
+        waitpid(pid, &st, 0);
+    }
+    printf("dupdev: fork holding /dev/null rc=%d errno=%d\n", (pid < 0) ? -1 : 0, (pid < 0) ? errno : 0);
+    close(n);
+    return 0;
+}
+
 static int cmd_dup(const char *path, const char *mode)
 {
     /*
@@ -2844,6 +2882,7 @@ static void usage(void)
            "  id                  uid, gid, euid and egid as the ABI answers them\n"
            "  setid <path> [user] setuid and friends; with a user, as root, become them\n"
            "  orphan <secs>       leave a child that ends with 7 after secs, for init to reap\n"
+           "  dupdev              dup and dup2 of /dev/null and a /proc file\n"
            "  chmod <path> <oct>  chmod, report ok or errno\n"
            "  cd <path>           chdir then getcwd\n"
            "  write <path> <text> create and write\n"
@@ -3043,6 +3082,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "dup") == 0 && argc > 4 && strcmp(argv[3], "onto") == 0) {
         return cmd_dup_onto(argv[2], atoi(argv[4]));
+    }
+    if (strcmp(cmd, "dupdev") == 0) {
+        return cmd_dupdev();
     }
     if (strcmp(cmd, "dup") == 0 && argc > 2) {
         return cmd_dup(argv[2], (argc > 3) ? argv[3] : NULL);

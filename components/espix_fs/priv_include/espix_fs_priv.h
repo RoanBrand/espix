@@ -265,6 +265,8 @@ void                espix_fs_proc_init(void);
 const void *espix_synth_lookup(const char *abs_path);
 void        espix_synth_stat(const void *handle, struct stat *st);
 int         espix_synth_open(const void *handle, int flags);
+/* A descriptor's second reference to an open device, for dup; espix_synth_close() drops one. 0, or -1 and errno. */
+int         espix_synth_ref(int fd);
 
 /*
  * The virtual /dev directory. Its entries are the device table, and nothing

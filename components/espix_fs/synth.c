@@ -56,6 +56,7 @@ static int                 s_tree_count;
 typedef struct {
     const synth_node_t *node;   /* NULL when the slot is free */
     off_t               pos;
+    uint8_t             refs;   /* descriptors on it: dup shares the slot and its offset */
 } synth_slot_t;
 
 typedef struct {
@@ -279,6 +280,7 @@ int espix_synth_open(const void *handle, int flags)
         if (s_slots[i].node == NULL) {
             s_slots[i].node = n;
             s_slots[i].pos  = 0;
+            s_slots[i].refs = 1;
             xSemaphoreGive(s_lock);
             return ESPIX_SYNTH_FD_BASE + i;
         }
@@ -299,11 +301,27 @@ static synth_slot_t *slot_of(int fd)
     return &s_slots[i];
 }
 
+int espix_synth_ref(int fd)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    synth_slot_t *s = slot_of(fd);
+    const bool ok = (s != NULL && s->refs < UINT8_MAX);
+    if (ok) {
+        s->refs++;
+    }
+    xSemaphoreGive(s_lock);
+    if (!ok) {
+        errno = (s == NULL) ? EBADF : EMFILE;
+        return -1;
+    }
+    return 0;
+}
+
 int espix_synth_close(int fd)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     synth_slot_t *s = slot_of(fd);
-    if (s != NULL) {
+    if (s != NULL && --s->refs == 0) {
         s->node = NULL;
         s->pos  = 0;
     }

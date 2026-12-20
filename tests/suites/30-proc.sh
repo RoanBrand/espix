@@ -376,6 +376,17 @@ assert_contains "dup2 onto an app's own stdin replaces it" "dup2 onto 0: rc=0" \
 
 dev_run "rm $DUPFILE" >/dev/null 2>&1
 
+# A device's and a /proc file's descriptors duplicate as a file's do, which is what daemon() and posix_spawn's
+# /dev/null onto a stream need.
+out=$(dev_run "$APP dupdev")
+assert_contains "/dev/null dups onto stdin" "/dev/null onto 0 rc=0 errno=0" "$out"
+assert_contains "and stdin then reads its end" "stdin reads 0" "$out"
+assert_contains "a /proc file's dup shares its offset and outlives the first close" \
+    "offset shared 1, open after the first close 1" "$out"
+if [ "$ESPIX_TARGET" = esp32s31 ]; then
+    assert_contains "fork copies a device's descriptor" "fork holding /dev/null rc=0 errno=0" "$out"
+fi
+
 # mmap, munmap, mprotect, msync, madvise: by pages on the S31, by heap blocks without an MMU.
 assert_contains "the mapping calls keep their contract" "mmap ok" "$(dev_run "$APP mmap /tmp")"
 assert_contains "exec keeps the process, its plain descriptors and ignored signals" \

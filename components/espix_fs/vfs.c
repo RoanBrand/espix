@@ -591,17 +591,43 @@ void espix_fs_fd_disown(int fd)
  * is a race IDF's API does not let espix close, and it is written down rather
  * than papered over.
  */
-static int dup_place(int vfs_index, int key, int min)
+/* A number dup can share: one of espix's keys, or an open device's slot. */
+static bool dup_shareable(int key)
 {
+    return fd_ours(key) || espix_synth_fd(key);
+}
+
+static bool dup_ref(int key)
+{
+    if (espix_synth_fd(key)) {
+        return espix_synth_ref(key) == 0;
+    }
     portENTER_CRITICAL(&s_mount_lock);
     const bool live = (s_fds[key].lower_fd >= 0);
     if (live) {
         s_fds[key].refs++;
     }
     portEXIT_CRITICAL(&s_mount_lock);
-
     if (!live) {
         errno = EBADF;
+    }
+    return live;
+}
+
+static void dup_unref(int key)
+{
+    if (espix_synth_fd(key)) {
+        (void)espix_synth_close(key);
+        return;
+    }
+    portENTER_CRITICAL(&s_mount_lock);
+    s_fds[key].refs--;
+    portEXIT_CRITICAL(&s_mount_lock);
+}
+
+static int dup_place(int vfs_index, int key, int min)
+{
+    if (!dup_ref(key)) {
         return -1;
     }
 
@@ -627,23 +653,21 @@ static int dup_place(int vfs_index, int key, int min)
     }
 
     if (nfd < 0) {
-        portENTER_CRITICAL(&s_mount_lock);
-        s_fds[key].refs--;
-        portEXIT_CRITICAL(&s_mount_lock);
+        dup_unref(key);
         errno = EMFILE;
     }
     return nfd;
 }
 
 /*
- * dup(2). The number the app holds is IDF's; the open file is espix's key. A
- * duplicate is a second IDF entry carrying the *same* key, which is what makes
- * the two share an offset, and refs is what stops the first close from closing
- * the file under the second.
+ * dup(2). The number the app holds is IDF's; the open file is espix's key, or
+ * a device's slot. A duplicate is a second IDF entry carrying the *same*
+ * number, which is what makes the two share an offset, and a reference count is
+ * what stops the first close from closing the file under the second.
  *
- * Only a key can be duplicated: a socket or device descriptor travels through
- * another VFS and has no espix slot to reference, so it is refused with EBADF
- * rather than half-done. Returns the new descriptor, or -1 with errno set.
+ * A socket or another VFS's descriptor has no espix slot to reference, so it is
+ * refused with EBADF rather than half-done. Returns the new descriptor, or -1
+ * with errno set.
  */
 int espix_fs_dup_fd(int fd)
 {
@@ -651,7 +675,7 @@ int espix_fs_dup_fd(int fd)
     const espix_fd_entry_t *const e   = get_fd_entry(fd);
     const int                     key = get_local_fd(vfs, fd);
 
-    if (e == NULL || e->vfs_index < 0 || !fd_ours(key)) {
+    if (e == NULL || e->vfs_index < 0 || !dup_shareable(key)) {
         errno = EBADF;
         return -1;
     }
@@ -665,7 +689,7 @@ int espix_fs_dup_min_fd(int fd, int min)
     const espix_fd_entry_t *const e   = get_fd_entry(fd);
     const int                     key = get_local_fd(vfs, fd);
 
-    if (e == NULL || e->vfs_index < 0 || !fd_ours(key)) {
+    if (e == NULL || e->vfs_index < 0 || !dup_shareable(key)) {
         errno = EBADF;
         return -1;
     }
@@ -690,7 +714,7 @@ int espix_fs_dup2_fd(int oldfd, int newfd)
     const espix_fd_entry_t *const e   = get_fd_entry(oldfd);
     const int                     key = get_local_fd(vfs, oldfd);
 
-    if (e == NULL || e->vfs_index < 0 || !fd_ours(key) ||
+    if (e == NULL || e->vfs_index < 0 || !dup_shareable(key) ||
         newfd < 0 || newfd >= MAX_FDS) {
         errno = EBADF;
         return -1;
