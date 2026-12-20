@@ -159,9 +159,9 @@ void espix_usb_set_dev_hook(espix_usb_dev_hook_fn fn);
 /*
  * The block device under a storage device, so that it can be mounted.
  *
- * Borrowed, never owned: it belongs to the device's slot and is given back when
- * the device goes. A mount that outlives its device is therefore not safe, and
- * that is written down in docs/KNOWN-ISSUES.md rather than papered over here.
+ * With a reference: give it back with espix_usb_dev_blockdev_put() when the
+ * mount goes. It outlives a pull until then, answering every read and write
+ * with an error rather than reaching the device.
  *
  * Named by the *disk* -- "sda", not "sda1" -- because a partition is a view over
  * the disk's block device rather than a device of its own; build one from the
@@ -170,6 +170,7 @@ void espix_usb_set_dev_hook(espix_usb_dev_hook_fn fn);
  * device espix has, and in a device-role build.
  */
 esp_blockdev_handle_t espix_usb_dev_blockdev(const char *name);
+void espix_usb_dev_blockdev_put(esp_blockdev_handle_t bdl);
 
 /*
  * Is this filesystem type one of the ext names -- ext2, ext3 or ext4?

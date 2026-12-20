@@ -95,6 +95,15 @@ esp_blockdev_handle_t espix_usb_dev_blockdev(const char *name)
 #endif
 }
 
+void espix_usb_dev_blockdev_put(esp_blockdev_handle_t bdl)
+{
+#if CONFIG_ESPIX_USB_ROLE_HOST
+    espix_usb_host_dev_blockdev_put(bdl);
+#else
+    (void)bdl;
+#endif
+}
+
 void espix_usb_host_status(espix_usb_host_status_t *out)
 {
     if (out == NULL) {

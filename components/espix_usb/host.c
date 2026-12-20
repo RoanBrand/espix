@@ -141,6 +141,21 @@ typedef struct {
 } usb_dev_t;
 
 static usb_dev_t s_devs[ESPIX_USB_MAX_DEVS];
+
+/*
+ * A block device outlives its device until the last mount lets go: a partition
+ * view or a filesystem keeps the pointer, so freeing it at a pull is a
+ * use-after-free. The device holds one reference and each mount one more; a
+ * pull kills the handle, so what still holds it gets errors, not freed memory.
+ */
+typedef struct {
+    esp_blockdev_handle_t bdl;
+    int                   refs;
+} bdl_ref_t;
+
+static bdl_ref_t s_bdl_refs[2 * ESPIX_USB_MAX_DEVS];
+/* Not s_lock: the device-gone hook runs under s_lock, and its unmount puts. */
+static portMUX_TYPE s_ref_mux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t s_lock;
 static bool s_installed;
 
@@ -1932,6 +1947,35 @@ static usb_dev_t *slot_by_addr(uint8_t addr)
     return NULL;
 }
 
+/* The entry for `bdl`, or a free one for NULL. The caller holds s_ref_mux. */
+static bdl_ref_t *bdl_ref(esp_blockdev_handle_t bdl)
+{
+    for (size_t i = 0; i < sizeof(s_bdl_refs) / sizeof(s_bdl_refs[0]); i++) {
+        if (s_bdl_refs[i].bdl == bdl) {
+            return &s_bdl_refs[i];
+        }
+    }
+    return NULL;
+}
+
+/* Gives back one reference, and the block device with the last. */
+static void bdl_put(esp_blockdev_handle_t bdl)
+{
+    bool last = false;
+
+    portENTER_CRITICAL(&s_ref_mux);
+    bdl_ref_t *r = bdl_ref(bdl);
+    if (r != NULL && --r->refs == 0) {
+        r->bdl = NULL;
+        last = true;
+    }
+    portEXIT_CRITICAL(&s_ref_mux);
+
+    if (last) {
+        msc_host_release_blockdev(bdl);
+    }
+}
+
 /* Empties a slot and hands back what it held. The caller holds the lock. */
 static void slot_release(usb_dev_t *d, msc_host_device_handle_t *device,
                          esp_blockdev_handle_t *bdl, char *name, size_t name_len)
@@ -2100,7 +2144,20 @@ static esp_err_t attach_device(uint8_t address)
     }
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    usb_dev_t *d = slot_claim(address);
+    portENTER_CRITICAL(&s_ref_mux);
+    bdl_ref_t *ref = bdl_ref(NULL);
+    if (ref != NULL) {
+        ref->bdl = bdl;
+        ref->refs = 1;
+    }
+    portEXIT_CRITICAL(&s_ref_mux);
+    usb_dev_t *d = (ref != NULL) ? slot_claim(address) : NULL;
+    if (ref != NULL && d == NULL) {
+        portENTER_CRITICAL(&s_ref_mux);
+        ref->bdl = NULL;
+        ref->refs = 0;
+        portEXIT_CRITICAL(&s_ref_mux);
+    }
     if (d != NULL) {
         d->device = device;
         d->bdl = bdl;
@@ -2129,8 +2186,8 @@ static esp_err_t attach_device(uint8_t address)
 
     if (d == NULL) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "more than %d devices attached; ignoring this one",
-                   ESPIX_USB_MAX_DEVS);
+                   "more than %d devices attached, or removed ones still "
+                   "mounted; ignoring this one", ESPIX_USB_MAX_DEVS);
         msc_host_release_blockdev(bdl);
         msc_host_uninstall_device(device);
         xSemaphoreGive(s_attach_lock);
@@ -2213,8 +2270,8 @@ static void dev_task(void *arg)
 
 /*
  * A device left, or was pulled without warning -- the driver reports both the
- * same way. Our block device handle is released first: it does not own the
- * device, and once the device is uninstalled there is nothing left to read.
+ * same way. Its block device is killed before the device is uninstalled, and
+ * freed when the last mount on it lets go.
  */
 static void detach_device(msc_host_device_handle_t device)
 {
@@ -2236,8 +2293,9 @@ static void detach_device(msc_host_device_handle_t device)
     }
     xSemaphoreGive(s_lock);
 
+    /* Before the uninstall: waits out a transfer in flight, and fails the rest. */
     if (bdl != NULL) {
-        msc_host_release_blockdev(bdl);
+        (void)msc_host_kill_blockdev(bdl);
     }
 
     /*
@@ -2257,6 +2315,9 @@ static void detach_device(msc_host_device_handle_t device)
                    (void *)device);
     } else {
         espix_klog(ESPIX_KLOG_INFO, TAG, "%s: removed", name);
+    }
+    if (bdl != NULL) {
+        bdl_put(bdl);
     }
 
     xSemaphoreGive(s_attach_lock);
@@ -2671,12 +2732,7 @@ size_t espix_usb_host_devlist(espix_usb_dev_t *out, size_t n)
     return count;
 }
 
-/*
- * The block device under a named storage device, for the one caller that mounts
- * it. Borrowed and not owned: it belongs to the slot, and the slot gives it back
- * when the device goes -- which is what docs/KNOWN-ISSUES.md has an entry about,
- * because a mount that outlives the device is the case this does not solve.
- */
+/* The block device under a named storage device, with a reference for the caller. */
 esp_blockdev_handle_t espix_usb_host_dev_blockdev(const char *name)
 {
     esp_blockdev_handle_t bdl = NULL;
@@ -2688,13 +2744,26 @@ esp_blockdev_handle_t espix_usb_host_dev_blockdev(const char *name)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     for (size_t i = 0; i < ESPIX_USB_MAX_DEVS; i++) {
         if (s_devs[i].info.in_use && strcmp(s_devs[i].info.name, name) == 0) {
-            bdl = s_devs[i].bdl;
+            portENTER_CRITICAL(&s_ref_mux);
+            bdl_ref_t *r = bdl_ref(s_devs[i].bdl);
+            if (r != NULL) {
+                r->refs++;
+                bdl = s_devs[i].bdl;
+            }
+            portEXIT_CRITICAL(&s_ref_mux);
             break;
         }
     }
     xSemaphoreGive(s_lock);
 
     return bdl;
+}
+
+void espix_usb_host_dev_blockdev_put(esp_blockdev_handle_t bdl)
+{
+    if (bdl != NULL && s_lock != NULL) {
+        bdl_put(bdl);
+    }
 }
 
 void espix_usb_host_status_query(espix_usb_host_status_t *out)

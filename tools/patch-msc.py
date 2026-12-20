@@ -822,6 +822,83 @@ BOT_CHUNK_ADDITION = (
 MARK_BOT_CHUNK = "espix: in pieces, so the URB"
 
 
+# A handle whose device has gone. espix's detach kills it first: the kill takes
+# the lock, so it waits out the operation in flight, and every operation after it
+# fails here instead of reaching the device being uninstalled. The handle itself
+# stays valid for whatever still holds it (a partition view, a filesystem).
+BDL_DEAD_READ_ANCHOR = (
+    "    uint8_t *target = dst;\n"
+    "\n"
+    "    msc_device_t *dev = (msc_device_t *)h->ctx;\n"
+)
+BDL_DEAD_READ_ADDITION = (
+    "    uint8_t *target = dst;\n"
+    "\n"
+    "    msc_device_t *dev = (msc_device_t *)h->ctx;\n"
+    "    if (dev == NULL) { /* espix: killed by msc_host_kill_blockdev() */\n"
+    "        if (s_bdl_lock != NULL) {\n"
+    "            xSemaphoreGive(s_bdl_lock);\n"
+    "        }\n"
+    "        return ESP_ERR_INVALID_STATE;\n"
+    "    }\n"
+)
+MARK_BDL_DEAD_READ = "espix: killed by msc_host_kill_blockdev()"
+
+BDL_DEAD_WRITE_ANCHOR = (
+    "    msc_device_t *dev = (msc_device_t *)h->ctx;\n"
+    "    if (s_bdl_lock != NULL) {\n"
+    "        xSemaphoreTake(s_bdl_lock, portMAX_DELAY);\n"
+    "    }\n"
+    "    esp_err_t err;\n"
+)
+BDL_DEAD_WRITE_ADDITION = (
+    "    if (s_bdl_lock != NULL) {\n"
+    "        xSemaphoreTake(s_bdl_lock, portMAX_DELAY);\n"
+    "    }\n"
+    "    /* espix: read under the lock, which a kill takes. */\n"
+    "    msc_device_t *dev = (msc_device_t *)h->ctx;\n"
+    "    if (dev == NULL) {\n"
+    "        if (s_bdl_lock != NULL) {\n"
+    "            xSemaphoreGive(s_bdl_lock);\n"
+    "        }\n"
+    "        return ESP_ERR_INVALID_STATE;\n"
+    "    }\n"
+    "    esp_err_t err;\n"
+)
+MARK_BDL_DEAD_WRITE = "espix: read under the lock, which a kill takes."
+
+BDL_KILL_ANCHOR = "esp_err_t msc_host_release_blockdev(esp_blockdev_handle_t handle)\n{\n"
+BDL_KILL_ADDITION = (
+    "/* espix: every later operation on the handle fails; one in flight finishes first. */\n"
+    "esp_err_t msc_host_kill_blockdev(esp_blockdev_handle_t handle)\n"
+    "{\n"
+    "    if (!msc_bdl_owns_handle(handle)) {\n"
+    "        return ESP_ERR_INVALID_ARG;\n"
+    "    }\n"
+    "    if (s_bdl_lock != NULL) {\n"
+    "        xSemaphoreTake(s_bdl_lock, portMAX_DELAY);\n"
+    "    }\n"
+    "    handle->ctx = NULL;\n"
+    "    if (s_bdl_lock != NULL) {\n"
+    "        xSemaphoreGive(s_bdl_lock);\n"
+    "    }\n"
+    "    return ESP_OK;\n"
+    "}\n"
+    "\n"
+)
+MARK_BDL_KILL = "esp_err_t msc_host_kill_blockdev(esp_blockdev_handle_t handle)\n{"
+
+KILL_DECL_ANCHOR = "esp_err_t msc_host_release_blockdev(esp_blockdev_handle_t handle);\n"
+KILL_DECL_ADDITION = (
+    "esp_err_t msc_host_release_blockdev(esp_blockdev_handle_t handle);\n"
+    "\n"
+    "/** espix: fail every later operation on @p handle with ESP_ERR_INVALID_STATE,\n"
+    " *  after one in flight returns. The handle stays valid until released. */\n"
+    "esp_err_t msc_host_kill_blockdev(esp_blockdev_handle_t handle);\n"
+)
+MARK_KILL_DECL = "esp_err_t msc_host_kill_blockdev(esp_blockdev_handle_t handle);"
+
+
 def die(msg):
     print(f"patch-msc: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -887,7 +964,8 @@ def main():
     common = comp / "private_include" / "msc_common.h"
     host = comp / "src" / "msc_host.c"
     bdl = comp / "src" / "msc_bdl.c"
-    for p in (header, source, common, host, bdl):
+    api = comp / "include" / "usb" / "msc_host.h"
+    for p in (header, source, common, host, bdl, api):
         if not p.is_file():
             die(f"expected {p} to exist")
 
@@ -922,6 +1000,14 @@ def main():
                      MARK_BOT, replacement=BOT_ADDITION),
         insert_after(source, BOT_CHUNK_ANCHOR, "", "bot data in pieces",
                      MARK_BOT_CHUNK, replacement=BOT_CHUNK_ADDITION),
+        insert_after(bdl, BDL_DEAD_READ_ANCHOR, "", "bdl read when killed",
+                     MARK_BDL_DEAD_READ, replacement=BDL_DEAD_READ_ADDITION),
+        insert_after(bdl, BDL_DEAD_WRITE_ANCHOR, "", "bdl write when killed",
+                     MARK_BDL_DEAD_WRITE, replacement=BDL_DEAD_WRITE_ADDITION),
+        insert_after(bdl, BDL_KILL_ANCHOR, BDL_KILL_ADDITION, "bdl kill",
+                     MARK_BDL_KILL),
+        insert_after(api, KILL_DECL_ANCHOR, "", "kill declaration",
+                     MARK_KILL_DECL, replacement=KILL_DECL_ADDITION),
     ]
 
     if any(done):

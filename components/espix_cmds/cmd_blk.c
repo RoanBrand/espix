@@ -465,8 +465,8 @@ static int cmd_blkid(espix_session_t *s, int argc, char **argv)
  * espix_fs owns the mount table itself; this is the part only the command layer
  * can know -- which device a mount came from, and the block device *view* this
  * file created for a partition, which has to be given back when the mount goes.
- * A superfloppy has no view: it mounts the disk's own block device, which
- * espix_usb owns and this file must never release.
+ * A superfloppy has no view: it mounts the disk's own block device. Every mount
+ * holds a reference on that, given back with the record.
  *
  * The records are not locked. Mounting is rare and the mount table underneath is
  * properly serialised, so the worst two concurrent mounts can do is both pick the
@@ -485,6 +485,7 @@ typedef struct {
      */
     char                  fstype[ESPIX_USB_FSTYPE_MAX];
     esp_blockdev_handle_t view;
+    esp_blockdev_handle_t disk;     /* espix_usb's, with this mount's reference */
     /*
      * The session that mounted it. A non-root mount is allowed where the mount
      * point is already the caller's (see cmd_mount), and the volume then belongs
@@ -1028,6 +1029,7 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
     if (replay_by_type(fstype, path, disk_bdl, part, readonly) != ESP_OK) {
         espix_eprintf(s, "mount: %s: its journal cannot be replayed; dmesg says why\n",
                       devname);
+        espix_usb_dev_blockdev_put(disk_bdl);
         return 1;
     }
 
@@ -1049,6 +1051,7 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
         if (err != ESP_OK) {
             espix_eprintf(s, "mount: %s: cannot read the partition: %s\n",
                           devname, esp_err_to_name(err));
+            espix_usb_dev_blockdev_put(disk_bdl);
             return 1;
         }
         dev = view;
@@ -1060,6 +1063,7 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
         if (view != NULL) {
             view->ops->release(view);
         }
+        espix_usb_dev_blockdev_put(disk_bdl);
         if (err == ESP_ERR_INVALID_STATE) {
             espix_eprintf(s, "mount: %s: already mounted\n", path);
         } else if (err == ESP_ERR_NOT_FOUND) {
@@ -1088,6 +1092,7 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
     memset(rec, 0, sizeof(*rec));
     rec->used = true;
     rec->view = view;
+    rec->disk = disk_bdl;
     rec->uid  = (s != NULL) ? s->uid : 0;
     rec->readonly = readonly;
     snprintf(rec->fstype, sizeof(rec->fstype), "%s", fstype);
@@ -1136,14 +1141,11 @@ static int umount_one(espix_session_t *s, const char *arg)
         return 1;
     }
 
-    /*
-     * The view was this file's to create and is this file's to release. The
-     * disk's own block device is not: that one belongs to espix_usb, and
-     * releasing it here would be a double free the moment the stick is pulled.
-     */
+    /* The view was this file's to create; the disk's reference goes back after it. */
     if (rec->view != NULL) {
         rec->view->ops->release(rec->view);
     }
+    espix_usb_dev_blockdev_put(rec->disk);
     memset(rec, 0, sizeof(*rec));
 
     return 0;
@@ -1228,6 +1230,7 @@ void espix_blk_device_gone(const char *dev)
                 rec->view->ops->release(rec->view);
                 rec->view = NULL;
             }
+            espix_usb_dev_blockdev_put(rec->disk);
             memset(rec, 0, sizeof(*rec));
         }
     }
@@ -1470,6 +1473,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
     esp_blockdev_handle_t dev  = disk_bdl;
 
     if (replay_by_type(fstype, path, disk_bdl, part, readonly) != ESP_OK) {
+        espix_usb_dev_blockdev_put(disk_bdl);
         return;
     }
 
@@ -1482,6 +1486,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
         if (espix_fs_partition_view(disk_bdl, start, size, readonly, &view) != ESP_OK) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "%s: cannot read the partition",
                        path);
+            espix_usb_dev_blockdev_put(disk_bdl);
             return;
         }
         dev = view;
@@ -1492,6 +1497,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
         if (view != NULL) {
             view->ops->release(view);
         }
+        espix_usb_dev_blockdev_put(disk_bdl);
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: cannot mount: %s", path,
                    esp_err_to_name(err));
         return;
@@ -1499,7 +1505,12 @@ static void fstab_mount(const espix_usb_dev_t *disk,
 
     mount_rec_t *rec = mount_free_slot();
     if (rec == NULL) {
-        (void)unmount_by_type(fstype, path);
+        if (unmount_by_type(fstype, path) == ESP_OK) {
+            if (view != NULL) {
+                view->ops->release(view);
+            }
+            espix_usb_dev_blockdev_put(disk_bdl);
+        }
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: no free mount slot", path);
         return;
     }
@@ -1507,6 +1518,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
     memset(rec, 0, sizeof(*rec));
     rec->used = true;
     rec->view = view;
+    rec->disk = disk_bdl;
     snprintf(rec->dev, sizeof(rec->dev), "%s",
              (part != NULL) ? part->name : disk->name);
     snprintf(rec->path, sizeof(rec->path), "%s", path);
