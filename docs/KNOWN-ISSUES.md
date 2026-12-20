@@ -297,6 +297,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   sockets) bypass it, `getcwd()` returns the true path, and sessions are not
   confined. Without an MMU it is a guardrail.
 - **`ls` holds at most 512 entries a directory**, and says so when it stops.
+- **`dup` and `dup2` of a `/dev` or `/proc` descriptor fail with EBADF**: such a
+  descriptor has no slot to share, so a `posix_spawn` that opens `/dev/null`
+  onto a stream fails.
 - **`/dev/uart` works but is not listed**: it is IDF's VFS, matched before
   espix's, with no `stat`. `chmod` and `chown` on a device are refused: its mode
   is in the table.
