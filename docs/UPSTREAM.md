@@ -425,6 +425,17 @@ before it uninstalls the device, and frees it when the last mount gives its
 reference back.
 **Upstream:** not reported.
 
+### A hub's port power cannot be switched from outside the driver
+
+A device whose enumeration fails keeps its object in the pool and its port
+disabled, and nothing retries it. Linux power-cycles that port. The host library
+switches an external hub's port power inside `ext_port.c` only; the public API
+has `usb_host_lib_set_root_port_power()`, which drops everything on the root
+port and, behind a self-powered hub, does not reach the device's power at all.
+
+**espix:** nothing; replug the device.
+**Upstream:** not reported.
+
 ### `cache_sync_data_buffer()` passes `UNALIGNED` to an aligned writeback (P4)
 
 In `hcd_dwc.c`, the cache syncs compile only where

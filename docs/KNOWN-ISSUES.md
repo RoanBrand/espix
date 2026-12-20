@@ -172,11 +172,13 @@ Defects the code allows, with nothing yet observed.
   checksum, reopen the directory and scan again. A SanDisk Cruzer is clean on
   the same board; the T9 without its hub is untried. Not rechecked on IDF
   v6.1.1, which fixes the transfer size limit (341aaf12f).
-- **A stick that keeps its power through a reset mid-write stays dead until
+- **A stick that keeps its power through a reset mid-write can stay dead until
   it is replugged**: the next boot does not enumerate it (`lsusb`: one device
-  object, none enumerated). An EN-pin reset does it on the S31; a panic there
-  is fine. On the S3 behind a powered hub, one panic in four did it. Linux
-  power-cycles the hub port in this case; espix does not.
+  object, none enumerated). EN-pin resets on the S31 did it twice, then not in
+  three tries; on the S3 behind a powered hub, one panic in four. Linux
+  power-cycles the device's port. IDF can power only the root port, and cycling
+  that left the stick dead behind a self-powered hub
+  ([UPSTREAM](UPSTREAM.md#a-hubs-port-power-cannot-be-switched-from-outside-the-driver)).
 
 ## Display
 
