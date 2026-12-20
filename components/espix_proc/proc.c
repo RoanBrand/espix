@@ -99,8 +99,8 @@ static void done_record(const espix_proc_slot_t *slot, espix_proc_state_t state,
     }
     espix_proc_record_t *const r = &s_done[found ? victim : oldest];
 
-    /* Nobody waits for an orphan, nor for the child of a parent that ignores SIGCHLD. */
-    bool unwaited = slot->orphan;
+    /* Nobody waits for the child of a parent that ignores SIGCHLD. */
+    bool unwaited = false;
     for (int i = 0; !unwaited && i < ESPIX_PROC_MAX; i++) {
         const espix_proc_slot_t *const p = &g_espix_proc_table.slots[i];
         if (p != slot && p->info.state != ESPIX_PROC_FREE && p->info.pid == slot->info.ppid) {
@@ -578,7 +578,7 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
 /* SIGCHLD to slot's parent, and its wake: a shell's foreground wait sees an exit or a stop. Under the lock. */
 static void parent_wake_locked(espix_proc_slot_t *slot)
 {
-    if (slot->info.ppid == ESPIX_PID_NONE || slot->orphan) {
+    if (slot->info.ppid == ESPIX_PID_NONE) {
         return;
     }
     for (int i = 0; i < ESPIX_PROC_MAX; i++) {
@@ -614,12 +614,11 @@ void espix_proc_finish(espix_proc_slot_t *slot, espix_proc_state_t state,
      */
     parent_wake_locked(slot);
 
-    /* Its children are init's now, as on Linux; nobody reaps them. */
+    /* Its children are init's now, as on Linux, and init reaps them; the statuses it left untaken go. */
     for (int i = 0; i < ESPIX_PROC_MAX; i++) {
         espix_proc_slot_t *const c = &g_espix_proc_table.slots[i];
         if (c != slot && c->info.state != ESPIX_PROC_FREE && c->info.ppid == slot->info.pid) {
             c->info.ppid = 1;
-            c->orphan    = true;
         }
     }
     for (unsigned i = 0; i < ESPIX_PROC_DONE_MAX; i++) {

@@ -1836,6 +1836,35 @@ static int cmd_setid(const char *self, const char *path, const char *user)
     return 0;
 }
 
+/* A child that outlives this process and its session, for init to adopt and reap; it ends with 7. */
+static int cmd_orphan(const char *self, const char *secs, bool child)
+{
+    if (child) {
+        setsid();
+        sleep((unsigned)strtol(secs, NULL, 10));
+        return 7;
+    }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    for (int fd = 0; fd < 3; fd++) {
+        posix_spawn_file_actions_addclose(&fa, fd);
+    }
+    char *const av[] = { (char *)self, "orphan", (char *)secs, "child", NULL };
+    pid_t pid;
+    const int r = posix_spawn(&pid, self, &fa, NULL, av, NULL);
+    posix_spawn_file_actions_destroy(&fa);
+    if (r != 0) {
+        printf("orphan: spawn failed (%d)\n", r);
+        return 1;
+    }
+    /* Out of this session before it ends, or its hangup takes the child too. */
+    for (int i = 0; i < 50 && getsid(pid) != pid; i++) {
+        usleep(100 * 1000);
+    }
+    printf("orphan: child %d, own session %d\n", (int)pid, getsid(pid) == pid);
+    return 0;
+}
+
 /* The *at calls, /proc's links and the machine, as a process viewer uses them. */
 static int cmd_at(void)
 {
@@ -2814,6 +2843,7 @@ static void usage(void)
            "  stat <path>         stat and fstat, with the app own uid\n"
            "  id                  uid, gid, euid and egid as the ABI answers them\n"
            "  setid <path> [user] setuid and friends; with a user, as root, become them\n"
+           "  orphan <secs>       leave a child that ends with 7 after secs, for init to reap\n"
            "  chmod <path> <oct>  chmod, report ok or errno\n"
            "  cd <path>           chdir then getcwd\n"
            "  write <path> <text> create and write\n"
@@ -3001,6 +3031,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "caps") == 0) {
         return cmd_caps(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "orphan") == 0 && argc > 2) {
+        return cmd_orphan(argv[0], argv[2], argc > 3);
     }
     if (strcmp(cmd, "setid") == 0 && argc > 2) {
         return cmd_setid(argv[0], argv[2], (argc > 3) ? argv[3] : NULL);

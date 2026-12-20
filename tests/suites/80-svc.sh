@@ -30,10 +30,10 @@ dev_run "sudo cp /etc/units $KEEP" >/dev/null 2>&1
 dev_run "echo svcprobe always $APP hold 300 1000 > $UNIT" >/dev/null 2>&1
 dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
 
-# A reload sets the intent; the supervisor acts on it on its next pass, up to a
-# second later. Asking for the state straight afterwards is a race, and the
-# answer is exactly what the assertions below are about -- so wait for it rather
-# than sleeping a guessed amount and hoping.
+# A reload wakes init, but starting a program takes a moment. Asking for the
+# state straight afterwards is a race, and the answer is exactly what the
+# assertions below are about -- so wait for it rather than sleeping a guessed
+# amount and hoping.
 svc_wait_for_state() {                # <name> <state> [tries]
     local name="$1" want="$2" tries="${3:-10}" seen=""
     while [ "$tries" -gt 0 ]; do
@@ -80,8 +80,8 @@ assert_eq "a different login sees the unit" "1" "$saw"
 pid=$(printf '%s' "$out" | awk '/svcprobe/ {print $2; exit}')
 if [ -n "$pid" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
     dev_run "kill -9 $pid" >/dev/null 2>&1
-    # The supervisor reaps it, applies the policy and starts it again on one
-    # pass, so this is a wait rather than a sleep.
+    # Init reaps it as it ends and starts it again a second later, so this is a
+    # wait rather than a sleep.
     restarted=$(svc_wait_for_state svcprobe running |
                 awk '/svcprobe/ {print $4; exit}')
     assert_eq "an always unit is restarted" "running" "$restarted"
@@ -188,6 +188,23 @@ assert_eq "nor one that requires a unit that does not exist" "waiting" \
     "$(printf '%s' "$out" | awk '$1 == "orphan" {print $4}')"
 assert_contains "and the klog says why" "blocked: waiting for bad, which failed" \
     "$(dev_run 'dmesg')"
+
+# An orphan is init's child, and init reaps it with the status it ended with, as Linux's pid 1 does.
+opid=$(dev_run "$APP orphan 3" | sed -n 's/^orphan: child \([0-9]*\), own session 1$/\1/p')
+if [ -n "$opid" ] && [ "$opid" -gt 0 ] 2>/dev/null; then
+    assert_eq "an orphan's parent is init" "1" \
+        "$(dev_run ps | awk -v p="$opid" 'NR == 1 { for (i = 1; i <= NF; i++)
+            if ($i == "PPID") c = i } $1 == p { print $c; exit }')"
+    reaped=""
+    for i in 1 2 3 4 5 6 7 8; do
+        reaped=$(dev_run 'dmesg' | grep -c "pid $opid exited (7), reaped by init")
+        [ "$reaped" = 1 ] && break
+        sleep 1
+    done
+    assert_eq "init reaps it with its status" "1" "$reaped"
+else
+    espix_fail "an orphan's parent is init" "no child pid"
+fi
 
 # Put the operator's file back, so nothing of this suite outlives it -- neither
 # a test unit nor an emptied file.

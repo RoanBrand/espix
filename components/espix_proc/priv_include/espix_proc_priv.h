@@ -232,7 +232,6 @@ typedef struct {
     int           stop_sig;     /* the signal that asked a kernel process to stop; its status is 128 + it */
     uint8_t       term_sig;     /* the signal that ended it, for wait()'s status; 0 for an exit */
     bool          stop_reported;    /* this stop has been reported to a waitpid(WUNTRACED) */
-    bool          orphan;       /* its parent ended first: nobody will reap it */
     uint16_t      umask;
 
     /*
@@ -721,8 +720,6 @@ int   espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *erro
 int   espix_abi_poll(struct pollfd *fds, unsigned int nfds, int timeout);
 
 /* Processes, for both kinds of app: the result, or -errno. */
-/* waitpid(): the child's pid, 0 under WNOHANG with none ready; ECHILD, EINTR. Status is Linux's encoding. */
-int  espix_proc_waitpid(pid_t pid, int *status, int options);
 int  espix_proc_setsid(void);
 int  espix_proc_setpgid(pid_t pid, pid_t pgid);
 int  espix_proc_getpgid(pid_t pid);

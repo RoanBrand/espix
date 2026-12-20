@@ -1,8 +1,10 @@
 /*
  * The supervisor.
  *
- * One task wakes once a second, reaps whatever has exited, applies the restart
- * policy and starts whatever should be running. Every unit is a process -- a
+ * Init, pid 1: it sleeps until a child ends, a service command arrives or a
+ * unit falls due; then it reaps every child that has ended, units and orphans
+ * alike, applies the restart policy and starts whatever should be running.
+ * Every unit is a process -- a
  * program, or a builtin run as a DAEMON (espix_proc_spawn_fn()) -- so one pid,
  * one wait and one stop cover both. It runs under a session no logout can end,
  * whose output is the klog: there is no terminal to write to, and a daemon's
@@ -18,11 +20,15 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 
+#include "espix_task.h"
+
 #include "espix_kernel.h"
 #include "espix_proc.h"
 #include "espix_shell.h"
 #include <fcntl.h>
+#include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "esp_system.h"
@@ -37,11 +43,12 @@ static const char *TAG = "espix:svc";
 #define SVC_UNITS_FILE "/etc/units"
 #define SVC_MAX        8
 #define SVC_LINE_MAX   256
-#define SVC_TICK_MS    1000
 #define SVC_PRIORITY   2
 /* Past this many restarts a unit is left stopped, and says so. A service
  * that dies this often is not being restarted into health. */
 #define SVC_MAX_RESTARTS 5
+/* An always-unit's restart waits this long, so a crash loop is not over in milliseconds. */
+#define SVC_RESTART_US   (1LL * 1000000)
 
 /* A scheduled unit is not run at boot but a moment after it -- long enough for
  * the network and the clock to be up. A failed run retries sooner, a few
@@ -80,12 +87,14 @@ typedef struct {
     uint32_t    every_s;
     int64_t     next_due_us;
     uint32_t    fails;
+    int64_t     restart_us;      /* an always-unit's next start, not before */
 } svc_unit_t;
 
 static svc_unit_t        s_units[SVC_MAX];
 static int               s_count;
 static SemaphoreHandle_t s_lock;
 static bool              s_started;
+static TaskHandle_t      s_init_task;
 static bool              s_safe_mode;
 /* No rootfs: nothing starts, sshd included, as no account file guards it. */
 static bool              s_emergency;
@@ -607,6 +616,7 @@ static bool units_load(void)
             fresh[i].pid         = old->pid;
             fresh[i].restarts    = old->restarts;
             fresh[i].next_due_us = old->next_due_us;
+            fresh[i].restart_us  = old->restart_us;
             fresh[i].fails       = old->fails;
             fresh[i].stop        = old->stop;
             fresh[i].ran         = old->ran;
@@ -670,6 +680,7 @@ static void unit_exited(svc_unit_t *u, int code)
 
     if (u->always && u->enabled) {
         u->restarts++;
+        u->restart_us = esp_timer_get_time() + SVC_RESTART_US;
         if (u->restarts > SVC_MAX_RESTARTS) {
             espix_klog(ESPIX_KLOG_WARN, TAG,
                        "%s: %u restarts; leaving it stopped "
@@ -717,58 +728,112 @@ static const char *unit_blocked(const svc_unit_t *u, char *dep, size_t len)
     return NULL;
 }
 
+static svc_unit_t *unit_by_pid(espix_pid_t pid)
+{
+    for (int i = 0; i < s_count; i++) {
+        if (s_units[i].pid == pid) {
+            return &s_units[i];
+        }
+    }
+    return NULL;
+}
+
+static void unit_gone(svc_unit_t *u, int code, bool lost)
+{
+    const espix_pid_t gone = u->pid;
+    u->pid  = ESPIX_PID_NONE;
+    u->stop = false;
+    if (lost) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "%s: pid %d exited, status lost", u->name, (int)gone);
+    } else {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "%s: pid %d exited (%d)", u->name, (int)gone, code);
+    }
+    unit_exited(u, code);
+}
+
+/* Every child that has ended, units and orphans alike, as Linux's pid 1 reaps them. */
+static void reap_children(void)
+{
+    int         st = 0;
+    espix_pid_t pid;
+    while ((pid = espix_proc_waitpid(-1, &st, WNOHANG)) > 0) {
+        const int code = WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
+        svc_unit_t *const u = unit_by_pid(pid);
+        if (u != NULL) {
+            unit_gone(u, code, false);
+        } else {
+            espix_klog(ESPIX_KLOG_INFO, TAG, "pid %d exited (%d), reaped by init", (int)pid, code);
+        }
+    }
+    /* A unit whose status the short log of finished processes let go before this pass. */
+    for (int i = 0; i < s_count; i++) {
+        svc_unit_t *const u = &s_units[i];
+        int code = 0;
+        if (u->pid != ESPIX_PID_NONE && espix_proc_wait(u->pid, &code, 0) == ESP_ERR_NOT_FOUND) {
+            unit_gone(u, -1, true);
+        }
+    }
+}
+
+/* Start what is due and unblocked, again while a start may unblock another; the next deadline, or INT64_MAX. */
+static int64_t start_due(int64_t now)
+{
+    int64_t wake = INT64_MAX;
+    bool    started;
+    do {
+        started = false;
+        for (int i = 0; i < s_count && !espix_shutdown_started(); i++) {
+            svc_unit_t *const u = &s_units[i];
+            if (!u->enabled || u->pid != ESPIX_PID_NONE) {
+                continue;
+            }
+            const int64_t due = (u->every_s > 0) ? u->next_due_us : u->restart_us;
+            if (now < due) {
+                wake = MIN(wake, due);
+                continue;
+            }
+            char        dep[ESPIX_SVC_NAME_MAX];
+            const char *why = unit_blocked(u, dep, sizeof(dep));
+            if (why == NULL) {
+                u->waiting = NULL;
+                unit_start(u);
+                started = started || (u->pid != ESPIX_PID_NONE);
+            } else if (why != u->waiting) {
+                u->waiting = why;
+                espix_klog(ESPIX_KLOG_INFO, TAG, "%s: waiting for %s, %s", u->name, dep, why);
+            }
+        }
+    } while (started);
+    return wake;
+}
+
+/* A child's end notifies init as its parent; a service command and a unit falling due are the other wakes. */
 static int supervisor_main(void *arg)
 {
     (void)arg;
+    s_init_task = xTaskGetCurrentTaskHandle();
 
     for (;;) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
-
-        const int64_t now = esp_timer_get_time();
-
-        for (int i = 0; i < s_count; i++) {
-            svc_unit_t *u = &s_units[i];
-
-            if (u->pid != ESPIX_PID_NONE) {
-                int code = 0;
-                const esp_err_t w = espix_proc_wait(u->pid, &code, 0);
-                if (w == ESP_OK || w == ESP_ERR_NOT_FOUND) {
-                    const espix_pid_t gone = u->pid;
-                    u->pid  = ESPIX_PID_NONE;
-                    u->stop = false;
-                    if (w == ESP_OK) {
-                        espix_klog(ESPIX_KLOG_INFO, TAG, "%s: pid %d exited (%d)",
-                                   u->name, (int)gone, code);
-                    } else {
-                        /* Its status went from the log of finished processes before this tick. */
-                        code = -1;
-                        espix_klog(ESPIX_KLOG_WARN, TAG, "%s: pid %d exited, status lost",
-                                   u->name, (int)gone);
-                    }
-                    unit_exited(u, code);
-                }
-            }
-
-            if (u->enabled && u->pid == ESPIX_PID_NONE &&
-                !espix_shutdown_started() &&
-                (u->every_s == 0 || now >= u->next_due_us)) {
-                char        dep[ESPIX_SVC_NAME_MAX];
-                const char *why = unit_blocked(u, dep, sizeof(dep));
-                if (why == NULL) {
-                    u->waiting = NULL;
-                    unit_start(u);
-                } else if (why != u->waiting) {
-                    u->waiting = why;
-                    espix_klog(ESPIX_KLOG_INFO, TAG, "%s: waiting for %s, %s",
-                               u->name, dep, why);
-                }
-            }
-        }
-
+        reap_children();
+        const int64_t now  = esp_timer_get_time();
+        const int64_t wake = start_due(now);
         xSemaphoreGive(s_lock);
-        vTaskDelay(pdMS_TO_TICKS(SVC_TICK_MS));
+
+        /* An hour at most, which pdMS_TO_TICKS() can take without overflowing. */
+        const TickType_t ticks = (wake == INT64_MAX) ? portMAX_DELAY
+                                                     : pdMS_TO_TICKS(MIN((wake - now) / 1000, 3600000)) + 1;
+        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, ticks);
     }
     return 0;
+}
+
+/* Init acts on a service command now rather than at its next wake. */
+static void init_wake(void)
+{
+    if (s_init_task != NULL) {
+        (void)xTaskNotifyGiveIndexed(s_init_task, ESPIX_NOTIFY_SIG_IDX);
+    }
 }
 
 /* --------------------------------------------------------------- public --- */
@@ -901,11 +966,13 @@ esp_err_t espix_svc_start(const char *name)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     svc_unit_t *u = unit_find(name);
     if (u != NULL) {
-        u->enabled  = true;             /* the supervisor does the starting */
-        u->restarts = 0;                /* and a manual start gets a fresh run */
+        u->enabled    = true;           /* the supervisor does the starting */
+        u->restarts   = 0;              /* and a manual start gets a fresh run, now */
+        u->restart_us = 0;
         err = ESP_OK;
     }
     xSemaphoreGive(s_lock);
+    init_wake();
     return err;
 }
 
@@ -960,6 +1027,7 @@ esp_err_t espix_svc_reload(void)
         s_safe_mode = was_safe;
     }
     xSemaphoreGive(s_lock);
+    init_wake();
 
     return loaded ? ESP_OK : ESP_FAIL;
 }

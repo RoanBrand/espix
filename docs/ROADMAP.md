@@ -211,11 +211,11 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against
   coreutils, procps and bash.
-- **A service manager closer to systemd.** In order: init reaps with
-  `waitpid(-1)` rather than polling; more than eight units and a restart delay
-  that grows; per-unit `User=`, `WorkingDirectory=`, `Environment=` and a
-  filesystem view (`ProtectSystem=`, `ReadWritePaths=`, absorbing `confine`);
-  unit files in a directory with systemd's keys, and `systemctl`'s verbs.
+- **A service manager closer to systemd.** In order: more than eight units and
+  a restart delay that grows; per-unit `User=`, `WorkingDirectory=`,
+  `Environment=` and a filesystem view (`ProtectSystem=`, `ReadWritePaths=`,
+  absorbing `confine`); unit files in a directory with systemd's keys, and
+  `systemctl`'s verbs.
 - **A terminfo database, then ncurses as a system library** (`-lncurses`), so
   htop stops building its own.
 - **A password prompt**, then `sudo` re-asking and `su`.

@@ -288,6 +288,14 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
 esp_err_t espix_proc_wait(espix_pid_t pid, int *out_exit_code, TickType_t timeout);
 
 /*
+ * waitpid() for the calling process, apps and kernel processes alike: the
+ * child's pid, 0 under WNOHANG with none ready, or -ECHILD, -EINTR. The status
+ * is Linux's encoding. A child's end also notifies its parent's task on
+ * ESPIX_NOTIFY_SIG_IDX, which is what init sleeps on.
+ */
+int espix_proc_waitpid(pid_t pid, int *status, int options);
+
+/*
  * Send `sig` to `pid`. The one entry point; everything else here wraps it.
  *
  * Delivery is not asynchronous. Setting a pending bit is all this does for a

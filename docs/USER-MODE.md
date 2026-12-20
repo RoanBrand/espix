@@ -185,7 +185,7 @@ task of its own size, so an `exec` of one from U-mode fails with `ENOEXEC`.
 `WNOHANG` and `WUNTRACED`, in Linux's status encoding. A child's end raises
 SIGCHLD; under `SIG_IGN` or `SA_NOCLDWAIT` nobody waits for it. The finished list
 keeps eight; a status a living parent has not taken is the last written over.
-A process's children pass to init (pid 1) when it ends.
+A process's children pass to init (pid 1) when it ends, and init reaps them.
 
 **`setsid()` leaves the shell's session.** The process's streams become its
 terminal's own, or `/dev/null`, and the session's hangup no longer reaches it:
