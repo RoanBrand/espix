@@ -10,6 +10,7 @@
 #include <time.h>
 
 #include "espix_fonts.h"
+#include "espix_time.h"
 #include "espix_icons.h"
 
 #include "desk.h"
@@ -27,13 +28,13 @@ static desk_win_t   *s_win[TASKS_MAX];
 static int           s_n;
 static char          s_clock_txt[8];
 
-/* "HH:MM" from the clock SNTP sets, and nothing until it has been set. */
+/* "HH:MM" from the clock SNTP sets, and nothing until it has been set: before that it is a floor. */
 static void clock_text(char *out, size_t len)
 {
     const time_t now = time(NULL);
     struct tm    tm;
 
-    if (now < 1600000000 || localtime_r(&now, &tm) == NULL) {
+    if (!espix_time_is_synced() || localtime_r(&now, &tm) == NULL) {
         snprintf(out, len, "--:--");
         return;
     }

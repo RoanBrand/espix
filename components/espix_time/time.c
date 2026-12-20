@@ -4,10 +4,12 @@
  * Structured around one fact about the hardware: an ESP32 has no
  * battery-backed RTC, so on a cold boot the calendar starts at the epoch and
  * stays there until the network provides a real answer. That is the same
- * position a Raspberry Pi is in, and espix takes the same shape of solution --
- * ask the network as soon as an interface has an address -- without the
- * fake-hwclock trick of persisting a guess to disk. An obviously wrong 1970 is
- * a better signal to a reader than a plausible wrong date.
+ * position a Raspberry Pi is in, and espix takes the same shape of solution:
+ * ask the network as soon as an interface has an address, and until then start
+ * from a floor, as systemd-timesyncd does -- the later of the build's date and
+ * the time saved at the last sync or shutdown -- so a file written at boot is
+ * not dated 1970 and the clock never runs backwards across a power cycle.
+ * espix_time_is_synced() still means set by NTP.
  *
  * What espix does *not* have to do is keep the clock across a reboot. ESP-IDF
  * stores the boot-time offset in an RTC retention register
@@ -19,14 +21,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <time.h>
 
+#include "esp_app_desc.h"
 #include "esp_event.h"
 #include "esp_netif_sntp.h"
 #include "esp_netif_types.h"
 #include "esp_sntp.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
@@ -46,6 +52,8 @@
  * printed "UTC".
  */
 #define TZ_DEFAULT      "UTC0"
+#define CLOCK_STAMP     "/var/lib/espix/clock"
+#define CLOCK_SAVE_S    (24 * 3600)
 #define TZ_MAX          64
 #define SERVER_MAX      64
 
@@ -241,6 +249,91 @@ esp_err_t espix_time_set(time_t t)
 /* SNTP                                                                */
 /* ------------------------------------------------------------------ */
 
+/* Days from 1970-01-01 to a civil date (Howard Hinnant's days_from_civil). */
+static int64_t days_from_civil(int y, unsigned m, unsigned d)
+{
+    y -= m <= 2;
+    const int64_t  era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + (int64_t)doe - 719468;
+}
+
+/* The build's date from the app descriptor, a day early: __DATE__ is the build host's local date. */
+static time_t build_floor(void)
+{
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const char *date = esp_app_get_description()->date;   /* "Dec 20 2026" */
+    char mon[4] = { 0 };
+    int  day = 0, year = 0;
+
+    if (sscanf(date, "%3s %d %d", mon, &day, &year) != 3) {
+        return 0;
+    }
+    const char *at = strstr(months, mon);
+    if (at == NULL) {
+        return 0;
+    }
+    return (time_t)((days_from_civil(year, (unsigned)((at - months) / 3 + 1), (unsigned)day) - 1) * 86400);
+}
+
+static time_t s_saved;
+
+static void clock_save(void)
+{
+    const time_t now = time(NULL);
+    if (now <= s_saved) {
+        return;
+    }
+    mkdir("/var/lib", 0755);
+    mkdir("/var/lib/espix", 0755);
+    FILE *f = fopen(CLOCK_STAMP, "w");
+    if (f == NULL) {
+        return;
+    }
+    fprintf(f, "%lld\n", (long long)now);
+    if (fclose(f) == 0) {
+        s_saved = now;
+    }
+}
+
+/* A task of its own: littlefs's write needs more stack than lwIP's thread or the timer task has. */
+static void clock_save_task(void *arg)
+{
+    (void)arg;
+    clock_save();
+    vTaskDelete(NULL);
+}
+
+static void clock_save_at_shutdown(int64_t deadline_us)
+{
+    (void)deadline_us;
+    clock_save();
+}
+
+/* The clock's floor: never earlier than the build, nor than the last time saved. */
+static void clock_floor(void)
+{
+    time_t floor = build_floor();
+    FILE  *f     = fopen(CLOCK_STAMP, "r");
+    if (f != NULL) {
+        long long t = 0;
+        if (fscanf(f, "%lld", &t) == 1 && (time_t)t > floor) {
+            floor = (time_t)t;
+        }
+        fclose(f);
+        s_saved = floor;
+    }
+    if (time(NULL) >= floor) {
+        return;     /* a soft reboot keeps the time; never step it back */
+    }
+    const struct timeval tv = { .tv_sec = floor, .tv_usec = 0 };
+    if (settimeofday(&tv, NULL) == 0) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "clock starts at its floor until NTP answers");
+    }
+}
+
 static void on_sync(struct timeval *tv)
 {
     (void)tv;
@@ -249,6 +342,10 @@ static void on_sync(struct timeval *tv)
 
     s_synced       = true;
     s_synced_at_us = esp_timer_get_time();
+
+    if (first || time(NULL) - s_saved >= CLOCK_SAVE_S) {
+        (void)xTaskCreate(clock_save_task, "time:save", 4096, NULL, 1, NULL);
+    }
 
     /*
      * The first sync of a boot is news -- it is the moment every timestamp on
@@ -307,6 +404,8 @@ esp_err_t espix_time_init(void)
     }
 
     load_tz();
+    clock_floor();
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_PROCESSES, clock_save_at_shutdown, "clock");
 
     /*
      * The default event loop, which esp_netif_sntp_init() registers an IP

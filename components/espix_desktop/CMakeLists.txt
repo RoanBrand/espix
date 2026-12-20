@@ -43,6 +43,7 @@ idf_component_register(
         espix_proc
         espix_shell
         espix_net
+        espix_time
         espix_bt
         espix_audio
         freertos

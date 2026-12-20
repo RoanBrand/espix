@@ -6,6 +6,7 @@ idf_component_register(
     REQUIRES
         esp_common
     PRIV_REQUIRES
+        esp_app_format
         espix_kernel
         espix_fs
         esp_netif
