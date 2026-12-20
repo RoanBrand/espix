@@ -163,12 +163,12 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   stick can be executable.
 - **`SERIAL=` in `/etc/fstab`**, once it is decided how a rule names one
   partition of a disk.
-- **ext4 writes that can be trusted.** Power cuts are covered on a PC
-  (`tools/ext4-host`): espix's lwext4 build, run against e2fsprogs images with a
-  cut after the Nth write, replays cleanly in lwext4 and in `e2fsck` and keeps
-  every call that returned before the cut. On the S31, panics and pulls during
-  writes replay the same way. Still to do: writes that fail with an I/O error
-  rather than vanish, then `statvfs` for every
+- **ext4 writes that can be trusted.** Power cuts and pulls are covered on a PC
+  (`tools/ext4-host`): espix's lwext4 build, under a fixed and a seeded random
+  workload, with writes dropped or failing after the Nth, replays cleanly in
+  lwext4 and in `e2fsck` and keeps every call that returned before the cut. On
+  the S31, panics and pulls during writes replay the same way. Still to do: a
+  write that fails once on a device that stays, then `statvfs` for every
   filesystem, and hardlinks and symlinks, which need `link()` and resolution in
   the VFS. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.

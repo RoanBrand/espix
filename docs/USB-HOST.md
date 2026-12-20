@@ -336,13 +336,11 @@ by Microsoft patents; the licence question is open in
   outlive the mount. FatFs then answers `FR_WRITE_PROTECTED`. `mount` prints
   `(ro)`.
 - **`umount` refuses while a file is open** on the mount, and says `busy`.
-- **Unplugging a mounted stick is handled, except mid-transfer.** An idle pull
+- **Unplugging a mounted stick is handled, mid-write too.** An idle pull
   unmounts. With a file open, the mount is marked dead: every operation answers
-  `ENOSYS`, `df` skips it, and `umount` succeeds once the file is closed, without
-  a volume sync through the freed device. A transfer already in flight when the
-  device goes can corrupt the heap
-  ([UPSTREAM.md](UPSTREAM.md#a-device-pulled-mid-transfer-takes-the-heap-with-it)).
-  Unmount first.
+  `EIO`, `df` skips it, and `umount` succeeds once the file is closed. The block
+  device fails every read and write from the pull on, and is freed when the last
+  mount lets go. An ext volume's journal is replayed at its next mount.
 - **`df` lists every mounted filesystem.**
 - **Two FAT volumes at a time.** `CONFIG_FATFS_VOLUME_COUNT` is IDF's default,
   2. Raising it is not free: with `CONFIG_FATFS_SECTOR_4096` FatFs keeps a 4 KB

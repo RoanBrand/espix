@@ -112,13 +112,6 @@ of these.
   `crash` panics during USB writes came back as `other-wdt`, with Thread off.
   The board comes up either way.
 
-- **Pulling a USB stick mid-write can corrupt the heap**: a transfer in flight
-  completes against a block device already released
-  ([UPSTREAM](UPSTREAM.md#a-device-pulled-mid-transfer-takes-the-heap-with-it)).
-  On IDF v6.1.1, three pulls during ext writes crashed the board three times
-  (two panics, one watchdog), each somewhere else; the volume replayed with
-  nothing lost. `umount` first.
-
 ## Hazards not yet seen
 
 Defects the code allows, with nothing yet observed.
@@ -184,8 +177,6 @@ Defects the code allows, with nothing yet observed.
   object, none enumerated). An EN-pin reset does it on the S31; a panic there
   is fine. On the S3 behind a powered hub, one panic in four did it. Linux
   power-cycles the hub port in this case; espix does not.
-- **An ext mount whose device is pulled keeps one of lwext4's two mount slots**
-  until a reboot: freeing it would flush through the released device.
 
 ## Display
 

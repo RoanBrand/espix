@@ -412,21 +412,18 @@ caller gets the same error for every cause.
 
 ### A device pulled mid-transfer takes the heap with it
 
-On detach, espix releases the block device. An MSC transfer already in flight
-still holds a pointer to it, completes against freed memory, and writes somewhere
-it should not. Pulling a stick a second into `cp /dev/factory /mnt/sd1/…`
-crashed in `tlsf_free()`, in the console task, which had nothing to do with the
-stick. Pulling with nothing being written is safe: reads then answer ENOSYS, and
-`df` skips the mount.
+`usb_host_msc` has no way to stop a device's transfers and wait for the one in
+flight, and its block device handle has no owner count. espix freed the handle
+and uninstalled the device on detach, while a filesystem in another task was
+still inside a transfer or about to start one: a pull during a write crashed the
+board, three times in three, each somewhere else.
 
-What would fix it, best first:
-1. An `msc_host_*` call that stops new transfers and waits for the one in flight.
-2. Reference counting on the device handle.
-3. A delay in espix's `on_disconnected()` before it calls
-   `msc_host_uninstall_device()`. That is a guess, not a fix.
-
-The issue is also listed in
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md#crashes-and-corruption).
+**espix:** `tools/patch-msc.py` adds `msc_host_kill_blockdev()`, which takes the
+block layer's lock, so it waits out the transfer in flight, and makes every later
+read and write fail with `ESP_ERR_INVALID_STATE`. `espix_usb` kills the handle
+before it uninstalls the device, and frees it when the last mount gives its
+reference back.
+**Upstream:** not reported.
 
 ### `cache_sync_data_buffer()` passes `UNALIGNED` to an aligned writeback (P4)
 
@@ -655,6 +652,30 @@ unlink: the code for it is commented out, waiting for a wall clock.
 **espix:** `tools/lwext4-times.patch` adds `ext4_time_source_set()`. With a
 source, lwext4 stamps the times Linux does, inside the transaction already
 open; without one it is unchanged. `ext.c` sets `time()` at its first mount.
+**Upstream:** not reported.
+
+### A freed metadata block is not always revoked
+
+`jbd_trans_try_revoke_block()` skips the revoke when the running transaction owns
+the block's record and no older copy is unwritten. A copy already written in
+place still stays in the log until every older transaction is done, and a crash
+then replays it over whatever the block holds next. With the write-back cache
+held, a freed extent block reused for file data came back as an extent header
+after replay, in 39 of 40 random-workload cuts (`tools/ext4-host`, `random`).
+
+**espix:** `tools/lwext4-revoke.patch` revokes whenever the journal tracks the
+block, as JBD2 does.
+**Upstream:** not reported.
+
+### The journal asserts that its reads succeed
+
+`jbd_journal_flush_trans()` and the rollback in `jbd_trans_finish_callback()`
+`ext4_assert()` that reading the journal's copy of a block worked, so a device
+that stops answering aborts the program. `ext4_umount()` returns at a failed
+superblock write and keeps the mount point.
+
+**espix:** `tools/lwext4-io-errors.patch` counts an unreadable copy as a failed
+write already counts, skips the rollback, and finishes the unmount.
 **Upstream:** not reported.
 
 ### `lwext4-generic` overflows a 128-byte path

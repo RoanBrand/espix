@@ -168,7 +168,6 @@ the layer a fix would belong to.
 | `link()`, `symlink()` | unsupported | the VFS, then each filesystem |
 | `select()` on a file descriptor in IDF's VFS | `ENOSYS` | a select in the VFS, or owning the syscalls (below) |
 | `/dev/<disk>` opened as a file | `EOPNOTSUPP`: a name, not a stream | raw block I/O as a feature of its own |
-| a volume whose device was pulled | `ENOSYS` from every call | deliberate; `EIO` needs a refusing helper per call |
 | `chmod`/`chown` on FAT | refused: nowhere to store it | `-o fmode=`/`dmode=` mount options ([ROADMAP](ROADMAP.md#filesystem)) |
 | a file descriptor's number | espix's own key (128 up), not the lower filesystem's | deliberate: a descriptor is opaque |
 | `.` and `..` in a listing | absent, though `..` resolves in a path | the VFS could synthesise them |
