@@ -8,9 +8,31 @@
 #include "espix_cmds_priv.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_proc.h"
 #include "sdkconfig.h"
 
 #define TAG "cmds"
+
+FILE *espix_cmd_stdin(espix_session_t *s, bool *owned)
+{
+    *owned = false;
+    if (s == NULL) {
+        return NULL;
+    }
+    if (s->redirect_in != NULL) {
+        return s->redirect_in;
+    }
+    FILE *f = espix_proc_stdin_open(s);
+    *owned = (f != NULL);
+    return f;
+}
+
+void espix_cmd_stdin_done(FILE *f, bool owned)
+{
+    if (owned && f != NULL) {
+        fclose(f);
+    }
+}
 
 bool espix_cmd_path(espix_session_t *s, const char *arg,
                     char *out, size_t out_len)

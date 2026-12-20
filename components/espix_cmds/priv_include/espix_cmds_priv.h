@@ -66,6 +66,11 @@ void espix_cmds_print_greeting(espix_session_t *s);
 bool espix_cmd_path(espix_session_t *s, const char *arg,
                     char *out, size_t out_len);
 
+/* A builtin's standard input: the `<` target, else the session's own stream.
+ * Give it back with espix_cmd_stdin_done(), which closes only what this opened. */
+FILE *espix_cmd_stdin(espix_session_t *s, bool *owned);
+void espix_cmd_stdin_done(FILE *f, bool owned);
+
 /* A byte count as a size column: plain, or -h for "1.4K"/"21K"/"28.7G"/"3.1T". */
 void espix_cmd_size(char *out, size_t len, uint64_t bytes, bool human);
 

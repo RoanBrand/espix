@@ -1,9 +1,8 @@
 /*
  * Text utilities: true/false, wc, head, tail, grep, sort, find, test, sleep.
  *
- * File arguments only, for now: reading standard input is R-P2.4 (redirection
- * and stdin for builtins) and a pipe is R-P2.5, so a utility with no file
- * argument says so rather than blocking on a stream nothing can fill yet.
+ * With no file operand, a utility reads standard input: the shell's `<` target
+ * or the session's own stream, as on Linux.
  *
  * grep matches fixed strings, which is the row's first step; a regex engine is
  * a later item. Its exit status matters as much as its output -- 0 when a line
@@ -47,17 +46,6 @@ static FILE *espix_cmd_open(espix_session_t *s, const char *who, const char *arg
         return NULL;
     }
     return f;
-}
-
-/*
- * The stream a command with no file operands reads from: the shell's `<`
- * target, or NULL when there is none. A builtin has no stdin stream of its own,
- * so a command with neither a file nor a `<` says so rather than blocking. See
- * R-P2.4.
- */
-static FILE *stdin_stream(espix_session_t *s)
-{
-    return (s != NULL) ? s->redirect_in : NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -106,6 +94,9 @@ static void wc_count(espix_session_t *s, FILE *f, wc_t *out)
                 c.words++;
             }
         }
+        if (n < sizeof(buf) && feof(f)) {
+            break;      /* a terminal's Ctrl-D, as for cat */
+        }
     }
     *out = c;
 }
@@ -141,13 +132,15 @@ static int cmd_wc(espix_session_t *s, int argc, char **argv)
     if (!l && !w && !b) { l = w = b = true; }
 
     if (first >= argc) {
-        FILE *f = stdin_stream(s);
+        bool  owned;
+        FILE *f = espix_cmd_stdin(s, &owned);
         if (f == NULL) {
-            espix_eprintf(s, "wc: no input; use <file>\n");
+            espix_eprintf(s, "wc: no input\n");
             return 1;
         }
         wc_t c;
         wc_count(s, f, &c);
+        espix_cmd_stdin_done(f, owned);
         wc_print(s, &c, l, w, b, NULL);
         return 0;
     }
@@ -227,12 +220,14 @@ static int cmd_head(espix_session_t *s, int argc, char **argv)
     if (first < 0) { return 2; }
 
     if (first >= argc) {
-        FILE *f = stdin_stream(s);
+        bool  owned;
+        FILE *f = espix_cmd_stdin(s, &owned);
         if (f == NULL) {
-            espix_eprintf(s, "head: no input; use <file>\n");
+            espix_eprintf(s, "head: no input\n");
             return 1;
         }
         head_stream(s, f, n);
+        espix_cmd_stdin_done(f, owned);
         return 0;
     }
 
@@ -291,12 +286,15 @@ static int cmd_tail(espix_session_t *s, int argc, char **argv)
     if (first < 0) { return 2; }
 
     if (first >= argc) {
-        FILE *f = stdin_stream(s);
+        bool  owned;
+        FILE *f = espix_cmd_stdin(s, &owned);
         if (f == NULL) {
-            espix_eprintf(s, "tail: no input; use <file>\n");
+            espix_eprintf(s, "tail: no input\n");
             return 1;
         }
-        return tail_stream(s, f, n) ? 0 : 1;
+        const bool ok = tail_stream(s, f, n);
+        espix_cmd_stdin_done(f, owned);
+        return ok ? 0 : 1;
     }
 
     int rc = 0;
@@ -397,13 +395,15 @@ static int cmd_grep(espix_session_t *s, int argc, char **argv)
     const char *pat = argv[first++];
 
     if (first >= argc) {
-        FILE *f = stdin_stream(s);
+        bool  owned;
+        FILE *f = espix_cmd_stdin(s, &owned);
         if (f == NULL) {
-            espix_eprintf(s, "grep: no input; use <file>\n");
+            espix_eprintf(s, "grep: no input\n");
             return 2;
         }
-        return grep_stream(s, f, NULL, pat, ign, num, inv, cnt, lname, false)
-                   ? 0 : 1;
+        const bool hit = grep_stream(s, f, NULL, pat, ign, num, inv, cnt, lname, false);
+        espix_cmd_stdin_done(f, owned);
+        return hit ? 0 : 1;
     }
 
     const bool many = (argc - first) > 1;
@@ -517,13 +517,15 @@ static int cmd_sort(espix_session_t *s, int argc, char **argv)
     }
 
     if (first >= argc) {
-        FILE *f = stdin_stream(s);
+        bool  owned;
+        FILE *f = espix_cmd_stdin(s, &owned);
         if (f == NULL) {
-            espix_eprintf(s, "sort: no input; use <file>\n");
+            espix_eprintf(s, "sort: no input\n");
             return 1;
         }
         strlist_t  l  = { 0 };
         const bool ok = sort_read(s, f, &l);
+        espix_cmd_stdin_done(f, owned);
         sort_emit(s, &l, numeric, rev, uniq);
         sort_free(&l);
         return ok ? 0 : 1;

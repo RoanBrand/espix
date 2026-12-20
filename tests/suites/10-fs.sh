@@ -28,6 +28,8 @@ assert_eq "a file round-trips through the shell" "hello-espix" "$(dev_run "cat $
 
 ls_out=$(dev_run "ls -l $T")
 assert_contains "ls -l shows the file"        "a.txt"      "$ls_out"
+assert_contains "ls -a lists . and .." "$(printf '.\n..')" "$(dev_run "ls -a $T")"
+assert_contains "ls lists every operand, a directory under its name" "/etc:" "$(dev_run "ls $T /etc")"
 assert_contains "a new file is 0644 by rule"  "-rw-r--r--" "$ls_out"
 assert_contains "a new file is owned by its creator" "$ESPIX_USER" "$ls_out"
 
@@ -270,9 +272,8 @@ assert_status "test -f is true for a file" 0 dev_status "test -f $TF"
 assert_status "test -e is false for a missing file" 1 \
     dev_status "test -e /tmp/espix-nope-$ESPIX_WORKER"
 
-# `<`: input redirection, which is how a builtin reads standard input at all --
-# it runs on the session task, not as a process, so there is no descriptor to
-# inherit. R-P2.4.
+# Standard input: the `<` target, or with none the session's own stream, as on
+# Linux.
 assert_eq "wc reads standard input through <" "3 3 14" \
     "$(dev_run "wc < $TF" | awk '{print $1, $2, $3}')"
 assert_eq "grep reads standard input through <" "two" \
@@ -281,8 +282,10 @@ assert_eq "sort reads standard input through <" "$(printf 'one\nthree\ntwo')" \
     "$(dev_run "sort < $TF")"
 assert_eq "cat reads standard input through <" "$(printf 'one\ntwo\nthree')" \
     "$(dev_run "cat < $TF")"
-assert_status "a command with no input at all says so instead of blocking" 1 \
-    dev_status "wc"
+assert_eq "with no file and no <, a builtin reads the session's stdin" "2" \
+    "$(printf 'a\nb\n' | dev_ssh_raw "wc -l" 2>/dev/null | tr -d ' \r')"
+assert_status "and an empty stdin ends it rather than blocking" 0 \
+    dev_status "wc" </dev/null
 
 # `|`: a pipeline. Every stage but the last runs on a task of its own with a
 # copy of the session, and a StreamBuffer carries the bytes. R-P2.5. Builtins

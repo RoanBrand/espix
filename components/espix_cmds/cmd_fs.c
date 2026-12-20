@@ -242,7 +242,7 @@ typedef struct {
     bool dir_itself;
 } ls_flags_t;
 
-#define LS_USAGE "usage: ls [-1adhiltr] [path]\n"
+#define LS_USAGE "usage: ls [-1adhiltr] [path]...\n"
 
 /*
  * Flags, bundled ("-lah") or separate, in any order. Anything that is not a
@@ -253,11 +253,11 @@ typedef struct {
  * "no such file or directory: /-z" and left you looking at the filesystem.
  */
 static bool ls_parse(espix_session_t *s, int argc, char **argv,
-                     ls_flags_t *f, const char **target)
+                     ls_flags_t *f, const char **targets, int *ntargets)
 {
     for (int i = 1; i < argc; i++) {
         if (argv[i][0] != '-' || argv[i][1] == '\0') {
-            *target = argv[i];
+            targets[(*ntargets)++] = argv[i];
             continue;
         }
 
@@ -285,15 +285,42 @@ static bool ls_parse(espix_session_t *s, int argc, char **argv,
     return true;
 }
 
-static int cmd_ls(espix_session_t *s, int argc, char **argv)
+/* One more entry, with its stat when the listing needs one. */
+static bool ls_push(ls_entry_t **ents, size_t *count, size_t *cap,
+                    const char *name, const char *path, bool need_stat)
 {
-    ls_flags_t  f      = { 0 };
-    const char *target = NULL;
-
-    if (!ls_parse(s, argc, argv, &f, &target)) {
-        return 1;
+    if (*count == *cap) {
+        const size_t want  = (*cap == 0) ? 16 : *cap * 2;
+        ls_entry_t  *grown = realloc(*ents, want * sizeof(**ents));
+        if (grown == NULL) {
+            return false;
+        }
+        *ents = grown;
+        *cap  = want;
     }
+    ls_entry_t *e = &(*ents)[*count];
+    memset(e, 0, sizeof(*e));
+    e->name = strdup(name);
+    if (e->name == NULL) {
+        return false;
+    }
+    e->is_dir = true;
+    (*count)++;
 
+    struct stat st;
+    if (need_stat && stat(path, &st) == 0) {
+        e->statted = true;
+        e->mtime   = st.st_mtime;
+        e->size    = st.st_size;
+        e->is_dir  = S_ISDIR(st.st_mode);
+        e->mode    = st.st_mode;
+        espix_fs_owner(path, &st, &e->uid, &e->gid);
+    }
+    return true;
+}
+
+static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
+{
     char abs[ESPIX_PATH_MAX];
     if (!espix_cmd_path(s, target, abs, sizeof(abs))) {
         return 1;
@@ -367,10 +394,8 @@ static int cmd_ls(espix_session_t *s, int argc, char **argv)
     const struct dirent *ent;
 
     /*
-     * No check for "." and ".." here, and none is possible: esp_littlefs's
-     * readdir skips them itself, in a loop that reads until it gets what it
-     * calls "a real object name". The guard this code used to carry could never
-     * fire. It is also why -a cannot show them -- see KNOWN-ISSUES.md.
+     * "." and ".." come from here, not from the filesystem: littlefs's readdir
+     * never returns them, FAT's and ext's do, so theirs are skipped.
      *
      * `errno` has to be cleared immediately before every readdir, because
      * readdir answers NULL both for "no more entries" and for an error and
@@ -400,7 +425,8 @@ static int cmd_ls(espix_session_t *s, int argc, char **argv)
             break;
         }
 
-        if (!f.all && ent->d_name[0] == '.') {
+        if ((!f.all && ent->d_name[0] == '.') ||
+            strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
             continue;
         }
         if (count == LS_ENTRIES_MAX) {
@@ -453,6 +479,17 @@ static int cmd_ls(espix_session_t *s, int argc, char **argv)
     }
 
     closedir(dir);
+
+    if (f.all && !truncated) {
+        char parent[ESPIX_PATH_MAX];
+        strlcpy(parent, abs, sizeof(parent));
+        char *slash = strrchr(parent, '/');
+        if (slash != NULL) {
+            slash[slash == parent ? 1 : 0] = '\0';
+        }
+        truncated = !ls_push(&ents, &count, &cap, ".", abs, need_stat) ||
+                    !ls_push(&ents, &count, &cap, "..", parent, need_stat);
+    }
 
     qsort(ents, count, sizeof(*ents),
           f.by_time ? ls_cmp_mtime : ls_cmp_name);
@@ -562,16 +599,41 @@ static int cmd_ls(espix_session_t *s, int argc, char **argv)
     return 0;
 }
 
+/* Each operand in turn, a directory under its name when there are several, as ls(1). */
+static int cmd_ls(espix_session_t *s, int argc, char **argv)
+{
+    ls_flags_t  f = { 0 };
+    const char *targets[argc > 1 ? argc : 1];
+    int         n = 0;
+
+    if (!ls_parse(s, argc, argv, &f, targets, &n)) {
+        return 1;
+    }
+    if (n == 0) {
+        return ls_one(s, f, NULL);
+    }
+
+    int rc = 0;
+    for (int i = 0; i < n; i++) {
+        char        abs[ESPIX_PATH_MAX];
+        struct stat st;
+        if (n > 1 && !f.dir_itself && espix_cmd_path(s, targets[i], abs, sizeof(abs)) &&
+            stat(abs, &st) == 0 && S_ISDIR(st.st_mode)) {
+            espix_printf(s, "%s%s:\n", i > 0 ? "\n" : "", targets[i]);
+        }
+        rc |= ls_one(s, f, targets[i]);
+    }
+    return rc;
+}
+
 static int cmd_cat(espix_session_t *s, int argc, char **argv)
 {
-    /*
-     * No operand means standard input, which for a builtin is the shell's `<`
-     * target and nothing else: it has no stdin stream of its own. See R-P2.4.
-     */
+    /* No operand: standard input, until its end. */
     if (argc < 2) {
-        FILE *in = s->redirect_in;
+        bool  owned;
+        FILE *in = espix_cmd_stdin(s, &owned);
         if (in == NULL) {
-            espix_eprintf(s, "usage: cat <file>...  (or cat < file)\n");
+            espix_eprintf(s, "cat: no input\n");
             return 1;
         }
         char   chunk[COPY_CHUNK + 1];
@@ -580,7 +642,12 @@ static int cmd_cat(espix_session_t *s, int argc, char **argv)
                (n = fread(chunk, 1, COPY_CHUNK, in)) > 0) {
             chunk[n] = '\0';
             espix_puts(s, chunk);
+            /* A terminal's Ctrl-D ends a short read: picolibc's EOF is not sticky. */
+            if (n < COPY_CHUNK && feof(in)) {
+                break;
+            }
         }
+        espix_cmd_stdin_done(in, owned);
         return 0;
     }
 
