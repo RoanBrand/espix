@@ -1870,6 +1870,9 @@ esp_err_t espix_fs_unmount_ext(const char *path)
         return ESP_ERR_NOT_FOUND;
     }
 
+    /* Asked first: espix_vfs_del_mount() forgets it. */
+    const bool dead = espix_vfs_mount_dead(path);
+
     /* Out of the namespace first, and refused while a file or directory is still
      * open on it -- the volume does not come out from under a reader. See
      * espix_vfs_del_mount(). */
@@ -1878,42 +1881,27 @@ esp_err_t espix_fs_unmount_ext(const char *path)
         return err;
     }
 
-    if (espix_vfs_mount_dead(path)) {
-        /*
-         * Nothing below this point is reached, because everything below it
-         * touches the lower block device: ext4_umount() writes the superblock
-         * back and flushes lwext4's block cache, and the adapter's destroy syncs
-         * the device. Its device was pulled out from under it, so either would be
-         * the use-after-free this branch exists to avoid.
-         *
-         * So lwext4's mount point and the adapter are left behind, and only
-         * espix's side is given back. That is the same shape as fat.c's
-         * dead-mount branch, which leaves FatFs's volume slot standing; what it
-         * costs here is one of lwext4's two mount points and a few kilobytes,
-         * until the board next boots. See docs/KNOWN-ISSUES.md.
-         */
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "%s: device gone -- leaving %s behind in lwext4", path, m->mp);
-        m->adapter = NULL;
-        mount_release(m);
-
-        espix_klog(ESPIX_KLOG_INFO, TAG, "unmounted %s", path);
-        return ESP_OK;
-    }
-
+    /*
+     * A pulled device's block device fails every read and write (espix_usb kills
+     * it), so this runs as for any volume and only its errors go unsaid. A failed
+     * flush on a live device leaves the journal marked for replay, holding what it
+     * lost; on a dead one nothing can be written either way.
+     */
     if (!m->read_only) {
-        /* A failed flush leaves the journal marked for replay, holding what it lost. */
         int jrc = ext4_cache_write_back(m->mp, false);
-        if (jrc == EOK) {
-            jrc = ext4_journal_stop(m->mp);
+        if (jrc == EOK || dead) {
+            const int src = ext4_journal_stop(m->mp);
+            if (jrc == EOK) {
+                jrc = src;
+            }
         }
-        if (jrc != EOK) {
+        if (jrc != EOK && !dead) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "%s: closing the journal: %d", path, jrc);
         }
     }
 
     const int rc = ext4_umount(m->mp);
-    if (rc != EOK) {
+    if (rc != EOK && !dead) {
         /* Reported, not retried: the mount is gone from espix's table already,
          * and putting it back would leave a volume nothing routes to. */
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: unmounting %s: %d", path, m->mp, rc);
@@ -1922,7 +1910,7 @@ esp_err_t espix_fs_unmount_ext(const char *path)
     ext4_device_unregister(m->dev);
 
     const esp_err_t derr = lwext4_port_bdl_destroy(m->adapter);
-    if (derr != ESP_OK) {
+    if (derr != ESP_OK && !dead) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: releasing the adapter: %s",
                    path, esp_err_to_name(derr));
     }

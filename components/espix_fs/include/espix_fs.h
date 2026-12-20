@@ -193,8 +193,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
 esp_err_t espix_fs_ext_replay(const char *path, esp_blockdev_handle_t dev);
 
 /* Unmount it, and the same ESP_ERR_INVALID_STATE while something is still open
- * on it. A mount whose device has been pulled and whose operations are still
- * refused leaves lwext4's side standing; see docs/KNOWN-ISSUES.md. */
+ * on it. A pulled device's volume unmounts too; its writes just fail. */
 esp_err_t espix_fs_unmount_ext(const char *path);
 
 /* How much of a mounted ext volume is left, in bytes. ext4_mount_point_stats()

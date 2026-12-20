@@ -154,10 +154,7 @@ static lower_t s_mounts[ESPIX_FS_MAX_MOUNTS];
  * The mount is kept and marked (`dead`) rather than removed, so paths under it
  * keep existing instead of falling through to the rootfs.
  *
- * ESPIX_NOT_POSIX: a volume whose device has been unplugged answers ENOSYS for
- * every operation instead of EIO, because the sentinel's ops are NULL and that is
- * what a NULL op means here. Documented rather than changed; the POSIX surface
- * table in docs/ROADMAP.md has it.
+ * Every operation on it fails with EIO (nolower()), as on Linux.
  */
 static const esp_vfs_fs_ops_t  s_dead_ops;
 static const esp_vfs_dir_ops_t s_dead_dir;
@@ -786,9 +783,10 @@ static void dir_map_clear(DIR *pdir)
 #define LOWER(call) ({ espix_proc_fs_enter(); __typeof__(call) r__ = (call); \
                        espix_proc_fs_leave(); r__; })
 
-static int enosys(void)
+/* No such operation below; a pulled device's volume fails with EIO, as Linux's does. */
+static int nolower(const lower_t *l)
 {
-    errno = ENOSYS;
+    errno = l->dead ? EIO : ENOSYS;
     return -1;
 }
 
@@ -942,7 +940,7 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
     const lower_t *l = mount_by_path(p);
 
     if (NO_LOWER(l->ops->open_p)) {
-        return enosys();
+        return nolower(l);
     }
 
     /*
@@ -1026,7 +1024,7 @@ static int vfs_close(void *ctx, int fd)
 
     const lower_t *l = mount_of_slot(&slot);
     const int rc = NO_LOWER(l->ops->close_p)
-                       ? enosys() : LOWER(l->ops->close_p(l->ctx, slot.lower_fd));
+                       ? nolower(l) : LOWER(l->ops->close_p(l->ctx, slot.lower_fd));
     /* Forgotten either way: a failed close still leaves the fd not ours. esp_vfs
      * releases its own entry around this call, so nothing is unregistered. */
     fd_slot_free(fd);
@@ -1044,7 +1042,7 @@ static ssize_t vfs_read(void *ctx, int fd, void *dst, size_t size)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->read_p)
-               ? enosys() : LOWER(l->ops->read_p(l->ctx, slot.lower_fd, dst, size));
+               ? nolower(l) : LOWER(l->ops->read_p(l->ctx, slot.lower_fd, dst, size));
 }
 
 static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
@@ -1062,7 +1060,7 @@ static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
         return -1;
     }
     return NO_LOWER(l->ops->write_p)
-               ? enosys() : LOWER(l->ops->write_p(l->ctx, slot.lower_fd, data, size));
+               ? nolower(l) : LOWER(l->ops->write_p(l->ctx, slot.lower_fd, data, size));
 }
 
 static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
@@ -1076,7 +1074,7 @@ static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->pread_p)
-               ? enosys() : LOWER(l->ops->pread_p(l->ctx, slot.lower_fd, dst, size, off));
+               ? nolower(l) : LOWER(l->ops->pread_p(l->ctx, slot.lower_fd, dst, size, off));
 }
 
 static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
@@ -1098,7 +1096,7 @@ static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
         return -1;
     }
     return NO_LOWER(l->ops->pwrite_p)
-               ? enosys()
+               ? nolower(l)
                : LOWER(l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off));
 }
 
@@ -1113,7 +1111,7 @@ static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->lseek_p)
-               ? enosys() : LOWER(l->ops->lseek_p(l->ctx, slot.lower_fd, size, mode));
+               ? nolower(l) : LOWER(l->ops->lseek_p(l->ctx, slot.lower_fd, size, mode));
 }
 
 /*
@@ -1133,7 +1131,7 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
     }
     const lower_t *l = mount_of_slot(&slot);
     if (NO_LOWER(l->ops->fstat_p)) {
-        return enosys();
+        return nolower(l);
     }
     const int r = LOWER(l->ops->fstat_p(l->ctx, slot.lower_fd, st));
 
@@ -1163,7 +1161,7 @@ static int vfs_fsync(void *ctx, int fd)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->fsync_p)
-               ? enosys() : LOWER(l->ops->fsync_p(l->ctx, slot.lower_fd));
+               ? nolower(l) : LOWER(l->ops->fsync_p(l->ctx, slot.lower_fd));
 }
 
 static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
@@ -1180,7 +1178,7 @@ static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
     }
     const lower_t *l = mount_of_slot(&slot);
     return NO_LOWER(l->ops->fcntl_p)
-               ? enosys() : LOWER(l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg));
+               ? nolower(l) : LOWER(l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg));
 }
 
 /* ------------------------------------------------------------------ */
@@ -1238,7 +1236,7 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
     const lower_t *l = mount_by_path(p);
 
     if (NO_LOWER(l->dir->stat_p)) {
-        return enosys();
+        return nolower(l);
     }
 
     const int rc = LOWER(l->dir->stat_p(l->ctx, p, st));
@@ -1295,7 +1293,7 @@ static int vfs_unlink(void *ctx, const char *path)
     if (refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->unlink_p) ? enosys()
+    return NO_LOWER(l->dir->unlink_p) ? nolower(l)
                                       : LOWER(l->dir->unlink_p(l->ctx, p));
 }
 
@@ -1344,7 +1342,7 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     }
 
     return NO_LOWER(l->dir->rename_p)
-               ? enosys() : LOWER(l->dir->rename_p(l->ctx, abs_src, abs_dst));
+               ? nolower(l) : LOWER(l->dir->rename_p(l->ctx, abs_src, abs_dst));
 }
 
 static DIR *vfs_opendir(void *ctx, const char *name)
@@ -1410,7 +1408,7 @@ static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
         return ebadf();
     }
     return NO_LOWER(l->dir->readdir_r_p)
-               ? enosys() : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
+               ? nolower(l) : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
 }
 
 static long vfs_telldir(void *ctx, DIR *pdir)
@@ -1422,7 +1420,7 @@ static long vfs_telldir(void *ctx, DIR *pdir)
     if (l == NULL) {
         return -1;
     }
-    return NO_LOWER(l->dir->telldir_p) ? enosys()
+    return NO_LOWER(l->dir->telldir_p) ? nolower(l)
                                        : LOWER(l->dir->telldir_p(l->ctx, pdir));
 }
 
@@ -1449,7 +1447,7 @@ static int vfs_closedir(void *ctx, DIR *pdir)
     if (l == NULL) {
         return ebadf();
     }
-    const int rc = NO_LOWER(l->dir->closedir_p) ? enosys()
+    const int rc = NO_LOWER(l->dir->closedir_p) ? nolower(l)
                                                 : LOWER(l->dir->closedir_p(l->ctx, pdir));
     dir_map_clear(pdir);
     return rc;
@@ -1482,7 +1480,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
         return -1;
     }
     if (NO_LOWER(l->dir->mkdir_p)) {
-        return enosys();
+        return nolower(l);
     }
 
     const int rc = LOWER(l->dir->mkdir_p(l->ctx, p, mode));
@@ -1512,7 +1510,7 @@ static int vfs_rmdir(void *ctx, const char *name)
     if (refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->rmdir_p) ? enosys() : LOWER(l->dir->rmdir_p(l->ctx, p));
+    return NO_LOWER(l->dir->rmdir_p) ? nolower(l) : LOWER(l->dir->rmdir_p(l->ctx, p));
 }
 
 static int vfs_truncate(void *ctx, const char *path, off_t length)
@@ -1535,7 +1533,7 @@ static int vfs_truncate(void *ctx, const char *path, off_t length)
         return -1;
     }
     return NO_LOWER(l->dir->truncate_p)
-               ? enosys() : LOWER(l->dir->truncate_p(l->ctx, p, length));
+               ? nolower(l) : LOWER(l->dir->truncate_p(l->ctx, p, length));
 }
 
 static int vfs_ftruncate(void *ctx, int fd, off_t length)
@@ -1556,7 +1554,7 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
         return -1;
     }
     return NO_LOWER(l->dir->ftruncate_p)
-               ? enosys() : LOWER(l->dir->ftruncate_p(l->ctx, slot.lower_fd, length));
+               ? nolower(l) : LOWER(l->dir->ftruncate_p(l->ctx, slot.lower_fd, length));
 }
 
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
@@ -1572,7 +1570,7 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
     if (refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->utime_p) ? enosys()
+    return NO_LOWER(l->dir->utime_p) ? nolower(l)
                                      : LOWER(l->dir->utime_p(l->ctx, p, times));
 }
 
