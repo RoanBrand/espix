@@ -11,22 +11,19 @@
  * private; docs/UPSTREAM.md has the finding and tools/patch-littlefs.py carries
  * the three-function patch that fixes it.
  *
- * Two halves, and the split is what keeps this cheap:
+ * Every entry carries its record, so stat() is an attribute read:
  *
- *   - A *rule* supplies the default. Directories are 0755, files that start
- *     with the ELF magic are 0755, everything else is 0644. Nothing is stored,
- *     so the flashed rootfs image needs no mode data -- which is not a nicety:
- *     the image builder writes no attributes at all, so without the rule
- *     nothing in /bin would be executable after a rootfs flash.
+ *   - A file a process creates is stamped with its mode (through the umask) and
+ *     its creator's ids in the same moment (espix_fs_claim()), and chmod and
+ *     chown rewrite it. Executable is what the mode says, as on Linux, not what
+ *     the file's first bytes look like.
  *
- *   - The attribute records only what someone changed with chmod. A file
- *     nobody has chmod'd carries none, LFS_ERR_NOATTR comes back, and the rule
- *     answers. A mode that matches the rule again *removes* the attribute
- *     rather than storing it.
- *
- * The consequence worth knowing: a flash write happens when you run chmod and
- * at no other time, which matters on a filesystem that pays a block erase per
- * write.
+ *   - A *rule* answers for an entry with none -- directories 0755 (/tmp 1777),
+ *     files that start with the ELF magic 0755, everything else 0644, owned by
+ *     the home that contains them -- which is what a freshly flashed image and
+ *     what espix writes for itself look like. espix_fs_stamp_missing() stores
+ *     the rule's answer on all of them at boot, so the rule's open of a file
+ *     happens once per entry, not once per stat().
  *
  * What this no longer needs is bookkeeping. An earlier version kept the
  * deviations in /etc/modes keyed by path, which meant every rename and every
@@ -35,12 +32,15 @@
  * attribute with the entry and drops it with the file, so all of that is gone.
  */
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #include "esp_littlefs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
@@ -301,18 +301,8 @@ static esp_err_t attr_store(const char *abs_path, const struct stat *st,
         return ESP_FAIL;
     }
 
-    espix_fs_posix_attr_t rule;
-    attr_from_rule(abs_path, st, &rule, NULL);
-
-    if (attr->mode == rule.mode && attr->uid == rule.uid &&
-        attr->gid == rule.gid) {
-        const esp_err_t err = LITTLEFS(esp_littlefs_removeattr(ESPIX_FS_ROOT_PARTITION,
-                                                      abs_path,
-                                                      ESPIX_FS_ATTR_POSIX));
-        /* Nothing stored is the state we wanted; not an error. */
-        return (err == ESP_ERR_NOT_FOUND) ? ESP_OK : err;
-    }
-
+    /* Stored even when the rule agrees: stat() then reads it rather than opening the file. */
+    (void)st;
     return LITTLEFS(esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, abs_path,
                                 ESPIX_FS_ATTR_POSIX, attr, sizeof(*attr)));
 }
@@ -466,12 +456,68 @@ esp_err_t espix_fs_chmod(const char *abs_path, mode_t mode)
 
 esp_err_t espix_fs_stamp(const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid)
 {
-    struct stat st;
-    if (abs_path == NULL || stat(abs_path, &st) != 0) {
-        return ESP_ERR_NOT_FOUND;
+    if (abs_path == NULL) {
+        return ESP_ERR_INVALID_ARG;
     }
     espix_fs_posix_attr_t attr = { .mode = (uint16_t)(mode & ESPIX_MODE_BITS), .uid = uid, .gid = gid };
-    return attr_store(abs_path, &st, &attr);
+    return attr_store(abs_path, NULL, &attr);
+}
+
+/* ------------------------------------------------------------------ */
+/* Stamping what has no record                                         */
+/* ------------------------------------------------------------------ */
+
+/* Each rootfs entry under `dir` with no record gets the rule's, so stat() stops sniffing it. */
+static void stamp_dir(const char *dir, int depth, uint32_t *stamped)
+{
+    DIR *d = opendir(dir);
+    if (d == NULL) {
+        return;
+    }
+    const struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        char path[ESPIX_PATH_MAX];
+        if (snprintf(path, sizeof(path), "%s/%s", strcmp(dir, "/") == 0 ? "" : dir,
+                     e->d_name) >= (int)sizeof(path) ||
+            espix_synth_isdir(path) || espix_synth_under(path) ||
+            espix_vfs_metadata(path) != ESPIX_FS_META_ESPIX) {
+            continue;
+        }
+        const bool            is_dir = (e->d_type == DT_DIR);
+        espix_fs_posix_attr_t attr;
+        if (attr_read(path, &attr) != ESP_OK) {
+            /* The type is all the rule asks of a stat; the real one would sniff the file too. */
+            const struct stat st = { .st_mode = is_dir ? S_IFDIR : S_IFREG };
+            attr_from_rule(path, &st, &attr, NULL);
+            if (attr_store(path, &st, &attr) == ESP_OK) {
+                (*stamped)++;
+            }
+        }
+        if (is_dir && depth < 16) {
+            stamp_dir(path, depth + 1, stamped);
+        }
+    }
+    closedir(d);
+}
+
+static void stamp_task(void *arg)
+{
+    (void)arg;
+    uint32_t stamped = 0;
+    if (!espix_vfs_read_only("/")) {
+        stamp_dir("/", 0, &stamped);
+    }
+    if (stamped > 0) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "stored the mode and owner of %u files that had none",
+                   (unsigned)stamped);
+    }
+    vTaskDelete(NULL);
+}
+
+void espix_fs_stamp_missing(void)
+{
+    /* Low priority, and an internal stack: it reads and writes flash. */
+    (void)xTaskCreate(stamp_task, "fs:stamp", 6144, NULL, 1, NULL);
 }
 
 esp_err_t espix_fs_ensure_mode(const char *abs_path, mode_t mode)

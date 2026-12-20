@@ -314,7 +314,8 @@ static bool ls_push(ls_entry_t **ents, size_t *count, size_t *cap,
         e->size    = st.st_size;
         e->is_dir  = S_ISDIR(st.st_mode);
         e->mode    = st.st_mode;
-        espix_fs_owner(path, &st, &e->uid, &e->gid);
+        e->uid = (uint16_t)st.st_uid;   /* stat() fills the owner from the same record */
+        e->gid = (uint16_t)st.st_gid;
     }
     return true;
 }
@@ -349,7 +350,8 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
             uint16_t uid = 0;
             uint16_t gid = 0;
 
-            espix_fs_owner(abs, &st, &uid, &gid);
+            uid = (uint16_t)st.st_uid;
+            gid = (uint16_t)st.st_gid;
             ls_id_name(uid, false, owner, sizeof(owner));
             ls_id_name(gid, true,  group, sizeof(group));
             ls_time(when, sizeof(when), st.st_mtime);
@@ -474,7 +476,8 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
             e->is_dir  = S_ISDIR(cst.st_mode);
 
             e->mode = cst.st_mode;
-            espix_fs_owner(child, &cst, &e->uid, &e->gid);
+            e->uid = (uint16_t)cst.st_uid;
+            e->gid = (uint16_t)cst.st_gid;
         }
     }
 

@@ -605,7 +605,8 @@ static esp_err_t do_readdir(sftp_t *s, uint32_t id, ssh_buf_t *in)
     uint16_t uid = 0;
     uint16_t gid = 0;
     if (have_path) {
-        espix_fs_owner(full, &st, &uid, &gid);
+        uid = (uint16_t)st.st_uid;      /* stat() fills the owner from the same record */
+        gid = (uint16_t)st.st_gid;
     }
 
     char owner[ESPIX_USER_MAX];

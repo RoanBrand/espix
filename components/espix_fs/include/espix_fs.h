@@ -44,6 +44,11 @@ typedef struct {
  */
 esp_err_t espix_fs_mount_root(void);
 
+/* Store the rule's mode and owner on every rootfs entry that has no record, in a
+ * low-priority task, once accounts are loaded: stat() then reads the record
+ * rather than opening the file to look for an ELF header. */
+void espix_fs_stamp_missing(void);
+
 typedef enum {
     ESPIX_FS_ROOT_ABSENT,   /* the rootfs would not mount */
     ESPIX_FS_ROOT_RO,       /* mounted; changes answer EROFS */

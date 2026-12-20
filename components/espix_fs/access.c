@@ -341,50 +341,32 @@ void espix_fs_claim(const char *abs_path, mode_t mode)
 {
     subject_t who;
 
-    /*
-     * espix creating something of its own leaves the rule to answer, which is
-     * what keeps a boot that writes /etc/passwd or mkdir's the skeleton from
-     * stamping an attribute onto every one of them.
-     */
+    /* espix creating something of its own leaves it to the boot pass (espix_fs_stamp_missing()). */
     if (abs_path == NULL || privileged() || !subject(&who)) {
         return;
     }
 
-    /*
-     * Ask the rule before writing anything. A user creating a file in their own
-     * home with 0666 or 0777 -- which is very nearly every file anyone creates
-     * -- is already owned and moded as the rule says, so there is nothing to
-     * store and no reason to reach into the filesystem's metadata at all.
-     *
-     * That is not only an optimisation. This runs from inside vfs_open(), with
-     * the file the caller just created still open, and a littlefs attribute
-     * write against an open entry is the case littlefs#1076 is about.
-     *
-     * That case is no longer hypothetical: /tmp is 1777 and owned by root, so
-     * every file an ordinary user creates there disagrees with the rule and
-     * takes this path. It has been exercised rather than assumed -- 200 files
-     * uploaded into /tmp over SFTP as a non-root user, every one of them
-     * landing here, then read back byte-identical, then read back again after a
-     * reboot with their ownership intact and the stored modes of unrelated
-     * files unharmed. Nothing was corrupted and nothing was only true in RAM.
-     *
-     * Skipping it when the rule already agrees still matters, because that is
-     * the overwhelmingly common case and it costs a metadata write to get the
-     * same answer.
-     */
-    struct stat st;
-    if (stat(abs_path, &st) != 0) {
-        return;
-    }
-    mode_t   rule_mode = 0;
-    uint16_t rule_uid  = 0;
-    uint16_t rule_gid  = 0;
-    espix_fs_mode_owner(abs_path, &st, &rule_mode, &rule_uid, &rule_gid);
-
     /* The creator's mode through its umask, as open(2) and mkdir(2) apply it. */
     const mode_t want = mode & ESPIX_MODE_BITS & ~espix_proc_umask();
-    if (rule_uid == who.uid && rule_gid == who.gid && want == rule_mode) {
-        return;
+
+    /*
+     * On the rootfs every new file is stamped, matching the rule or not: the
+     * record is what stat() reads instead of opening the file. Writing it while
+     * the file is open is safe (UPSTREAM.md, littlefs#1076). A filesystem with
+     * modes of its own (ext) is asked only when they differ.
+     */
+    if (espix_vfs_metadata(abs_path) != ESPIX_FS_META_ESPIX) {
+        struct stat st;
+        if (stat(abs_path, &st) != 0) {
+            return;
+        }
+        mode_t   cur_mode = 0;
+        uint16_t cur_uid  = 0;
+        uint16_t cur_gid  = 0;
+        espix_fs_mode_owner(abs_path, &st, &cur_mode, &cur_uid, &cur_gid);
+        if (cur_uid == who.uid && cur_gid == who.gid && want == cur_mode) {
+            return;
+        }
     }
 
     /*

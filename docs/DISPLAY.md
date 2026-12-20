@@ -478,8 +478,7 @@ H.264 is not supported. Measured facts for when it is reconsidered:
   for the rest of the boot (KNOWN-ISSUES).
 - **Files opens text (nano in a terminal), JPEG (Photo), MP3/WAV/AAC/FLAC
   (Music) and MJPEG/AVI (Video), nothing else.** Directory sizes fill in from
-  their own task, because a rootfs `stat` sniffs the file. Neither Files nor the
-  desktop mounts anything.
+  their own task. Neither Files nor the desktop mounts anything.
 - **A JPEG has to be baseline**; a progressive one shows "no image" and the
   reason is logged. The fallback decoder is TJpgDec in ROM. macOS `sips` keeps a
   progressive source progressive; a round trip through PNG gives baseline.

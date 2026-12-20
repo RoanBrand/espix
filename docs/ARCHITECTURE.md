@@ -136,20 +136,16 @@ LittleFS keeps no permission bits but does carry user attributes, so a mode and
 an owner can be stored there. A volume that keeps no metadata of its own (FAT)
 has exactly one owner — whoever mounted it — and reports that through `stat`;
 `mount -o uid=,gid=`, or the `/etc/fstab` row that mounted it, sets it. What is
-left is the part a Unix reader should carry away: **ownership and the default
-mode are derived from the path, not stored per inode.** A path with no stored
-attribute and no mount owner belongs to the account whose home directory
-contains it, longest home winning, and to root otherwise — the rootfs is root's
-and `/home/esp` is esp's with nothing written to flash to say so. The mode rule
-gives directories `0755` (`/tmp` is `01777`), a file whose first bytes are the
-ELF magic `0755`, and everything else `0644`. A file or directory created with
-another mode keeps it: `open(2)` and `mkdir(2)` apply theirs through a `022`
-umask, and one that differs from the rule's answer is stored.
-
-The design means a freshly flashed rootfs is executable with nothing written to
-flash, and a `chmod` back to the rule's answer removes the attribute rather than
-storing it, so `chmod +x` then `chmod -x` leaves no trace. It is not the whole of
-Unix, and the gaps are stated: search permission is checked on the final
+left is the part a Unix reader should carry away: **every rootfs entry stores its
+mode and owner**, as a littlefs attribute. A file or directory a process creates
+gets its creator's ids and its `open(2)` or `mkdir(2)` mode through a `022` umask;
+`chmod` and `chown` change them, and executable means the mode says so. An entry
+with no record -- a freshly flashed image, or what espix writes for itself -- is
+answered by a rule until the boot pass stores it: it belongs to the account whose
+home contains it, longest home winning, and to root otherwise; directories are
+`0755` (`/tmp` is `01777`), a file whose first bytes are the ELF magic `0755`,
+and everything else `0644`. It is not the whole of Unix, and the gaps are
+stated: search permission is checked on the final
 component and on the parent of anything that creates or removes a name, not on
 every intermediate directory ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)); a volume that
 keeps no metadata refuses `chmod`; and there are no symlinks, LittleFS having no

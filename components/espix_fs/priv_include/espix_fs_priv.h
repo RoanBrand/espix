@@ -58,8 +58,9 @@ int espix_fs_admin_check(const char *abs_path, bool changing_owner);
  * directory somebody has chmod'd or chowned into general use would otherwise be
  * born belonging to root, and its own creator could not then write it.
  *
- * A no-op for espix itself and cheap when the rule already agrees, because
- * espix_fs_stamp() stores nothing it would derive anyway.
+ * On the rootfs every file a process creates is stamped, so stat() reads the
+ * record rather than opening the file; what espix creates itself is stamped by
+ * espix_fs_stamp_missing().
  */
 void espix_fs_claim(const char *abs_path, mode_t mode);
 
@@ -69,7 +70,7 @@ void espix_fs_claim(const char *abs_path, mode_t mode);
 int espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mode,
                         uint16_t *uid, uint16_t *gid);
 
-/* A new file's record as its creator made it, in one write; nothing stored where the rule agrees. */
+/* A file's record as its creator made it, in one write. */
 esp_err_t espix_fs_stamp(const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid);
 
 /*

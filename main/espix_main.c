@@ -231,6 +231,7 @@ void app_main(void)
     /* Before networking: SSH will authenticate against this, and it warns while
      * the shipped default password is still in place. */
     ESP_ERROR_CHECK(espix_auth_init());
+    espix_fs_stamp_missing();
 
     /* Reads the OTA configuration and reports which slot is running. Never
      * fatal: a board with one slot simply has nowhere to write an update. */

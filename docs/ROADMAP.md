@@ -154,11 +154,6 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Filesystem
 
-- **Mode bits stored, never sniffed.** Most files have no stored mode, so
-  `stat()` opens each one to look for an ELF header, about 50 ms a file on the
-  S31. Store `mode & ~umask` and the creator's ids in a file's first commit,
-  stamp the image's files in `tools/make-fs-image.sh` through littlefs-python's
-  API, and stamp old filesystems once; then `stat()` is one attribute read.
 - **Mode-shaped mount options**, `-o fmode=,dmode=,umask=`, so a script on a FAT
   stick can be executable.
 - **`SERIAL=` in `/etc/fstab`**, once it is decided how a rule names one
