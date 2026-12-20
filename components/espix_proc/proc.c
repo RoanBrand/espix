@@ -2275,33 +2275,38 @@ bool espix_proc_cred_of_task(TaskHandle_t task, uint16_t *uid, uint16_t *gid,
         return false;
     }
 
-    for (int i = 0; i < ESPIX_PROC_MAX; i++) {
-        const espix_proc_info_t *info = &g_espix_proc_table.slots[i].info;
-
-        if (info->task != task) {
-            continue;
+    /* The caller's threads carry their slot in TLS; the table names only a process's main task. */
+    const espix_proc_slot_t *slot = (task == xTaskGetCurrentTaskHandle()) ? espix_proc_self() : NULL;
+    for (int i = 0; slot == NULL && i < ESPIX_PROC_MAX; i++) {
+        if (g_espix_proc_table.slots[i].info.task == task) {
+            slot = &g_espix_proc_table.slots[i];
         }
-        /* A shell's credentials, and a command's, are its session's, live --
-         * sudo changes them -- so the caller asks the session instead. */
-        if (info->kind == ESPIX_PROC_SESSION ||
-            info->kind == ESPIX_PROC_BUILTIN) {
-            return false;
-        }
-        if (uid != NULL) {
-            *uid = info->uid;
-        }
-        if (gid != NULL) {
-            *gid = info->gid;
-        }
-        if (groups != NULL && ngroups != NULL) {
-            *ngroups = info->ngroups;
-            for (uint8_t j = 0; j < info->ngroups; j++) {
-                groups[j] = info->groups[j];
-            }
-        }
-        return true;
     }
-    return false;
+    if (slot == NULL) {
+        return false;
+    }
+    const espix_proc_info_t *const info = &slot->info;
+
+    /* A shell's credentials, and a command's, are its session's, live --
+     * sudo changes them -- so the caller asks the session instead. */
+    if (info->kind == ESPIX_PROC_SESSION ||
+        info->kind == ESPIX_PROC_BUILTIN) {
+        return false;
+    }
+    if (uid != NULL) {
+        *uid = info->uid;
+    }
+    if (gid != NULL) {
+        *gid = info->gid;
+    }
+    if (groups != NULL && ngroups != NULL) {
+        const uint8_t n = __atomic_load_n(&info->ngroups, __ATOMIC_ACQUIRE);
+        *ngroups = n;
+        for (uint8_t j = 0; j < n; j++) {
+            groups[j] = info->groups[j];
+        }
+    }
+    return true;
 }
 
 /*
