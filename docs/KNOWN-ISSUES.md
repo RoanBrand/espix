@@ -102,11 +102,22 @@ of these.
   nothing. The same board once timed out an erase and refused write-enable until
   a reset; `/` goes read-only then. OTA checks every archive's SHA-256 for this.
 
+- **The first boot after an EN-pin reset locks up (S31)**, as esptool's resets
+  are: core 0 faults on its first instruction from flash
+  (`esp_ocode_calib_init`, then the panic handler), the chip takes a
+  `CPU_LOCKUP_RESET`, and the second boot runs normally. `uptime` then says
+  "last reset: unknown". A power cycle and a panic's restart boot cleanly.
+
+- **A panic restarts through a watchdog one time in six (S31)**: 4 of 25
+  `crash` panics during USB writes came back as `other-wdt`, with Thread off.
+  The board comes up either way.
+
 - **Pulling a USB stick mid-write can corrupt the heap**: a transfer in flight
   completes against a block device already released
   ([UPSTREAM](UPSTREAM.md#a-device-pulled-mid-transfer-takes-the-heap-with-it)).
-  Not rechecked on IDF v6.1.1, which no longer aborts on a pipe error without
-  a halt (e29699fc1).
+  On IDF v6.1.1, three pulls during ext writes crashed the board three times
+  (two panics, one watchdog), each somewhere else; the volume replayed with
+  nothing lost. `umount` first.
 
 ## Hazards not yet seen
 
@@ -168,11 +179,13 @@ Defects the code allows, with nothing yet observed.
   checksum, reopen the directory and scan again. A SanDisk Cruzer is clean on
   the same board; the T9 without its hub is untried. Not rechecked on IDF
   v6.1.1, which fixes the transfer size limit (341aaf12f).
+- **A stick that keeps its power through a reset mid-write stays dead until
+  it is replugged**: the next boot does not enumerate it (`lsusb`: one device
+  object, none enumerated). An EN-pin reset does it on the S31; a panic there
+  is fine. On the S3 behind a powered hub, one panic in four did it. Linux
+  power-cycles the hub port in this case; espix does not.
 - **An ext mount whose device is pulled keeps one of lwext4's two mount slots**
   until a reboot: freeing it would flush through the released device.
-- **A writable ext volume pulled mid-write is untested on a board.** On a PC,
-  power cuts across a workload replay cleanly, in lwext4 and in `e2fsck`.
-  `umount` first.
 
 ## Display
 
