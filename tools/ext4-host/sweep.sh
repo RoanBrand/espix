@@ -8,6 +8,8 @@
 #   JCSUM=1   a journal with Linux's checksums and 64-bit tags, as after Linux mounts it
 #   CUTS="…"  the write counts to cut after; NCUTS=n  n random ones; QUIET=1 prints failures only
 #   EXT4_WB=1 lwext4's write-back cache held for the whole mount
+#   EXT4_EIO=1 a pull, not a cut: I/O after it fails, and the workload must end
+#             by an error, never by an assert, a crash or a hang
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here/../../build-ext4host" || exit 1
 export PATH=/opt/homebrew/opt/e2fsprogs/sbin:$PATH
@@ -50,13 +52,14 @@ for k in $cuts; do
 	bextra=$(grep -v -E "$allowed" b2.log | head -5)
 	verdict=ok
 	if [ -n "$extra" ] || [ $ra -ne 0 ] || [ $rm -ne 0 ] || [ $rb -ne 0 ] || [ -n "$bextra" ] ||
-	   [ $va -ne 0 ] || [ $vb -ne 0 ]; then
+	   [ $va -ne 0 ] || [ $vb -ne 0 ] || { [ -n "$EXT4_EIO" ] && [ $rw -gt 1 ]; }; then
 		verdict=FAIL; fails=$((fails + 1))
 	fi
 	[ -n "$QUIET" ] && [ $verdict = ok ] || printf 'cut %6d %s  work %3d steps %3s  A: fsck-after-replay %d data %d  B: mount %d fsck %d data %d  %s\n' $k $tx $rw $dur $ra $va $rm $rb $vb $verdict
 	[ -n "$extra" ] && echo "$extra" | sed 's/^/    A: /'
 	[ -n "$bextra" ] && echo "$bextra" | sed 's/^/    B: /'
 	[ $rm -ne 0 ] && tail -2 b.log | sed 's/^/    B: /'
+	[ -n "$EXT4_EIO" ] && [ $rw -gt 1 ] && grep -v '^durable' w.log | tail -3 | sed 's/^/    work: /'
 	[ $va -ne 0 ] && head -3 av.log | sed 's/^/    A data: /'
 	[ $vb -ne 0 ] && head -3 bv.log | sed 's/^/    B data: /'
 done

@@ -9,7 +9,9 @@
  *   ext4test IMG rm PATH      remove a file
  *   ext4test IMG verify       re-read the workload's surviving files and check them
  *   ext4test IMG verify-cut K after a cut: the first K steps intact, none after K+1
+ *   ext4test IMG random|rcheck ...  a seeded random workload; see random.c
  * EXT4_WB=1 holds lwext4's write-back cache for the whole mount.
+ * EXT4_EIO=1 makes the cut a pull: every read and write after it fails with EIO.
  */
 #include <ext4.h>
 #include <ext4_blockdev.h>
@@ -32,6 +34,7 @@ void ext4_user_free(void *p) { free(p); }
 /* A power cut: writes after the cut-th never reach the image. */
 static struct ext4_blockdev *s_inner;
 static uint64_t s_writes, s_cut;
+static int s_eio;
 static uint8_t s_ph_bbuf[4096];
 
 static struct ext4_blockdev_iface s_cut_if;
@@ -54,13 +57,15 @@ static int cut_close(struct ext4_blockdev *b) { (void)b; return s_inner->bdif->c
 static int cut_bread(struct ext4_blockdev *b, void *buf, uint64_t id, uint32_t n)
 {
 	(void)b;
+	if (s_eio && s_cut && s_writes > s_cut)
+		return EIO;
 	return s_inner->bdif->bread(s_inner, buf, id, n);
 }
 static int cut_bwrite(struct ext4_blockdev *b, const void *buf, uint64_t id, uint32_t n)
 {
 	(void)b;
 	if (s_cut && ++s_writes > s_cut)
-		return EOK;
+		return s_eio ? EIO : EOK;
 	if (!s_cut)
 		s_writes++;
 	return s_inner->bdif->bwrite(s_inner, buf, id, n);
@@ -83,8 +88,25 @@ static struct ext4_blockdev s_cut_dev = { .bdif = &s_cut_if };
 static int s_wb;
 static uint32_t s_step, s_durable;
 
+static int s_mounted;
+
+/* As espix unmounts a volume whose device has gone: every step may fail. */
+static void dead_teardown(void)
+{
+	if (!s_mounted)
+		return;
+	s_mounted = 0;
+	if (s_wb)
+		(void)ext4_cache_write_back(MP, false);
+	(void)ext4_journal_stop(MP);
+	(void)ext4_umount(MP);
+	printf("torn down after the pull\n");
+}
+
 static void die(const char *what, int r)
 {
+	if (s_eio && s_cut && s_writes > s_cut)
+		dead_teardown();
 	fprintf(stderr, "ext4test: %s: %d\n", what, r);
 	exit(1);
 }
@@ -118,6 +140,7 @@ static void mount_rw(const char *img)
 	CHECK(ext4_journal_start(MP));
 	if (s_wb)
 		CHECK(ext4_cache_write_back(MP, true));
+	s_mounted = 1;
 }
 
 static void umount_rw(void)
@@ -342,6 +365,8 @@ static int count_entries(const char *dir)
 	return n;
 }
 
+#include "random.c"
+
 int main(int argc, char **argv)
 {
 	if (argc < 3)
@@ -349,6 +374,7 @@ int main(int argc, char **argv)
 	const char *img = argv[1], *cmd = argv[2];
 
 	s_wb = getenv("EXT4_WB") != NULL;
+	s_eio = getenv("EXT4_EIO") != NULL;
 
 	if (strcmp(cmd, "work") == 0) {
 		s_cut = (argc > 3) ? strtoull(argv[3], NULL, 10) : 0;
@@ -357,6 +383,8 @@ int main(int argc, char **argv)
 		if (s_step != ST_ALL)
 			die("step count", (int)s_step);
 		if (s_cut) {
+			if (s_eio)
+				dead_teardown();
 			printf("cut after %llu of %llu writes, %u of %u steps durable\n",
 			       (unsigned long long)s_cut, (unsigned long long)s_writes,
 			       s_durable, s_step);
@@ -377,6 +405,25 @@ int main(int argc, char **argv)
 		umount_rw();
 		printf("verify: %d bad\n", bad);
 		return bad != 0;
+	}
+	if (strcmp(cmd, "random") == 0 && argc > 4) {
+		s_cut = (argc > 5) ? strtoull(argv[5], NULL, 10) : 0;
+		mount_rw(img);
+		r_run((uint32_t)strtoul(argv[3], NULL, 10), (uint32_t)strtoul(argv[4], NULL, 10));
+		if (s_cut) {
+			if (s_eio)
+				dead_teardown();
+			return 0;
+		}
+		umount_rw();
+		printf("writes %llu\n", (unsigned long long)s_writes);
+		return 0;
+	}
+	if (strcmp(cmd, "rcheck") == 0 && argc > 4) {
+		mount_rw(img);
+		int bad = r_check((uint32_t)strtoul(argv[3], NULL, 10), strtol(argv[4], NULL, 10));
+		umount_rw();
+		return bad;
 	}
 	if (strcmp(cmd, "verify-cut") == 0 && argc > 3) {
 		mount_rw(img);
