@@ -12,6 +12,10 @@ execute_process(
 if(NOT espix_lwext4_patch_result EQUAL 0)
     message(FATAL_ERROR "tools/patch-lwext4.py failed; see the message above")
 endif()
+# A changed patch or script reconfigures, so the stamp check refetches.
+file(GLOB espix_lwext4_patches "${CMAKE_CURRENT_SOURCE_DIR}/tools/*lwext4*.patch")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch-lwext4.py" ${espix_lwext4_patches})
 list(APPEND EXTRA_COMPONENT_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/external/esp_lwext4")
 
 # The core's sub-build caches its source path; one configured from managed_components breaks.

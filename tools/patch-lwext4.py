@@ -28,8 +28,8 @@ same bytes:
 - **lwext4-mount-state.patch** (core). A writable mount set the superblock's
   error flag as its "mounted" mark, so a volume pulled while mounted came back to
   Linux as one with errors; and an unmount wrote "valid" over any error flag
-  Linux had set. It now clears the valid flag, as Linux does, and an unmount
-  restores the state the mount found.
+  Linux had set. It now clears the valid flag only on a volume without a journal,
+  as Linux does, and an unmount restores the state the mount found.
 - **lwext4-times.patch** (core). lwext4 never stamped a time: new inodes, writes,
   links and unlinks left them at zero. With a source set by
   ext4_time_source_set(), it stamps the times Linux does; without one it is

@@ -13,10 +13,10 @@ index b76be6c..c7b80f7 100644
  	uint64_t inode_blocks_per_level[4];
  
 diff --git a/src/ext4_fs.c b/src/ext4_fs.c
-index 878a8f1..60b5205 100644
+index 878a8f1..18aef0a 100644
 --- a/src/ext4_fs.c
 +++ b/src/ext4_fs.c
-@@ -114,9 +114,11 @@ int ext4_fs_init(struct ext4_fs *fs, struct ext4_blockdev *bdev,
+@@ -114,9 +114,14 @@ int ext4_fs_init(struct ext4_fs *fs, struct ext4_blockdev *bdev,
  				"last umount error: superblock fs_error flag\n");
  
  
@@ -24,13 +24,16 @@ index 878a8f1..60b5205 100644
  	if (!fs->read_only) {
 -		/* Mark system as mounted */
 -		ext4_set16(&fs->sb, state, EXT4_SUPERBLOCK_STATE_ERROR_FS);
-+		/* Mounted, as Linux marks it: not valid until a clean unmount. The
-+		 * error flag means errors were found, and is left as it is. */
-+		ext4_set16(&fs->sb, state, tmp & ~EXT4_SUPERBLOCK_STATE_VALID_FS);
++		/* Mounted, as Linux marks a volume without a journal: not valid
++		 * until a clean unmount. A journal covers a crash itself, so a
++		 * volume with one stays valid. An error flag is left as it is. */
++		if (!ext4_sb_feature_com(&fs->sb, EXT4_FCOM_HAS_JOURNAL))
++			tmp &= ~EXT4_SUPERBLOCK_STATE_VALID_FS;
++		ext4_set16(&fs->sb, state, tmp);
  		r = ext4_sb_write(fs->bdev, &fs->sb);
  		if (r != EOK)
  			return r;
-@@ -132,8 +134,8 @@ int ext4_fs_fini(struct ext4_fs *fs)
+@@ -132,8 +137,8 @@ int ext4_fs_fini(struct ext4_fs *fs)
  {
  	ext4_assert(fs);
  

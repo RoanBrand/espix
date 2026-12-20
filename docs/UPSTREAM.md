@@ -642,8 +642,9 @@ fast commits, say, would be replayed and written as if it had none.
 comes back to Linux as one with errors, and a clean unmount erases an error flag
 Linux had set.
 
-**espix:** `tools/lwext4-mount-state.patch` clears `VALID_FS` instead, as Linux
-does, and restores the state the mount found.
+**espix:** `tools/lwext4-mount-state.patch` clears `VALID_FS` instead, and only
+on a volume without a journal, as Linux does: a journal covers a crash itself. An
+unmount restores the state the mount found.
 **Upstream:** not reported.
 
 ### lwext4 never sets a time
