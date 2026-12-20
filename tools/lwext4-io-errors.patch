@@ -1,0 +1,70 @@
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -452,17 +452,17 @@
+ 	if (!mp)
+ 		return ENODEV;
+ 
++	/* espix: torn down even when the device has gone; the first error is returned. */
+ 	r = ext4_fs_fini(&mp->fs);
+-	if (r != EOK)
+-		goto Finish;
+ 
+ 	mp->mounted = 0;
+ 
+ 	ext4_bcache_cleanup(mp->fs.bdev->bc);
+ 	ext4_bcache_fini_dynamic(mp->fs.bdev->bc);
+ 
+-	r = ext4_block_fini(mp->fs.bdev);
+-Finish:
++	int rb = ext4_block_fini(mp->fs.bdev);
++	if (r == EOK)
++		r = rb;
+ 	mp->fs.bdev->fs = NULL;
+ 	return r;
+ }
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -1364,7 +1364,13 @@
+ 			r = jbd_block_get(journal->jbd_fs,
+ 						&jbd_block,
+ 						jbd_buf->jbd_lba);
+-			ext4_assert(r == EOK);
++			if (r != EOK) {
++				/* espix: an unreadable journal copy counts as a failed write does. */
++				jbd_trans_end_write(fs->bdev->bc, buf, r, jbd_buf);
++				if (buf)
++					ext4_block_set(fs->bdev, &block);
++				continue;
++			}
+ 			memcpy(tmp_data, jbd_block.data,
+ 					journal->block_size);
+ 			ext4_block_set(fs->bdev, &jbd_block);
+@@ -1597,16 +1603,20 @@
+ 				r = ext4_block_get_noread(fs->bdev,
+ 							&block,
+ 							block_rec->lba);
+-				ext4_assert(r == EOK);
+-				r = jbd_block_get(journal->jbd_fs,
+-							&jbd_block,
+-							jbd_buf->jbd_lba);
+-				ext4_assert(r == EOK);
+-				memcpy(block.data, jbd_block.data,
+-						journal->block_size);
+-
++				if (r == EOK) {
++					r = jbd_block_get(journal->jbd_fs,
++								&jbd_block,
++								jbd_buf->jbd_lba);
++					if (r != EOK)
++						ext4_block_set(fs->bdev, &block);
++				}
+ 				jbd_trans_change_ownership(block_rec,
+ 						jbd_buf->trans);
++				/* espix: no rollback without the journal's copy. */
++				if (r != EOK)
++					return;
++				memcpy(block.data, jbd_block.data,
++						journal->block_size);
+ 
+ 				block.buf->end_write = jbd_trans_end_write;
+ 				block.buf->end_write_arg = jbd_buf;

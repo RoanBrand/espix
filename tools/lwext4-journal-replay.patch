@@ -1,0 +1,35 @@
+--- a/src/ext4_journal.c
++++ b/src/ext4_journal.c
+@@ -1444,6 +1444,8 @@
+ 		if (once)
+ 			break;
+ 	}
++	/* espix: the new tail on disk before its freed log space is reused. */
++	jbd_write_sb(journal->jbd_fs);
+ }
+ 
+ /**@brief  Stop accessing the journal.
+@@ -1748,19 +1750,10 @@
+ 	struct jbd_block_rec *block_rec =
+ 		jbd_trans_block_rec_lookup(journal, lba);
+ 
+-	if (block_rec) {
+-		if (block_rec->trans == trans) {
+-			struct jbd_buf *jbd_buf =
+-				TAILQ_LAST(&block_rec->dirty_buf_queue,
+-					jbd_buf_dirty);
+-			/* If there are still unwritten buffers. */
+-			if (TAILQ_FIRST(&block_rec->dirty_buf_queue) !=
+-			    jbd_buf)
+-				jbd_trans_revoke_block(trans, lba);
+-
+-		} else
+-			jbd_trans_revoke_block(trans, lba);
+-	}
++	/* espix: always, as JBD2 does. A copy whose block was written in place is
++	 * still replayed while an older transaction holds the journal's tail. */
++	if (block_rec)
++		jbd_trans_revoke_block(trans, lba);
+ 
+ 	return EOK;
+ }

@@ -30,12 +30,27 @@ same bytes:
   Linux as one with errors; and an unmount wrote "valid" over any error flag
   Linux had set. It now clears the valid flag only on a volume without a journal,
   as Linux does, and an unmount restores the state the mount found.
+- **lwext4-io-errors.patch** (core). The journal asserted that every read of
+  its own copy of a block succeeded, so a stick pulled during a write aborted
+  the board. An unreadable copy now counts as a failed write already did, and an
+  aborted transaction skips its rollback. ext4_umount() stopped at a failed
+  superblock write and kept the mount slot; it now tears down regardless.
+- **lwext4-journal-replay.patch** (core). Two ways a crash replayed the wrong
+  thing. A freed metadata block was revoked only while an older copy of it was
+  unwritten, so a copy already written in place, still in the log, came back
+  over whatever the block held next: file data, after a freed extent block was
+  reused. It is now revoked whenever the journal tracks it, as JBD2 does. And a
+  full journal moved its tail in memory only, then reused the space, so the tail
+  on disk pointed into overwritten log; the journal superblock is now written
+  before the space is.
 - **lwext4-times.patch** (core). lwext4 never stamped a time: new inodes, writes,
   links and unlinks left them at zero. With a source set by
   ext4_time_source_set(), it stamps the times Linux does; without one it is
   unchanged.
 - **esp_lwext4-extent-csum-seed.patch** (port). The port's extent blocks were
   checksummed from the UUID, as the core's were.
+- **esp_lwext4-state-eio.patch** (port). A device that could not do I/O, a
+  pulled stick, reached apps as EINVAL; it is EIO, as on Linux.
 
 Runs on every configure. A stamp naming both revisions and every patch makes
 that a no-op; when any of them changes, the tree is fetched and patched afresh.
@@ -65,8 +80,14 @@ PATCHES = [
      "~JBD_KNOWN_INCOMPAT_FEATURES"),
     ("lwext4-mount-state.patch", "core", "src/ext4_fs.c", "fs->mount_state = tmp;"),
     ("lwext4-times.patch", "core", "src/ext4_fs.c", "ext4_time_source_set"),
+    ("lwext4-io-errors.patch", "core", "src/ext4_journal.c",
+     "an unreadable journal copy counts as a failed write does"),
+    ("lwext4-journal-replay.patch", "core", "src/ext4_journal.c",
+     "espix: always, as JBD2 does."),
     ("esp_lwext4-extent-csum-seed.patch", "port", "port/lwext4_extent.c",
      "ext4_sb_csum_seed(&inode_ref->fs->sb)"),
+    ("esp_lwext4-state-eio.patch", "port", "port/lwext4_port_bdl.c",
+     "a device that cannot do I/O now"),
 ]
 
 TOOLS = Path(__file__).resolve().parent

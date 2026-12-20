@@ -1,0 +1,14 @@
+--- a/port/lwext4_port_bdl.c
++++ b/port/lwext4_port_bdl.c
+@@ -50,8 +50,10 @@
+         return EOK;
+     case ESP_ERR_INVALID_ARG:
+     case ESP_ERR_INVALID_SIZE:
+-    case ESP_ERR_INVALID_STATE:
+         return EINVAL;
++    /* espix: a device that cannot do I/O now, a pulled one say, as Linux reports it. */
++    case ESP_ERR_INVALID_STATE:
++        return EIO;
+     case ESP_ERR_NO_MEM:
+         return ENOMEM;
+     case ESP_ERR_NOT_SUPPORTED:
