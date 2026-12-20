@@ -131,8 +131,6 @@ Defects the code allows, with nothing yet observed.
   cache back outside the flash lock
   ([UPSTREAM](UPSTREAM.md#the-s31s-flush-writes-back-the-cache-outside-the-lock-it-then-takes)).
   XIP from PSRAM keeps a flash write from disabling the cache.
-- **espix_auth's name caches are unlocked**: two sessions in `ls -l` at once can
-  print a wrong or mangled name.
 
 ## Leaks
 
@@ -205,9 +203,8 @@ Defects the code allows, with nothing yet observed.
   clears it.
 - **Low internal RAM turns errors into the wrong ones (S31).** A full run at
   `-j 4` takes the internal heap from 115 KB to 27-31 KB. sshd then resets
-  logins at key exchange, a spawn fails with ENOMEM, an exec is refused as
-  "Permission denied" (the ELF-magic check cannot open the binary; it should say
-  ENOMEM), and once an `echo >>` was lost with no error (10-fs, seed 92866).
+  logins at key exchange, a spawn fails with ENOMEM, and once an `echo >>` was
+  lost with no error (10-fs, seed 92866).
   [ROADMAP](ROADMAP.md#memory) has the per-session diet.
 
 ## Tests
@@ -305,14 +302,10 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **`confine` is a filesystem boundary only**: other VFSes (`/dev/uart`,
   sockets) bypass it, `getcwd()` returns the true path, and sessions are not
   confined. Without an MMU it is a guardrail.
-- **`ls -a` cannot show `.` and `..`**: the LittleFS port's readdir drops them.
-- **`ls` lists only its last operand**, and holds at most 512 entries (it says so
-  when it stops).
+- **`ls` holds at most 512 entries a directory**, and says so when it stops.
 - **`/dev/uart` works but is not listed**: it is IDF's VFS, matched before
   espix's, with no `stat`. `chmod` and `chown` on a device are refused: its mode
   is in the table.
-- **A full rootfs logs at error level**: littlefs prints `No more free space` for
-  every refused write; the caller gets ENOSPC.
 - **Writes to ext4 go through lwext4's experimental extent code** (the port's
   `doc/CAVEATS.md`): a writable mount needs a journal, writing into an unwritten
   extent is ENOTSUP, and every write is a transaction. Read-only is the default.
@@ -338,17 +331,13 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **No globbing, scripts or control flow** ([POSIX.md](POSIX.md#shell)).
 - **A backgrounded command cannot redirect**: `cmd > f &` and `FOO=1 cmd &` are
   refused, because the redirect belongs to the line and closes when it returns.
-- **`cat`, `wc` and the other file builtins read files, not stdin**:
-  `printf x | ssh host cat` prints the usage.
 - **Kernel messages land on the console mid-typing**, as on Linux; the prompt is
   reissued underneath, and `dmesg -n` quiets the console.
-- **No text editor.**
+- **Appending past 4 GiB with `>>` is unverified**: the redirect writes through
+  stdio, whose seek is 32 bits.
 
 ## SSH
 
-- **SFTP transfers stop at 4 GiB, and say so**: the handlers seek with
-  `fseek()`, which takes a `long`. Appending past 4 GiB with `>>` has the same
-  limit; moving both onto descriptors fixes them.
 - **A client that rekeys is disconnected.** OpenSSH's default limit is 64 GiB for
   `aes256-ctr`, but `RekeyLimit 1G 1h` gets there in an hour.
 - **One host key algorithm**, `ecdsa-sha2-nistp256`.
@@ -362,9 +351,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **One USB storage device at a time on the S3**, and a hub spends host channels
   first; the first device to enumerate wins
   ([USB-HOST.md](USB-HOST.md#hubs-and-more-than-one-device)).
-- **The clock reads 1970 until NTP answers**, about 6.5 s on a cold boot, so
-  files written at boot (`/etc/passwd`, the host key) keep 1970 times. A soft
-  `reboot` keeps the time.
+- **Until NTP answers, a cold boot's clock is behind** by however long the board
+  was off: it starts from the time saved at the last day's sync or shutdown, or
+  the build's date, whichever is later. A soft `reboot` keeps the time.
 - **One SSID, no roaming.**
 
 ## Display and desktop

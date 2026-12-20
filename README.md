@@ -361,9 +361,7 @@ two doors agree — and a client starts in its own home directory. Permissions a
 client sends are applied, except setuid, setgid and sticky, which are masked off
 rather than refused so that one bit cannot fail an entire `scp -p`. File size is
 not a limit, because a write reaches the file 64 KB at a time at most rather than
-reassembled in memory — though a transfer *offset* past 4 GiB is refused, stdio's
-seek being 32 bits, which is a property of the C library espix links against rather
-than of the filesystem. See [KNOWN-ISSUES.md](docs/KNOWN-ISSUES.md).
+reassembled in memory, and reads and writes take 64-bit offsets.
 
 ## A word on the SSH server
 

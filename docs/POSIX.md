@@ -105,7 +105,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | `groupadd`, `groupdel`, `groups` | **yes** | |
 | A root for an app, `confine <dir>` | **yes** | it cannot *name* a path outside, which is the question permissions never ask |
 | Restricting what an app may call | **partial** | the ELF loader's export table is one, but it is fixed rather than per-app |
-| An editor | **no** | no `nano` or `ed`, so editing a config on the device means `echo >` |
+| An editor | **yes** | `nano` (also `edit`), a builtin |
 
 Those two rows were one row saying "per-app capabilities", which conflated a
 *filesystem view* with a *subset of what an app may call*. They are different

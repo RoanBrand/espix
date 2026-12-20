@@ -215,7 +215,6 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 ## Shell and services
 
 - **Globbing, then `#!` scripts and control flow** ([POSIX.md](POSIX.md#shell)).
-- **A text editor**, an `ed`-style one first.
 - **Redirection and `VAR=x` with `&`**: open the target into the new process's
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against
@@ -245,10 +244,6 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Networking and time
 
-- **A floor under the clock before NTP**: the later of the build's epoch and a
-  timestamp written at each sync and reboot, never moving backwards, with
-  `espix_time_is_synced()` meaning what it means now. Files written at boot, and
-  NFS clients, stop seeing 1970.
 - **A firewall.**
 - **VNC that is safe by default** before espix ships as an appliance: a
   per-device password, and no security type None.
