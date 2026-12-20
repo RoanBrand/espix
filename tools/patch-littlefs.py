@@ -10,7 +10,8 @@ The error edits (ERROR_EDITS, and the mount's two):
   - an open whose commit fails returns the error, not an fd;
   - a write that runs out of space keeps what it accepted, as a short write;
   - close() reports data it could not keep, instead of returning 0;
-  - a usage count littlefs could not compute is an error, not a full disk.
+  - a usage count littlefs could not compute is an error, not a full disk;
+  - a full disk is ENOSPC to the caller, not an error logged per write.
 
 Why this exists
 ---------------
@@ -311,6 +312,11 @@ MARK_GROW = "espix: never shrink"
 # Errors as Linux reports them. Each is (what, file, anchor, replacement), and
 # the replacement's "espix:" comment is its marker.
 ERROR_EDITS = [
+    # A full disk is the caller's ENOSPC; Linux logs nothing for a refused write.
+    ("nospc quiet", "lfs", '''            LFS_ERROR("No more free space 0x%"PRIx32,''',
+     '''            /* espix: ENOSPC is the caller's answer, not a log line per write */
+            LFS_DEBUG("No more free space 0x%"PRIx32,'''),
+
     # The error a write could not recover from, for close() to report.
     ("write error field", "api", '''    uint32_t hash;
     struct _vfs_littlefs_file_t * next;''',
@@ -616,7 +622,8 @@ def main():
 
     files = {"src": source, "header": header,
              "api": comp / "src" / "littlefs_api.h",
-             "part": comp / "src" / "littlefs_esp_part.c"}
+             "part": comp / "src" / "littlefs_esp_part.c",
+             "lfs": comp / "src" / "littlefs" / "lfs.c"}
     for what, key, anchor, replacement in ERROR_EDITS:
         marker = re.search(r"espix:[^*\n]*", replacement).group(0).rstrip()
         done.append(insert_after(files[key], anchor, "", what, marker,
