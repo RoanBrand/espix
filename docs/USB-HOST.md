@@ -320,7 +320,8 @@ by Microsoft patents; the licence question is open in
   supported`, `iso9660 is not supported`. NTFS is recognised and never mounted.
 - **ext2/3/4 mounts read-only unless `-o rw`** (fstab: `rw`). Writable needs a
   journal, and writes go through lwext4's experimental extent code
-  ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#filesystem)).
+  ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#filesystem)). A journal that a crash or a
+  pull left behind is replayed at the next mount, read-only too, as Linux does.
 - **FAT has no modes.** FatFs reports `0777`; the VFS replaces that with
   espix's own rule and keeps the type bits. A stick reads
   `-rw-r--r--`/`drwxr-xr-x`, `chmod` refuses, and `stat()` shows what the

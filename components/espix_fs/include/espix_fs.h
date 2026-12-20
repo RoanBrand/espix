@@ -187,6 +187,11 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
                              bool read_only,
                              uint16_t owner_uid, uint16_t owner_gid);
 
+/* Replay the journal of the ext volume on `dev` if a crash or a pull left one,
+ * writing to `dev`: a read-only mount calls it first, on a writable view, as Linux
+ * enables writes for recovery. ESP_OK when there was nothing to replay. */
+esp_err_t espix_fs_ext_replay(const char *path, esp_blockdev_handle_t dev);
+
 /* Unmount it, and the same ESP_ERR_INVALID_STATE while something is still open
  * on it. A mount whose device has been pulled and whose operations are still
  * refused leaves lwext4's side standing; see docs/KNOWN-ISSUES.md. */

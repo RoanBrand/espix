@@ -165,19 +165,18 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   partition of a disk.
 - **ext4 writes that can be trusted.** Power cuts are covered on a PC
   (`tools/ext4-host`): espix's lwext4 build, run against e2fsprogs images with a
-  cut after the Nth write, replays cleanly in lwext4 and in `e2fsck`. Still to do: writes that fail with
-  an I/O error rather than vanish, pulls on a board, then `statvfs` for every
+  cut after the Nth write, replays cleanly in lwext4 and in `e2fsck` and keeps
+  every call that returned before the cut. On the S31, panics and pulls during
+  writes replay the same way. Still to do: writes that fail with an I/O error
+  rather than vanish, then `statvfs` for every
   filesystem, and hardlinks and symlinks, which need `link()` and resolution in
   the VFS. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
 - **Fewer ext writes per `write()`.** On a USB stick an ext volume reads at
-  11 MB/s and writes at 1.3 MB/s in 64 KB calls, but at 150 KB/s in 4 KB calls.
-  lwext4 commits a journal transaction per call, writes the journal superblock
-  twice per commit, and puts the metadata in place at once. Nothing in espix
-  caches blocks, inodes or names. In order:
-  - lwext4's write-back mode held for the mount, which defers the in-place
-    writes: measured 150 → 210 KB/s in 4 KB calls and 1.3 → 1.5 MB/s in 64 KB
-    calls. The power-cut harness first.
+  11 MB/s and writes at 1.6 MB/s in 64 KB calls, but at 230 KB/s in 4 KB calls.
+  lwext4 commits a journal transaction per call and writes the journal
+  superblock twice per commit; the metadata's copies in place wait in its
+  64-block cache. Nothing in espix caches blocks, inodes or names. In order:
   - Transactions that span calls, committed on a timer and at `fsync`, as JBD2's
     are.
   - A block cache under every disk filesystem (FAT, exFAT, ext, SD later), as
@@ -189,8 +188,7 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
   PSRAM only, sized from the free pool and given back under pressure (the
   reclaimable-cache registry in [Memory](#memory)). The audio read-ahead in
-  [Audio](#audio) becomes a user of it. A larger lwext4 cache (8 to 256 blocks)
-  changed nothing measured.
+  [Audio](#audio) becomes a user of it.
 - **A page cache, and file mappings that share it (S31).** Each process reads a
   mapped file into frames of its own, so two processes mapping one file each
   see their own pages; only a program's text is shared, matched by CRC

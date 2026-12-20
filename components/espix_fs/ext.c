@@ -30,7 +30,9 @@
  * rather than by discipline. A writable mount additionally needs a journal, which
  * espix replays and starts (lwext4's ext4_mount() does neither); a volume without
  * one is refused rather than quietly mounted read-only. docs/ROADMAP.md has the
- * caveats this rests on.
+ * caveats this rests on. Metadata is written back as Linux's journal writes it:
+ * each call commits to the journal before it returns, and the blocks' copies in
+ * place follow on fsync, unmount, or when lwext4's cache needs the room.
  *
  * Locking is one recursive mutex for every mount, because lwext4's own lock
  * hooks (struct ext4_lock) take no context argument -- so a per-mount lock
@@ -722,11 +724,10 @@ static ssize_t ext_pwrite(void *ctx, int fd, const void *src, size_t size, off_t
 /*
  * Put what was written on the medium, on demand.
  *
- * lwext4 keeps a block cache, so a write is not durable when write() returns. The
- * adapter is configured with sync_after_write, which means each write is already
- * handed to the device rather than sitting in the adapter as well; what is left is
- * the cache above it, which ext4_cache_flush() writes out and which the port names
- * as the explicit durability checkpoint. A read-only mount has nothing to flush.
+ * A write() has committed to the journal when it returns. fsync writes lwext4's
+ * held blocks to their places, so a cut after it needs no replay. The adapter
+ * syncs after each write, so nothing waits below lwext4. A read-only mount has
+ * nothing to flush.
  */
 static int ext_fsync(void *ctx, int fd)
 {
@@ -1408,6 +1409,19 @@ static void log_why_not_mounted(esp_blockdev_handle_t dev, const char *path)
     }
 }
 
+/* An ext superblock with a journal that a crash or a pull left to replay. */
+static bool needs_replay(esp_blockdev_handle_t dev)
+{
+    uint8_t sb[EXT4_SUPERBLOCK_SIZE];
+
+    if (dev->ops->read(dev, sb, sizeof(sb), EXT4_SUPERBLOCK_OFFSET, sizeof(sb)) != ESP_OK ||
+        sb_u16(sb, offsetof(struct ext4_sblock, magic)) != EXT4_SUPERBLOCK_MAGIC) {
+        return false;
+    }
+    return (sb_u32(sb, offsetof(struct ext4_sblock, features_compatible)) & EXT4_FCOM_HAS_JOURNAL) &&
+           (sb_u32(sb, offsetof(struct ext4_sblock, features_incompatible)) & EXT4_FINCOM_RECOVER);
+}
+
 #if CONFIG_ESPIX_FS_EXT4_FAIL_WRITE_ABOVE > 0
 /*
  * A block device that refuses the Nth write, for the one question nothing else
@@ -1553,6 +1567,101 @@ static esp_blockdev_handle_t fail_bd(esp_blockdev_handle_t dev)
  * Same ordering rule as fat.c: nothing is published to espix's namespace until
  * everything else has succeeded, so no path can reach a mount that is not ready.
  */
+/* The lock and lwext4's clock, made before the first mount or replay needs them. */
+static esp_err_t ext_once(void)
+{
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateRecursiveMutex();
+        if (s_lock == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+        /* lwext4 has no clock of its own; without one every time stays zero. */
+        ext4_time_source_set(ext_now);
+    }
+    return ESP_OK;
+}
+
+static bool adapter_cfg(esp_blockdev_handle_t dev, bool read_only, const char *path,
+                        lwext4_port_bdl_config_t *cfg)
+{
+    /*
+     * lwext4 is a 512-byte-sector filesystem, so the adapter's physical block
+     * size is the lower device's read size, at least 512 and rounded up to a
+     * power of two. It also has to divide the device exactly, which any
+     * partition table's view does and which is checked rather than assumed.
+     */
+    uint32_t bs = dev->geometry.read_size;
+    if (bs < 512) {
+        bs = 512;
+    }
+    for (uint32_t p = 512; p < bs; p <<= 1) {
+        bs = p << 1;
+    }
+
+    if (bs == 0 || dev->geometry.disk_size % bs != 0) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG,
+                   "%s: %llu bytes is not a whole number of %u-byte blocks",
+                   path, (unsigned long long)dev->geometry.disk_size,
+                   (unsigned)bs);
+        return false;
+    }
+
+    *cfg = (lwext4_port_bdl_config_t){
+        .physical_block_size = bs,
+        /* PSRAM: USB MSC copies through a DMA buffer of its own. */
+        .buffer_caps      = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+        .buffer_alignment = bs,
+        /* 64 KB a command: a USB stick's cost is per command, not per byte. */
+        .transfer_buffer_blocks = (64 * 1024) / bs,
+        .read_only        = read_only,
+        /* Conservative, and it costs: every write is handed to the device rather
+         * than left in the adapter. The port says to disable it only when the lower
+         * device already provides the ordering lwext4's journal needs, which USB
+         * MSC does not. */
+        .sync_after_write = !read_only,
+        /* An attestation about the device, not about intent: everything espix
+         * mounts is a real filesystem on real media rather than raw
+         * erase-before-write flash. Not asked of a read-only adapter, but true,
+         * so that enabling writes later is not also a change of claim. */
+        .lower_device_supports_rewrite = true,
+    };
+    return true;
+}
+
+esp_err_t espix_fs_ext_replay(const char *path, esp_blockdev_handle_t dev)
+{
+    if (path == NULL || dev == NULL || !needs_replay(dev)) {
+        return ESP_OK;
+    }
+
+    lwext4_port_bdl_config_t cfg;
+    lwext4_port_bdl_t *adapter = NULL;
+    if (ext_once() != ESP_OK || !adapter_cfg(dev, false, path, &cfg) ||
+        lwext4_port_bdl_create(dev, &cfg, &adapter) != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    /* Names of its own: it runs before the mount takes a slot. */
+    int rc = ext4_device_register(lwext4_port_bdl_get(adapter), "extr");
+    if (rc == EOK) {
+        rc = ext4_mount("extr", "/extr/", false);
+        if (rc == EOK) {
+            rc = ext4_recover("/extr/");
+            ext4_umount("/extr/");
+        }
+        ext4_device_unregister("extr");
+    }
+    lwext4_port_bdl_destroy(adapter);
+
+    if (rc != EOK) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "%s: its journal cannot be replayed (%d) -- "
+                   "check it with e2fsck", path, rc);
+        return ESP_FAIL;
+    }
+    espix_klog(ESPIX_KLOG_INFO, TAG, "%s: journal replayed before mounting read-only", path);
+    return ESP_OK;
+}
+
 esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
                              bool read_only,
                              uint16_t owner_uid, uint16_t owner_gid)
@@ -1579,16 +1688,9 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
         return ESP_ERR_NO_MEM;
     }
 
-    /* Created before it is needed, so lwext4's hooks are usable the moment they
-     * are installed. One for every mount; see the note at the top of the file. */
-    if (s_lock == NULL) {
-        s_lock = xSemaphoreCreateRecursiveMutex();
-        if (s_lock == NULL) {
-            mount_release(m);
-            return ESP_ERR_NO_MEM;
-        }
-        /* lwext4 has no clock of its own; without one every time stays zero. */
-        ext4_time_source_set(ext_now);
+    if (ext_once() != ESP_OK) {
+        mount_release(m);
+        return ESP_ERR_NO_MEM;
     }
 
     /* Named from the slot index, which is unique while the mount lasts, and well
@@ -1599,47 +1701,11 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
     snprintf(m->dev, sizeof(m->dev), "ext%d", idx);
     snprintf(m->mp, sizeof(m->mp), "/ext%d/", idx);
 
-    /*
-     * lwext4 is a 512-byte-sector filesystem, so the adapter's physical block
-     * size is the lower device's read size, at least 512 and rounded up to a
-     * power of two. It also has to divide the device exactly, which any
-     * partition table's view does and which is checked rather than assumed.
-     */
-    uint32_t bs = dev->geometry.read_size;
-    if (bs < 512) {
-        bs = 512;
-    }
-    for (uint32_t p = 512; p < bs; p <<= 1) {
-        bs = p << 1;
-    }
-
-    if (bs == 0 || dev->geometry.disk_size % bs != 0) {
-        espix_klog(ESPIX_KLOG_ERROR, TAG,
-                   "%s: %llu bytes is not a whole number of %u-byte blocks",
-                   path, (unsigned long long)dev->geometry.disk_size,
-                   (unsigned)bs);
+    lwext4_port_bdl_config_t cfg;
+    if (!adapter_cfg(dev, read_only, path, &cfg)) {
+        err = ESP_ERR_INVALID_SIZE;
         goto fail_slot;
     }
-
-    const lwext4_port_bdl_config_t cfg = {
-        .physical_block_size = bs,
-        /* PSRAM: USB MSC copies through a DMA buffer of its own. */
-        .buffer_caps      = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
-        .buffer_alignment = bs,
-        /* 64 KB a command: a USB stick's cost is per command, not per byte. */
-        .transfer_buffer_blocks = (64 * 1024) / bs,
-        .read_only        = read_only,
-        /* Conservative, and it costs: every write is handed to the device rather
-         * than left in the adapter. The port says to disable it only when the lower
-         * device already provides the ordering lwext4's journal needs, which USB
-         * MSC does not. */
-        .sync_after_write = !read_only,
-        /* An attestation about the device, not about intent: everything espix
-         * mounts is a real filesystem on real media rather than raw
-         * erase-before-write flash. Not asked of a read-only adapter, but true,
-         * so that enabling writes later is not also a change of claim. */
-        .lower_device_supports_rewrite = true,
-    };
 
 #if CONFIG_ESPIX_FS_EXT4_FAIL_WRITE_ABOVE > 0
     const esp_blockdev_handle_t lower = fail_bd(dev);
@@ -1730,6 +1796,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
             err = ESP_FAIL;
             goto fail_mount;
         }
+        (void)ext4_cache_write_back(m->mp, true);
 
         /*
          * Said out loud, once, because this is the one place espix's own code ends
@@ -1764,6 +1831,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
                               owner_uid, owner_gid);
     if (err != ESP_OK) {
         if (!read_only) {
+            (void)ext4_cache_write_back(m->mp, false);
             (void)ext4_journal_stop(m->mp);
         }
         ext4_umount(m->mp);
@@ -1776,7 +1844,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
 #endif
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "mounted %s at %s (%u-byte blocks)",
-               m->dev, path, (unsigned)bs);
+               m->dev, path, (unsigned)cfg.physical_block_size);
     return ESP_OK;
 
 fail_mount:
@@ -1831,6 +1899,17 @@ esp_err_t espix_fs_unmount_ext(const char *path)
 
         espix_klog(ESPIX_KLOG_INFO, TAG, "unmounted %s", path);
         return ESP_OK;
+    }
+
+    if (!m->read_only) {
+        /* A failed flush leaves the journal marked for replay, holding what it lost. */
+        int jrc = ext4_cache_write_back(m->mp, false);
+        if (jrc == EOK) {
+            jrc = ext4_journal_stop(m->mp);
+        }
+        if (jrc != EOK) {
+            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: closing the journal: %d", path, jrc);
+        }
     }
 
     const int rc = ext4_umount(m->mp);

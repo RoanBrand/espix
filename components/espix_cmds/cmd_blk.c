@@ -659,6 +659,29 @@ static esp_err_t mount_by_type(const char *fstype, const char *path,
     return espix_fs_mount_fat(path, dev, uid, gid);
 }
 
+/* A read-only ext mount replays first, through a writable view of its own. */
+static esp_err_t replay_by_type(const char *fstype, const char *path,
+                                esp_blockdev_handle_t disk, const espix_usb_part_t *part,
+                                bool readonly)
+{
+#if CONFIG_ESPIX_FS_EXT4
+    if (readonly && espix_usb_fstype_is_ext(fstype)) {
+        esp_blockdev_handle_t dev = disk;
+        if (part != NULL &&
+            espix_fs_partition_view(disk, part->start, part->size, false, &dev) != ESP_OK) {
+            return ESP_FAIL;
+        }
+        const esp_err_t err = espix_fs_ext_replay(path, dev);
+        if (dev != disk) {
+            dev->ops->release(dev);
+        }
+        return err;
+    }
+#endif
+    (void)fstype; (void)path; (void)disk; (void)part; (void)readonly;
+    return ESP_OK;
+}
+
 static esp_err_t unmount_by_type(const char *fstype, const char *path)
 {
 #if CONFIG_ESPIX_FS_EXT4
@@ -1001,6 +1024,12 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
 
     esp_blockdev_handle_t view = NULL;
     esp_blockdev_handle_t dev  = disk_bdl;
+
+    if (replay_by_type(fstype, path, disk_bdl, part, readonly) != ESP_OK) {
+        espix_eprintf(s, "mount: %s: its journal cannot be replayed; dmesg says why\n",
+                      devname);
+        return 1;
+    }
 
     /*
      * A view whenever a partition needs slicing *or* the mount is read-only.
@@ -1439,6 +1468,10 @@ static void fstab_mount(const espix_usb_dev_t *disk,
 
     esp_blockdev_handle_t view = NULL;
     esp_blockdev_handle_t dev  = disk_bdl;
+
+    if (replay_by_type(fstype, path, disk_bdl, part, readonly) != ESP_OK) {
+        return;
+    }
 
     /* The same rule as cmd_mount: a view for a partition, and for a read-only
      * mount on a whole disk, so the flag lands on a handle espix owns. */
