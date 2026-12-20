@@ -1253,7 +1253,12 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
         mode_t   mode = 0;
         uint16_t uid  = 0;
         uint16_t gid  = 0;
-        espix_fs_mode_owner(p, st, &mode, &uid, &gid);
+        /* An undecidable mode fails the stat, as Linux's ENOMEM does, rather than guessing 0644. */
+        const int merr = espix_fs_mode_owner(p, st, &mode, &uid, &gid);
+        if (merr < 0) {
+            errno = -merr;
+            return -1;
+        }
         st->st_mode = (st->st_mode & ~(mode_t)ESPIX_MODE_BITS) | (mode & ESPIX_MODE_BITS);
 
         /*

@@ -67,7 +67,7 @@
  * -- acceptable because LittleFS caches the block, and because a stored mode
  * short-circuits it entirely.
  */
-static bool looks_executable(const char *abs_path)
+static int looks_executable(const char *abs_path)
 {
     /*
      * Privileged, and it has to be.
@@ -86,8 +86,9 @@ static bool looks_executable(const char *abs_path)
     FILE *f = fopen(abs_path, "rb");
     espix_fs_priv_end();
 
+    /* Out of memory or descriptors: the answer is unknown, not "not a program". */
     if (f == NULL) {
-        return false;
+        return (errno == ENOMEM || errno == EMFILE || errno == ENFILE) ? -errno : 0;
     }
 
     char         magic[4] = { 0 };
@@ -97,7 +98,7 @@ static bool looks_executable(const char *abs_path)
     return got == sizeof(magic) && memcmp(magic, "\177ELF", sizeof(magic)) == 0;
 }
 
-static mode_t mode_from_rule(const char *abs_path, const struct stat *st)
+static mode_t mode_from_rule(const char *abs_path, const struct stat *st, int *probe_err)
 {
     if (S_ISDIR(st->st_mode)) {
         /*
@@ -120,7 +121,11 @@ static mode_t mode_from_rule(const char *abs_path, const struct stat *st)
         }
         return 0755;
     }
-    return looks_executable(abs_path) ? 0755 : 0644;
+    const int elf = looks_executable(abs_path);
+    if (elf < 0 && probe_err != NULL) {
+        *probe_err = elf;
+    }
+    return (elf > 0) ? 0755 : 0644;
 }
 
 static espix_fs_owner_rule_t s_owner_rule;
@@ -190,7 +195,7 @@ static esp_err_t attr_read(const char *abs_path, espix_fs_posix_attr_t *out)
 
 /* Everything the rules say about a path, with nothing stored. */
 static void attr_from_rule(const char *abs_path, const struct stat *st,
-                           espix_fs_posix_attr_t *out)
+                           espix_fs_posix_attr_t *out, int *probe_err)
 {
     /* Locals, then assign: the attribute is packed, so its members have no
      * address that can safely be taken. */
@@ -198,7 +203,7 @@ static void attr_from_rule(const char *abs_path, const struct stat *st,
     uint16_t gid = 0;
     owner_from_rule(abs_path, &uid, &gid);
 
-    out->mode = (uint16_t)mode_from_rule(abs_path, st);
+    out->mode = (uint16_t)mode_from_rule(abs_path, st, probe_err);
     out->uid  = uid;
     out->gid  = gid;
 }
@@ -221,7 +226,7 @@ static void attr_from_rule(const char *abs_path, const struct stat *st,
  * rules first means the fields nobody is changing keep the values they had.
  */
 static bool attr_effective(const char *abs_path, const struct stat *st,
-                           espix_fs_posix_attr_t *out)
+                           espix_fs_posix_attr_t *out, int *probe_err)
 {
     if (espix_vfs_metadata(abs_path) == ESPIX_FS_META_LOWER && st != NULL) {
         out->mode = (uint16_t)(st->st_mode & ESPIX_MODE_BITS);
@@ -233,7 +238,7 @@ static bool attr_effective(const char *abs_path, const struct stat *st,
     if (attr_read(abs_path, out) == ESP_OK) {
         return true;
     }
-    attr_from_rule(abs_path, st, out);
+    attr_from_rule(abs_path, st, out, probe_err);
     return false;
 }
 
@@ -297,7 +302,7 @@ static esp_err_t attr_store(const char *abs_path, const struct stat *st,
     }
 
     espix_fs_posix_attr_t rule;
-    attr_from_rule(abs_path, st, &rule);
+    attr_from_rule(abs_path, st, &rule, NULL);
 
     if (attr->mode == rule.mode && attr->uid == rule.uid &&
         attr->gid == rule.gid) {
@@ -342,7 +347,7 @@ mode_t espix_fs_mode(const char *abs_path, const struct stat *st)
     }
 
     espix_fs_posix_attr_t attr;
-    (void)attr_effective(abs_path, st, &attr);
+    (void)attr_effective(abs_path, st, &attr, NULL);
     return (mode_t)(attr.mode & ESPIX_MODE_BITS);
 }
 
@@ -368,7 +373,7 @@ void espix_fs_owner(const char *abs_path, const struct stat *st,
     }
 
     espix_fs_posix_attr_t attr;
-    (void)attr_effective(abs_path, st, &attr);
+    (void)attr_effective(abs_path, st, &attr, NULL);
 
     if (uid != NULL) {
         *uid = attr.uid;
@@ -378,29 +383,31 @@ void espix_fs_owner(const char *abs_path, const struct stat *st,
     }
 }
 
-void espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mode,
-                         uint16_t *uid, uint16_t *gid)
+int espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mode,
+                        uint16_t *uid, uint16_t *gid)
 {
     struct stat           own;
     espix_fs_posix_attr_t attr = { 0 };
     mode_t                dev_mode;
+    int                   probe_err = 0;
 
     *mode = 0;
     *uid  = 0;
     *gid  = 0;
     if (abs_path == NULL) {
-        return;
+        return 0;
     }
     if (st == NULL) {
         if (stat(abs_path, &own) != 0) {
-            return;
+            return -errno;
         }
         st = &own;
     }
-    (void)attr_effective(abs_path, st, &attr);
+    (void)attr_effective(abs_path, st, &attr, &probe_err);
     *mode = espix_synth_mode(abs_path, &dev_mode) ? dev_mode : (mode_t)(attr.mode & ESPIX_MODE_BITS);
     *uid  = attr.uid;
     *gid  = attr.gid;
+    return probe_err;
 }
 
 bool espix_fs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid)
@@ -451,7 +458,7 @@ esp_err_t espix_fs_chmod(const char *abs_path, mode_t mode)
     }
 
     espix_fs_posix_attr_t attr;
-    (void)attr_effective(abs_path, &st, &attr);
+    (void)attr_effective(abs_path, &st, &attr, NULL);
     attr.mode = (uint16_t)mode;
 
     return attr_store(abs_path, &st, &attr);
@@ -506,7 +513,7 @@ esp_err_t espix_fs_chown(const char *abs_path, uint16_t uid, uint16_t gid)
     }
 
     espix_fs_posix_attr_t attr;
-    (void)attr_effective(abs_path, &st, &attr);
+    (void)attr_effective(abs_path, &st, &attr, NULL);
 
     if (uid != ESPIX_FS_KEEP_ID) {
         attr.uid = uid;
