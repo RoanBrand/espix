@@ -8,6 +8,8 @@
  *   ext4test IMG ls DIR       count DIR's entries
  *   ext4test IMG rm PATH      remove a file
  *   ext4test IMG verify       re-read the workload's surviving files and check them
+ *   ext4test IMG verify-cut K after a cut: the first K steps intact, none after K+1
+ * EXT4_WB=1 holds lwext4's write-back cache for the whole mount.
  */
 #include <ext4.h>
 #include <ext4_blockdev.h>
@@ -71,6 +73,16 @@ static struct ext4_blockdev s_cut_dev = { .bdif = &s_cut_if };
 
 #define MP "/mp/"
 
+
+/* A step finished before any write was dropped must survive the cut. */
+/* Printed as it lands: lwext4 can abort on a block the cut dropped. */
+#define STEP(call) do { call; s_step++; \
+	if (s_cut && s_writes <= s_cut) { s_durable = s_step; printf("durable %u\n", s_durable); fflush(stdout); } \
+	if (getenv("EXT4_TRACE")) printf("step %u done at write %llu\n", s_step, (unsigned long long)s_writes); } while (0)
+
+static int s_wb;
+static uint32_t s_step, s_durable;
+
 static void die(const char *what, int r)
 {
 	fprintf(stderr, "ext4test: %s: %d\n", what, r);
@@ -104,10 +116,14 @@ static void mount_rw(const char *img)
 		die("no journal", -1);
 	CHECK(ext4_recover(MP));
 	CHECK(ext4_journal_start(MP));
+	if (s_wb)
+		CHECK(ext4_cache_write_back(MP, true));
 }
 
 static void umount_rw(void)
 {
+	if (s_wb)
+		CHECK(ext4_cache_write_back(MP, false));
 	CHECK(ext4_journal_stop(MP));
 	CHECK(ext4_umount(MP));
 }
@@ -171,33 +187,41 @@ static void workload(void)
 
 	for (int d = 0; d < 5; d++) {
 		snprintf(p, sizeof(p), MP "d%d", d);
-		CHECK(ext4_dir_mk(p));
+		STEP(CHECK(ext4_dir_mk(p)));
 		for (int i = 0; i < 40; i++) {
 			snprintf(p, sizeof(p), MP "d%d/f%03d", d, i);
-			put(p, size_of(d, i));
+			STEP(put(p, size_of(d, i)));
 		}
 	}
-	fragmented(MP "frag-a", MP "frag-b", 2u << 20);
-	CHECK(ext4_dir_mk(MP "big"));
+	STEP(fragmented(MP "frag-a", MP "frag-b", 2u << 20));
+	STEP(CHECK(ext4_dir_mk(MP "big")));
 	for (int i = 0; i < 300; i++) {
 		snprintf(p, sizeof(p), MP "big/entry-with-a-longer-name-%04d", i);
-		put(p, 0);
+		STEP(put(p, 0));
 	}
-	CHECK(ext4_frename(MP "d1/f005", MP "d2/g005"));
+	STEP(CHECK(ext4_frename(MP "d1/f005", MP "d2/g005")));
 	for (int i = 10; i < 20; i++) {
 		snprintf(p, sizeof(p), MP "d3/f%03d", i);
-		CHECK(ext4_fremove(p));
+		STEP(CHECK(ext4_fremove(p)));
 	}
 	snprintf(p, sizeof(p), MP "d4/f020");
 	ext4_file f;
-	CHECK(ext4_fopen(&f, p, "r+b"));
-	CHECK(ext4_ftruncate(&f, 1000));
-	CHECK(ext4_fclose(&f));
-	CHECK(ext4_fsymlink("d0/f001", MP "link"));
+	STEP(CHECK(ext4_fopen(&f, p, "r+b")); CHECK(ext4_ftruncate(&f, 1000)); CHECK(ext4_fclose(&f)));
+	STEP(CHECK(ext4_fsymlink("d0/f001", MP "link")));
 	snprintf(p, sizeof(p), MP "d0/f002");
 	snprintf(q, sizeof(q), MP "d0/h002");
-	CHECK(ext4_flink(p, q));
+	STEP(CHECK(ext4_flink(p, q)));
 }
+
+/* Step numbers, in workload() order. */
+#define ST_PUT(d, i)	((d) * 41 + 1 + (i))
+#define ST_FRAG		205
+#define ST_BIG(i)	(207 + (i))
+#define ST_RENAME	507
+#define ST_RM(i)	(508 + (i) - 10)
+#define ST_TRUNC	518
+#define ST_LINK		520
+#define ST_ALL		521
 
 static int check_file(const char *path, const char *origin, uint64_t size)
 {
@@ -258,6 +282,54 @@ static int verify(void)
 	return bad;
 }
 
+static int exists(const char *path)
+{
+	ext4_file f;
+
+	if (ext4_fopen(&f, path, "rb") != EOK)
+		return 0;
+	ext4_fclose(&f);
+	return 1;
+}
+
+/* Steps before k done, step k maybe in part, steps after k never reached the disk. */
+static int verify_cut(uint32_t k)
+{
+	char p[96];
+	int bad = 0;
+#define WANT(cond, ...) do { if (!(cond)) { printf(__VA_ARGS__); printf("\n"); bad++; } } while (0)
+#define STATE(st, done, absent) do { if ((st) < k) { done; } else if ((st) > k) { absent; } } while (0)
+
+	for (int d = 0; d < 5; d++)
+		for (int i = 0; i < 40; i++) {
+			uint32_t st = ST_PUT(d, i), want = size_of(d, i), mod = 0;
+			char kind = 0;
+			snprintf(p, sizeof(p), MP "d%d/f%03d", d, i);
+			if (d == 1 && i == 5) mod = ST_RENAME, kind = 'm';
+			if (d == 3 && i >= 10 && i < 20) mod = ST_RM(i), kind = 'r';
+			if (d == 4 && i == 20) mod = ST_TRUNC, kind = 't';
+			if (st > k) { WANT(!exists(p), "%s exists, step %u after the cut", p, st); continue; }
+			if (st == k || (mod && mod == k)) continue;
+			if (mod && mod < k) {
+				if (kind == 'r') { WANT(!exists(p), "%s not removed", p); continue; }
+				if (kind == 'm') { WANT(!exists(p), "%s not renamed away", p); WANT(!check_file(MP "d2/g005", p, want), "d2/g005 bad"); continue; }
+				want = 1000;
+			}
+			int r = check_file(p, p, want);
+			WANT(r == 0, "%s: %d (step %u, cut in step %u)", p, r, st, k);
+		}
+	STATE(ST_FRAG,
+	      WANT(!check_file(MP "frag-a", MP "frag-a", 2u << 20) && !check_file(MP "frag-b", MP "frag-b", 2u << 20), "frag bad"),
+	      WANT(!exists(MP "frag-a"), "frag-a exists"));
+	for (int i = 0; i < 300; i++) {
+		snprintf(p, sizeof(p), MP "big/entry-with-a-longer-name-%04d", i);
+		STATE(ST_BIG(i), WANT(exists(p), "%s missing", p), WANT(!exists(p), "%s exists", p));
+	}
+	STATE(ST_LINK, WANT(!check_file(MP "d0/h002", MP "d0/f002", size_of(0, 2)), "d0/h002 bad"),
+	      WANT(!exists(MP "d0/h002"), "d0/h002 exists"));
+	return bad;
+}
+
 static int count_entries(const char *dir)
 {
 	ext4_dir d;
@@ -276,13 +348,18 @@ int main(int argc, char **argv)
 		return 2;
 	const char *img = argv[1], *cmd = argv[2];
 
+	s_wb = getenv("EXT4_WB") != NULL;
+
 	if (strcmp(cmd, "work") == 0) {
 		s_cut = (argc > 3) ? strtoull(argv[3], NULL, 10) : 0;
 		mount_rw(img);
 		workload();
+		if (s_step != ST_ALL)
+			die("step count", (int)s_step);
 		if (s_cut) {
-			printf("cut after %llu of %llu writes\n",
-			       (unsigned long long)s_cut, (unsigned long long)s_writes);
+			printf("cut after %llu of %llu writes, %u of %u steps durable\n",
+			       (unsigned long long)s_cut, (unsigned long long)s_writes,
+			       s_durable, s_step);
 			return 0;
 		}
 		umount_rw();
@@ -299,6 +376,13 @@ int main(int argc, char **argv)
 		int bad = verify();
 		umount_rw();
 		printf("verify: %d bad\n", bad);
+		return bad != 0;
+	}
+	if (strcmp(cmd, "verify-cut") == 0 && argc > 3) {
+		mount_rw(img);
+		int bad = verify_cut((uint32_t)strtoul(argv[3], NULL, 10));
+		umount_rw();
+		printf("verify-cut: %d bad\n", bad);
 		return bad != 0;
 	}
 	if (strcmp(cmd, "ls") == 0 && argc > 3) {
