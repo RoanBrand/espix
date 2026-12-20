@@ -646,30 +646,8 @@ static esp_err_t do_read(sftp_t *s, uint32_t id, ssh_buf_t *in)
         return send_status(s, id, SSH_FX_FAILURE, "malformed read");
     }
 
-    /*
-     * The transfer path is stdio, and stdio's seek is 32 bits: fseek() takes a
-     * long, and fseeko() is in the prebuilt libc, compiled when off_t was 32 bits
-     * -- so calling it with a 64-bit off_t would hand it half a value. Seeking the
-     * descriptor instead is not a fix either: the FILE's buffer would be left
-     * holding the old position, and the next fread would return the wrong bytes
-     * without an error.
-     *
-     * So an offset past 4 GiB is refused rather than served from a truncated one.
-     * That is what used to happen, silently, and it would be worse now that
-     * everything else reports the real size. The fix is to move these handlers off
-     * FILE* and onto the descriptors, where espix's own 64-bit lseek applies.
-     * docs/KNOWN-ISSUES.md has it.
-     */
-    if (off_hi != 0) {
-        return send_status(s, id, SSH_FX_FAILURE,
-                           "offset beyond 4 GiB (transfer path is 32-bit)");
-    }
     if (want > SFTP_READ_MAX) {
         want = SFTP_READ_MAX;
-    }
-
-    if (fseek(h->file, (long)offset, SEEK_SET) != 0) {
-        return send_status(s, id, SSH_FX_FAILURE, "seek failed");
     }
 
     ssh_buf_t b;
@@ -679,17 +657,16 @@ static esp_err_t do_read(sftp_t *s, uint32_t id, ssh_buf_t *in)
 
     /* Read straight into the packet, after the length word we are about to
      * fill in, so the file's bytes are never copied twice. */
-    uint8_t     *data = b.buf + b.len + sizeof(uint32_t);
-    const size_t room = b.cap - b.len - sizeof(uint32_t);
-    const size_t got  = fread(data, 1, (want < room) ? want : room, h->file);
+    /* The descriptor at the request's 64-bit offset, not the FILE: stdio seeks in 32 bits. */
+    uint8_t      *data = b.buf + b.len + sizeof(uint32_t);
+    const size_t  room = b.cap - b.len - sizeof(uint32_t);
+    const off_t   at   = (off_t)(((uint64_t)off_hi << 32) | offset);
+    const ssize_t got  = pread(fileno(h->file), data, (want < room) ? want : room, at);
 
+    if (got < 0) {
+        return send_status(s, id, SSH_FX_FAILURE, "read failed");
+    }
     if (got == 0) {
-        /* A read error and an end of file look the same in the count, and
-         * reporting the error as EOF hands the client a silently truncated
-         * file (R-P7.2). */
-        if (ferror(h->file)) {
-            return send_status(s, id, SSH_FX_FAILURE, "read failed");
-        }
         return send_status(s, id, SSH_FX_EOF, "end of file");
     }
 
@@ -749,13 +726,9 @@ static size_t write_begin(sftp_t *s, uint8_t *pkt, size_t avail, size_t plen)
         s->w_error = "inconsistent write length";
     } else if (h == NULL || h->file == NULL) {
         s->w_error = "bad handle";
-    } else if (off_hi != 0) {
-        /* Refused rather than truncated, for the reason the read handler gives:
-         * the transfer path's seek is stdio's, and stdio's is 32 bits. */
-        s->w_error = "offset beyond 4 GiB (transfer path is 32-bit)";
     } else {
         s->w_fd  = fileno(h->file);
-        s->w_off = (off_t)offset;
+        s->w_off = (off_t)(((uint64_t)off_hi << 32) | offset);
         if (s->w_buf == NULL) {
             s->w_buf = heap_caps_malloc(SFTP_WRITE_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         }
