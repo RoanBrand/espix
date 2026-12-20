@@ -663,8 +663,21 @@ then replays it over whatever the block holds next. With the write-back cache
 held, a freed extent block reused for file data came back as an extent header
 after replay, in 39 of 40 random-workload cuts (`tools/ext4-host`, `random`).
 
-**espix:** `tools/lwext4-revoke.patch` revokes whenever the journal tracks the
-block, as JBD2 does.
+**espix:** `tools/lwext4-journal-replay.patch` revokes whenever the journal
+tracks the block, as JBD2 does.
+**Upstream:** not reported.
+
+### A full journal reuses its log before the tail is on disk
+
+When the journal fills, `jbd_journal_alloc_block()` checkpoints the oldest
+transaction and moves the tail in memory, then reuses the space. The journal
+superblock is not written, so on disk the tail points into overwritten log, and
+a crash replays nothing while the held metadata is lost. Write-through rarely
+reaches this path; with the write-back cache held, a crash after a long run lost
+files every time.
+
+**espix:** `tools/lwext4-journal-replay.patch` writes the journal superblock
+when a checkpoint moves the tail, before its space is reused.
 **Upstream:** not reported.
 
 ### The journal asserts that its reads succeed
