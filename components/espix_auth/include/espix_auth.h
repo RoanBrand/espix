@@ -105,15 +105,9 @@ esp_err_t espix_auth_set_password(const char *user, const char *password);
 
 esp_err_t espix_auth_lookup(const char *user, espix_user_t *out);
 
-/*
- * The account owning `uid`, or NULL if no record claims it.
- *
- * Returns a pointer into a small internal cache rather than a copy, because the
- * caller is `ls -l` rendering a column per entry and re-reading /etc/passwd for
- * every line of a directory listing would be absurd. Not reentrant, and not to
- * be held across anything that might change the file.
- */
-const char *espix_auth_name_for_uid(espix_uid_t uid);
+/* The name of the account owning `uid`, copied into `out`; false if no record claims it.
+ * Answered from a cache over /etc/passwd, since `ls -l` asks once per entry. */
+bool espix_auth_name_for_uid(espix_uid_t uid, char *out, size_t len);
 
 /*
  * Every group `user` belongs to: the primary from their account record, then
@@ -129,9 +123,9 @@ size_t espix_auth_groups(const char *user, espix_gid_t *out, size_t max);
  * `chgrp somegroup` needs. */
 bool espix_auth_group_id(const char *name, espix_gid_t *out);
 
-/* The name of a group id, or NULL if no group claims it. Cached, and not
- * reentrant, like espix_auth_name_for_uid(). */
-const char *espix_auth_group_name(espix_gid_t gid);
+/* The name of a group id, copied into `out`; false if no group claims it. Cached,
+ * like espix_auth_name_for_uid(). */
+bool espix_auth_group_name(espix_gid_t gid, char *out, size_t len);
 
 /* Membership by name, which is what a `%group` line in /etc/sudoers needs. */
 bool espix_auth_in_group(const char *user, const char *group);

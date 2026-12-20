@@ -24,6 +24,8 @@
 #include <string.h>
 
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "mbedtls/platform_util.h"   /* mbedtls_platform_zeroize */
 #include "psa/crypto.h"
 
@@ -128,11 +130,39 @@ static char        s_group_cache[ESPIX_USER_MAX];
 static espix_gid_t s_group_cache_gid;
 static bool        s_group_cache_valid;
 
+/* One lock for the caches and the table they fill; recursive, as the owner rule runs inside stat(). */
+static SemaphoreHandle_t s_cache_lock;
+static portMUX_TYPE      s_cache_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void cache_lock(void)
+{
+    if (s_cache_lock == NULL) {
+        SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutex();
+        portENTER_CRITICAL(&s_cache_mux);
+        if (s_cache_lock == NULL) {
+            s_cache_lock = m;
+            m = NULL;
+        }
+        portEXIT_CRITICAL(&s_cache_mux);
+        if (m != NULL) {
+            vSemaphoreDelete(m);
+        }
+    }
+    xSemaphoreTakeRecursive(s_cache_lock, portMAX_DELAY);
+}
+
+static void cache_unlock(void)
+{
+    xSemaphoreGiveRecursive(s_cache_lock);
+}
+
 static void cache_invalidate(void)
 {
+    cache_lock();
     s_accounts_valid    = false;
     s_name_cache_valid  = false;
     s_group_cache_valid = false;
+    cache_unlock();
 }
 
 /* ------------------------------------------------------------------ */
@@ -873,24 +903,28 @@ static void accounts_refresh(void)
     free(recs);
 }
 
-const char *espix_auth_name_for_uid(espix_uid_t uid)
+bool espix_auth_name_for_uid(espix_uid_t uid, char *out, size_t len)
 {
-    if (s_name_cache_valid && s_name_cache_uid == uid) {
-        return s_name_cache;
-    }
+    bool found = false;
 
-    accounts_refresh();
-
-    for (size_t i = 0; i < s_account_count; i++) {
-        if (s_accounts[i].uid == uid) {
-            strlcpy(s_name_cache, s_accounts[i].name, sizeof(s_name_cache));
-            s_name_cache_uid   = uid;
-            s_name_cache_valid = true;
-            return s_name_cache;
+    cache_lock();
+    if (!(s_name_cache_valid && s_name_cache_uid == uid)) {
+        accounts_refresh();
+        for (size_t i = 0; i < s_account_count; i++) {
+            if (s_accounts[i].uid == uid) {
+                strlcpy(s_name_cache, s_accounts[i].name, sizeof(s_name_cache));
+                s_name_cache_uid   = uid;
+                s_name_cache_valid = true;
+                break;
+            }
         }
     }
-
-    return NULL;
+    if (s_name_cache_valid && s_name_cache_uid == uid) {
+        strlcpy(out, s_name_cache, len);
+        found = true;
+    }
+    cache_unlock();
+    return found;
 }
 
 /*
@@ -905,10 +939,11 @@ const char *espix_auth_name_for_uid(espix_uid_t uid)
  */
 static bool owner_rule(const char *abs_path, uint16_t *uid, uint16_t *gid)
 {
-    accounts_refresh();
-
     size_t best  = 0;
     bool   found = false;
+
+    cache_lock();
+    accounts_refresh();
 
     for (size_t i = 0; i < s_account_count; i++) {
         const size_t len = strlen(s_accounts[i].home);
@@ -920,6 +955,7 @@ static bool owner_rule(const char *abs_path, uint16_t *uid, uint16_t *gid)
             found  = true;
         }
     }
+    cache_unlock();
 
     return found;
 }
@@ -1033,7 +1069,7 @@ static bool member_of(const char *members, const char *user)
     return false;
 }
 
-const char *espix_auth_group_name(espix_gid_t gid)
+bool espix_auth_group_name(espix_gid_t gid, char *out, size_t len)
 {
     /*
      * File scope, not function statics, so cache_invalidate() can reach it.
@@ -1042,29 +1078,25 @@ const char *espix_auth_group_name(espix_gid_t gid)
      * followed by `groupadd other` reuses the same gid, and `ls -l` went on
      * printing the group that no longer existed.
      */
-    if (s_group_cache_valid && s_group_cache_gid == gid) {
-        return s_group_cache;
-    }
-
-    group_t *g = calloc(MAX_GROUPS, sizeof(*g));
-    if (g == NULL) {
-        return NULL;
-    }
-
-    const size_t count = groups_load(g, MAX_GROUPS);
-    const char  *found = NULL;
-
-    for (size_t i = 0; i < count; i++) {
-        if (g[i].gid == gid) {
-            strlcpy(s_group_cache, g[i].name, sizeof(s_group_cache));
-            s_group_cache_gid   = gid;
-            s_group_cache_valid = true;
-            found               = s_group_cache;
-            break;
+    cache_lock();
+    if (!(s_group_cache_valid && s_group_cache_gid == gid)) {
+        group_t *g = calloc(MAX_GROUPS, sizeof(*g));
+        const size_t count = (g != NULL) ? groups_load(g, MAX_GROUPS) : 0;
+        for (size_t i = 0; i < count; i++) {
+            if (g[i].gid == gid) {
+                strlcpy(s_group_cache, g[i].name, sizeof(s_group_cache));
+                s_group_cache_gid   = gid;
+                s_group_cache_valid = true;
+                break;
+            }
         }
+        free(g);
     }
-
-    free(g);
+    const bool found = s_group_cache_valid && s_group_cache_gid == gid;
+    if (found) {
+        strlcpy(out, s_group_cache, len);
+    }
+    cache_unlock();
     return found;
 }
 

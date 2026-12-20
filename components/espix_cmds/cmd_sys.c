@@ -1739,13 +1739,14 @@ static int cmd_id(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    const char *uname = espix_auth_name_for_uid(s->uid);
-    char        ubuf[ESPIX_USER_MAX];
-    strlcpy(ubuf, (uname != NULL) ? uname : s->user, sizeof(ubuf));
+    char ubuf[ESPIX_USER_MAX];
+    if (!espix_auth_name_for_uid(s->uid, ubuf, sizeof(ubuf))) {
+        strlcpy(ubuf, s->user, sizeof(ubuf));
+    }
 
-    const char *gname = espix_auth_group_name(s->gid);
-    if (gname == NULL) {
-        gname = ubuf;
+    char gname[ESPIX_USER_MAX];
+    if (!espix_auth_group_name(s->gid, gname, sizeof(gname))) {
+        strlcpy(gname, ubuf, sizeof(gname));
     }
 
     if (want_u && by_name) {
@@ -1760,9 +1761,9 @@ static int cmd_id(espix_session_t *s, int argc, char **argv)
         espix_printf(s, "uid=%u(%s) gid=%u(%s)", (unsigned)s->uid, ubuf, (unsigned)s->gid, gname);
         /* The supplementary groups, as Linux's id lists them: an unnamed one as its number alone. */
         for (int i = 0; i < s->ngroups; i++) {
-            const char *const g = espix_auth_group_name(s->groups[i]);
+            char g[ESPIX_USER_MAX];
             espix_printf(s, "%s%u", (i == 0) ? " groups=" : ",", (unsigned)s->groups[i]);
-            if (g != NULL) {
+            if (espix_auth_group_name(s->groups[i], g, sizeof(g))) {
                 espix_printf(s, "(%s)", g);
             }
         }
@@ -2243,8 +2244,8 @@ static int cmd_groups(espix_session_t *s, int argc, char **argv)
 
     espix_printf(s, "%s :", user);
     for (size_t i = 0; i < n; i++) {
-        const char *name = espix_auth_group_name(gids[i]);
-        if (name != NULL) {
+        char name[ESPIX_USER_MAX];
+        if (espix_auth_group_name(gids[i], name, sizeof(name))) {
             espix_printf(s, " %s", name);
         } else {
             espix_printf(s, " %u", (unsigned)gids[i]);

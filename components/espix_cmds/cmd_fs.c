@@ -144,18 +144,12 @@ typedef struct {
  * `is_group` picks which file to look in. It matters: a gid and a uid are
  * different namespaces, and resolving a group through the account table was
  * only ever right while every gid equalled its uid.
- *
- * Copied out rather than returned by pointer: espix_auth answers from a
- * single-entry cache, so asking about the group would move what the owner
- * pointer refers to.
  */
 static void ls_id_name(uint16_t id, bool is_group, char *out, size_t len)
 {
-    const char *name = is_group ? espix_auth_group_name(id)
-                                : espix_auth_name_for_uid(id);
-    if (name != NULL) {
-        strlcpy(out, name, len);
-    } else {
+    const bool named = is_group ? espix_auth_group_name(id, out, len)
+                                : espix_auth_name_for_uid(id, out, len);
+    if (!named) {
         snprintf(out, len, "%u", (unsigned)id);
     }
 }

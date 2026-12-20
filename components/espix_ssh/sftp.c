@@ -525,11 +525,9 @@ static esp_err_t do_opendir(sftp_t *s, uint32_t id, ssh_buf_t *in)
  * picks the namespace: a gid is not a uid, however alike they look here. */
 static void id_name(uint16_t id, bool is_group, char *out, size_t len)
 {
-    const char *name = is_group ? espix_auth_group_name(id)
-                                : espix_auth_name_for_uid(id);
-    if (name != NULL) {
-        strlcpy(out, name, len);
-    } else {
+    const bool named = is_group ? espix_auth_group_name(id, out, len)
+                                : espix_auth_name_for_uid(id, out, len);
+    if (!named) {
         snprintf(out, len, "%u", (unsigned)id);
     }
 }
@@ -603,10 +601,6 @@ static esp_err_t do_readdir(sftp_t *s, uint32_t id, ssh_buf_t *in)
      * The owner, likewise, rather than the "esp esp" that used to be written
      * here whatever the file said. A uid with no account prints as a number,
      * which is what every other ls does and is more use than a wrong name.
-     *
-     * Copied rather than pointed at: espix_auth_name_for_uid() answers out of a
-     * single-entry cache, so asking it about the group would move the ground
-     * under a pointer still held for the owner.
      */
     uint16_t uid = 0;
     uint16_t gid = 0;

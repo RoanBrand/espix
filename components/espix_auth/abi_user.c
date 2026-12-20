@@ -72,9 +72,9 @@ struct passwd *getpwnam(const char *name)
 
 struct passwd *getpwuid(uid_t uid)
 {
-    const char *name = espix_auth_name_for_uid((espix_uid_t)uid);
+    char name[ESPIX_USER_MAX];
 
-    return (name != NULL) ? getpwnam(name) : NULL;
+    return espix_auth_name_for_uid((espix_uid_t)uid, name, sizeof(name)) ? getpwnam(name) : NULL;
 }
 
 /* Shared body of the two reentrant forms: name and home packed into buf. */
@@ -135,8 +135,9 @@ int getpwuid_r(uid_t uid, struct passwd *pwd, char *buf, size_t buflen,
     }
     *result = NULL;
 
-    const char *name = espix_auth_name_for_uid((espix_uid_t)uid);
-    if (name == NULL || espix_auth_lookup(name, &u) != ESP_OK) {
+    char name[ESPIX_USER_MAX];
+    if (!espix_auth_name_for_uid((espix_uid_t)uid, name, sizeof(name)) ||
+        espix_auth_lookup(name, &u) != ESP_OK) {
         return 0;
     }
     return pw_fill_r(&u, pwd, buf, buflen, result);
@@ -167,9 +168,9 @@ struct group *getgrnam(const char *name)
 
 struct group *getgrgid(gid_t gid)
 {
-    const char *name = espix_auth_group_name((espix_gid_t)gid);
+    char name[ESPIX_USER_MAX];
 
-    return (name != NULL) ? getgrnam(name) : NULL;
+    return espix_auth_group_name((espix_gid_t)gid, name, sizeof(name)) ? getgrnam(name) : NULL;
 }
 
 static int gr_fill_r(const char *name, espix_gid_t gid, struct group *grp,
@@ -220,8 +221,8 @@ int getgrgid_r(gid_t gid, struct group *grp, char *buf, size_t buflen,
     }
     *result = NULL;
 
-    const char *name = espix_auth_group_name((espix_gid_t)gid);
-    if (name == NULL) {
+    char name[ESPIX_USER_MAX];
+    if (!espix_auth_group_name((espix_gid_t)gid, name, sizeof(name))) {
         return 0;
     }
     return gr_fill_r(name, (espix_gid_t)gid, grp, buf, buflen, result);
