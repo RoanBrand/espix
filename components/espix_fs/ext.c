@@ -818,15 +818,7 @@ static void ext_fill_dirent(struct dirent *out, const ext4_direntry *de)
     out->d_name[n] = '\0';
 }
 
-/*
- * One entry, or NULL at the end of the directory.
- *
- * lwext4 cannot say whether it stopped because it ran out of entries or because
- * reading one failed -- ext4_dir_entry_next() returns NULL for both, with no
- * error to check -- so a listing that fails part-way is reported as a shorter
- * listing rather than as an error. Recorded in docs/KNOWN-ISSUES.md; the cure is
- * a change to lwext4, not to this file.
- */
+/* One entry, NULL at the end of the directory, or -1 with errno when it cannot be read further. */
 static int ext_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
                          struct dirent **out)
 {
@@ -838,8 +830,9 @@ static int ext_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
         return -1;
     }
 
+    const ext4_direntry *de = NULL;
     ext_lock();
-    const ext4_direntry *de = ext4_dir_entry_next(&h->dir);
+    const int err = ext4_dir_entry_get(&h->dir, &de);
     if (de != NULL) {
         /* Copied out, not handed back: lwext4 filled the buffer inside the
          * descriptor, and the next call overwrites it. */
@@ -849,6 +842,10 @@ static int ext_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
     ext_unlock();
 
     *out = (de != NULL) ? entry : NULL;
+    if (err != EOK) {
+        errno = err;
+        return -1;
+    }
     return 0;
 }
 

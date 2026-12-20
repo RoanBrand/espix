@@ -43,6 +43,10 @@ same bytes:
   full journal moved its tail in memory only, then reused the space, so the tail
   on disk pointed into overwritten log; the journal superblock is now written
   before the space is.
+- **lwext4-dir-errors.patch** (core). `ext4_dir_entry_next()` returned NULL
+  both at the end of a directory and when a block could not be read, so a
+  listing that failed part-way looked like a shorter directory.
+  `ext4_dir_entry_get()` says which.
 - **lwext4-times.patch** (core). lwext4 never stamped a time: new inodes, writes,
   links and unlinks left them at zero. With a source set by
   ext4_time_source_set(), it stamps the times Linux does; without one it is
@@ -84,6 +88,7 @@ PATCHES = [
      "an unreadable journal copy counts as a failed write does"),
     ("lwext4-journal-replay.patch", "core", "src/ext4_journal.c",
      "espix: always, as JBD2 does."),
+    ("lwext4-dir-errors.patch", "core", "src/ext4.c", "int ext4_dir_entry_get("),
     ("esp_lwext4-extent-csum-seed.patch", "port", "port/lwext4_extent.c",
      "ext4_sb_csum_seed(&inode_ref->fs->sb)"),
     ("esp_lwext4-state-eio.patch", "port", "port/lwext4_port_bdl.c",

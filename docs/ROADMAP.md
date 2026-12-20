@@ -52,10 +52,9 @@ unordered.
   they move with it. That also gives the S31 room for a second kernel, which
   `upgrade` and rollback need. One option beside it: `/etc` kept on flash
   (littlefs), since it decides what starts at boot and how espix behaves, which
-  should hold with the disk unplugged. It waits on ext4 that can carry a root
-  ([Filesystem](#filesystem)): lwext4's listing bug fixed, crash and pull
-  tests, and USB storage throughput measured. FAT has no owners or modes to
-  give a rootfs.
+  should hold with the disk unplugged. ext4 can carry it now: listings report
+  failures, crashes and pulls replay with nothing lost, and a USB stick reads at
+  11 MB/s and writes at 1.6 MB/s. FAT has no owners or modes to give a rootfs.
 
 ## Apps and ports
 

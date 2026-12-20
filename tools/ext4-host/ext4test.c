@@ -356,12 +356,15 @@ static int verify_cut(uint32_t k)
 static int count_entries(const char *dir)
 {
 	ext4_dir d;
-	int n = 0;
+	const ext4_direntry *e;
+	int n = 0, r;
 
 	CHECK(ext4_dir_open(&d, dir));
-	while (ext4_dir_entry_next(&d) != NULL)
+	while ((r = ext4_dir_entry_get(&d, &e)) == EOK && e != NULL)
 		n++;
 	ext4_dir_close(&d);
+	if (r != EOK)
+		printf("listing failed after %d entries: %d\n", n, r);
 	return n;
 }
 

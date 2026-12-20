@@ -1,0 +1,123 @@
+--- a/include/ext4.h
++++ b/include/ext4.h
+@@ -105,6 +105,8 @@
+ 	ext4_direntry de;
+ 	/**@brief   Next entry offset.*/
+ 	uint64_t next_off;
++	/**@brief   espix: an error the next ext4_dir_entry_get() reports.*/
++	int next_err;
+ } ext4_dir;
+ 
+ /********************************MOUNT OPERATIONS****************************/
+@@ -636,9 +638,18 @@
+  *
+  * @param   dir Directory handle.
+  *
+- * @return  Directory entry id (NULL if no entry)*/
++ * @return  Directory entry id (NULL if no entry, or on an error)*/
+ const ext4_direntry *ext4_dir_entry_next(ext4_dir *dir);
+ 
++/**@brief   espix: the next directory entry, telling the end from a failure.
++ *
++ * @param   dir   Directory handle.
++ * @param   entry The entry, or NULL at the end of the directory.
++ *
++ * @return  Standard error code: EOK with NULL at the end, an error when the
++ *          directory could not be read past the last entry returned.*/
++int ext4_dir_entry_get(ext4_dir *dir, const ext4_direntry **entry);
++
+ /**@brief   Rewine directory entry offset.
+  *
+  * @param   dir Directory handle.*/
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -3364,6 +3364,7 @@
+ 	EXT4_MP_LOCK(mp);
+ 	r = ext4_generic_open(&dir->f, path, "r", false, 0, 0);
+ 	dir->next_off = 0;
++	dir->next_err = EOK;
+ 	EXT4_MP_UNLOCK(mp);
+ 	return r;
+ }
+@@ -3372,22 +3373,37 @@
+ {
+     return ext4_fclose(&dir->f);
+ }
++
++#define EXT4_DIR_ENTRY_OFFSET_TERM (uint64_t)(-1)
+ 
+ const ext4_direntry *ext4_dir_entry_next(ext4_dir *dir)
+ {
+-#define EXT4_DIR_ENTRY_OFFSET_TERM (uint64_t)(-1)
++	const ext4_direntry *de = NULL;
++
++	(void)ext4_dir_entry_get(dir, &de);
++	return de;
++}
+ 
++int ext4_dir_entry_get(ext4_dir *dir, const ext4_direntry **entry)
++{
+ 	int r;
+ 	uint16_t name_length;
+-	ext4_direntry *de = 0;
+ 	struct ext4_inode_ref dir_inode;
+ 	struct ext4_dir_iter it;
+ 
++	*entry = NULL;
+ 	EXT4_MP_LOCK(dir->f.mp);
+ 
++	/* espix: an error found past the last entry returned is reported once, here. */
++	if (dir->next_err != EOK) {
++		r = dir->next_err;
++		dir->next_err = EOK;
++		EXT4_MP_UNLOCK(dir->f.mp);
++		return r;
++	}
+ 	if (dir->next_off == EXT4_DIR_ENTRY_OFFSET_TERM) {
+ 		EXT4_MP_UNLOCK(dir->f.mp);
+-		return 0;
++		return EOK;
+ 	}
+ 
+ 	r = ext4_fs_get_inode_ref(&dir->f.mp->fs, dir->f.inode, &dir_inode);
+@@ -3397,8 +3413,7 @@
+ 
+ 	r = ext4_dir_iterator_init(&it, &dir_inode, dir->next_off);
+ 	if (r != EOK || !it.curr) {
+-		/* Corrupted entry or no entry at all (e.g. empty directory):
+-		 * either way, there is nothing more to return. */
++		/* The end (an empty directory, say), or an entry that cannot be read. */
+ 		dir->next_off = EXT4_DIR_ENTRY_OFFSET_TERM;
+ 		ext4_fs_put_inode_ref(&dir_inode);
+ 		goto Finish;
+@@ -3416,23 +3431,26 @@
+ 	dir->de.inode_type = ext4_dir_en_get_inode_type(&dir->f.mp->fs.sb,
+ 						      it.curr);
+ 
+-	de = &dir->de;
++	*entry = &dir->de;
+ 
+-	ext4_dir_iterator_next(&it);
+-
++	/* This entry is good; a failure past it is the next call's to report. */
++	r = ext4_dir_iterator_next(&it);
++	dir->next_err = r;
+ 	dir->next_off = it.curr ? it.curr_off : EXT4_DIR_ENTRY_OFFSET_TERM;
++	r = EOK;
+ 
+ 	ext4_dir_iterator_fini(&it);
+ 	ext4_fs_put_inode_ref(&dir_inode);
+ 
+ Finish:
+ 	EXT4_MP_UNLOCK(dir->f.mp);
+-	return de;
++	return r;
+ }
+ 
+ void ext4_dir_entry_rewind(ext4_dir *dir)
+ {
+ 	dir->next_off = 0;
++	dir->next_err = EOK;
+ }
+ 
+ /**

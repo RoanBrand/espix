@@ -702,6 +702,17 @@ superblock write and keeps the mount point.
 write already counts, skips the rollback, and finishes the unmount.
 **Upstream:** not reported.
 
+### A directory listing cannot tell its end from a failure
+
+`ext4_dir_entry_next()` returns NULL at the end of a directory and also when an
+entry or a block cannot be read, so a listing that fails part-way looks like a
+shorter directory.
+
+**espix:** `tools/lwext4-dir-errors.patch` adds `ext4_dir_entry_get()`, which
+returns an error code: EOK and no entry at the end, the error otherwise, reported
+after the last entry that could be read. `ext4_dir_entry_next()` is kept over it.
+**Upstream:** not reported.
+
 ### `lwext4-generic` overflows a 128-byte path
 
 `fs_test/lwext4_generic.c` copies `-i` into `char input_name[128]` with

@@ -157,12 +157,6 @@ Defects the code allows, with nothing yet observed.
 - **An S3 app that faults inside a filesystem call leaves littlefs locked**, and
   every later call into `/` waits. Reboot. The S31 checks an app's buffers first
   and answers EFAULT.
-- **An ext listing cannot tell its end from a failure**: lwext4's
-  `ext4_dir_entry_next()` takes both as the end. A directory a Linux host listed
-  as 300 entries once listed as 226 here, a scattered subset, while FAT and exFAT
-  on the same stick listed all 300. On a PC, 300-entry directories made by
-  e2fsprogs, plain and indexed, list in full with today's lwext4; that volume
-  has not been rechecked. The fix belongs in lwext4.
 - **A read on the 3.1 TB Samsung T9 returns different bytes when repeated**,
   about one in sixteen, near the partition's start just after a mount, reported
   as success. GPT sectors are re-read until two agree; an exFAT directory scan
