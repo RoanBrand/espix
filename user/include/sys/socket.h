@@ -33,15 +33,21 @@ struct linger {
 };
 
 #define AF_UNSPEC 0
+#define AF_UNIX   1     /* Linux's number; socket() refuses it, as espix has no Unix sockets */
+#define AF_LOCAL  AF_UNIX
 #define AF_INET   2
 #define AF_INET6  10
 #define PF_UNSPEC AF_UNSPEC
+#define PF_UNIX   AF_UNIX
+#define PF_LOCAL  AF_UNIX
 #define PF_INET   AF_INET
 #define PF_INET6  AF_INET6
 
-#define SOCK_STREAM   1
-#define SOCK_DGRAM    2
-#define SOCK_RAW      3
+#define SOCK_STREAM    1
+#define SOCK_DGRAM     2
+#define SOCK_RAW       3
+#define SOCK_RDM       4
+#define SOCK_SEQPACKET 5
 #define SOCK_NONBLOCK 0x4000    /* O_NONBLOCK */
 #define SOCK_CLOEXEC  0x40000   /* O_CLOEXEC */
 

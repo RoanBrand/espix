@@ -17,6 +17,19 @@ int clock_gettime(clockid_t clk, struct timespec *ts)
     return 0;
 }
 
+int clock_settime(clockid_t clk, const struct timespec *ts)
+{
+    const struct espix_timespec e = { .sec = ts->tv_sec, .nsec = (int32_t)ts->tv_nsec };
+    return (int)espix_ret(espix_sys2(ESPIX_SYS_CLOCK_SETTIME, clk, &e));
+}
+
+int settimeofday(const struct timeval *tv, const struct timezone *tz)
+{
+    (void)tz;
+    const struct timespec ts = { tv->tv_sec, tv->tv_usec * 1000 };
+    return clock_settime(CLOCK_REALTIME, &ts);
+}
+
 int gettimeofday(struct timeval *tv, void *tz)
 {
     (void)tz;

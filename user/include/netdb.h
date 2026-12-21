@@ -57,6 +57,9 @@ struct hostent {
 #define NI_MAXSERV     32
 #define NI_NUMERICHOST 0x01
 #define NI_NUMERICSERV 0x02
+#define NI_NOFQDN      0x04
+#define NI_NAMEREQD    0x08
+#define NI_DGRAM       0x10
 
 extern int h_errno;
 
@@ -65,6 +68,7 @@ int             getaddrinfo(const char *node, const char *service, const struct 
 void            freeaddrinfo(struct addrinfo *res);
 const char     *gai_strerror(int err);
 struct hostent *gethostbyname(const char *name);
+const char     *hstrerror(int err);
 int             getnameinfo(const struct sockaddr *addr, socklen_t len, char *host, socklen_t hostlen,
                             char *serv, socklen_t servlen, int flags);
 

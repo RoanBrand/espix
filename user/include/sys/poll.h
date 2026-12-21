@@ -26,6 +26,13 @@ typedef unsigned int nfds_t;
 
 int poll(struct pollfd *fds, nfds_t nfds, int timeout);
 
+#if defined(_GNU_SOURCE) || defined(__ESPIX__)
+#include <signal.h>
+#include <time.h>
+/* poll() with the signal mask swapped for the wait, atomically. */
+int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *timeout, const sigset_t *mask);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

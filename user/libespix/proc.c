@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sched.h>
+#include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -177,4 +179,80 @@ int setpriority(int which, id_t who, int prio)
     (void)prio;
     errno = EPERM;
     return -1;
+}
+
+/* What espix holds a process to: its descriptor table, and no core file of its own. */
+static struct rlimit s_rlim[RLIMIT_NLIMITS];
+static bool          s_rlim_set;
+
+static void rlim_init(void)
+{
+    if (s_rlim_set) {
+        return;
+    }
+    for (int i = 0; i < RLIMIT_NLIMITS; i++) {
+        s_rlim[i] = (struct rlimit){ RLIM_INFINITY, RLIM_INFINITY };
+    }
+    s_rlim[RLIMIT_NOFILE] = (struct rlimit){ ESPIX_OPEN_MAX, ESPIX_OPEN_MAX };
+    s_rlim[RLIMIT_CORE]   = (struct rlimit){ 0, 0 };
+    s_rlim_set = true;
+}
+
+int getrlimit(int resource, struct rlimit *rl)
+{
+    if (resource < 0 || resource >= RLIMIT_NLIMITS) {
+        errno = EINVAL;
+        return -1;
+    }
+    rlim_init();
+    *rl = s_rlim[resource];
+    return 0;
+}
+
+int setrlimit(int resource, const struct rlimit *rl)
+{
+    if (resource < 0 || resource >= RLIMIT_NLIMITS || rl->rlim_cur > rl->rlim_max) {
+        errno = EINVAL;
+        return -1;
+    }
+    rlim_init();
+    if (rl->rlim_max > s_rlim[resource].rlim_max) {
+        errno = EPERM;
+        return -1;
+    }
+    s_rlim[resource] = *rl;
+    return 0;
+}
+
+/* Both cores, which any of a process's threads may run on. */
+int sched_getaffinity(pid_t pid, size_t size, cpu_set_t *set)
+{
+    if (pid != 0 && kill(pid, 0) != 0 && errno == ESRCH) {
+        return -1;
+    }
+    if (size < sizeof(*set)) {
+        errno = EINVAL;
+        return -1;
+    }
+    __builtin_memset(set, 0, size);
+    CPU_SET(0, set);
+    CPU_SET(1, set);
+    return 0;
+}
+
+extern char **environ;
+
+int clearenv(void)
+{
+    while (environ != NULL && environ[0] != NULL) {
+        const char *eq = __builtin_strchr(environ[0], '=');
+        const size_t n = (eq != NULL) ? (size_t)(eq - environ[0]) : __builtin_strlen(environ[0]);
+        char name[n + 1];
+        __builtin_memcpy(name, environ[0], n);
+        name[n] = '\0';
+        if (unsetenv(name) != 0) {
+            environ[0] = NULL;
+        }
+    }
+    return 0;
 }

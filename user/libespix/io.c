@@ -2,7 +2,12 @@
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #include <utime.h>
 
@@ -197,4 +202,129 @@ int access(const char *path, int how)
         return -1;
     }
     return 0;
+}
+
+/* Seconds are what UTIME carries; UTIME_OMIT keeps a time by reading it back first. */
+static int set_times(const char *path, const struct timespec ts[2])
+{
+    if (ts == NULL || (ts[0].tv_nsec == UTIME_NOW && ts[1].tv_nsec == UTIME_NOW)) {
+        return utime(path, NULL);
+    }
+    struct stat st;
+    if ((ts[0].tv_nsec == UTIME_OMIT || ts[1].tv_nsec == UTIME_OMIT) && stat(path, &st) != 0) {
+        return -1;
+    }
+    const time_t now = time(NULL);
+    struct utimbuf u;
+    u.actime  = (ts[0].tv_nsec == UTIME_OMIT) ? st.st_atime : (ts[0].tv_nsec == UTIME_NOW) ? now : ts[0].tv_sec;
+    u.modtime = (ts[1].tv_nsec == UTIME_OMIT) ? st.st_mtime : (ts[1].tv_nsec == UTIME_NOW) ? now : ts[1].tv_sec;
+    return utime(path, &u);
+}
+
+int utimensat(int dirfd, const char *path, const struct timespec ts[2], int flags)
+{
+    (void)flags;
+    if (dirfd != AT_FDCWD && path[0] != '/') {
+        errno = ENOSYS;
+        return -1;
+    }
+    return set_times(path, ts);
+}
+
+int utimes(const char *path, const struct timeval tv[2])
+{
+    if (tv == NULL) {
+        return utime(path, NULL);
+    }
+    const struct timespec ts[2] = { { tv[0].tv_sec, tv[0].tv_usec * 1000 }, { tv[1].tv_sec, tv[1].tv_usec * 1000 } };
+    return set_times(path, ts);
+}
+
+int lutimes(const char *path, const struct timeval tv[2])
+{
+    return utimes(path, tv);
+}
+
+/* No descriptor remembers its path, which is all espix sets an owner, a mode or times by. */
+int futimens(int fd, const struct timespec ts[2])
+{
+    (void)fd;
+    (void)ts;
+    errno = ENOSYS;
+    return -1;
+}
+
+int fchmod(int fd, mode_t mode)
+{
+    (void)fd;
+    (void)mode;
+    errno = ENOSYS;
+    return -1;
+}
+
+int fchown(int fd, uid_t uid, gid_t gid)
+{
+    (void)fd;
+    (void)uid;
+    (void)gid;
+    errno = ENOSYS;
+    return -1;
+}
+
+int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)
+{
+    return espix_ret(espix_sys5(ESPIX_SYS_FCHOWNAT, dirfd, path, (long)uid, (long)gid, flags));
+}
+
+int chown(const char *path, uid_t uid, gid_t gid)  { return fchownat(AT_FDCWD, path, uid, gid, 0); }
+int lchown(const char *path, uid_t uid, gid_t gid) { return fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW); }
+
+/* espix's filesystems hold no symbolic links, device nodes or FIFOs. */
+int symlink(const char *target, const char *path)
+{
+    (void)target;
+    (void)path;
+    errno = EPERM;
+    return -1;
+}
+
+int mknod(const char *path, mode_t mode, dev_t dev)
+{
+    (void)path;
+    (void)mode;
+    (void)dev;
+    errno = EPERM;
+    return -1;
+}
+
+void sync(void)
+{
+    (void)espix_sys0(ESPIX_SYS_SYNC);
+}
+
+char *mkdtemp(char *tmpl)
+{
+    const size_t n = strlen(tmpl);
+    if (n < 6 || strcmp(tmpl + n - 6, "XXXXXX") != 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    static const char set[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for (int tries = 0; tries < 100; tries++) {
+        uint8_t r[6];
+        if (getrandom(r, sizeof(r), 0) != (ssize_t)sizeof(r)) {
+            return NULL;
+        }
+        for (int i = 0; i < 6; i++) {
+            tmpl[n - 6 + i] = set[r[i] % (sizeof(set) - 1)];
+        }
+        if (mkdir(tmpl, 0700) == 0) {
+            return tmpl;
+        }
+        if (errno != EEXIST) {
+            return NULL;
+        }
+    }
+    errno = EEXIST;
+    return NULL;
 }

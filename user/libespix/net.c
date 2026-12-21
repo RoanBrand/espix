@@ -274,6 +274,17 @@ const char *gai_strerror(int err)
     return espix_gai_strerror(err);
 }
 
+const char *hstrerror(int err)
+{
+    switch (err) {
+    case HOST_NOT_FOUND: return "Unknown host";
+    case NO_DATA:        return "No address associated with name";
+    case NO_RECOVERY:    return "Unknown server error";
+    case TRY_AGAIN:      return "Host name lookup failure";
+    default:             return "Unknown resolver error";
+    }
+}
+
 struct hostent *gethostbyname(const char *name)
 {
     static struct in_addr addr;
@@ -577,4 +588,14 @@ const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)
         return NULL;
     }
     return strcpy(dst, buf);
+}
+
+int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *tmo, const sigset_t *mask)
+{
+    struct espix_timespec ts;
+    if (tmo != NULL) {
+        ts = (struct espix_timespec){ .sec = tmo->tv_sec, .nsec = (int32_t)tmo->tv_nsec };
+    }
+    const uint32_t m = (mask != NULL) ? (uint32_t)*mask : 0;
+    return (int)espix_ret(espix_sys4(ESPIX_SYS_PPOLL, fds, nfds, tmo ? &ts : NULL, mask ? &m : NULL));
 }

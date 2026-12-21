@@ -183,6 +183,8 @@ fi
 build_lib
 "$root/tools/build-libc.sh" "$target" >/dev/null
 split="$libc/split"
+# main may live in one of the app's archives (BusyBox's does), and the start code that calls it comes later.
+set -- -Wl,-u,main "$@"
 if [[ $target == esp32s31 && $static == yes ]]; then
     # libespix whole, ahead of all of libc; the allocator wrapped, so large blocks are mappings (malloc.c).
     exec "$gcc" "${arch[@]}" "${cflags[@]}" "$@" \
