@@ -206,7 +206,11 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Shell and services
 
-- **Globbing, then `#!` scripts and control flow** ([POSIX.md](POSIX.md#shell)).
+- **A ported `/bin/sh`.** BusyBox runs as a trial (`apps/busybox`): ash on the
+  S31, hush on the S3. Next, `#!` in exec; espix's builtins that stay (`mount`,
+  `ping`, `service`...) listed in `/bin` and run without loading a program;
+  logins on `/bin/sh`; the shell embedded in the kernel image; then espix's
+  command language, history and the builtins BusyBox replaces removed.
 - **Redirection and `VAR=x` with `&`**: open the target into the new process's
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against

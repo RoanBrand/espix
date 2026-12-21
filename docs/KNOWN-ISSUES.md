@@ -53,7 +53,10 @@ of these.
 
 - **The PSRAM heap's free list was found corrupt (S3).** A wild store:
   `tests/run.sh -j 2 --seed 36501` once aborted in about 120 s, repeatably, and
-  on 2026-12-14 ran clean on main (538 passed); the cause was never found. The
+  on 2026-12-14 ran clean on main (538 passed); the cause was never found. One
+  bad free that corrupts this heap has been found and fixed since: a vfork's
+  child allocated from its own arena, and a parent freeing that memory, as hush
+  does, freed it twice. The
   panic landed in whichever task was hot (lwIP, littlefs, mbedtls, FreeRTOS's
   counts), so a watchpoint had no stable target. Ruled out: stack overflow, a
   kill holding the arena lock, stream teardown, PSRAM stacks with the cache off,
@@ -235,6 +238,15 @@ Defects the code allows, with nothing yet observed.
   spawn and reading the image take about 80 ms each.
 - **An SSH key exchange starves apps** for its ~200 ms of CPU: connections run at
   priority 4, apps at 3.
+- **Descriptors are a system-wide budget.** IDF's table holds 40 for everything,
+  sockets included, and 13-15 are free once the board is up; every open file and
+  every pipe end in every process takes one. espix has 16 pipes, 16 open `/dev`
+  and `/proc` files, 32 open ext files and 32 descriptors a process. BusyBox's
+  shell tests, six shells deep, run out: pipes fail with EMFILE and a program
+  cannot be read to exec it.
+- **Resource limits are reported, not enforced**: `getrlimit` gives 32 open files,
+  no core file and no limit on the rest; a lower limit `setrlimit` sets is kept
+  for `getrlimit` and does nothing else.
 
 ## U-mode apps (S31)
 
@@ -243,13 +255,15 @@ An app built with `tools/espix-cc` runs in U-mode in an address space of its own
 
 - **One thread takes a process's signal**, as on Linux; there is no
   `pthread_kill` to another thread, `sigwait`, `sigqueue` or `sigaltstack`.
+- **Each process costs about 8 KB of internal RAM**, its kernel stack: six
+  nested shells took the internal heap's low-water mark to 1-3 KB.
 - **No process-shared mutexes or condition variables**: futexes are private to a
   process, so a waiter on memory a `fork()` shares is never woken from the other
   side. There is no `shm_open`.
 - **A `fork()`'s child inherits no surface, audio stream or directory stream**,
   and a U-mode `exec` of an M-mode program fails with ENOEXEC.
 - **`system()` and `popen()` run a command's words directly** when there is no
-  `/bin/sh`, and espix's shell is not a program yet.
+  `/bin/sh`, and an image has none: BusyBox (`apps/busybox`) is a trial.
 - **A file mapped shared is written back, not shared**: two processes mapping
   one file see their own pages until `msync`, `munmap` or exit. `MAP_FIXED`
   works only above the heap's limit.
@@ -266,6 +280,12 @@ An app built with `tools/espix-cc --target=esp32s3` runs as Linux runs a program
 without an MMU ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)).
 Beyond `fork`, isolation and `MAP_FIXED`:
 
+- **`find -exec` faults in the kernel**: `find . -exec ls {} \;` ends the
+  `find` with a NULL access in a syscall, though `xargs`, `env` and `timeout`
+  start programs the same way and work.
+- **BusyBox's hush tests panic the board**: `./hush run-all hush-arith` in its
+  `shell/hush_test` asserts in `spinlock_acquire` (`lock->count == 0`) in the
+  shell's task, every time. hush's own subshells, pipelines and heredocs work.
 - **LVGL's own statics are shared by every app** (`user/lvgl/liblvgl.shared.esp32s3`):
   a keyboard map set with `lv_keyboard_set_map()` reaches every app, and
   `lv_timer_handler_run_in_period()` keeps one period for all.
@@ -297,6 +317,15 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   sockets) bypass it, `getcwd()` returns the true path, and sessions are not
   confined. Without an MMU it is a guardrail.
 - **`ls` holds at most 512 entries a directory**, and says so when it stops.
+- **A descriptor does not know its path**, and espix sets a mode, an owner and
+  times by path: `fchmod`, `fchown` and `futimens` fail with ENOSYS. Times are
+  whole seconds.
+- **No symbolic links, device nodes or FIFOs**: `symlink` and `mknod` answer
+  EPERM. `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
+  caller's own descriptor, as Linux's links do, but are not listed.
+- **No `/proc/mounts`, `/dev/tty` or `/proc/<pid>/fd`**, and a process's
+  `status` has no signal masks: `df` lists nothing, and a shell finds its
+  terminal on fds 0-2 instead.
 - **`/dev/uart` works but is not listed**: it is IDF's VFS, matched before
   espix's, with no `stat`. `chmod` and `chown` on a device are refused: its mode
   is in the table.
