@@ -1,0 +1,19 @@
+diff --git a/newlib/libc/tinystdio/fflush.c b/newlib/libc/tinystdio/fflush.c
+index b72db58..f7cb27a 100644
+--- a/newlib/libc/tinystdio/fflush.c
++++ b/newlib/libc/tinystdio/fflush.c
+@@ -39,6 +39,14 @@ int
+ fflush(FILE *stream)
+ {
+         int ret = 0;
++        /* POSIX's NULL is every output stream; tinystdio keeps no list of them, so it is the standard two. */
++        if (stream == NULL) {
++                if (fflush(stdout) != 0)
++                        ret = EOF;
++                if (fflush(stderr) != 0)
++                        ret = EOF;
++                return ret;
++        }
+         __flockfile(stream);
+ 	if (stream->flush)
+ 		ret = (stream->flush)(stream);

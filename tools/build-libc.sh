@@ -82,15 +82,21 @@ done
 [[ -d "$lock" ]] || { echo "build-libc: $lock is held; remove it if no build is running" >&2; exit 1; }
 trap 'rmdir "$lock" 2>/dev/null' EXIT
 
-# The library, rebuilt when this script changes.
+# The library, rebuilt when this script or one of espix's picolibc patches changes.
 stamp="$out/.built-$tag"
-if [[ ! -f "$stamp" || ! -f "$out/lib/libc.a" || "$0" -nt "$stamp" ]]; then
+patches=("$root"/tools/picolibc-*.patch)
+if [[ ! -f "$stamp" || ! -f "$out/lib/libc.a" || "$0" -nt "$stamp" ||
+      -n "$(find "${patches[@]}" -newer "$stamp" 2>/dev/null)" ]]; then
     mkdir -p "$cache"
     if [[ ! -d "$src" ]]; then
         echo "build-libc: fetching picolibc $tag"
         git clone -q --depth 1 --branch "$tag" https://github.com/espressif/picolibc.git "$src.tmp"
         mv "$src.tmp" "$src"
     fi
+    for p in "${patches[@]}"; do
+        git -C "$src" apply --reverse --check "$p" 2>/dev/null ||
+            git -C "$src" apply "$p" || { echo "build-libc: $p does not apply to picolibc $tag" >&2; exit 1; }
+    done
     if [[ ! -x "$cache/venv/bin/meson" ]]; then
         echo "build-libc: installing meson $meson_version"
         "$py" -m venv "$cache/venv"
