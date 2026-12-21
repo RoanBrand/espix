@@ -23,6 +23,7 @@
     X(TRUNCATE,      truncate,        45)        /* (path, len_lo, len_hi); Linux's truncate64 */ \
     X(FTRUNCATE,     ftruncate,       46)        /* (fd, len_lo, len_hi); Linux's ftruncate64 */ \
     X(CHDIR,         chdir,           49)        /* (path) */ \
+    X(FCHOWNAT,      fchownat,        54)        /* (dirfd or AT_FDCWD, path, uid or -1, gid or -1, flags): root's, or a group the owner holds */ \
     X(OPENAT,        openat,          56)        /* (dirfd or AT_FDCWD, path, flags, mode) */ \
     X(CLOSE,         close,           57)        /* (fd) */ \
     X(PIPE2,         pipe2,           59)        /* (int fds[2], O_NONBLOCK | O_CLOEXEC) */ \
@@ -31,6 +32,7 @@
     X(PREAD,         pread,           67)        /* (fd, buf, len, off_lo, off_hi); Linux's pread64 */ \
     X(PWRITE,        pwrite,          68)        /* (fd, buf, len, off_lo, off_hi); Linux's pwrite64 */ \
     X(READLINKAT,    readlinkat,      78)        /* (dirfd or AT_FDCWD, path, buf, len): the target's length, no NUL */ \
+    X(SYNC,          sync,            81)        /* (): every open file's filesystem, and every ext volume's cache, flushed */ \
     X(FSYNC,         fsync,           82)        /* (fd) */ \
     X(CAPGET,        capget,          90)        /* (cap_user_header_t, cap_user_data_t): uid 0 holds every capability */ \
     X(EXIT,          exit,            94)        /* (status); Linux's exit_group */ \
@@ -76,6 +78,8 @@
     X(ACCEPT,        accept,         242)        /* (fd, addr or 0, socklen_t *len, SOCK_* flags); Linux's accept4 */ \
     X(GETRANDOM,     getrandom,      278)        /* (buf, len, flags) */ \
     X(CLOCK_GETTIME, clock_gettime,  403)        /* (clock, struct espix_timespec *); Linux's clock_gettime64 */ \
+    X(CLOCK_SETTIME, clock_settime,  404)        /* (CLOCK_REALTIME, const struct espix_timespec *): root's; Linux's clock_settime64 */ \
+    X(PPOLL,         ppoll,          414)        /* (struct pollfd *, nfds, const struct espix_timespec * or 0, const uint32_t *mask or 0); Linux's ppoll_time64 */ \
     X(FUTEX,         futex,          422)        /* (uaddr, op, val, const struct espix_timespec *); Linux's futex_time64 */
 
 /* espix's own, from ESPIX_SYS_OWN: calls Linux has under other arguments, or not at all. */

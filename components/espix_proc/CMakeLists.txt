@@ -75,6 +75,8 @@ idf_component_register(
         espix_tty
         # GETGROUPLIST: a user's groups.
         espix_auth
+        # CLOCK_SETTIME: the wall clock, marked set.
+        espix_time
         heap
         esp_driver_rmt
         esp_driver_gpio

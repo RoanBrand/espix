@@ -95,6 +95,36 @@ int espix_abi_chmod(const char *path, mode_t mode)
     }
 }
 
+int espix_abi_chown(const char *path, uint32_t uid, uint32_t gid)
+{
+    char abs[ESPIX_PATH_MAX];
+    if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    if ((uid != UINT32_MAX && uid >= ESPIX_FS_KEEP_ID) || (gid != UINT32_MAX && gid >= ESPIX_FS_KEEP_ID)) {
+        errno = EINVAL;
+        return -1;
+    }
+    switch (espix_fs_chown(abs, (uid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)uid,
+                           (gid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)gid)) {
+    case ESP_OK:
+        return 0;
+    case ESP_ERR_NOT_FOUND:
+        errno = ENOENT;
+        return -1;
+    case ESP_ERR_INVALID_ARG:
+        errno = EINVAL;
+        return -1;
+    case ESP_ERR_NOT_ALLOWED:
+        errno = EPERM;
+        return -1;
+    default:
+        errno = EIO;
+        return -1;
+    }
+}
+
 char *espix_abi_getcwd(char *buf, size_t size)
 {
     const char *cwd = espix_proc_cwd();

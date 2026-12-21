@@ -9,6 +9,7 @@
 #define SYS_truncate64 45
 #define SYS_ftruncate64 46
 #define SYS_chdir 49
+#define SYS_fchownat 54
 #define SYS_openat 56
 #define SYS_close 57
 #define SYS_pipe2 59
@@ -17,6 +18,7 @@
 #define SYS_pread64 67
 #define SYS_pwrite64 68
 #define SYS_readlinkat 78
+#define SYS_sync 81
 #define SYS_fsync 82
 #define SYS_capget 90
 #define SYS_exit_group 94
@@ -62,6 +64,8 @@
 #define SYS_accept4 242
 #define SYS_getrandom 278
 #define SYS_clock_gettime64 403
+#define SYS_clock_settime64 404
+#define SYS_ppoll_time64 414
 #define SYS_futex_time64 422
 
 #define SYS_ioprio_set 30

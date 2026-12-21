@@ -28,6 +28,7 @@
 
 #include "espix_auth.h"
 #include "espix_fs.h"
+#include "espix_time.h"
 #include "espix_kernel.h"
 #include "espix_proc.h"
 #include "espix_syscall.h"
@@ -86,11 +87,27 @@ static espix_um_fd_t fd_take(espix_um_proc_t *p, uint32_t n)
     return e;
 }
 
+/* A file entry for kfd, its sharing count at one; kfd is closed if there is no room for the count. */
+static int32_t file_entry(int kfd, bool cloexec, espix_um_fd_t *e)
+{
+    *e = (espix_um_fd_t){ .kind = ESPIX_UM_FD_FILE, .cloexec = cloexec, .kfd = kfd, .refs = malloc(sizeof(int)) };
+    if (e->refs == NULL) {
+        close(kfd);
+        *e = (espix_um_fd_t){ 0 };
+        return -ENOMEM;
+    }
+    *e->refs = 1;
+    return 0;
+}
+
 int um_fd_release(espix_um_fd_t *e)
 {
     int r = 0;
     if (e->kind == ESPIX_UM_FD_FILE) {
-        r = um_kret(close(e->kfd));
+        if (__atomic_sub_fetch(e->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+            r = um_kret(close(e->kfd));
+            free(e->refs);
+        }
     } else if (e->kind == ESPIX_UM_FD_DIR) {
         r = um_kret(closedir(e->dir));
         free(e->dir_path);
@@ -171,7 +188,7 @@ void espix_um_close_fds(espix_proc_slot_t *slot)
 #endif
 }
 
-/* A copy of e: a second kernel descriptor for a file, so each closes its own; a socket is shared. */
+/* A copy of e, sharing its file or socket as Linux's descriptors share an open file: no second kernel descriptor. */
 static int32_t fd_dup(const espix_um_fd_t *e, espix_um_fd_t *d)
 {
     *d = *e;
@@ -179,10 +196,7 @@ static int32_t fd_dup(const espix_um_fd_t *e, espix_um_fd_t *d)
     if (e->kind == ESPIX_UM_FD_SOCK) {
         __atomic_add_fetch(&e->sock->refs, 1, __ATOMIC_RELAXED);
     } else if (e->kind == ESPIX_UM_FD_FILE) {
-        d->kfd = espix_abi_dup(e->kfd);
-        if (d->kfd < 0) {
-            return -errno;
-        }
+        __atomic_add_fetch(e->refs, 1, __ATOMIC_RELAXED);
     } else if (e->kind == ESPIX_UM_FD_DIR) {
         return -EINVAL;
     }
@@ -557,12 +571,38 @@ static int32_t at_path(um_call_t *c, int dirfd, uint32_t uva, char *abs)
     return (espix_fs_resolve(from, path, abs, ESPIX_PATH_MAX) == ESP_OK) ? 0 : -ENAMETOOLONG;
 }
 
+/* The descriptor /dev/stdin, /dev/stdout, /dev/stderr, /dev/fd/N or /proc/self/fd/N names, or -1 for any other path. */
+static int self_fd_of(const char *path)
+{
+    static const char *const std[] = { "/dev/stdin", "/dev/stdout", "/dev/stderr" };
+    for (int i = 0; i < 3; i++) {
+        if (strcmp(path, std[i]) == 0) {
+            return i;
+        }
+    }
+    const char *n = (strncmp(path, "/dev/fd/", 8) == 0)        ? path + 8
+                  : (strncmp(path, "/proc/self/fd/", 14) == 0) ? path + 14
+                                                               : NULL;
+    if (n == NULL || *n < '0' || *n > '9') {
+        return -1;
+    }
+    char *end = NULL;
+    const long v = strtol(n, &end, 10);
+    return (*end == '\0' && v < ESPIX_UM_FDS) ? (int)v : -1;
+}
+
 static int32_t open_at(um_call_t *c, int dirfd, uint32_t uva, int flags, int mode)
 {
     char path[ESPIX_PATH_MAX];
     int32_t r = at_path(c, dirfd, uva, path);
     if (r < 0) {
         return r;
+    }
+    /* Linux's links to the caller's own descriptors: a duplicate of the one named. */
+    const int self = self_fd_of(path);
+    if (self >= 0) {
+        const espix_um_fd_t *const s = um_fd_get(c->p, (uint32_t)self);
+        return (s == NULL) ? -ENOENT : fd_dup_from(c->p, s, 0, (flags & O_CLOEXEC) != 0);
     }
     espix_um_fd_t e = { .cloexec = (flags & O_CLOEXEC) != 0 };
     if (flags & O_DIRECTORY) {
@@ -573,10 +613,13 @@ static int32_t open_at(um_call_t *c, int dirfd, uint32_t uva, int flags, int mod
         }
         e.dir_path = strdup(path);
     } else {
-        e.kind = ESPIX_UM_FD_FILE;
-        e.kfd  = open(path, flags & ~(O_CLOEXEC | O_DIRECTORY), mode);
-        if (e.kfd < 0) {
+        const int kfd = open(path, flags & ~(O_CLOEXEC | O_DIRECTORY), mode);
+        if (kfd < 0) {
             return -errno;
+        }
+        const int32_t r = file_entry(kfd, (flags & O_CLOEXEC) != 0, &e);
+        if (r < 0) {
+            return r;
         }
     }
     const int fd = um_fd_install(c->p, &e, 0);
@@ -590,6 +633,22 @@ static int32_t um_sys_open(um_call_t *c)   { return open_at(c, AT_FDCWD, c->a[0]
 static int32_t um_sys_openat(um_call_t *c) { return open_at(c, (int)c->a[0], c->a[1], (int)c->a[2], (int)c->a[3]); }
 
 /* readlinkat(): espix has no symlinks; the one link it has is /proc's exe, to the program a process runs. */
+/* The process /proc/self/exe or /proc/<pid>/exe names, or ESPIX_PID_NONE for any other path. */
+static espix_pid_t proc_exe_pid(const char *path)
+{
+    if (strcmp(path, "/proc/self/exe") == 0) {
+        return espix_proc_self_pid();
+    }
+    if (strncmp(path, "/proc/", 6) == 0) {
+        char *end = NULL;
+        const long v = strtol(path + 6, &end, 10);
+        if (v > 0 && end != path + 6 && strcmp(end, "/exe") == 0) {
+            return (espix_pid_t)v;
+        }
+    }
+    return ESPIX_PID_NONE;
+}
+
 static int32_t um_sys_readlinkat(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];
@@ -597,16 +656,7 @@ static int32_t um_sys_readlinkat(um_call_t *c)
     if (r < 0) {
         return r;
     }
-    espix_pid_t pid = ESPIX_PID_NONE;
-    if (strcmp(path, "/proc/self/exe") == 0) {
-        pid = espix_proc_self_pid();
-    } else if (strncmp(path, "/proc/", 6) == 0) {
-        char *end = NULL;
-        const long v = strtol(path + 6, &end, 10);
-        if (v > 0 && end != path + 6 && strcmp(end, "/exe") == 0) {
-            pid = (espix_pid_t)v;
-        }
-    }
+    const espix_pid_t pid = proc_exe_pid(path);
     if (pid == ESPIX_PID_NONE) {
         return -EINVAL;
     }
@@ -725,6 +775,20 @@ PATH_CALL(rmdir,  rmdir(path))
 PATH_CALL(chdir,  espix_abi_chdir(path))
 PATH_CALL(chmod,  espix_abi_chmod(path, (mode_t)c->a[1]))
 PATH_CALL(truncate, truncate(path, (off_t)(((uint64_t)c->a[2] << 32) | c->a[1])))
+
+static int32_t um_sys_fchownat(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    const int32_t r = at_path(c, (int)c->a[0], c->a[1], path);
+    return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[2], c->a[3]));
+}
+
+static int32_t um_sys_sync(um_call_t *c)
+{
+    (void)c;
+    espix_fs_sync_all();
+    return 0;
+}
 
 static int32_t um_sys_rename(um_call_t *c)
 {
@@ -925,6 +989,26 @@ static int32_t um_sys_clock_gettime(um_call_t *c)
     }
     const struct espix_timespec e = { .sec = ts.tv_sec, .nsec = (int32_t)ts.tv_nsec };
     return espix_um_copyout(c->p->as, c->a[1], &e, sizeof(e));
+}
+
+/* Root's, as CAP_SYS_TIME is; only the wall clock can be set. */
+static int32_t um_sys_clock_settime(um_call_t *c)
+{
+    if (c->a[0] != CLOCK_REALTIME) {
+        return -EINVAL;
+    }
+    struct espix_timespec u;
+    const int32_t r = espix_um_copyin(c->p->as, &u, c->a[1], sizeof(u));
+    if (r < 0) {
+        return r;
+    }
+    if (u.sec < 0 || u.nsec < 0 || u.nsec >= 1000000000) {
+        return -EINVAL;
+    }
+    if (c->t->slot->info.uid != 0) {
+        return -EPERM;
+    }
+    return (espix_time_set((time_t)u.sec) == ESP_OK) ? 0 : -EINVAL;
 }
 
 static int32_t um_sys_nanosleep(um_call_t *c)
@@ -1235,8 +1319,14 @@ static int32_t um_sys_pipe2(um_call_t *c)
     }
     int32_t n[2] = { -1, -1 };
     for (int i = 0; i < 2; i++) {
-        const espix_um_fd_t e = { .kind = ESPIX_UM_FD_FILE, .cloexec = (flags & O_CLOEXEC) != 0, .kfd = k[i] };
-        n[i] = um_fd_install(c->p, &e, 0);
+        espix_um_fd_t e;
+        n[i] = file_entry(k[i], (flags & O_CLOEXEC) != 0, &e);
+        if (n[i] == 0) {
+            n[i] = um_fd_install(c->p, &e, 0);
+            if (n[i] < 0) {
+                um_fd_release(&e);
+            }
+        }
     }
     int32_t r = (n[0] < 0) ? n[0] : (n[1] < 0) ? n[1] : espix_um_copyout(c->p->as, c->a[0], n, sizeof(n));
     if (r != 0) {
@@ -1244,8 +1334,6 @@ static int32_t um_sys_pipe2(um_call_t *c)
             if (n[i] >= 0) {
                 espix_um_fd_t e = fd_take(c->p, (uint32_t)n[i]);
                 um_fd_release(&e);
-            } else {
-                close(k[i]);
             }
         }
     }
@@ -1357,6 +1445,15 @@ static int32_t um_sys_execve(um_call_t *c)
     int32_t r = path_in(c, c->a[0], path);
     if (r < 0) {
         return r;
+    }
+    /* /proc/<pid>/exe is a link to the program, as on Linux: BusyBox runs its applets through it. */
+    const espix_pid_t exe = proc_exe_pid(path);
+    if (exe != ESPIX_PID_NONE) {
+        const size_t n = espix_proc_exe(exe, path, sizeof(path));
+        if (n == 0) {
+            return -ENOENT;
+        }
+        path[n] = '\0';
     }
     char **argv = NULL, **envp = NULL;
     int argc = 0, envc = 0;

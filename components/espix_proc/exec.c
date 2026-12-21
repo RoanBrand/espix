@@ -663,14 +663,16 @@ static void proc_task(void *arg)
 
     esp_err_t err;
 load:
+    errno = 0;
     err = load_image(slot->app->path, &slot->app->image, &slot->info.image_bytes);
     if (err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_ERROR, TAG, "pid %d: cannot load %s: %s",
-                   (int)slot->info.pid, slot->app->path, esp_err_to_name(err));
-        espix_eprintf(slot->info.session, "espix: %s: %s\n",
-                     slot->app->path, esp_err_to_name(err));
-        /* Could not read the file at all: "not found", which is 127. */
-        status = 127;
+        /* The open's own errno when there is one: a full descriptor table is not a missing file. */
+        const int why = errno;
+        const char *what = (err == ESP_ERR_NOT_FOUND && why != 0) ? strerror(why) : esp_err_to_name(err);
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "pid %d: cannot load %s: %s", (int)slot->info.pid, slot->app->path, what);
+        espix_eprintf(slot->info.session, "espix: %s: %s\n", slot->app->path, what);
+        /* Not there is 127, as a shell says; there but unreadable, 126. */
+        status = (err == ESP_ERR_NOT_FOUND && (why == 0 || why == ENOENT || why == ENOTDIR)) ? 127 : 126;
         goto done;
     }
 

@@ -26,6 +26,7 @@
 #include "espix_syscall.h"
 #include "espix_tty.h"
 #include "espix_posix.h"
+#include "espix_sigset.h"
 #include "umode_sys.h"
 
 /* An app's struct termios is IDF's, as user/include/sys/termios.h declares it. */
@@ -793,6 +794,54 @@ int32_t um_sys_poll(um_call_t *c)
     }
     r = espix_um_copyout(c->p->as, c->a[0], u, nfds * sizeof(u[0]));
     return (r == 0) ? ready : r;
+}
+
+/* ppoll(): poll with the caller's signal mask swapped for the wait, as sigsuspend swaps it, so no signal slips in between. */
+int32_t um_sys_ppoll(um_call_t *c)
+{
+    uint32_t a[6] = { c->a[0], c->a[1], (uint32_t)-1, 0, 0, 0 };
+    um_call_t p = *c;
+    p.a = a;
+    if (c->a[2] != 0) {
+        struct espix_timespec ts;
+        const int32_t r = espix_um_copyin(c->p->as, &ts, c->a[2], sizeof(ts));
+        if (r != 0) {
+            return r;
+        }
+        if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000) {
+            return -EINVAL;
+        }
+        const int64_t ms = ts.sec * 1000 + (ts.nsec + 999999) / 1000000;
+        a[2] = (uint32_t)MIN(ms, (int64_t)INT32_MAX);
+    }
+    if (c->a[3] == 0) {
+        return um_sys_poll(&p);
+    }
+    uint32_t mask;
+    const int32_t r = espix_um_copyin(c->p->as, &mask, c->a[3], sizeof(mask));
+    if (r != 0) {
+        return r;
+    }
+    mask &= ~ESPIX_SIG_UNCATCHABLE;
+    if (um_nommu(c)) {
+        /* Without an MMU a handler runs inside the wait, so the mask goes straight back. */
+        espix_proc_slot_t *const s = c->t->slot;
+        const uint32_t saved = s->sig_blocked;
+        s->sig_blocked = mask;
+        const int32_t n = um_sys_poll(&p);
+        s->sig_blocked = saved;
+        return n;
+    }
+    /* A handler runs on the way out, under this mask; delivery puts the caller's back, as after sigsuspend. */
+    c->t->sig_saved   = c->t->sig_blocked;
+    c->t->suspended   = true;
+    c->t->sig_blocked = mask;
+    const int32_t n = um_sys_poll(&p);
+    if (n != -EINTR) {
+        c->t->sig_blocked = c->t->sig_saved;
+        c->t->suspended   = false;
+    }
+    return n;
 }
 
 /* ------------------------------------------------------------------ */

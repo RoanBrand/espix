@@ -49,6 +49,7 @@ typedef struct {
         espix_um_sock_t *sock;
     };
     char   *dir_path;   /* a directory's absolute path, for openat(); this entry's own */
+    int    *refs;       /* a file's: the descriptors sharing kfd, across dup and fork, as Linux's open file */
 } espix_um_fd_t;
 
 typedef struct espix_um_waiter espix_um_waiter_t;
