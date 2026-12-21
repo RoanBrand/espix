@@ -53,6 +53,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
@@ -1144,6 +1145,14 @@ static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
  * not a path, so this cannot ask it -- the fix would be to remember the path on the
  * fd slot. Nothing reads these fields yet; docs/ROADMAP.md's surface table has it.
  */
+/* st_blocks, in 512-byte units, for a filesystem that leaves it 0: the size in whole 4 KB blocks, which du and ls -s read. */
+static void blocks_fill(struct stat *st)
+{
+    if (st->st_blocks == 0 && st->st_size > 0) {
+        st->st_blocks = (blkcnt_t)(((uint64_t)st->st_size + 4095) / 4096 * 8);
+    }
+}
+
 static int vfs_fstat(void *ctx, int fd, struct stat *st)
 {
     if (espix_synth_fd(fd)) {
@@ -1171,7 +1180,26 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
     if (r == 0 && st->st_blksize < 4096) {
         st->st_blksize = 4096;
     }
+    if (r == 0) {
+        blocks_fill(st);
+    }
     return r;
+}
+
+void espix_fs_sync_all(void)
+{
+    for (int key = ESPIX_FS_FD_BASE; key < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; key++) {
+        fd_slot_t slot;
+        if (fd_slot_get(key, &slot)) {
+            const lower_t *l = mount_of_slot(&slot);
+            if (!NO_LOWER(l->ops->fsync_p)) {
+                (void)LOWER(l->ops->fsync_p(l->ctx, slot.lower_fd));
+            }
+        }
+    }
+#if CONFIG_ESPIX_FS_EXT4
+    espix_fs_ext_sync_all();
+#endif
 }
 
 static int vfs_fsync(void *ctx, int fd)
@@ -1298,6 +1326,7 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
          */
         st->st_uid = uid;
         st->st_gid = gid;
+        blocks_fill(st);
     }
     return rc;
 }
@@ -1324,6 +1353,37 @@ static int vfs_unlink(void *ctx, const char *path)
     }
     return NO_LOWER(l->dir->unlink_p) ? nolower(l)
                                       : LOWER(l->dir->unlink_p(l->ctx, p));
+}
+
+/*
+ * POSIX's rename replaces what is at dst, which ext and FAT refuse with EEXIST: a file by a file, an
+ * empty directory by a directory. The same file under both names is left alone, as POSIX says; on FAT,
+ * which has no inode numbers, two names equal but for case may be one file, so that stays refused.
+ */
+static int rename_over(const lower_t *l, const char *src, const char *dst)
+{
+    struct stat ss, ds;
+    if (NO_LOWER(l->dir->stat_p) || LOWER(l->dir->stat_p(l->ctx, src, &ss)) != 0 ||
+        LOWER(l->dir->stat_p(l->ctx, dst, &ds)) != 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    if (ss.st_ino != 0 && ss.st_ino == ds.st_ino) {
+        return 0;
+    }
+    if (ss.st_ino == 0 && strcasecmp(src, dst) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    if (S_ISDIR(ss.st_mode) != S_ISDIR(ds.st_mode)) {
+        errno = S_ISDIR(ds.st_mode) ? EISDIR : ENOTDIR;
+        return -1;
+    }
+    int (*const drop)(void *, const char *) = S_ISDIR(ds.st_mode) ? l->dir->rmdir_p : l->dir->unlink_p;
+    if (NO_LOWER(drop) || LOWER(drop(l->ctx, dst)) != 0) {
+        return -1;
+    }
+    return LOWER(l->dir->rename_p(l->ctx, src, dst));
 }
 
 static int vfs_rename(void *ctx, const char *src, const char *dst)
@@ -1370,8 +1430,11 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
         return -1;
     }
 
-    return NO_LOWER(l->dir->rename_p)
-               ? nolower(l) : LOWER(l->dir->rename_p(l->ctx, abs_src, abs_dst));
+    if (NO_LOWER(l->dir->rename_p)) {
+        return nolower(l);
+    }
+    const int r = LOWER(l->dir->rename_p(l->ctx, abs_src, abs_dst));
+    return (r != 0 && errno == EEXIST) ? rename_over(l, abs_src, abs_dst) : r;
 }
 
 static DIR *vfs_opendir(void *ctx, const char *name)

@@ -36,6 +36,9 @@ static const char *TAG = "devfs";
 
 static const synth_node_t s_dev_nodes[] = {
     { "/dev/null",    SYNTH_NULL, S_IFCHR | 0666, 0, 0, NULL, NULL, 0 },
+    { "/dev/zero",    SYNTH_ZERO, S_IFCHR | 0666, 0, 0, NULL, NULL, 0 },
+    { "/dev/random",  SYNTH_RANDOM, S_IFCHR | 0666, 0, 0, NULL, NULL, 0 },
+    { "/dev/urandom", SYNTH_RANDOM, S_IFCHR | 0666, 0, 0, NULL, NULL, 0 },
     { "/dev/factory", SYNTH_APP,  S_IFREG | 0444, 0, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL, NULL, 0 },
     { "/dev/ota0",    SYNTH_APP,  S_IFREG | 0444, 0, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL, NULL, 0 },
     { "/dev/ota1",    SYNTH_APP,  S_IFREG | 0444, 0, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL, NULL, 0 },

@@ -73,7 +73,7 @@
  * filesystem that can allocate without limit is a way to run the heap out from
  * a path that returns no error.
  */
-#define EXT_MAX_HANDLES 8
+#define EXT_MAX_HANDLES 32
 
 /*
  * lwext4's own limits, per CONFIG_EXT4_MOUNTPOINTS_COUNT and
@@ -124,7 +124,8 @@ typedef struct {
 } ext_handle_t;
 
 static ext_mount_t  s_mounts[EXT_MAX_MOUNTS];
-static ext_handle_t s_handles[EXT_MAX_HANDLES];
+/* A handle is a path and lwext4's state, too big for internal RAM in numbers: each from PSRAM when first needed, then kept. */
+static ext_handle_t *s_handles[EXT_MAX_HANDLES];
 
 /* See the locking note at the top of the file. NULL until the first mount. */
 static SemaphoreHandle_t s_lock;
@@ -212,19 +213,36 @@ static ext_mount_t *mount_find(const char *prefix)
 
 static ext_handle_t *handle_alloc(bool is_dir)
 {
-    ext_handle_t *h = NULL;
+    ext_handle_t *h     = NULL;
+    ext_handle_t *fresh = NULL;
 
-    portENTER_CRITICAL(&s_slot_lock);
-    for (size_t i = 0; i < EXT_MAX_HANDLES; i++) {
-        if (!s_handles[i].used) {
-            memset(&s_handles[i], 0, sizeof(s_handles[i]));
-            s_handles[i].used   = true;
-            s_handles[i].is_dir = is_dir;
-            h = &s_handles[i];
-            break;
+    for (int pass = 0; h == NULL && pass < 2; pass++) {
+        portENTER_CRITICAL(&s_slot_lock);
+        for (size_t i = 0; i < EXT_MAX_HANDLES && h == NULL; i++) {
+            if (s_handles[i] == NULL && fresh != NULL) {
+                s_handles[i] = fresh;
+                fresh        = NULL;
+            }
+            if (s_handles[i] != NULL && !s_handles[i]->used) {
+                h = s_handles[i];
+                memset(h, 0, sizeof(*h));
+                h->used   = true;
+                h->is_dir = is_dir;
+            }
+        }
+        portEXIT_CRITICAL(&s_slot_lock);
+        /* Every kept handle busy: one more, outside the spinlock, for the second pass to place. */
+        if (h == NULL && pass == 0) {
+            fresh = heap_caps_calloc(1, sizeof(*fresh), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (fresh == NULL) {
+                fresh = calloc(1, sizeof(*fresh));
+            }
+            if (fresh == NULL) {
+                break;
+            }
         }
     }
-    portEXIT_CRITICAL(&s_slot_lock);
+    free(fresh);
     return h;
 }
 
@@ -246,12 +264,18 @@ static ext_handle_t *handle_of(int fd)
     if (fd < 0 || fd >= EXT_MAX_HANDLES) {
         return NULL;
     }
-    return s_handles[fd].used ? &s_handles[fd] : NULL;
+    ext_handle_t *const h = s_handles[fd];
+    return (h != NULL && h->used) ? h : NULL;
 }
 
 static int handle_index(const ext_handle_t *h)
 {
-    return (int)(h - s_handles);
+    for (int i = 0; i < EXT_MAX_HANDLES; i++) {
+        if (s_handles[i] == h) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 /* The DIR pointer espix's VFS maps back to us. DIR is opaque and nothing here
@@ -260,7 +284,7 @@ static ext_handle_t *handle_of_dir(DIR *pdir)
 {
     ext_handle_t *h = (ext_handle_t *)pdir;
 
-    if (h == NULL || h < s_handles || h >= s_handles + EXT_MAX_HANDLES) {
+    if (h == NULL || handle_index(h) < 0) {
         return NULL;
     }
     return h->used ? h : NULL;
@@ -753,6 +777,18 @@ static int ext_fsync(void *ctx, int fd)
     return 0;
 }
 
+/* Every writable ext volume's block cache written out, for sync(2). */
+void espix_fs_ext_sync_all(void)
+{
+    ext_lock();
+    for (size_t i = 0; i < EXT_MAX_MOUNTS; i++) {
+        if (s_mounts[i].used && !s_mounts[i].read_only) {
+            (void)ext4_cache_flush(s_mounts[i].mp);
+        }
+    }
+    ext_unlock();
+}
+
 /* ------------------------------------------------------------------ */
 /* Directories                                                         */
 /* ------------------------------------------------------------------ */
@@ -996,6 +1032,27 @@ static int ext_mkdir(void *ctx, const char *name, mode_t mode)
     return 0;
 }
 
+/* EOK for a directory holding only . and ..; lwext4's ext4_dir_rm() is recursive, so rmdir(2) asks this first. */
+static int dir_empty(const char *path)
+{
+    ext4_dir d;
+    int rc = ext4_dir_open(&d, path);
+    if (rc != EOK) {
+        return rc;
+    }
+    const ext4_direntry *e = NULL;
+    while ((rc = ext4_dir_entry_get(&d, &e)) == EOK && e != NULL) {
+        const bool dot = (e->name_length == 1 && e->name[0] == '.') ||
+                         (e->name_length == 2 && e->name[0] == '.' && e->name[1] == '.');
+        if (!dot) {
+            rc = ENOTEMPTY;
+            break;
+        }
+    }
+    ext4_dir_close(&d);
+    return rc;
+}
+
 static int ext_rmdir(void *ctx, const char *name)
 {
     (void)ctx;
@@ -1011,7 +1068,10 @@ static int ext_rmdir(void *ctx, const char *name)
     }
 
     ext_lock();
-    const int rc = ext4_dir_rm(r.path);
+    int rc = dir_empty(r.path);
+    if (rc == EOK) {
+        rc = ext4_dir_rm(r.path);
+    }
     ext_unlock();
 
     if (rc != EOK) {

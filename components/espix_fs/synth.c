@@ -36,6 +36,7 @@
 #include "freertos/semphr.h"
 
 #include "esp_partition.h"
+#include "esp_random.h"
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
@@ -340,6 +341,14 @@ static ssize_t read_at(const synth_node_t *n, void *dst, size_t size, off_t off)
     if (n->kind == SYNTH_NULL) {
         return 0;                       /* always end of input */
     }
+    if (n->kind == SYNTH_ZERO) {
+        memset(dst, 0, size);
+        return (ssize_t)size;
+    }
+    if (n->kind == SYNTH_RANDOM) {
+        esp_fill_random(dst, size);
+        return (ssize_t)size;
+    }
 
     if (n->kind == SYNTH_TEXT) {
         char         buf[SYNTH_TEXT_MAX];
@@ -412,7 +421,7 @@ ssize_t espix_synth_write(int fd, const void *data, size_t size)
         errno = EBADF;
         return -1;
     }
-    if (s->node->kind != SYNTH_NULL) {
+    if (s->node->kind != SYNTH_NULL && s->node->kind != SYNTH_ZERO && s->node->kind != SYNTH_RANDOM) {
         errno = EROFS;
         return -1;
     }
@@ -564,7 +573,9 @@ int espix_synth_readdir_r(DIR *pdir, struct dirent *entry, struct dirent **out)
 
     memset(entry, 0, sizeof(*entry));
     switch (n->kind) {
-    case SYNTH_NULL:  entry->d_type = DT_CHR; break;
+    case SYNTH_NULL:
+    case SYNTH_ZERO:
+    case SYNTH_RANDOM: entry->d_type = DT_CHR; break;
     case SYNTH_BLOCK: entry->d_type = DT_BLK; break;
     case SYNTH_DIR:   entry->d_type = DT_DIR; break;
     default:          entry->d_type = DT_REG; break;

@@ -201,6 +201,9 @@ esp_err_t espix_fs_ext_replay(const char *path, esp_blockdev_handle_t dev);
  * on it. A pulled device's volume unmounts too; its writes just fail. */
 esp_err_t espix_fs_unmount_ext(const char *path);
 
+/* sync(2): every open file flushed through its filesystem, then every ext volume's cache. */
+void espix_fs_sync_all(void);
+
 /* How much of a mounted ext volume is left, in bytes. ext4_mount_point_stats()
  * answers it, so unlike the FAT side there is no arithmetic here to get wrong. */
 esp_err_t espix_fs_stat_ext(const char *path, uint64_t *total,

@@ -132,6 +132,8 @@ typedef enum {
  * reported, so an implementation may set both without clobbering either.
  * Returns 0, or -1 with errno set, like a VFS op.
  */
+void espix_fs_ext_sync_all(void);
+
 typedef struct {
     int  (*setattr)(void *ctx, const char *abs_path, mode_t mode,
                     uint16_t uid, uint16_t gid);
@@ -209,6 +211,8 @@ bool espix_vfs_mount_dead(const char *path);
  */
 typedef enum {
     SYNTH_NULL,     /* /dev/null: reads EOF, writes are swallowed */
+    SYNTH_ZERO,     /* /dev/zero: reads zeros, writes are swallowed */
+    SYNTH_RANDOM,   /* /dev/random and /dev/urandom: the hardware RNG; writes are swallowed */
     SYNTH_APP,      /* an application partition: read-only raw image */
     SYNTH_BLOCK,    /* a named block device: a name, open refuses */
     SYNTH_TEXT,     /* generated on read by gen() */
