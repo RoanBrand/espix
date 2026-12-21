@@ -186,9 +186,16 @@ static espix_app_region_t *region_owning(espix_proc_slot_t *slot, const void *p)
  * owns -- every process's regions are searched before giving up. Forty-eight
  * range checks on this path is the price; see the note at the top of the file.
  */
+/* Whose arena serves the caller: a vfork's child borrows its parent's memory until it execs or ends, as on Linux. */
+static espix_proc_slot_t *arena_self(void)
+{
+    espix_proc_slot_t *const s = espix_proc_self();
+    return (s != NULL && s->app != NULL && s->app->vfork_from != NULL) ? (espix_proc_slot_t *)s->app->vfork_from : s;
+}
+
 static espix_app_region_t *region_locate(const void *p, espix_proc_slot_t **out_slot)
 {
-    espix_proc_slot_t *const self = espix_proc_self();
+    espix_proc_slot_t *const self = arena_self();
     if (self != NULL) {
         if (out_slot != NULL) {
             *out_slot = self;
@@ -442,7 +449,7 @@ static void *region_realloc(espix_proc_slot_t *slot, espix_app_region_t *r,
 
 void *espix_abi_alloc(size_t n)
 {
-    espix_proc_slot_t *const slot = espix_proc_self();
+    espix_proc_slot_t *const slot = arena_self();
 
     /* Not a process (the loader, a command task), or a lock that never came up: the global heap. */
     if (slot == NULL || s_region_lock == NULL || !regions_available()) {
@@ -539,7 +546,7 @@ void *espix_abi_realloc(void *p, size_t n)
         }
 
         /* An escaped block: its record must follow it, or exit frees the old address. */
-        espix_proc_slot_t *const owner = espix_proc_self();
+        espix_proc_slot_t *const owner = arena_self();
 
         for (int i = 0; owner != NULL && i < owner->nescaped; i++) {
             if (owner->escaped[i] == p) {
@@ -587,7 +594,7 @@ void espix_abi_free(void *p)
     /* An escaped block is this process's as much as a region is: drop the record
      * so the release does not free it twice, and give it back to the heap it came
      * from. Rare by construction, so the scan costs nothing that matters. */
-    espix_proc_slot_t *const owner = espix_proc_self();
+    espix_proc_slot_t *const owner = arena_self();
 
     if (owner != NULL && s_region_lock != NULL) {
         xSemaphoreTake(s_region_lock, portMAX_DELAY);
@@ -737,7 +744,7 @@ size_t espix_abi_heap_free(size_t caps)
 {
     size_t total = heap_caps_get_free_size(caps);
 
-    espix_proc_slot_t *const slot = espix_proc_self();
+    espix_proc_slot_t *const slot = arena_self();
     if (slot == NULL || s_region_lock == NULL) {
         return total;
     }
@@ -757,7 +764,7 @@ size_t espix_abi_heap_largest(size_t caps)
 {
     size_t best = heap_caps_get_largest_free_block(caps);
 
-    espix_proc_slot_t *const slot = espix_proc_self();
+    espix_proc_slot_t *const slot = arena_self();
     if (slot == NULL || s_region_lock == NULL) {
         return best;
     }
