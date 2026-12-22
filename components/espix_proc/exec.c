@@ -59,8 +59,7 @@ static void *image_alloc(size_t size)
     return malloc(size);
 }
 
-/* n strings in one block: the pointers, a NULL, then the strings; one free(). In PSRAM: malloc puts it in internal RAM. */
-static char **pack_vec(int n, char *const *v)
+char **espix_proc_pack_vec(int n, char *const *v)
 {
     size_t bytes = sizeof(char *) * (size_t)(n + 1);
     for (int i = 0; i < n; i++) {
@@ -126,24 +125,8 @@ static esp_err_t load_image(const char *path, uint8_t **out_buf, size_t *out_siz
 }
 
 /*
- * Pack argv into a single allocation: the char* array, then the strings.
- * One free() releases the lot, which matters on the kill path.
- */
-static esp_err_t copy_argv(int argc, char **argv, espix_proc_slot_t *slot)
-{
-    char **const vec = pack_vec(argc, argv);
-    if (vec == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-    slot->app->argv_block = vec;
-    slot->app->argv       = vec;
-    slot->app->argc       = argc;
-    return ESP_OK;
-}
-
-/*
  * Pack the environment a process inherits into a single allocation, the same
- * shape as copy_argv() above and freed on the same path.
+ * shape as argv's and freed on the same path.
  *
  * Flat, and merged here rather than looked up later. The system environment
  * (newlib's `environ` -- TZ and whatever else is machine-wide) goes in first,
@@ -1065,20 +1048,9 @@ static void spawn_abandon(espix_proc_slot_t *slot)
     memset(slot, 0, sizeof(*slot));
 }
 
-esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
-                               espix_session_t *session, const char *root,
-                               bool foreground, espix_pid_t *out_pid)
+static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const char *root,
+                            bool foreground, espix_pid_t *out_pid)
 {
-    if (abs_path == NULL || abs_path[0] != '/' || argc < 1 || argv == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (root != NULL && root[0] != '/') {
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (g_espix_proc_lock == NULL) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
     /*
      * Nothing starts while the system is leaving. The service supervisor, the
      * accept loops and this all read one flag, so no door is left open by
@@ -1122,28 +1094,22 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
     }
     slot->info.kind = ESPIX_PROC_APP;
 
-    esp_err_t err = copy_argv(argc, argv, slot);
-    if (err != ESP_OK) {
-        spawn_abandon(slot);
-        xSemaphoreGive(g_espix_proc_lock);
-        return err;
-    }
+    slot->app->argv_block = slot->app->argv = g->argv;
+    slot->app->argc       = g->argc;
+    g->argv = NULL;
 
     /* Copied here, under the table lock and before the task exists, for the
      * same reason the credentials are: the session lives on the caller's stack
      * and a backgrounded process outlives the command that started it. */
-    err = copy_env(session, slot);
+    const esp_err_t err = copy_env(session, slot);
     if (err != ESP_OK) {
         spawn_abandon(slot);
         xSemaphoreGive(g_espix_proc_lock);
         return err;
     }
 
-    const char *base = strrchr(abs_path, '/');
-    base = (base != NULL) ? base + 1 : abs_path;
-
-    strlcpy(slot->app->path, abs_path, sizeof(slot->app->path));
-    strlcpy(slot->info.name, base, sizeof(slot->info.name));
+    strlcpy(slot->app->path, g->abs, sizeof(slot->app->path));
+    strlcpy(slot->info.name, g->name, sizeof(slot->info.name));
     slot->info.pid        = espix_proc_next_pid();
 
     /* Who asked for it -- usually its shell -- which a child's exit is reported
@@ -1190,14 +1156,14 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
      * is implemented because the S31 has an MMU and that stops being true.
      */
     struct stat elf_st;
-    if (stat(abs_path, &elf_st) == 0) {
-        const mode_t m = espix_fs_mode(abs_path, &elf_st);
+    if (stat(g->abs, &elf_st) == 0) {
+        const mode_t m = espix_fs_mode(g->abs, &elf_st);
 
         if (m & S_ISUID) {
-            espix_fs_owner(abs_path, &elf_st, &slot->info.uid, NULL);
+            espix_fs_owner(g->abs, &elf_st, &slot->info.uid, NULL);
         }
         if (m & S_ISGID) {
-            espix_fs_owner(abs_path, &elf_st, NULL, &slot->info.gid);
+            espix_fs_owner(g->abs, &elf_st, NULL, &slot->info.gid);
 
             /* Into the set as well as the primary: the check matches against
              * the set, so a gid that only landed in `gid` would be claimed and
@@ -1207,7 +1173,7 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
             }
         }
         if (m & (S_ISUID | S_ISGID)) {
-            espix_klog(ESPIX_KLOG_INFO, TAG, "%s: runs as uid %u gid %u", base,
+            espix_klog(ESPIX_KLOG_INFO, TAG, "%s: runs as uid %u gid %u", g->name,
                        (unsigned)slot->info.uid, (unsigned)slot->info.gid);
         }
     }
@@ -1240,7 +1206,7 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
     }
 
     if (slot->app->root[0] != '\0') {
-        espix_klog(ESPIX_KLOG_INFO, TAG, "%s: rooted at %s", base, slot->app->root);
+        espix_klog(ESPIX_KLOG_INFO, TAG, "%s: rooted at %s", g->name, slot->app->root);
     }
     slot->info.started_us = esp_timer_get_time();
     slot->info.exit_code  = 0;
@@ -1255,7 +1221,7 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
 
     uint32_t   app_stack;
     BaseType_t core;
-    app_task_shape(abs_path, &app_stack, &core);
+    app_task_shape(g->abs, &app_stack, &core);
 
     /*
      * An M-mode app pinned to core 1, with a PSRAM stack.
@@ -1294,6 +1260,32 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
 
     xSemaphoreGive(g_espix_proc_lock);
     return ESP_OK;
+}
+
+esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
+                               espix_session_t *session, const char *root,
+                               bool foreground, espix_pid_t *out_pid)
+{
+    if (abs_path == NULL || abs_path[0] != '/' || argc < 1 || argv == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (root != NULL && root[0] != '/') {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (g_espix_proc_lock == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    espix_prog_t *g = NULL;
+    const int r = espix_prog_find(abs_path, argc, argv, &g);
+    if (r != 0) {
+        errno = -r;
+        return (r == -ENOENT) ? ESP_ERR_NOT_FOUND : (r == -EACCES) ? ESP_ERR_NOT_ALLOWED
+             : (r == -ENOMEM) ? ESP_ERR_NO_MEM : ESP_ERR_NOT_SUPPORTED;
+    }
+    const esp_err_t err = spawn_prog(g, session, root, foreground, out_pid);
+    espix_prog_free(g);
+    return err;
 }
 
 /* The task an app at abs_path runs on: its stack size and core. */
@@ -1364,8 +1356,8 @@ static espix_proc_app_t *child_app(const espix_proc_app_t *pa)
     while (argc < pa->argc && pa->argv[argc] != NULL) {
         argc++;
     }
-    app->argv_block = pack_vec(argc, pa->argv);
-    app->env_block  = (pa->envp != NULL) ? pack_vec(vec_count(pa->envp), pa->envp) : NULL;
+    app->argv_block = espix_proc_pack_vec(argc, pa->argv);
+    app->env_block  = (pa->envp != NULL) ? espix_proc_pack_vec(vec_count(pa->envp), pa->envp) : NULL;
     if (app->argv_block == NULL || (pa->envp != NULL && app->env_block == NULL)) {
         free(app->argv_block);
         free(app->env_block);
@@ -1548,42 +1540,37 @@ int espix_proc_vfork_start(espix_proc_slot_t *slot)
     return 0;
 }
 
-int espix_proc_exec_commit(espix_proc_slot_t *slot, const char *abs_path, int argc, char *const argv[],
-                           char *const envp[])
+int espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const envp[])
 {
-    char **const av = pack_vec(argc, argv);
     const int envc  = vec_count(envp);
-    char **const ev = (envc > 0) ? pack_vec(envc, envp) : NULL;
-    if (av == NULL || (envc > 0 && ev == NULL)) {
-        free(av);
-        free(ev);
+    char **const ev = (envc > 0) ? espix_proc_pack_vec(envc, envp) : NULL;
+    if (envc > 0 && ev == NULL) {
         return -ENOMEM;
     }
 
     /* The new program's set-id bits, as at spawn. */
     uint16_t uid = slot->info.uid, gid = slot->info.gid;
     struct stat st;
-    if (stat(abs_path, &st) == 0) {
-        const mode_t m = espix_fs_mode(abs_path, &st);
+    if (stat(g->abs, &st) == 0) {
+        const mode_t m = espix_fs_mode(g->abs, &st);
         if (m & S_ISUID) {
-            espix_fs_owner(abs_path, &st, &uid, NULL);
+            espix_fs_owner(g->abs, &st, &uid, NULL);
         }
         if (m & S_ISGID) {
-            espix_fs_owner(abs_path, &st, NULL, &gid);
+            espix_fs_owner(g->abs, &st, NULL, &gid);
         }
     }
 
-    const char *base = strrchr(abs_path, '/');
-    base = (base != NULL) ? base + 1 : abs_path;
     espix_proc_app_t *const app = slot->app;
 
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     char **const old_av = app->argv_block, **const old_ev = app->env_block;
-    app->argv_block = app->argv = av;
-    app->argc       = argc;
+    app->argv_block = app->argv = g->argv;
+    app->argc       = g->argc;
+    g->argv         = NULL;
     app->env_block  = app->envp = ev;
-    strlcpy(app->path, abs_path, sizeof(app->path));
-    strlcpy(slot->info.name, base, sizeof(slot->info.name));
+    strlcpy(app->path, g->abs, sizeof(app->path));
+    strlcpy(slot->info.name, g->name, sizeof(slot->info.name));
     if (gid != slot->info.gid && slot->info.ngroups < ESPIX_NGROUPS_MAX) {
         slot->info.groups[slot->info.ngroups++] = gid;
     }

@@ -92,6 +92,16 @@ static void appdata_resolve(espix_session_t *s, const char *abs)
                   app);
 }
 
+/* Why a program that is there did not start, in a shell's words, and the status for it. */
+static int spawn_refused(espix_session_t *s, const char *who, const char *abs, esp_err_t err)
+{
+    const char *const why = (err == ESP_ERR_NOT_SUPPORTED) ? "Exec format error"
+                          : (err == ESP_ERR_NOT_FOUND)     ? "bad interpreter: No such file or directory"
+                          : (err == ESP_ERR_NOT_ALLOWED)   ? "Permission denied" : NULL;
+    espix_eprintf(s, "%s: %s: %s\n", who, abs, (why != NULL) ? why : esp_err_to_name(err));
+    return (why != NULL) ? 126 : 1;
+}
+
 /*
  * Spawn `abs` with the given argv and, unless backgrounded, wait for it and
  * report its status. Shared by `confine` and by the fallback that resolves a
@@ -109,8 +119,7 @@ static int run_program(espix_session_t *s, const char *abs, int argc,
                                                !background, &pid);
 
     if (err != ESP_OK) {
-        espix_eprintf(s, "%s: %s: %s\n", who, abs, esp_err_to_name(err));
-        return 1;
+        return spawn_refused(s, who, abs, err);
     }
 
     if (background) {
@@ -140,30 +149,9 @@ static int run_program(espix_session_t *s, const char *abs, int argc,
 }
 
 /*
- * The two gates a shell applies before executing, in the order Linux applies
- * them. Returns 0 to proceed, -1 if there is no such file (the caller decides
- * what that means), or the status the caller should return.
- *
- * The execute bit decides whether you may run it -- `chmod -x` makes a program
- * stop working, which is the whole point of having the bit -- and the format
- * check then decides whether it is a program at all. Keeping both is what lets
- * `Permission denied` and `Exec format error` stay different answers.
- *
- * **Do not drop the magic check on the grounds that the executable bit now
- * exists.** Linux does exactly this too: execve() checks the bit, then hands
- * the file to its binfmt handlers -- binfmt_elf matching \177ELF, binfmt_script
- * matching #! -- and when none matches the call fails with ENOEXEC, which a
- * shell reports as "Exec format error". EACCES before ENOEXEC, both 126.
- *
- * Two reasons of espix's own. Without it a +x file that is not an ELF reaches
- * the loader, which has already claimed a process slot and started a task
- * before it can fail, and says `ELF init failed` instead. And this is the seam
- * where `#!` support hooks in: a file that is executable but not an ELF is
- * exactly where the interpreter line would be read.
- *
- * The magic is also what sets the default mode in the first place, so a
- * freshly-copied binary is executable without anyone running chmod; see the
- * rule in espix_fs/mode.c.
+ * Whether a file may be run: 0 to go on, -1 when there is no such file (the caller decides what that
+ * means), or the status to return for one without the execute bit. What kind of program it is, the spawn
+ * finds out: spawn_refused() says what it answered, EACCES before ENOEXEC as on Linux.
  */
 static int program_gate(espix_session_t *s, const char *abs, const char *shown)
 {
@@ -171,23 +159,9 @@ static int program_gate(espix_session_t *s, const char *abs, const char *shown)
     if (stat(abs, &st) != 0 || !S_ISREG(st.st_mode)) {
         return -1;
     }
-
     if ((st.st_mode & S_IXUSR) == 0) {
         espix_eprintf(s, "espix: %s: Permission denied\n", shown);
         return 126;                     /* what a shell returns for this */
-    }
-
-    FILE *f = fopen(abs, "rb");
-    if (f == NULL) {
-        return -1;
-    }
-    char         magic[4] = { 0 };
-    const size_t got = fread(magic, 1, sizeof(magic), f);
-    fclose(f);
-
-    if (got != sizeof(magic) || memcmp(magic, "\177ELF", sizeof(magic)) != 0) {
-        espix_eprintf(s, "espix: %s: Exec format error\n", shown);
-        return 126;
     }
     return 0;
 }
@@ -435,7 +409,7 @@ static int cmd_timeout(espix_session_t *s, int argc, char **argv)
     const esp_err_t err = espix_proc_spawn_elf(abs, app_argc, app_argv, s, NULL,
                                                true, &pid);
     if (err != ESP_OK) {
-        espix_eprintf(s, "timeout: %s: %s\n", abs, esp_err_to_name(err));
+        (void)spawn_refused(s, "timeout", abs, err);
         return 126;
     }
 

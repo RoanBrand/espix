@@ -136,6 +136,20 @@ else
     assert_contains "and the space survived into it" "argv[2] a b" \
         "$(dev_run "$APP argv \$SPACED tail")"
 
+    # `#!`: the interpreter gets its argument, the script's path, then what the script was given.
+    SCRIPT=/tmp/espix-script-$ESPIX_WORKER
+    dev_run "echo '#! $APP argv ' > $SCRIPT; echo '#!$SCRIPT' > $SCRIPT.2; echo '#!/nowhere' > $SCRIPT.3; echo text > $SCRIPT.4" >/dev/null
+    dev_run "chmod +x $SCRIPT $SCRIPT.2 $SCRIPT.3 $SCRIPT.4" >/dev/null
+    script_out=$(dev_run "$SCRIPT 'a b' c")
+    assert_contains "a script runs its interpreter" "argc 5" "$script_out"
+    assert_contains "with the script's path" "argv[2] $SCRIPT" "$script_out"
+    assert_contains "and its arguments" "argv[3] a b" "$script_out"
+    assert_contains "whose interpreter may be a script too" "argv[3] $SCRIPT.2" "$(dev_run "$SCRIPT.2 x")"
+    assert_contains "an app's exec does the same" "argv[2] $SCRIPT" "$(dev_run "$APP execv $SCRIPT")"
+    assert_contains "a missing interpreter says so" "bad interpreter" "$(dev_run "$SCRIPT.3 2>&1")"
+    assert_contains "and a file that is no program" "Exec format error" "$(dev_run "$SCRIPT.4 2>&1")"
+    dev_run "rm $SCRIPT $SCRIPT.2 $SCRIPT.3 $SCRIPT.4" >/dev/null
+
     # Its copy is its own. This is the history bug's lesson applied one level
     # down: a process changing its environment must not reach back.
     dev_run "$APP env set ONLYHERE=changed" >/dev/null

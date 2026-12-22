@@ -1525,26 +1525,21 @@ const char *espix_um_fork_run(espix_proc_slot_t *slot)
 
 int32_t espix_um_exec_prepare(espix_um_thread_t *t, const char *path, int argc, char **argv, char **envp)
 {
-    char abs[ESPIX_PATH_MAX];
-    struct stat st;
-    if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
-        return -ENAMETOOLONG;
-    }
-    if (stat(abs, &st) != 0) {
-        return -errno;
-    }
-    if (!S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) {
-        return -EACCES;
-    }
-    /* An M-mode image needs a task of its own size: not yet from U-mode. */
-    if (!espix_um_file_is_exec(abs)) {
-        return -ENOEXEC;
+    espix_prog_t *g = NULL;
+    int32_t r = espix_prog_find(path, argc, argv, &g);
+    if (r != 0) {
+        return r;
     }
     espix_proc_slot_t *const slot = t->slot;
-    if (slot->stop_requested || t->proc->exiting) {
-        return -EINTR;
+    if (!espix_um_file_is_exec(g->abs)) {
+        r = -ENOEXEC;       /* an M-mode image needs a task of its own size: not yet from U-mode */
+    } else if (slot->stop_requested || t->proc->exiting) {
+        r = -EINTR;
+    } else {
+        r = espix_proc_exec_commit(slot, g, envp);
     }
-    return espix_proc_exec_commit(slot, abs, argc, argv, envp);
+    espix_prog_free(g);
+    return r;
 }
 
 void espix_um_exec_go(espix_um_thread_t *t)

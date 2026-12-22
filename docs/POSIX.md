@@ -22,7 +22,8 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | Input redirection `<` | **yes** | attached or separated (`<file`); a builtin that reads stdin uses it |
 | Environment variables, `env`, `export`, `unset` | **yes** | a per-session table; `PATH` is consulted when running a program, and an app gets `getenv`, `setenv`, `unsetenv` and `putenv`. `TERM` is the SSH client's own, as sshd passes it on, else `xterm-256color` (`dumb` without escape sequences) |
 | Globbing `*` | **planned** | |
-| Shell scripts, `#!`, control flow | **planned** | the executable bit is now real, so `#!` needs only the dispatch: a file that is executable but not an ELF is where the interpreter line would be read |
+| `#!` scripts | **yes** | from the shell, `exec` and a service: Linux's rules for the interpreter's one argument, the script's path and a script behind a script. The process has the script's name, `/proc/<pid>/exe` its interpreter |
+| Control flow in the shell | **planned** | BusyBox's `sh` has it today ([ROADMAP](ROADMAP.md#shell-and-services)) |
 
 ### Processes
 

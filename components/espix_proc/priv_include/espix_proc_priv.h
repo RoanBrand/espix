@@ -741,9 +741,25 @@ int  espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *pid)
 /* A vfork's child on the parent's task, its syscall state posix; and, at its exec, a task of its own (posix.c). */
 int  espix_proc_vfork_child(espix_proc_slot_t *parent, void *posix, void *jb, espix_proc_slot_t **out);
 int  espix_proc_vfork_start(espix_proc_slot_t *slot);
+/* n strings in one block: the pointers, a NULL, then the strings; one free(). In PSRAM. */
+char **espix_proc_pack_vec(int n, char *const *v);
+
+/* What starting a path loads, and with which arguments: a script's are its interpreter's (binfmt.c). */
+typedef struct {
+    char   abs[ESPIX_PATH_MAX];         /* the program: an ELF */
+    char   name[ESPIX_PROC_NAME_MAX];   /* the process's: a script's own, not its interpreter's */
+    char   given[ESPIX_PATH_MAX];       /* the path as it was written */
+    char   line[256];                   /* a script's first, as much as Linux reads */
+    int    argc;
+    char **argv;                        /* one block, the caller's to take (set to NULL) */
+} espix_prog_t;
+
+/* Checks that it may be run, too. 0 or -errno: ENOENT, EACCES, ENOEXEC, ELOOP. */
+int  espix_prog_find(const char *path, int argc, char *const argv[], espix_prog_t **out);
+void espix_prog_free(espix_prog_t *g);
+
 /* An exec's new program: its path, arguments, environment, name and set-id credentials. 0 or -errno. */
-int  espix_proc_exec_commit(espix_proc_slot_t *slot, const char *abs_path, int argc, char *const argv[],
-                            char *const envp[]);
+int  espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const envp[]);
 
 /* A fault in an M-mode app ends the app, not the board (app_fault.c); at boot. */
 void espix_app_fault_init(void);

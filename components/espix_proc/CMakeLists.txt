@@ -8,6 +8,7 @@ idf_component_register(
     SRCS
         "proc.c"
         "exec.c"
+        "binfmt.c"
         "abi_cxx.cpp"
         "abi_drivers.c"
         "abi_alloc.c"

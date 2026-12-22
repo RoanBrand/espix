@@ -217,16 +217,15 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 - **A ported `/bin/sh`.** BusyBox runs as a trial (`apps/busybox`): ash on the
   S31, hush on the S3. In order:
-  1. `#!` in exec.
-  2. espix's builtins that stay (`mount`, `ping`, `service`...) listed in `/bin`
+  1. espix's builtins that stay (`mount`, `ping`, `service`...) listed in `/bin`
      and run without loading a program.
-  3. BusyBox linked statically, as an initramfs's shell is, and held in the
+  2. BusyBox linked statically, as an initramfs's shell is, and held in the
      kernel image as `/bin/sh`. It then needs no `libc.so`, so there is a shell
      with no rootfs. A file at `/bin/sh` takes precedence. Built that way it is
      343 KB on the S31 and 274 KB on the S3, and starts sooner than the shared
      build.
-  4. Logins on `/bin/sh`.
-  5. espix's command language, history and the builtins BusyBox replaces removed.
+  3. Logins on `/bin/sh`.
+  4. espix's command language, history and the builtins BusyBox replaces removed.
 - **Redirection and `VAR=x` with `&`**: open the target into the new process's
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against

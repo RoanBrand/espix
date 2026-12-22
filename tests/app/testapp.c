@@ -3220,6 +3220,11 @@ int main(int argc, char **argv)
     if (strcmp(cmd, "execd") == 0 && argc > 4) {
         return cmd_execd(argv);
     }
+    if (strcmp(cmd, "execv") == 0 && argc > 2) {
+        execv(argv[2], argv + 2);
+        printf("execv: failed (%s)\n", errno_name(errno));
+        return 1;
+    }
     if (strcmp(cmd, "execn") == 0 && argc > 2) {
         return cmd_execn(argv[0], atoi(argv[2]));
     }

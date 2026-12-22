@@ -365,24 +365,14 @@ int32_t espix_posix_exec_prepare(espix_um_thread_t *t, const char *path, int arg
     if (slot->info.task != xTaskGetCurrentTaskHandle() || (slot->exit_jmp == NULL && slot->app->vfork_jb == NULL)) {
         return -ENOTSUP;
     }
-    char abs[ESPIX_PATH_MAX];
-    struct stat st;
-    if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
-        return -ENAMETOOLONG;
+    espix_prog_t *g = NULL;
+    int32_t r = espix_prog_find(path, argc, argv, &g);
+    if (r != 0) {
+        return r;
     }
-    if (stat(abs, &st) != 0) {
-        return -errno;
-    }
-    if (!S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) {
-        return -EACCES;
-    }
-    if (!mmode_image(abs)) {
-        return -ENOEXEC;
-    }
-    if (slot->stop_requested) {
-        return -EINTR;
-    }
-    return espix_proc_exec_commit(slot, abs, argc, argv, envp);
+    r = !mmode_image(g->abs) ? -ENOEXEC : slot->stop_requested ? -EINTR : espix_proc_exec_commit(slot, g, envp);
+    espix_prog_free(g);
+    return r;
 }
 
 static void vfork_exec(espix_proc_slot_t *slot) __attribute__((noreturn));
