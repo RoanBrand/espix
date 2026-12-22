@@ -992,8 +992,13 @@ static int sig_action(void)
     sigdelset(&during, SIGALRM);
     const int rc = sigsuspend(&during), e = errno;
     sigprocmask(SIG_BLOCK, NULL, &after);
-    const bool suspend = rc == -1 && e == EINTR && s_act_count == 2 && sigismember(&after, SIGALRM);
-    sigprocmask(SIG_UNBLOCK, &alrm, NULL);
+    /* One variable for the new mask and the old, as BusyBox's shells pass it. */
+    sigset_t both;
+    sigemptyset(&both);
+    sigprocmask(SIG_SETMASK, &both, &both);
+    sigprocmask(SIG_BLOCK, NULL, &during);
+    const bool suspend = rc == -1 && e == EINTR && s_act_count == 2 && sigismember(&after, SIGALRM) &&
+                         sigismember(&both, SIGALRM) && !sigismember(&during, SIGALRM);
 
     sigset_t usr1;
     sigemptyset(&usr1);
@@ -2313,6 +2318,34 @@ static int cmd_vfork(const char *self)
     if (c <= 0 || waitpid(c, &st, 0) != c || !WIFSIGNALED(st) || WTERMSIG(st) != SIGSEGV) {
         return vfork_fail("a child's fault ends only it, by SIGSEGV", st);
     }
+    c = vfork();
+    if (c == 0) {
+        _exit(setsid() == getpid() ? 0 : 1);
+    }
+    if (c <= 0 || waitpid(c, &st, 0) != c || st != 0) {
+        return vfork_fail("a child's setsid, then its exit", st);
+    }
+    c = vfork();
+    if (c == 0) {
+        setsid();
+        execl(self, self, "exit", "3", (char *)NULL);
+        _exit(127);
+    }
+    if (c <= 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 3) {
+        return vfork_fail("a child's setsid, then its exec", st);
+    }
+    s_act_count = 0;
+    signal(SIGALRM, on_act_count);
+    c = vfork();
+    if (c == 0) {
+        execl(self, self, "hold", "2", "64", (char *)NULL);
+        _exit(127);
+    }
+    alarm(1);
+    if (c <= 0 || waitpid(c, &st, 0) != c || s_act_count != 1) {
+        return vfork_fail("a wait that a handler interrupts", st);
+    }
+    signal(SIGALRM, SIG_DFL);
     pid_t p;
     char *const nope[] = { "nope", NULL };
     errno = posix_spawn(&p, "/nonexistent/nope", NULL, NULL, nope, environ);

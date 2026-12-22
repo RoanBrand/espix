@@ -123,13 +123,13 @@ static void (*espix_abi_signal(int sig, void (*handler)(int)))(int)
     }
 
     void (*prev)(int) = tab[sig].handler;
-    tab[sig] = (espix_sigact_t){ .handler = handler };
+    tab[sig] = (espix_sigact_t){ .handler = handler, .flags = SA_RESTART };    /* as glibc's signal() */
     return prev;
 }
 
 /*
  * sa_mask, SA_NODEFER, SA_RESETHAND and SA_SIGINFO are honoured around the
- * handler (run_handler() in proc.c). SA_RESTART has nothing to restart: the
+ * handler (run_handler() in proc.c), and SA_RESTART by waitpid(): the other
  * calls a signal ends here are sleeps and select(), which POSIX never restarts.
  */
 static int espix_abi_sigaction(int sig, const struct sigaction *act,
@@ -148,6 +148,8 @@ static int espix_abi_sigaction(int sig, const struct sigaction *act,
         return -1;
     }
 
+    /* Read first: act and old may be one variable. */
+    const struct sigaction want = (act != NULL) ? *act : (struct sigaction){ 0 };
     if (old != NULL) {
         memset(old, 0, sizeof(*old));
         old->sa_handler = tab[sig].handler;
@@ -155,9 +157,9 @@ static int espix_abi_sigaction(int sig, const struct sigaction *act,
         old->sa_flags   = tab[sig].flags;
     }
     if (act != NULL) {
-        tab[sig] = (espix_sigact_t){ .handler = act->sa_handler,
-                                     .mask    = (uint32_t)act->sa_mask & ~ESPIX_SIG_UNCATCHABLE,
-                                     .flags   = act->sa_flags };
+        tab[sig] = (espix_sigact_t){ .handler = want.sa_handler,
+                                     .mask    = (uint32_t)want.sa_mask & ~ESPIX_SIG_UNCATCHABLE,
+                                     .flags   = want.sa_flags };
     }
     return 0;
 }
@@ -308,16 +310,16 @@ static int espix_abi_sigprocmask(int how, const sigset_t *set, sigset_t *old)
         return -1;
     }
 
+    /* SIGKILL and SIGSTOP cannot be blocked, and POSIX says to ignore the
+     * attempt rather than fail it. Read first: set and old may be one variable. */
+    const uint32_t v = (set != NULL) ? (uint32_t)*set & ~ESPIX_SIG_UNCATCHABLE : 0;
+
     if (old != NULL) {
         *old = (sigset_t)slot->sig_blocked;
     }
     if (set == NULL) {
         return 0;
     }
-
-    /* SIGKILL and SIGSTOP cannot be blocked, and POSIX says to ignore the
-     * attempt rather than fail it. */
-    const uint32_t v = (uint32_t)*set & ~ESPIX_SIG_UNCATCHABLE;
 
     switch (how) {
     case SIG_BLOCK:   slot->sig_blocked |= v;  break;

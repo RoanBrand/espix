@@ -927,6 +927,23 @@ static bool wait_match(const espix_proc_slot_t *self, espix_pid_t ppid, espix_pi
          : (want == 0) ? cpgid == self->info.pgid : cpgid == (espix_pid_t)-want;
 }
 
+static bool ends_in_user_mode(const espix_proc_slot_t *slot);
+
+/* Whether every handler that just ran asked for its call to go on. A U-mode app's run on the way back to U. */
+static bool wait_restarts(const espix_proc_slot_t *self, uint32_t ran)
+{
+    if (self->info.kind != ESPIX_PROC_APP || ends_in_user_mode(self) || (ran & ESPIX_SIG_STOPPING) != 0 ||
+        self->sig_actions == NULL) {
+        return false;
+    }
+    for (int sig = 1; sig < NSIG; sig++) {
+        if ((ran & espix_sigbit(sig)) != 0 && (self->sig_actions[sig].flags & SA_RESTART) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 int espix_proc_waitpid(pid_t want, int *status, int options)
 {
     espix_proc_slot_t *const self = espix_proc_self();
@@ -982,10 +999,12 @@ int espix_proc_waitpid(pid_t want, int *status, int options)
             return 0;
         }
         /* A child's end or stop wakes its parent's tasks, as a signal does. */
-        if (espix_sigcheck_mask() != 0) {
+        const uint32_t ran = espix_sigcheck_mask();
+        if (ran == 0) {
+            (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, pdMS_TO_TICKS(1000));
+        } else if (!wait_restarts(self, ran)) {
             return -EINTR;
         }
-        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, pdMS_TO_TICKS(1000));
     }
 }
 
