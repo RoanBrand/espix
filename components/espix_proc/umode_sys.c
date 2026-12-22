@@ -783,6 +783,40 @@ static int32_t um_sys_fchownat(um_call_t *c)
     return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[2], c->a[3]));
 }
 
+/* The name of what descriptor fd is open on; EINVAL for what has none, a pipe or a socket. */
+static int32_t fd_path(um_call_t *c, uint32_t fd, char path[ESPIX_PATH_MAX])
+{
+    int kfd = -1;
+    xSemaphoreTake(c->p->lock, portMAX_DELAY);
+    const espix_um_fd_t *const e = um_fd_get(c->p, fd);
+    int32_t r = (e == NULL) ? -EBADF : -EINVAL;
+    if (e != NULL && e->kind == ESPIX_UM_FD_DIR && e->dir_path != NULL) {
+        strlcpy(path, e->dir_path, ESPIX_PATH_MAX);
+        r = 0;
+    } else if (e != NULL && e->kind == ESPIX_UM_FD_FILE) {
+        kfd = e->kfd;
+    }
+    xSemaphoreGive(c->p->lock);
+    if (kfd >= 0) {
+        r = espix_fs_fd_path(kfd, path, ESPIX_PATH_MAX) ? 0 : -EINVAL;
+    }
+    return r;
+}
+
+static int32_t um_sys_fchmod(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    const int32_t r = fd_path(c, c->a[0], path);
+    return (r < 0) ? r : um_kret(espix_abi_chmod(path, (mode_t)c->a[1]));
+}
+
+static int32_t um_sys_fchown(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    const int32_t r = fd_path(c, c->a[0], path);
+    return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[1], c->a[2]));
+}
+
 static int32_t um_sys_sync(um_call_t *c)
 {
     (void)c;
@@ -835,6 +869,36 @@ static int32_t um_sys_utime(um_call_t *c)
     r = espix_um_copyin(c->p->as, &u, c->a[1], sizeof(u));
     const struct utimbuf k = { .actime = (time_t)u.actime, .modtime = (time_t)u.modtime };
     return (r < 0) ? r : um_kret(utime(path, &k));
+}
+
+/* The filesystems keep whole seconds. */
+static int32_t um_sys_utimensat(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    int32_t r = (c->a[1] == 0) ? fd_path(c, c->a[0], path) : at_path(c, (int)c->a[0], c->a[1], path);
+    if (r < 0) {
+        return r;
+    }
+    if (c->a[2] == 0) {
+        return um_kret(utime(path, NULL));
+    }
+    struct espix_timespec ts[2];
+    r = espix_um_copyin(c->p->as, ts, c->a[2], sizeof(ts));
+    struct stat st = { 0 };
+    if (r == 0 && (ts[0].nsec == ESPIX_UTIME_OMIT || ts[1].nsec == ESPIX_UTIME_OMIT) && stat(path, &st) != 0) {
+        r = -errno;
+    }
+    if (r < 0) {
+        return r;
+    }
+    const time_t now  = time(NULL);
+    const time_t was[2] = { st.st_atime, st.st_mtime };
+    time_t to[2];
+    for (int i = 0; i < 2; i++) {
+        to[i] = (ts[i].nsec == ESPIX_UTIME_NOW) ? now : (ts[i].nsec == ESPIX_UTIME_OMIT) ? was[i] : (time_t)ts[i].sec;
+    }
+    const struct utimbuf k = { .actime = to[0], .modtime = to[1] };
+    return um_kret(utime(path, &k));
 }
 
 static int32_t um_sys_getcwd(um_call_t *c)

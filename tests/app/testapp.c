@@ -1351,23 +1351,96 @@ static int cmd_truncate(const char *path, const char *len_s)
         return 1;
     }
     printf("ftruncate %s %lld ok\n", path, half);
-    const bool flags = fcntl(fd, F_GETFL) == O_RDWR && fcntl(fd, F_SETFL, O_RDWR | O_NONBLOCK) == 0;
-    printf("its flags read back %s\n", flags ? "ok" : errno_name(errno));
-
-    /* Seen through the name while fd is still open, as on Linux. */
-    struct stat st;
-    char got[3] = "";
-    const bool put = pwrite(fd, "new", 3, 0) == 3;
-    const int rd = open(path, O_RDONLY);
-    const bool seen = put && rd >= 0 && read(rd, got, 3) == 3 && memcmp(got, "new", 3) == 0 &&
-                      stat(path, &st) == 0 && st.st_size == half;
-    printf("a second reader sees it %s\n", seen ? "ok" : "stale");
-    close(rd);
-
-    /* No filesystem here keeps a removed file until its last close, so each must refuse. */
-    printf("removing it while open: %s\n", unlink(path) == 0 ? "ok" : errno_name(errno));
     close(fd);
 
+    return 0;
+}
+
+static bool holds(int fd, const char *want)
+{
+    char got[32] = "";
+    const ssize_t n = pread(fd, got, sizeof(got) - 1, 0);
+    return n == (ssize_t)strlen(want) && memcmp(got, want, (size_t)n) == 0;
+}
+
+static bool file_holds(const char *path, const char *want)
+{
+    const int fd = open(path, O_RDONLY);
+    const bool ok = fd >= 0 && holds(fd, want);
+    close(fd);
+    return ok;
+}
+
+#define put(fd, str) (write((fd), (str), strlen(str)) == (ssize_t)strlen(str))
+#define EXPECT(what, cond) \
+    do { if (!(cond)) { printf("openfile: %s: failed, last error %s\n", what, errno_name(errno)); return 1; } } while (0)
+
+/* What Linux promises about files that are open, in a directory of the caller's choosing. */
+static int cmd_openfile(const char *dir)
+{
+    char a[96], b[96];
+    struct stat st, named;
+    snprintf(a, sizeof(a), "%s/of-a", dir);
+    snprintf(b, sizeof(b), "%s/of-b", dir);
+    unlink(a);
+    unlink(b);
+
+    const int r  = open(a, O_RDONLY | O_CREAT, 0644);
+    const int w1 = open(a, O_WRONLY | O_APPEND);
+    const int w2 = open(a, O_WRONLY | O_APPEND);
+    EXPECT("opens", r >= 0 && w1 >= 0 && w2 >= 0);
+    EXPECT("two appenders", put(w1, "one,") && put(w2, "two,") && put(w1, "three"));
+    EXPECT("a reader that was there first", holds(r, "one,two,three"));
+    EXPECT("its size by name", stat(a, &st) == 0 && st.st_size == 13 && st.st_nlink == 1);
+    char c[4] = "";
+    EXPECT("a position each", read(r, c, 3) == 3 && lseek(w1, 0, SEEK_CUR) == 13 && lseek(r, 0, SEEK_CUR) == 3);
+    EXPECT("the mode, by descriptor", fstat(r, &st) == 0 && stat(a, &named) == 0 && st.st_mode == named.st_mode &&
+                                      st.st_uid == named.st_uid);
+    EXPECT("a chmod by descriptor", (fchmod(r, 0600) == 0) ? stat(a, &st) == 0 && (st.st_mode & 07777) == 0600
+                                                           : errno == EACCES || errno == EPERM);     /* FAT keeps no modes */
+    const struct timespec when[2] = { { .tv_sec = 1000000000 }, { .tv_sec = 1000000000 } };
+    EXPECT("times by descriptor", futimens(w1, when) == 0 && stat(a, &st) == 0 && st.st_mtime == 1000000000);
+    EXPECT("flags", fcntl(w1, F_GETFL) == (O_WRONLY | O_APPEND) && fcntl(w1, F_SETFL, O_NONBLOCK) == 0 &&
+                    fcntl(w1, F_GETFL) == (O_WRONLY | O_NONBLOCK));
+    EXPECT("a write to a reader", write(r, "x", 1) == -1 && errno == EBADF);
+    EXPECT("a read from a writer", read(w1, c, 1) == -1 && errno == EBADF);
+    EXPECT("a truncate by a reader", ftruncate(r, 0) == -1 && errno == EINVAL);
+    EXPECT("O_EXCL", open(a, O_RDWR | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
+    close(w2);
+
+    EXPECT("a rename", rename(a, b) == 0 && access(a, F_OK) != 0);
+    EXPECT("a write after it", pwrite(w1, "ONE", 3, 0) == 3 && file_holds(b, "ONE,two,three"));
+
+    EXPECT("a removal", unlink(b) == 0 && access(b, F_OK) != 0);
+    EXPECT("the file after it", put(w1, "!") && holds(r, "ONE,two,three!"));
+    EXPECT("no name left", fstat(r, &st) == 0 && st.st_nlink == 0);
+    int n = open(b, O_RDWR | O_CREAT, 0644);
+    EXPECT("a new file by that name", n >= 0 && put(n, "new") && holds(r, "ONE,two,three!") && file_holds(b, "new"));
+    close(r);
+    close(w1);
+
+    int t = open(a, O_WRONLY | O_CREAT, 0644);
+    EXPECT("a file to replace it", put(t, "newer") && close(t) == 0);
+    EXPECT("a rename over it", rename(a, b) == 0 && holds(n, "new") && file_holds(b, "newer"));
+    close(n);
+
+    n = open(b, O_RDWR);
+    EXPECT("a hole", pwrite(n, "end", 3, 5000) == 3 && fstat(n, &st) == 0 && st.st_size == 5003);
+    static char hole[5003];
+    bool zeros = pread(n, hole, sizeof(hole), 0) == (ssize_t)sizeof(hole);
+    for (int i = 5; i < 5000; i++) {
+        zeros = zeros && hole[i] == 0;
+    }
+    EXPECT("zeros in it", zeros && memcmp(hole + 5000, "end", 3) == 0);
+    EXPECT("O_TRUNC with it open", (t = open(b, O_WRONLY | O_TRUNC)) >= 0 && fstat(n, &st) == 0 && st.st_size == 0);
+    close(t);
+    close(n);
+
+    unlink(b);
+    char hidden[96];
+    snprintf(hidden, sizeof(hidden), "%s/.unlinked", dir);
+    EXPECT("nothing left behind", access(b, F_OK) != 0 && access(hidden, F_OK) != 0 && access("/.unlinked", F_OK) != 0);
+    printf("openfile ok\n");
     return 0;
 }
 
@@ -3178,6 +3251,9 @@ int main(int argc, char **argv)
 #endif
     if (strcmp(cmd, "truncate") == 0 && argc > 3) {
         return cmd_truncate(argv[2], argv[3]);
+    }
+    if (strcmp(cmd, "openfile") == 0 && argc > 2) {
+        return cmd_openfile(argv[2]);
     }
     if (strcmp(cmd, "fill") == 0 && argc > 2) {
         return cmd_fill(argv[2], argc > 3 ? strtol(argv[3], NULL, 10) : 0);

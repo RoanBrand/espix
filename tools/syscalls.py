@@ -25,7 +25,7 @@ BEGIN, END = "<!-- syscalls.py: begin -->", "<!-- syscalls.py: end -->"
 # espix shares: rv32 has only the time64 calls, and passes a 64-bit offset as a register pair.
 RV32 = {
     "getcwd": 17, "dup": 23, "fcntl64": 25, "ioctl": 29, "truncate64": 45, "ftruncate64": 46,
-    "chdir": 49, "fchownat": 54, "openat": 56, "close": 57, "pipe2": 59, "read": 63, "write": 64, "pread64": 67, "pwrite64": 68,
+    "chdir": 49, "fchmod": 52, "fchownat": 54, "fchown": 55, "openat": 56, "close": 57, "pipe2": 59, "read": 63, "write": 64, "pread64": 67, "pwrite64": 68,
     "readlinkat": 78, "sync": 81, "fsync": 82, "capget": 90, "exit_group": 94, "sched_yield": 124, "kill": 129,
     "rt_sigreturn": 139, "setgid": 144, "setuid": 146, "setpgid": 154, "getpgid": 155, "getsid": 156,
     "setsid": 157, "getgroups": 158, "setgroups": 159, "uname": 160, "umask": 166, "getpid": 172,
@@ -34,7 +34,7 @@ RV32 = {
     "getpeername": 205, "sendto": 206, "recvfrom": 207, "setsockopt": 208, "getsockopt": 209,
     "shutdown": 210, "brk": 214, "munmap": 215, "execve": 221, "mmap2": 222, "mprotect": 226,
     "msync": 227, "mincore": 232, "madvise": 233, "accept4": 242, "getrandom": 278,
-    "clock_gettime64": 403, "clock_settime64": 404, "ppoll_time64": 414, "futex_time64": 422,
+    "clock_gettime64": 403, "clock_settime64": 404, "utimensat_time64": 412, "ppoll_time64": 414, "futex_time64": 422,
 }
 
 # Linux calls espix does not have, named in sys/syscall.h so code that asks for one compiles; the kernel says ENOSYS.

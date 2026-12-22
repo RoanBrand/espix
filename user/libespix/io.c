@@ -204,31 +204,26 @@ int access(const char *path, int how)
     return 0;
 }
 
-/* Seconds are what UTIME carries; UTIME_OMIT keeps a time by reading it back first. */
-static int set_times(const char *path, const struct timespec ts[2])
+static int set_times(int dirfd, const char *path, const struct timespec ts[2], int flags)
 {
-    if (ts == NULL || (ts[0].tv_nsec == UTIME_NOW && ts[1].tv_nsec == UTIME_NOW)) {
-        return utime(path, NULL);
+    struct espix_timespec k[2];
+    for (int i = 0; ts != NULL && i < 2; i++) {
+        k[i] = (struct espix_timespec){
+            .sec  = ts[i].tv_sec,
+            .nsec = (ts[i].tv_nsec == UTIME_NOW) ? ESPIX_UTIME_NOW : (ts[i].tv_nsec == UTIME_OMIT) ? ESPIX_UTIME_OMIT : ts[i].tv_nsec,
+        };
     }
-    struct stat st;
-    if ((ts[0].tv_nsec == UTIME_OMIT || ts[1].tv_nsec == UTIME_OMIT) && stat(path, &st) != 0) {
-        return -1;
-    }
-    const time_t now = time(NULL);
-    struct utimbuf u;
-    u.actime  = (ts[0].tv_nsec == UTIME_OMIT) ? st.st_atime : (ts[0].tv_nsec == UTIME_NOW) ? now : ts[0].tv_sec;
-    u.modtime = (ts[1].tv_nsec == UTIME_OMIT) ? st.st_mtime : (ts[1].tv_nsec == UTIME_NOW) ? now : ts[1].tv_sec;
-    return utime(path, &u);
+    return espix_ret(espix_sys4(ESPIX_SYS_UTIMENSAT, dirfd, path, ts != NULL ? k : NULL, flags));
 }
 
 int utimensat(int dirfd, const char *path, const struct timespec ts[2], int flags)
 {
-    (void)flags;
-    if (dirfd != AT_FDCWD && path[0] != '/') {
-        errno = ENOSYS;
-        return -1;
-    }
-    return set_times(path, ts);
+    return set_times(dirfd, path, ts, flags);
+}
+
+int futimens(int fd, const struct timespec ts[2])
+{
+    return set_times(fd, NULL, ts, 0);
 }
 
 int utimes(const char *path, const struct timeval tv[2])
@@ -237,7 +232,7 @@ int utimes(const char *path, const struct timeval tv[2])
         return utime(path, NULL);
     }
     const struct timespec ts[2] = { { tv[0].tv_sec, tv[0].tv_usec * 1000 }, { tv[1].tv_sec, tv[1].tv_usec * 1000 } };
-    return set_times(path, ts);
+    return set_times(AT_FDCWD, path, ts, 0);
 }
 
 int lutimes(const char *path, const struct timeval tv[2])
@@ -245,30 +240,14 @@ int lutimes(const char *path, const struct timeval tv[2])
     return utimes(path, tv);
 }
 
-/* No descriptor remembers its path, which is all espix sets an owner, a mode or times by. */
-int futimens(int fd, const struct timespec ts[2])
-{
-    (void)fd;
-    (void)ts;
-    errno = ENOSYS;
-    return -1;
-}
-
 int fchmod(int fd, mode_t mode)
 {
-    (void)fd;
-    (void)mode;
-    errno = ENOSYS;
-    return -1;
+    return espix_ret(espix_sys2(ESPIX_SYS_FCHMOD, fd, mode));
 }
 
 int fchown(int fd, uid_t uid, gid_t gid)
 {
-    (void)fd;
-    (void)uid;
-    (void)gid;
-    errno = ENOSYS;
-    return -1;
+    return espix_ret(espix_sys3(ESPIX_SYS_FCHOWN, fd, (long)uid, (long)gid));
 }
 
 int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)

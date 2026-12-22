@@ -23,7 +23,9 @@
     X(TRUNCATE,      truncate,        45)        /* (path, len_lo, len_hi); Linux's truncate64 */ \
     X(FTRUNCATE,     ftruncate,       46)        /* (fd, len_lo, len_hi); Linux's ftruncate64 */ \
     X(CHDIR,         chdir,           49)        /* (path) */ \
+    X(FCHMOD,        fchmod,          52)        /* (fd, mode) */ \
     X(FCHOWNAT,      fchownat,        54)        /* (dirfd or AT_FDCWD, path, uid or -1, gid or -1, flags): root's, or a group the owner holds */ \
+    X(FCHOWN,        fchown,          55)        /* (fd, uid or -1, gid or -1) */ \
     X(OPENAT,        openat,          56)        /* (dirfd or AT_FDCWD, path, flags, mode) */ \
     X(CLOSE,         close,           57)        /* (fd) */ \
     X(PIPE2,         pipe2,           59)        /* (int fds[2], O_NONBLOCK | O_CLOEXEC) */ \
@@ -79,6 +81,7 @@
     X(GETRANDOM,     getrandom,      278)        /* (buf, len, flags) */ \
     X(CLOCK_GETTIME, clock_gettime,  403)        /* (clock, struct espix_timespec *); Linux's clock_gettime64 */ \
     X(CLOCK_SETTIME, clock_settime,  404)        /* (CLOCK_REALTIME, const struct espix_timespec *): root's; Linux's clock_settime64 */ \
+    X(UTIMENSAT,     utimensat,      412)        /* (dirfd or AT_FDCWD, path or 0 for dirfd's file, const struct espix_timespec[2] or 0, flags); Linux's utimensat_time64 */ \
     X(PPOLL,         ppoll,          414)        /* (struct pollfd *, nfds, const struct espix_timespec * or 0, const uint32_t *mask or 0); Linux's ppoll_time64 */ \
     X(FUTEX,         futex,          422)        /* (uaddr, op, val, const struct espix_timespec *); Linux's futex_time64 */
 
@@ -240,6 +243,10 @@ struct espix_timespec {
     int32_t nsec;
     int32_t pad;
 };
+
+/* UTIMENSAT's nsec, Linux's values. */
+#define ESPIX_UTIME_NOW  0x3fffffff
+#define ESPIX_UTIME_OMIT 0x3ffffffe
 
 struct espix_utimbuf {
     int64_t actime, modtime;
