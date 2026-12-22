@@ -32,7 +32,7 @@ libespix's and the kernel's; nothing of BusyBox is patched.
 BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`, but not their
 `z_slow` groups), run one at a time on the boards with the desktop stopped:
 
-- **S31, ash**: 335 of 366 pass, with at least 31 KB of internal RAM free
+- **S31, ash**: 340 of 366 pass, with at least 33 KB of internal RAM free
   throughout.
 - **S3, hush**: 347 of 388 pass, with at least 30 KB free.
 
@@ -42,7 +42,6 @@ Most failures share a few causes:
 - picolibc's words: "Bad file number" for EBADF, where glibc says "Bad file
   descriptor", and other messages from `getopt`. `SIGUSR1` is 30, not 10.
 - Tests that call `/bin/echo` and `/bin/true`, which are not installed.
-- `/proc/<pid>/comm` names the shell, not the script: exec does not read `#!`.
 - The configuration has no Unicode.
 - Tests that pipe 100 KB and more through a heredoc run past the time limit.
 - On the S3, a signal does not interrupt a loop that never calls the kernel.
