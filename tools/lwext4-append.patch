@@ -1,0 +1,13 @@
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -1909,6 +1909,10 @@
+ 	file->fsize = ext4_inode_get_size(sb, ref.inode);
+ 	block_size = ext4_sb_get_block_size(sb);
+ 
++	/* espix: each append goes to the end, wherever another writer left it. */
++	if (file->flags & O_APPEND)
++		file->fpos = file->fsize;
++
+ 	/*
+ 	 * The file may have been truncated behind this handle's back, leaving
+ 	 * fpos past EOF. New blocks are appended at i_size, not at fpos, so
