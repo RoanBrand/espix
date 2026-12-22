@@ -81,6 +81,8 @@ assert_contains "';' ends the chain a failure started" "after" \
 # kept whole, so the assertion is that the semicolon did not split the command.
 assert_contains "a quoted ';' is an argument, not an operator" "a;b" \
     "$(dev_run "echo 'a;b'")"
+assert_eq "thirty words all arrive" "$(echo {2..31})" "$(dev_run "echo $(echo {2..31})")"
+assert_contains "and a line with too many is refused, not cut" "too many words" "$(dev_run "echo $(echo {1..40}) 2>&1")"
 
 # ---------------------------------------------------------------------------
 # The defaults a login starts with

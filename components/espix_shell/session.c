@@ -769,12 +769,15 @@ static int espix_split_argv(char *line, char **argv, int argv_size)
     int   argc = 0;
     char *out  = line;
 
-    for (char *p = line; *p != '\0' && argc < argv_size; ) {
+    for (char *p = line; *p != '\0'; ) {
         while (*p == ' ' || *p == '\t' || *p == '\n') {
             p++;
         }
         if (*p == '\0') {
             break;
+        }
+        if (argc == argv_size) {
+            return -1;
         }
 
         argv[argc++] = out;
@@ -840,7 +843,11 @@ static int exec_one(espix_session_t *s, const char *line)
 
     strlcpy(scratch, line, sizeof(scratch));
 
-    int argc = espix_split_argv(scratch, argv, ESPIX_ARGS_MAX);
+    int argc = espix_split_argv(scratch, argv, ESPIX_ARGS_MAX - 1);
+    if (argc < 0) {
+        espix_eprintf(s, "espix: too many words; the limit is %d\n", ESPIX_ARGS_MAX - 1);
+        return 1;
+    }
     if (argc == 0) {
         return ESPIX_SHELL_EMPTY;
     }

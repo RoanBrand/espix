@@ -62,7 +62,7 @@ extern "C" {
 typedef struct espix_env espix_env_t;
 
 #define ESPIX_LINE_MAX 256
-#define ESPIX_ARGS_MAX 16
+#define ESPIX_ARGS_MAX 32
 #define ESPIX_SESSION_USER_MAX 17   /* 16 + NUL; matches espix_auth's limit */
 
 /*
