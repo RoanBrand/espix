@@ -238,12 +238,12 @@ Defects the code allows, with nothing yet observed.
   spawn and reading the image take about 80 ms each.
 - **An SSH key exchange starves apps** for its ~200 ms of CPU: connections run at
   priority 4, apps at 3.
-- **Descriptors are a system-wide budget.** IDF's table holds 40 for everything,
-  sockets included, and 13-15 are free once the board is up; every open file and
-  every pipe end in every process takes one. espix has 16 pipes, 16 open `/dev`
-  and `/proc` files, 32 open ext files and 32 descriptors a process. BusyBox's
-  shell tests, six shells deep, run out: pipes fail with EMFILE and a program
-  cannot be read to exec it.
+- **Descriptors are a system-wide budget.** IDF's table holds 128: 40 kept for
+  sockets, the other 88 shared by every process's open files, pipe ends and
+  terminals. Within that, 32 pipes, 96 open files (5 on a FAT volume), 32 open
+  `/dev` and `/proc` files, and 32 descriptors a process. A build with the Thread
+  border router keeps IDF's 64, 24 of them for files, because its library is
+  prebuilt.
 - **Resource limits are reported, not enforced**: `getrlimit` gives 32 open files,
   no core file and no limit on the rest; a lower limit `setrlimit` sets is kept
   for `getrlimit` and does nothing else.
@@ -255,8 +255,6 @@ An app built with `tools/espix-cc` runs in U-mode in an address space of its own
 
 - **One thread takes a process's signal**, as on Linux; there is no
   `pthread_kill` to another thread, `sigwait`, `sigqueue` or `sigaltstack`.
-- **Each process costs about 8 KB of internal RAM**, its kernel stack: six
-  nested shells took the internal heap's low-water mark to 1-3 KB.
 - **No process-shared mutexes or condition variables**: futexes are private to a
   process, so a waiter on memory a `fork()` shares is never woken from the other
   side. There is no `shm_open`.
@@ -280,12 +278,6 @@ An app built with `tools/espix-cc --target=esp32s3` runs as Linux runs a program
 without an MMU ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)).
 Beyond `fork`, isolation and `MAP_FIXED`:
 
-- **`find -exec` faults in the kernel**: `find . -exec ls {} \;` ends the
-  `find` with a NULL access in a syscall, though `xargs`, `env` and `timeout`
-  start programs the same way and work.
-- **BusyBox's hush tests panic the board**: `./hush run-all hush-arith` in its
-  `shell/hush_test` asserts in `spinlock_acquire` (`lock->count == 0`) in the
-  shell's task, every time. hush's own subshells, pipelines and heredocs work.
 - **LVGL's own statics are shared by every app** (`user/lvgl/liblvgl.shared.esp32s3`):
   a keyboard map set with `lv_keyboard_set_map()` reaches every app, and
   `lv_timer_handler_run_in_period()` keeps one period for all.
@@ -320,6 +312,12 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **A descriptor does not know its path**, and espix sets a mode, an owner and
   times by path: `fchmod`, `fchown` and `futimens` fail with ENOSYS. Times are
   whole seconds.
+- **Each open of a file on the rootfs or FAT has a view of its own.** Two
+  writers do not see each other's data, and the last to close wins: two
+  processes appending to one log lose lines. A reader sees another process's
+  writes only by opening the file again. ext shares one view, as Linux does.
+- **An open file cannot be removed**: `unlink` fails with EBUSY, where Linux
+  keeps the file until its last close. `rename` does too on the rootfs and FAT.
 - **No symbolic links, device nodes or FIFOs**: `symlink` and `mknod` answer
   EPERM. `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
   caller's own descriptor, as Linux's links do, but are not listed.
@@ -364,6 +362,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **A client that rekeys is disconnected.** OpenSSH's default limit is 64 GiB for
   `aes256-ctr`, but `RekeyLimit 1G 1h` gets there in an hour.
 - **One host key algorithm**, `ecdsa-sha2-nistp256`.
+- **A program that ignores SIGHUP keeps its connection's slot** after the client
+  has gone, where Linux closes the connection and leaves the program. Eight of
+  them, and sshd refuses the next login.
 - **One channel per connection**: `ssh -L` with a shell is refused, and each
   forwarded connection takes an SSH connection.
 

@@ -98,6 +98,14 @@ unordered.
   delete the task, and `exit()` from a thread ending the process then work on
   the S3 too. The same goes for an M-mode app's blocking `recv()` and
   `accept()`, which U-mode's socket wrappers already make interruptible.
+- **Unix sockets.** `socketpair()`, stream and datagram, names in a directory
+  and Linux's abstract ones, `SO_PEERCRED`, and descriptors passed with
+  `SCM_RIGHTS`. Daemons and their clients expect them (D-Bus, tmux, ssh-agent,
+  PostgreSQL's local socket). Pipes have the buffers and the wake-ups already.
+  Passing a descriptor needs an open file as an object of its own, counted by
+  its holders, where today it is an entry in IDF's table.
+- **`/proc/<pid>/fd`**: what a process has open, which `lsof`, `find` and shells
+  read.
 - **Capabilities, then saved uids.** `capset()` with a capability set that
   privileged checks consult; then saved uids, for `seteuid()` and `setresuid()`.
 - **`dlopen()`.** For M-mode apps through elf_loader's
@@ -135,8 +143,9 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 - **The S3's OS calls in the shared libc.** Members that call the OS are copied
   into every S3 app today; they could be bound once when `libc.so` loads.
 - **A `libc.so` backed by the kernel's picolibc**: a synthetic file whose pure
-  functions are the kernel's copies, saving up to `libc.so`'s size (187 KB on
-  the S3, 391 KB on the S31) while apps run.
+  functions are the kernel's copies, saving up to `libc.so`'s size (180 KB on
+  the S3, 393 KB on the S31) while apps run. Only an M-mode app can call them;
+  an S31 app cannot reach kernel code.
 - **Apps without AMOs (S31)**: a toolchain with GCC's Zalrsc-only exchange fix,
   so `espix-cc`, picolibc and libstdc++ build without Zaamo and the AMO trap
   ([USER-MODE.md](USER-MODE.md#what-the-s31-demands)) goes unused.
@@ -151,6 +160,10 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Filesystem
 
+- **One open file per name.** Linux's opens of a name share an inode; here each
+  is a separate file to LittleFS and FatFs. Sharing one lower file, with each
+  open keeping its own position, lets writers and readers see each other at
+  once, lets an open file be removed, and saves a buffer per extra open.
 - **Mode-shaped mount options**, `-o fmode=,dmode=,umask=`, so a script on a FAT
   stick can be executable.
 - **`SERIAL=` in `/etc/fstab`**, once it is decided how a rule names one
@@ -207,10 +220,17 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 ## Shell and services
 
 - **A ported `/bin/sh`.** BusyBox runs as a trial (`apps/busybox`): ash on the
-  S31, hush on the S3. Next, `#!` in exec; espix's builtins that stay (`mount`,
-  `ping`, `service`...) listed in `/bin` and run without loading a program;
-  logins on `/bin/sh`; the shell embedded in the kernel image; then espix's
-  command language, history and the builtins BusyBox replaces removed.
+  S31, hush on the S3. In order:
+  1. `#!` in exec.
+  2. espix's builtins that stay (`mount`, `ping`, `service`...) listed in `/bin`
+     and run without loading a program.
+  3. BusyBox linked statically, as an initramfs's shell is, and held in the
+     kernel image as `/bin/sh`. It then needs no `libc.so`, so there is a shell
+     with no rootfs. A file at `/bin/sh` takes precedence. Built that way it is
+     343 KB on the S31 and 274 KB on the S3, and starts sooner than the shared
+     build.
+  4. Logins on `/bin/sh`.
+  5. espix's command language, history and the builtins BusyBox replaces removed.
 - **Redirection and `VAR=x` with `&`**: open the target into the new process's
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against

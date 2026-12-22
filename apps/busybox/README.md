@@ -29,14 +29,23 @@ libespix's and the kernel's; nothing of BusyBox is patched.
 
 ## How far it gets
 
-BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`), run on the
-boards:
+BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`, but not their
+`z_slow` groups), run one at a time on the boards with the desktop stopped:
 
-- **S31, ash**: 234-269 of 367 pass, depending on the run. Most failures are
-  the descriptor budget (KNOWN-ISSUES: Processes): the suite nests six shells,
-  and pipes and execs fail with EMFILE once IDF's 40-entry table is full.
-  Others are real gaps: `/dev/fd/N` listings, `/proc/<pid>/status` signal masks,
-  root's home at `/`, no Unicode, and a trap's `return` in a loop that once ran
-  for ever.
-- **S3, hush**: scripts, subshells, pipelines and heredocs run; the test suite
-  panics the board (KNOWN-ISSUES: S3).
+- **S31, ash**: 335 of 366 pass, with at least 31 KB of internal RAM free
+  throughout.
+- **S3, hush**: 347 of 388 pass, with at least 30 KB free.
+
+Most failures share a few causes:
+
+- No `/proc/<pid>/fd`, and no `mkfifo` (KNOWN-ISSUES: Filesystem).
+- picolibc's words: "Bad file number" for EBADF, where glibc says "Bad file
+  descriptor", and other messages from `getopt`. `SIGUSR1` is 30, not 10.
+- Tests that call `/bin/echo` and `/bin/true`, which are not installed.
+- `/proc/<pid>/comm` names the shell, not the script: exec does not read `#!`.
+- The configuration has no Unicode.
+- Tests that pipe 100 KB and more through a heredoc run past the time limit.
+- On the S3, a signal does not interrupt a loop that never calls the kernel.
+
+On the S3, BusyBox's `timeout` runs its program but does not end it: without an
+MMU it starts itself again, with arguments its own parser then misreads.
