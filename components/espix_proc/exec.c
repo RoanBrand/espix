@@ -1152,9 +1152,7 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
     slot->info.state      = ESPIX_PROC_READY;
     slot->info.session    = session;
 
-    /* The wake eventfd, before the task exists so a signal cannot arrive at a
-     * process that has none. A failure only costs interruptible select(). */
-    slot->wake_fd = espix_fs_wake_create();
+    slot->wake_fd         = -1;     /* made by the first select() */
     slot->foreground      = foreground;
     slot->loading         = true;
 
@@ -1272,11 +1270,6 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
         proc_task, task_name, app_stack, slot,
         CONFIG_ESPIX_PROC_PRIORITY, &task, core, ESPIX_STACK_CAPS);
     if (ok != pdPASS) {
-        /* The wake eventfd is live by now, and the memset below would shed the
-         * only record of it. Under the load that makes task creation fail in
-         * the first place, leaking one fd per attempt is how a long run runs the
-         * system fd table dry. */
-        espix_fs_wake_close(slot->wake_fd);
         spawn_abandon(slot);
         xSemaphoreGive(g_espix_proc_lock);
         return ESP_ERR_NO_MEM;
@@ -1427,7 +1420,7 @@ static espix_proc_slot_t *child_slot_locked(espix_proc_slot_t *parent, espix_pro
     slot->info.started_us = esp_timer_get_time();
     slot->foreground = parent->foreground;
     slot->umask      = parent->umask;
-    slot->wake_fd    = espix_fs_wake_create();
+    slot->wake_fd    = -1;
     slot->detached   = parent->detached;
     return slot;
 }
@@ -1471,7 +1464,6 @@ int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_p
     if (xTaskCreatePinnedToCoreWithCaps(proc_task, task_name, CONFIG_ESPIX_UM_KSTACK, slot,
                                         CONFIG_ESPIX_PROC_PRIORITY, &task, tskNO_AFFINITY,
                                         ESPIX_STACK_CAPS) != pdPASS) {
-        espix_fs_wake_close(slot->wake_fd);
         if (slot->std_tty_ref) {
             espix_tty_put(slot->std_tty);
         }

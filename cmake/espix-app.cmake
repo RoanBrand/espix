@@ -26,6 +26,9 @@ get_filename_component(ESPIX_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 include("${CMAKE_CURRENT_LIST_DIR}/offt64.cmake")
 
+# The kernel's fd_set (the top-level CMakeLists.txt), which an M-mode app's select() passes it.
+idf_build_set_property(COMPILE_DEFINITIONS "FD_SETSIZE=128" APPEND)
+
 # errno through a function, as glibc spells it (`(*__errno_location())`). picolibc
 # makes errno a thread-local variable, reached at a fixed offset from the thread
 # pointer that is only known once the *firmware* is linked -- so an app compiled

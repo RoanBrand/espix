@@ -25,7 +25,7 @@
 
 #define TAG "pipe"
 
-#define PIPES       16
+#define PIPES       32
 #define PIPE_SIZE   4096
 #define PIPE_ATOMIC 512     /* PIPE_BUF */
 #define WAITERS     4

@@ -67,6 +67,12 @@ project(espix)
 set(ESPIX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/offt64.cmake")
 
+# How many descriptors the system has (sdkconfig.defaults, CONFIG_LWIP_MAX_SOCKETS). The border router's
+# library is prebuilt around an fd_set of picolibc's 64, so a build with it keeps that.
+if(NOT CONFIG_ESPIX_THREAD_BORDER_ROUTER)
+    idf_build_set_property(COMPILE_DEFINITIONS "FD_SETSIZE=128" APPEND)
+endif()
+
 # Give joltwallet/littlefs a public custom-attribute API, which is where espix
 # keeps a file's mode. The port uses LittleFS user attributes itself (mtime) but
 # exposes neither them nor the `lfs_t *` they need, and ESP-IDF's VFS has no

@@ -1994,10 +1994,14 @@ int espix_proc_select_begin(uint32_t *got)
     if (slot == NULL) {
         return -1;
     }
-    /* An app has one from spawn; espix's own code gets one when it first
-     * waits. The teardown closes it either way. */
-    if (slot->wake_fd < 0) {
-        slot->wake_fd = espix_fs_wake_create();
+    /* Made on the first wait, as it holds one of the system's descriptors; the teardown closes it. */
+    if (__atomic_load_n(&slot->wake_fd, __ATOMIC_ACQUIRE) < 0) {
+        const int fd = espix_fs_wake_create();
+        int none = -1;
+        if (fd >= 0 && !__atomic_compare_exchange_n(&slot->wake_fd, &none, fd, false, __ATOMIC_ACQ_REL,
+                                                    __ATOMIC_ACQUIRE)) {
+            espix_fs_wake_close(fd);        /* another of its threads made it first */
+        }
     }
 
     __atomic_add_fetch(&slot->in_select, 1, __ATOMIC_SEQ_CST);

@@ -311,11 +311,11 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
 
 ### VFS and libc
 
-- A VFS descriptor is a byte (`local_fd_t` is `uint8_t`), so espix's device
-  nodes are 240-255.
-- The descriptor table is `CONFIG_LWIP_MAX_SOCKETS` wide, files and sockets
-  together, and raising the socket count moves lwIP's descriptors down
-  (`LWIP_SOCKET_OFFSET`).
+- A VFS descriptor is a byte (`local_fd_t` is `uint8_t`), so espix's files
+  are 128-223 and its `/dev` and `/proc` files 224-255.
+- The descriptor table is `FD_SETSIZE` wide (128, set in `CMakeLists.txt`), at 3
+  bytes an entry. lwIP keeps the top `CONFIG_LWIP_MAX_SOCKETS` of it, so raising
+  the socket count leaves fewer for files and pipes.
 - A VFS registered without a path receives no paths
   (`LEN_PATH_PREFIX_IGNORED`); `esp_vfs_unregister_fd()` frees only entries
   registered `permanent`; `local_fd` is opaque and handed back verbatim.

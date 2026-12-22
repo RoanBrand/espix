@@ -58,6 +58,7 @@
 
 #include "freertos/FreeRTOS.h"
 
+#include "esp_attr.h"
 #include "esp_littlefs.h"
 #include "esp_vfs.h"
 #include "esp_vfs_ops.h"
@@ -200,7 +201,8 @@ static portMUX_TYPE s_mount_lock = portMUX_INITIALIZER_UNLOCKED;
  * appear here.
  */
 #define ESPIX_FS_FD_BASE 128
-#define ESPIX_FS_FD_MAX  32
+#define ESPIX_FS_FD_MAX  96
+_Static_assert(ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX <= ESPIX_SYNTH_FD_BASE, "a file's key would be a device's");
 
 typedef struct {
     int         lower_fd;   /* the number the layer below knows it by, -1 = free */
@@ -632,7 +634,8 @@ static int dup_place(int vfs_index, int key, int min)
         return -1;
     }
 
-    int ph[MAX_FDS];
+    uint8_t ph[MAX_FDS];
+    _Static_assert(MAX_FDS <= 256, "a descriptor fits a byte");
     int nph = 0;
 
     for (int i = 0; i < MAX_FDS; i++) {
@@ -644,7 +647,7 @@ static int dup_place(int vfs_index, int key, int min)
             unregister_fd(fd);              /* this is the one we want next */
             break;
         }
-        ph[nph++] = fd;                     /* a free number below the floor */
+        ph[nph++] = (uint8_t)fd;                     /* a free number below the floor */
     }
 
     const int nfd = register_fd(vfs_index, key, false);
@@ -1875,7 +1878,7 @@ esp_err_t espix_vfs_del_mount(const char *prefix)
      * stays until the caller closes up; pulling the volume out from under a
      * reader is the one outcome worse than a failed umount.
      */
-    for (int fd = 0; fd < ESPIX_SYNTH_FD_BASE; fd++) {
+    for (int fd = ESPIX_FS_FD_BASE; fd < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; fd++) {
         if (s_fds[fd].lower_fd >= 0 &&
             s_fds[fd].mount == (uint8_t)((slot - s_mounts) + 1)) {
             portEXIT_CRITICAL(&s_mount_lock);

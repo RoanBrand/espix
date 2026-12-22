@@ -35,6 +35,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "esp_attr.h"
 #include "esp_partition.h"
 #include "esp_random.h"
 
@@ -69,7 +70,7 @@ typedef struct {
     char                path[64];   /* a directory below the tree's, or "" */
 } synth_dir_t;
 
-static synth_slot_t      s_slots[ESPIX_SYNTH_FD_COUNT];
+static EXT_RAM_BSS_ATTR synth_slot_t s_slots[ESPIX_SYNTH_FD_COUNT];
 static synth_dir_t       s_dirs[ESPIX_SYNTH_DIR_MAX];
 static SemaphoreHandle_t s_lock;
 

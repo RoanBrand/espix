@@ -251,8 +251,9 @@ typedef struct synth_tree {
     bool                (*dyn_stat)(const char *abs_path, struct stat *st);
 } synth_tree_t;
 
-#define ESPIX_SYNTH_FD_BASE   240
-#define ESPIX_SYNTH_FD_COUNT  16
+/* The top of a local descriptor's byte, above every file's key (vfs.c). */
+#define ESPIX_SYNTH_FD_BASE   224
+#define ESPIX_SYNTH_FD_COUNT  32
 #define ESPIX_SYNTH_DIR_MAX    8
 #define ESPIX_SYNTH_TREES_MAX  4
 
