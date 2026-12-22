@@ -59,6 +59,28 @@ static void *image_alloc(size_t size)
     return malloc(size);
 }
 
+/* n strings in one block: the pointers, a NULL, then the strings; one free(). In PSRAM: malloc puts it in internal RAM. */
+static char **pack_vec(int n, char *const *v)
+{
+    size_t bytes = sizeof(char *) * (size_t)(n + 1);
+    for (int i = 0; i < n; i++) {
+        bytes += strlen(v[i]) + 1;
+    }
+    char **vec = image_alloc(bytes);
+    if (vec == NULL) {
+        return NULL;
+    }
+    char *strings = (char *)(vec + n + 1);
+    for (int i = 0; i < n; i++) {
+        const size_t len = strlen(v[i]) + 1;
+        memcpy(strings, v[i], len);
+        vec[i] = strings;
+        strings += len;
+    }
+    vec[n] = NULL;
+    return vec;
+}
+
 static esp_err_t load_image(const char *path, uint8_t **out_buf, size_t *out_size)
 {
     struct stat st;
@@ -109,25 +131,10 @@ static esp_err_t load_image(const char *path, uint8_t **out_buf, size_t *out_siz
  */
 static esp_err_t copy_argv(int argc, char **argv, espix_proc_slot_t *slot)
 {
-    size_t bytes = sizeof(char *) * (size_t)(argc + 1);
-    for (int i = 0; i < argc; i++) {
-        bytes += strlen(argv[i]) + 1;
-    }
-
-    char **vec = malloc(bytes);
+    char **const vec = pack_vec(argc, argv);
     if (vec == NULL) {
         return ESP_ERR_NO_MEM;
     }
-
-    char *strings = (char *)(vec + argc + 1);
-    for (int i = 0; i < argc; i++) {
-        const size_t len = strlen(argv[i]) + 1;
-        memcpy(strings, argv[i], len);
-        vec[i] = strings;
-        strings += len;
-    }
-    vec[argc] = NULL;
-
     slot->app->argv_block = vec;
     slot->app->argv       = vec;
     slot->app->argc       = argc;
@@ -197,7 +204,7 @@ static esp_err_t copy_env(espix_session_t *session, espix_proc_slot_t *slot)
         return ESP_OK;
     }
 
-    char **vec = malloc(sizeof(char *) * (count + 1) + bytes);
+    char **vec = image_alloc(sizeof(char *) * (count + 1) + bytes);
     if (vec == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -1334,28 +1341,6 @@ static void app_task_shape(const char *abs_path, uint32_t *app_stack, BaseType_t
             *app_stack = (asked + 15u) & ~15u;
         }
     }
-}
-
-/* n strings packed as copy_argv() packs them: the pointers, a NULL, then the strings; one free(). */
-static char **pack_vec(int n, char *const *v)
-{
-    size_t bytes = sizeof(char *) * (size_t)(n + 1);
-    for (int i = 0; i < n; i++) {
-        bytes += strlen(v[i]) + 1;
-    }
-    char **vec = malloc(bytes);
-    if (vec == NULL) {
-        return NULL;
-    }
-    char *strings = (char *)(vec + n + 1);
-    for (int i = 0; i < n; i++) {
-        const size_t len = strlen(v[i]) + 1;
-        memcpy(strings, v[i], len);
-        vec[i] = strings;
-        strings += len;
-    }
-    vec[n] = NULL;
-    return vec;
 }
 
 static int vec_count(char *const *v)

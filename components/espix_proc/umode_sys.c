@@ -1374,6 +1374,8 @@ static int32_t um_sys_vfork(um_call_t *c)
 #endif
 }
 
+#define VEC_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+
 /* A NULL-terminated array of strings from the app, packed as copy_argv packs one: the pointers, then the strings. */
 static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size_t *room)
 {
@@ -1385,7 +1387,7 @@ static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size
             free(v);
             return -EFAULT;
         }
-        char **const nv = realloc(v, (size_t)(n + 1) * sizeof(char *));
+        char **const nv = heap_caps_realloc(v, (size_t)(n + 1) * sizeof(char *), VEC_CAPS);
         if (nv == NULL) {
             free(v);
             return -ENOMEM;
@@ -1402,7 +1404,7 @@ static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size
             /* Longer than a path: measured, then copied whole. */
             size_t cap = 2 * sizeof(tmp);
             for (;;) {
-                s = malloc(cap);
+                s = heap_caps_malloc(cap, VEC_CAPS);
                 len = (s != NULL) ? espix_um_strin(c->p->as, s, ustr, cap) : -ENOMEM;
                 if (len != -ENAMETOOLONG || cap >= *room) {
                     break;
@@ -1412,8 +1414,12 @@ static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size
                 cap *= 2;
             }
         } else if (len >= 0) {
-            s = strdup(tmp);
-            len = (s != NULL) ? len : -ENOMEM;
+            s = heap_caps_malloc((size_t)len + 1, VEC_CAPS);
+            if (s != NULL) {
+                memcpy(s, tmp, (size_t)len + 1);
+            } else {
+                len = -ENOMEM;
+            }
         }
         if (len < 0 || (size_t)len + 1 > *room) {
             free(s);
