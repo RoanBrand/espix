@@ -17,6 +17,7 @@ dev_run "mkdir $T" >/dev/null
 assert_contains "mkdir creates a directory" "$TNAME" "$(dev_run 'ls -l /tmp')"
 assert_status "mkdir -p makes the parents" 0 dev_status "mkdir -p $T/p/q/r && ls $T/p/q/r"
 assert_status "and does not mind one that is there" 0 dev_status "mkdir -p $T/p/q"
+assert_contains "a taken name is taken, whoever may write there" "File exists" "$(dev_run 'mkdir / 2>&1')"
 # The parents the operand names, as written: from inside $T, p/q/r is three and no more.
 assert_contains "rmdir -p takes the parents the operand names" "st=0" \
     "$(dev_run "cd $T && rmdir -p p/q/r; echo st=\$?; cd /home/$ESPIX_USER")"

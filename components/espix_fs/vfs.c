@@ -1566,12 +1566,12 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
     }
 
     const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_MKDIR, 0);
-    if (err != 0) {
-        errno = err;
-        return -1;
-    }
     const lower_t *l = mount_by_path(p);
-    if (refuse_ro(l)) {
+    if (err != 0 || refuse_ro(l)) {
+        /* A name that is taken says so first, as on Linux: mkdir -p relies on it. */
+        const int why = (err != 0) ? err : errno;
+        struct stat st;
+        errno = (vfs_stat(ctx, p, &st) == 0) ? EEXIST : why;
         return -1;
     }
     if (NO_LOWER(l->dir->mkdir_p)) {
