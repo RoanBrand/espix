@@ -471,6 +471,8 @@ void espix_fs_act_as_none(void);
 void espix_fs_fds_close_owned(int32_t pid);
 /* The file behind fd is shared by processes that close it themselves (a fork's): no sweep closes it. */
 void espix_fs_fd_disown(int fd);
+/* The name of the file behind fd now, whatever it was opened by. False with errno for anything else. */
+bool espix_fs_fd_path(int fd, char *out, size_t len);
 
 /*
  * dup(2) and dup2(2) for app descriptors.

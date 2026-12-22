@@ -163,7 +163,6 @@ the layer a fix would belong to.
 
 | surface | espix today | what would change it |
 |---|---|---|
-| `fstat().st_uid`, `.st_gid` | `0`: the owner rule is path-based and a descriptor has no path | remember the path on the descriptor |
 | `stat().st_blksize`, `.st_blocks` | at least 4 KB; blocks from the size, where the filesystem reports none | a real value from the filesystem |
 | `link()`, `symlink()` | unsupported | the VFS, then each filesystem |
 | `select()` on a file descriptor in IDF's VFS | `ENOSYS` | a select in the VFS, or owning the syscalls (below) |

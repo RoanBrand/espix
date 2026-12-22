@@ -74,7 +74,6 @@ typedef struct {
     bool     used;
     bool     is_dir;
     int      fd;
-    int      flags;      /* the open(2) flags, to reopen after a rename */
     DIR     *dir;
     uint64_t id;
     char     path[SMBD_PATH_MAX];
@@ -137,8 +136,8 @@ static size_t   s_dnames_len;
 #define SMBD_STAT_TTL   pdMS_TO_TICKS(1000)
 
 /*
- * littlefs walks the path on flash for every stat(), and its fstat() does the
- * same through the open file's name: ~40 ms for a file two levels down on a
+ * littlefs walks the path on flash for every stat(), and an fstat() for the
+ * file's mode and owner: ~40 ms for a file two levels down on a
  * 71% full root. Windows asks about one file many times in a burst -- opening
  * one picture took 108 attribute queries and 22 opens -- so a short-lived
  * cache answers the burst. smbd forgets what it changes itself; the TTL bounds
@@ -929,7 +928,6 @@ static int h_create(struct smb2_server *srvr, struct smb2_context *smb2,
             stat_forget(path);
         }
         o->fd = fd;
-        o->flags = flags;
         rep->create_action = (req->create_disposition == SMB2_FILE_CREATE) ? 2u : 1u;
     }
 
@@ -1942,46 +1940,25 @@ static int h_set_info(struct smb2_server *srvr, struct smb2_context *smb2,
             (unsigned)req->info_type, (unsigned)req->file_info_class);
         }
 
-        /*
-         * littlefs refuses to rename a file that is open -- "Cannot rename;
-         * src ... is open", EBUSY -- and every client renames through an open
-         * handle: it opens the source, then sends SetInfo on it. Close it for
-         * the rename and reopen at the new path, so the handle the client
-         * still holds keeps working.
-         */
+        /* Clients rename through an open handle: a file's follows its name, a directory's is opened again. */
         char oldpath[SMBD_PATH_MAX];
         snprintf(oldpath, sizeof(oldpath), "%s", o->path);
-        const bool was_dir = o->is_dir;
-        const int was_fd = o->fd;
-        DIR *was_dirp = o->dir;
-        o->fd = -1;
-        o->dir = NULL;
-        o->is_dir = false;
-        if (was_dirp != NULL) {
-            closedir(was_dirp);
-        } else if (was_fd >= 0) {
-            close(was_fd);
+        if (o->dir != NULL) {
+            closedir(o->dir);
         }
         stat_forget(NULL);
-        if (rename(oldpath, newpath) != 0) {
-            const int e = errno;
-            espix_klog(ESPIX_KLOG_WARN, TAG, "rename '%s' -> '%s' failed: errno %d",
-                       oldpath, newpath, e);
-            (void)fail(smb2, status_of_errno(e), "rename");
-            if (was_dir) {
-                o->dir = opendir(oldpath);
-                o->is_dir = (o->dir != NULL);
-            } else if (was_fd >= 0) {
-                o->fd = open(oldpath, o->flags);
-            }
-            return -1;
+        const int err = (rename(oldpath, newpath) == 0) ? 0 : errno;
+        if (err == 0) {
+            snprintf(o->path, sizeof(o->path), "%s", newpath);
         }
-        snprintf(o->path, sizeof(o->path), "%s", newpath);
-        if (was_dir) {
-            o->dir = opendir(newpath);
+        if (o->dir != NULL) {
+            o->dir    = opendir(o->path);
             o->is_dir = (o->dir != NULL);
-        } else if (was_fd >= 0) {
-            o->fd = open(newpath, o->flags);
+        }
+        if (err != 0) {
+            espix_klog(ESPIX_KLOG_WARN, TAG, "rename '%s' -> '%s' failed: errno %d", oldpath, newpath, err);
+            (void)fail(smb2, status_of_errno(err), "rename");
+            return -1;
         }
         espix_klog(ESPIX_KLOG_DEBUG, TAG, "rename '%s' -> '%s'", oldpath, newpath);
         return 0;

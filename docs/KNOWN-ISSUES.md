@@ -309,15 +309,10 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   sockets) bypass it, `getcwd()` returns the true path, and sessions are not
   confined. Without an MMU it is a guardrail.
 - **`ls` holds at most 512 entries a directory**, and says so when it stops.
-- **A descriptor does not know its path**, and espix sets a mode, an owner and
-  times by path: `fchmod`, `fchown` and `futimens` fail with ENOSYS. Times are
-  whole seconds.
-- **Each open of a file on the rootfs or FAT has a view of its own.** Two
-  writers do not see each other's data, and the last to close wins: two
-  processes appending to one log lose lines. A reader sees another process's
-  writes only by opening the file again. ext shares one view, as Linux does.
-- **An open file cannot be removed**: `unlink` fails with EBUSY, where Linux
-  keeps the file until its last close. `rename` does too on the rootfs and FAT.
+- **Times are whole seconds**, and a volume keeps only the ones its format has.
+- **Replacing a file that is open is two steps**: `rename` moves the old one
+  aside for its holders, then puts the new one in place. A power cut between
+  them leaves the new file under its first name and none under the second.
 - **No symbolic links, device nodes or FIFOs**: `symlink` and `mknod` answer
   EPERM. `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
   caller's own descriptor, as Linux's links do, but are not listed.

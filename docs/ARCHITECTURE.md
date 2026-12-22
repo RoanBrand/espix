@@ -313,6 +313,11 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
 
 - A VFS descriptor is a byte (`local_fd_t` is `uint8_t`), so espix's files
   are 128-223 and its `/dev` and `/proc` files 224-255.
+- Open files are in Linux's two parts: a `file_t` for each open (`vfs.c`), and
+  one `node_t` for the file (`node.c`), which has it open below once. LittleFS
+  and FatFs give two opens of their own a view each, and the last to close wins.
+  A file is closed below for the moment its name changes, and a removed one
+  waits in `.unlinked` at the top of its mount for its last close.
 - The descriptor table is `FD_SETSIZE` wide (128, set in `CMakeLists.txt`), at 3
   bytes an entry. lwIP keeps the top `CONFIG_LWIP_MAX_SOCKETS` of it, so raising
   the socket count leaves fewer for files and pipes.

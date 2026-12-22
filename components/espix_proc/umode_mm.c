@@ -829,12 +829,12 @@ bool espix_um_unmap_lent(espix_um_as_t *as, uint32_t va, void (*release)(void *)
 
 /*
  * A shared file region's mapped pages in [start, end) written back, up to the file's end, and synced.
- * Synced first too: littlefs's fstat reports the size last committed. Under the lock.
+ * Under the lock.
  */
 static void writeback(espix_um_as_t *as, const region_t *r, uint32_t start, uint32_t end)
 {
     struct stat st;
-    if (r->kind != R_FILE || !r->shared || !(r->flags & PTE_W) || fsync(r->kfd) != 0 || fstat(r->kfd, &st) != 0) {
+    if (r->kind != R_FILE || !r->shared || !(r->flags & PTE_W) || fstat(r->kfd, &st) != 0) {
         return;
     }
     for (uint32_t va = MAX(start, r->start); va < MIN(end, r->end); va += PG) {

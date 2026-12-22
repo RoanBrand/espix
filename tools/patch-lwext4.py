@@ -51,8 +51,6 @@ same bytes:
   links and unlinks left them at zero. With a source set by
   ext4_time_source_set(), it stamps the times Linux does; without one it is
   unchanged.
-- **lwext4-append.patch** (core). O_APPEND moved to the file's end once, at
-  open, so two writers appending to one file wrote over each other.
 - **esp_lwext4-extent-csum-seed.patch** (port). The port's extent blocks were
   checksummed from the UUID, as the core's were.
 - **esp_lwext4-state-eio.patch** (port). A device that could not do I/O, a
@@ -91,7 +89,6 @@ PATCHES = [
     ("lwext4-journal-replay.patch", "core", "src/ext4_journal.c",
      "espix: always, as JBD2 does."),
     ("lwext4-dir-errors.patch", "core", "src/ext4.c", "int ext4_dir_entry_get("),
-    ("lwext4-append.patch", "core", "src/ext4.c", "espix: each append goes to the end"),
     ("esp_lwext4-extent-csum-seed.patch", "port", "port/lwext4_extent.c",
      "ext4_sb_csum_seed(&inode_ref->fs->sb)"),
     ("esp_lwext4-state-eio.patch", "port", "port/lwext4_port_bdl.c",

@@ -102,8 +102,8 @@ unordered.
   and Linux's abstract ones, `SO_PEERCRED`, and descriptors passed with
   `SCM_RIGHTS`. Daemons and their clients expect them (D-Bus, tmux, ssh-agent,
   PostgreSQL's local socket). Pipes have the buffers and the wake-ups already.
-  Passing a descriptor needs an open file as an object of its own, counted by
-  its holders, where today it is an entry in IDF's table.
+  Passing a descriptor is one more reference to its open file; a file and a pipe
+  have one to count, a socket is still only an entry in IDF's table.
 - **`/proc/<pid>/fd`**: what a process has open, which `lsof`, `find` and shells
   read.
 - **Capabilities, then saved uids.** `capset()` with a capability set that
@@ -160,10 +160,6 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Filesystem
 
-- **One open file per name.** Linux's opens of a name share an inode; here each
-  is a separate file to LittleFS and FatFs. Sharing one lower file, with each
-  open keeping its own position, lets writers and readers see each other at
-  once, lets an open file be removed, and saves a buffer per extra open.
 - **Mode-shaped mount options**, `-o fmode=,dmode=,umask=`, so a script on a FAT
   stick can be executable.
 - **`SERIAL=` in `/etc/fstab`**, once it is decided how a rule names one

@@ -57,6 +57,7 @@
 #include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #include "esp_attr.h"
 #include "esp_littlefs.h"
@@ -89,7 +90,7 @@ void unregister_fd(int fd);
 #include "espix_kernel.h"
 #include "espix_proc.h"
 
-#include "espix_fs_priv.h"
+#include "espix_vfs_priv.h"
 
 #define TAG "fs"
 
@@ -105,42 +106,6 @@ void unregister_fd(int fd);
  * which mount a call belongs to, so each op picks its mount by path, by fd or by
  * directory handle -- whichever the call carries.
  */
-typedef struct {
-    const esp_vfs_fs_ops_t  *ops;
-    const esp_vfs_dir_ops_t *dir;
-    void                    *ctx;
-    char                     prefix[ESPIX_FS_PREFIX_MAX];
-    size_t                   len;
-    /* Where this mount's modes and owners come from. See espix_fs_meta_t. */
-    espix_fs_meta_t          metadata;
-    /* How to change them there, or NULL. See espix_fs_meta_ops_t. */
-    const espix_fs_meta_ops_t *meta;
-    bool                     used;
-    /*
-     * Who owns what a metadata-less mount holds -- the uid and gid of whoever
-     * mounted it, the shape Linux gives a removable volume with uid= and gid=.
-     * ESPIX_FS_OWNER_RULE for the root and for anything that carries ownership of
-     * its own: those keep answering from the rule, as they always have.
-     */
-    uint16_t                 owner_uid;
-    uint16_t                 owner_gid;
-    /*
-     * True once the device this mount came from has been unplugged.
-     *
-     * The block device belongs to espix_usb, which releases it on detach, so
-     * from that moment on the filesystem below is holding a freed pointer and
-     * any call into it is a use-after-free. A dead mount stays in the table --
-     * its paths must keep *existing* rather than falling through to the rootfs --
-     * but every lookup returns s_dead instead, whose ops are all NULL, and the
-     * NO_LOWER() checks that were already there answer ENOSYS.
-     *
-     * Cheap on purpose: nothing in the op path had to change to become safe.
-     */
-    bool                     dead;
-    /* Changes answer EROFS: the root with no filesystem, or after a flash error. */
-    bool                     read_only;
-} lower_t;
-
 static lower_t s_mounts[ESPIX_FS_MAX_MOUNTS];
 
 /*
@@ -156,7 +121,7 @@ static lower_t s_mounts[ESPIX_FS_MAX_MOUNTS];
  * The mount is kept and marked (`dead`) rather than removed, so paths under it
  * keep existing instead of falling through to the rootfs.
  *
- * Every operation on it fails with EIO (nolower()), as on Linux.
+ * Every operation on it fails with EIO (espix_vfs_nolower()), as on Linux.
  */
 static const esp_vfs_fs_ops_t  s_dead_ops;
 static const esp_vfs_dir_ops_t s_dead_dir;
@@ -175,64 +140,29 @@ static const lower_t s_dead = {
 static portMUX_TYPE s_mount_lock = portMUX_INITIALIZER_UNLOCKED;
 
 /*
- * The fds this VFS has handed out, and what each one belongs to.
+ * Open files, in Linux's two parts: a node_t for the file and a file_t for each open of it.
  *
- * An fd carries no path, so which mount it belongs to has to be remembered --
- * but the *number* cannot be the lower filesystem's own. FatFs and the littlefs
- * port both count from zero, espix calls their ops directly rather than through
- * esp_vfs, and two files on two filesystems would then share one entry: a close
- * of one clears it and the next read of the other is answered EBADF. Measured,
- * and written up in docs/KNOWN-ISSUES.md.
- *
- * So espix hands out numbers of its own, and they travel as `local_fd`: IDF
- * stores whatever the driver returns in that field verbatim (vfs.c:764) and
- * gives it back on every call. Nothing has to be registered for it, which is the
- * point -- IDF's path-based open makes its own entry for the caller's fd and its
- * close releases that one, so one entry per open is the whole cost.
- *
- * Registering a second one was a bug in both directions. An entry per open that
- * nothing freed, because esp_vfs_unregister_fd() refuses entries that are not
- * permanent (vfs.c:679); and, to free it, an unregister call from inside this
- * VFS's close -- which runs under whatever locks the caller holds. lwIP holds a
- * spinlock when it closes a socket, and taking a mutex from there asserts. Both
- * rules are in docs/ARCHITECTURE.md, Platform rules.
- *
- * The range sits below the device fds, which are handed out directly and never
- * appear here.
+ * What IDF stores for a descriptor is the file_t's number, its `local_fd`: a byte, handed back on every
+ * call. The range sits below the device numbers (espix_synth_fd()). Nothing is registered with IDF for
+ * it: esp_vfs_open() makes the one table entry a descriptor needs, and close() releases it.
  */
 #define ESPIX_FS_FD_BASE 128
-#define ESPIX_FS_FD_MAX  96
 _Static_assert(ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX <= ESPIX_SYNTH_FD_BASE, "a file's key would be a device's");
 
+/* One open of a file: Linux's struct file. dup() and fork() share it, and so its position. */
 typedef struct {
-    int         lower_fd;   /* the number the layer below knows it by, -1 = free */
-    uint8_t     mount;      /* index into s_mounts, +1 */
-
+    node_t     *node;       /* NULL with refs 0 = free */
+    off_t       pos;
+    int         refs;       /* descriptors, and calls under way */
+    int         flags;      /* F_GETFL's answer */
     /*
-     * The process that opened it, or ESPIX_PID_NONE for the shell's own. A
-     * process that is killed never runs its own close(), and the descriptor
-     * IDF allocated for the file would never be released -- so this is what
-     * lets the reaper find what it left open. Pids are never reused, so a
-     * recycled process cannot inherit a dead one's files.
+     * The process that opened it, or ESPIX_PID_NONE for the shell's own: what the reaper closes when a
+     * killed process never ran its own close(). Pids are never reused.
      */
     espix_pid_t owner;
+} file_t;
 
-    /*
-     * How many IDF descriptors share this one open file. dup()/dup2() give
-     * the second descriptor the *same* key, because the two must share the
-     * file offset -- and the layer below is closed only when the last of them
-     * goes away. Without this the first close() would close the file
-     * underneath the other descriptor, and the second would be EBADF on a
-     * slot already freed.
-     */
-    int         refs;
-
-    uint32_t    path;       /* path_hash() of the name it was opened by */
-    bool        unsynced;   /* written since its last sync */
-    int         flags;      /* F_GETFL's answer */
-} fd_slot_t;
-
-static EXT_RAM_BSS_ATTR fd_slot_t s_fds[ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX];
+static EXT_RAM_BSS_ATTR file_t s_files[ESPIX_FS_FD_MAX];
 
 /*
  * IDF's descriptor-table entry, copied from vfs's private esp_vfs_private.h.
@@ -254,42 +184,28 @@ typedef struct {
 
 const espix_fd_entry_t *get_fd_entry(int fd);
 
-/*
- * Every slot starts free, and the sentinel is -1 rather than 0: a zeroed table
- * would otherwise say every fd is live with mount index 0, which is one before
- * the root. Done here rather than with an initialiser because C has no way to
- * write a designated value for a whole array.
- */
-static void fd_table_init(void)
+/* The open behind one of this VFS's numbers, or NULL for a number that is not one. */
+static file_t *file_of(int key)
 {
-    for (size_t i = 0; i < sizeof(s_fds) / sizeof(s_fds[0]); i++) {
-        s_fds[i].lower_fd = -1;
-        s_fds[i].owner    = ESPIX_PID_NONE;
-    }
+    return (key >= ESPIX_FS_FD_BASE && key < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX)
+               ? &s_files[key - ESPIX_FS_FD_BASE] : NULL;
 }
 
-/* True for a number this VFS handed out. Device fds are above the range and
- * never reach the table. */
-static bool fd_ours(int fd)
+/* One more reference, or false with EBADF for an open that has ended. */
+static bool file_ref(file_t *f)
 {
-    return fd >= ESPIX_FS_FD_BASE && fd < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX;
-}
-
-static bool fd_slot_get(int fd, fd_slot_t *out)
-{
-    if (!fd_ours(fd)) {
-        return false;
-    }
-
-    bool ours = false;
     portENTER_CRITICAL(&s_mount_lock);
-    if (s_fds[fd].lower_fd >= 0) {
-        *out = s_fds[fd];
-        ours = true;
+    const bool live = f != NULL && f->refs > 0 && f->node != NULL;
+    if (live) {
+        f->refs++;
     }
     portEXIT_CRITICAL(&s_mount_lock);
-    return ours;
+    if (!live) {
+        errno = EBADF;
+    }
+    return live;
 }
+
 #define ESPIX_FS_DIRS  8
 static struct {
     DIR    *dirp;
@@ -324,14 +240,6 @@ static const lower_t *mount_by_path(const char *abs_path)
     /* A dead mount still claims its paths -- see `dead` -- but answers with the
      * sentinel, so nothing below it is called. */
     return best->dead ? &s_dead : best;
-}
-
-/* The layer below a fd espix handed out. The sentinel when the device has gone,
- * which is what makes every op refuse without touching it. */
-static const lower_t *mount_of_slot(const fd_slot_t *s)
-{
-    const lower_t *l = &s_mounts[s->mount - 1];
-    return l->dead ? &s_dead : l;
 }
 
 /*
@@ -415,107 +323,6 @@ esp_err_t espix_fs_mount_at(size_t index, char *out, size_t out_len)
 }
 
 /*
- * A number for a file just opened below, out of espix's own range, or -1.
- *
- * Nothing is registered with IDF for it: the number travels as `local_fd`, IDF
- * stores that verbatim and hands it back on every op, and IDF's path-based open
- * makes the one table entry the caller's fd needs. See the comment on s_fds.
- */
-static int fd_slot_alloc(int lower_fd, const lower_t *mount, uint32_t path, int flags)
-{
-    /*
-     * Only a mount that lives in the array has an index. A dead one is answered
-     * by the sentinel, which is a different object, so `mount - s_mounts` on it
-     * is meaningless -- and the nonsense index stored here would come back out of
-     * mount_of_slot() as a wild pointer. That is a crash, not a wrong answer, so
-     * it is refused before the arithmetic rather than after.
-     */
-    if (mount->dead) {
-        return -1;
-    }
-
-    int fd = -1;
-
-    /*
-     * Whose it is, asked once and before the lock: the answer walks the process
-     * table, and the loop below is a critical section. A caller that is not a
-     * process -- the console, a session's own redirect -- records none, and its
-     * files stay the shell's to close, as they always were.
-     */
-    const espix_pid_t owner = espix_proc_self_pid();
-
-    portENTER_CRITICAL(&s_mount_lock);
-    for (int i = ESPIX_FS_FD_BASE; i < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; i++) {
-        if (s_fds[i].lower_fd < 0) {
-            s_fds[i].lower_fd = lower_fd;
-            s_fds[i].mount    = (uint8_t)((mount - s_mounts) + 1);
-            s_fds[i].owner    = owner;
-            s_fds[i].refs     = 1;
-            s_fds[i].path     = path;
-            s_fds[i].unsynced = false;
-            s_fds[i].flags    = flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
-            fd = i;
-            break;
-        }
-    }
-    portEXIT_CRITICAL(&s_mount_lock);
-
-    return fd;
-}
-
-/*
- * Forget which layer the number belonged to. IDF releases its own entry around
- * the call, and there is deliberately nothing else to do here: this runs inside
- * a VFS op, under whatever locks the caller already holds, and taking a lock
- * from there is what the unregister call that used to live here got wrong --
- * lwIP holds a spinlock while it closes a socket, and a mutex taken from under
- * it asserts.
- */
-static void fd_slot_free(int fd)
-{
-    if (!fd_ours(fd)) {
-        return;
-    }
-
-    portENTER_CRITICAL(&s_mount_lock);
-    s_fds[fd].lower_fd = -1;
-    s_fds[fd].mount    = 0;
-    s_fds[fd].owner    = ESPIX_PID_NONE;
-    s_fds[fd].refs     = 0;
-    portEXIT_CRITICAL(&s_mount_lock);
-}
-
-/*
- * Take one reference off a key.
- *
- * Returns 1 when this was the last one -- the caller then owns the real close
- * and must release the slot -- 0 when another descriptor still holds the file,
- * and -1 when the number is not one of espix's keys at all.
- */
-static int fd_slot_unref(int fd, fd_slot_t *out)
-{
-    if (!fd_ours(fd)) {
-        return -1;
-    }
-
-    int rc = -1;
-
-    portENTER_CRITICAL(&s_mount_lock);
-    if (s_fds[fd].lower_fd >= 0) {
-        *out = s_fds[fd];
-        if (s_fds[fd].refs > 1) {
-            s_fds[fd].refs--;
-            rc = 0;
-        } else {
-            rc = 1;
-        }
-    }
-    portEXIT_CRITICAL(&s_mount_lock);
-
-    return rc;
-}
-
-/*
  * Close everything a process left open.
  *
  * By finding IDF's descriptor for each of espix's keys and closing through
@@ -542,10 +349,10 @@ void espix_fs_fds_close_owned(int32_t pid)
     }
 
     for (int key = ESPIX_FS_FD_BASE; key < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; key++) {
-        bool mine;
+        const file_t *const f = file_of(key);
 
         portENTER_CRITICAL(&s_mount_lock);
-        mine = (s_fds[key].lower_fd >= 0 && s_fds[key].owner == pid);
+        const bool mine = f->refs > 0 && f->owner == pid;
         portEXIT_CRITICAL(&s_mount_lock);
 
         if (!mine) {
@@ -555,8 +362,7 @@ void espix_fs_fds_close_owned(int32_t pid)
         /*
          * Every descriptor, not just the first: dup()/dup2() leave more than
          * one IDF entry pointing at a key, and all of them must be released
-         * for the pool to come back. vfs_close() refcounts the key, so the
-         * layer below is still closed exactly once.
+         * for the pool to come back. The last close ends the open.
          */
         for (int fd = 0; fd < MAX_FDS; fd++) {
             if (get_local_fd(get_vfs_for_fd(fd), fd) == key) {
@@ -569,13 +375,13 @@ void espix_fs_fds_close_owned(int32_t pid)
 /* The file behind fd is no single process's: the sweep at a process's end leaves it to its holders. */
 void espix_fs_fd_disown(int fd)
 {
-    const int key = get_local_fd(get_vfs_for_fd(fd), fd);
-    if (!fd_ours(key)) {
+    file_t *const f = file_of(get_local_fd(get_vfs_for_fd(fd), fd));
+    if (f == NULL) {
         return;
     }
     portENTER_CRITICAL(&s_mount_lock);
-    if (s_fds[key].lower_fd >= 0) {
-        s_fds[key].owner = ESPIX_PID_NONE;
+    if (f->refs > 0) {
+        f->owner = ESPIX_PID_NONE;
     }
     portEXIT_CRITICAL(&s_mount_lock);
 }
@@ -604,7 +410,7 @@ void espix_fs_fd_disown(int fd)
 /* A number dup can share: one of espix's keys, or an open device's slot. */
 static bool dup_shareable(int key)
 {
-    return fd_ours(key) || espix_synth_fd(key);
+    return file_of(key) != NULL || espix_synth_fd(key);
 }
 
 static bool dup_ref(int key)
@@ -612,27 +418,18 @@ static bool dup_ref(int key)
     if (espix_synth_fd(key)) {
         return espix_synth_ref(key) == 0;
     }
-    portENTER_CRITICAL(&s_mount_lock);
-    const bool live = (s_fds[key].lower_fd >= 0);
-    if (live) {
-        s_fds[key].refs++;
-    }
-    portEXIT_CRITICAL(&s_mount_lock);
-    if (!live) {
-        errno = EBADF;
-    }
-    return live;
+    return file_ref(file_of(key));
 }
+
+static int file_put(file_t *f);
 
 static void dup_unref(int key)
 {
     if (espix_synth_fd(key)) {
         (void)espix_synth_close(key);
-        return;
+    } else {
+        (void)file_put(file_of(key));
     }
-    portENTER_CRITICAL(&s_mount_lock);
-    s_fds[key].refs--;
-    portEXIT_CRITICAL(&s_mount_lock);
 }
 
 static int dup_place(int vfs_index, int key, int min)
@@ -746,9 +543,10 @@ int espix_fs_dup2_fd(int oldfd, int newfd)
         const int         tkey = get_local_fd(get_vfs_for_fd(newfd), newfd);
         const espix_pid_t self = espix_proc_self_pid();
         bool              mine = false;
-        if (t != NULL && t->vfs_index == e->vfs_index && fd_ours(tkey) && self != ESPIX_PID_NONE) {
+        const file_t *const tf = file_of(tkey);
+        if (t != NULL && t->vfs_index == e->vfs_index && tf != NULL && self != ESPIX_PID_NONE) {
             portENTER_CRITICAL(&s_mount_lock);
-            mine = s_fds[tkey].lower_fd >= 0 && s_fds[tkey].owner == self;
+            mine = tf->refs > 0 && tf->owner == self;
             portEXIT_CRITICAL(&s_mount_lock);
         }
         if (!mine) {
@@ -791,7 +589,7 @@ static void dir_map_set(DIR *pdir, const lower_t *mount)
     for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
         if (s_dir_map[i].dirp == pdir || s_dir_map[i].mount == 0) {
             s_dir_map[i].dirp  = pdir;
-            s_dir_map[i].mount = (uint8_t)((mount - s_mounts) + 1);
+            s_dir_map[i].mount = mount->id;
             break;
         }
     }
@@ -811,34 +609,15 @@ static void dir_map_clear(DIR *pdir)
     portEXIT_CRITICAL(&s_mount_lock);
 }
 
-/* Refuse rather than crash when the layer below does not implement something. */
-#define NO_LOWER(expr) ((expr) == NULL)
-
 /* A call into the filesystem below: a kill waits for it to return. */
 #define LOWER(call) ({ espix_proc_fs_enter(); __typeof__(call) r__ = (call); \
                        espix_proc_fs_leave(); r__; })
-
-/* No such operation below; a pulled device's volume fails with EIO, as Linux's does. */
-static int nolower(const lower_t *l)
-{
-    errno = l->dead ? EIO : ENOSYS;
-    return -1;
-}
 
 /* An fd this VFS never handed out: not a device, and not on any mount. */
 static int ebadf(void)
 {
     errno = EBADF;
     return -1;
-}
-
-static bool refuse_ro(const lower_t *l)
-{
-    if (l->read_only) {
-        errno = EROFS;
-        return true;
-    }
-    return false;
 }
 
 /*
@@ -933,48 +712,105 @@ uint32_t espix_fs_changes(void)
     return __atomic_load_n(&s_changes, __ATOMIC_RELAXED);
 }
 
-static uint32_t path_hash(const char *p)
+static file_t *file_alloc(int flags)
 {
-    uint32_t h = 2166136261u;       /* FNV-1a */
-    while (*p != '\0') {
-        h = (h ^ (uint8_t)*p++) * 16777619u;
+    /* Asked before the lock: the answer walks the process table. */
+    const espix_pid_t owner = espix_proc_self_pid();
+    file_t *f = NULL;
+
+    portENTER_CRITICAL(&s_mount_lock);
+    for (int i = 0; i < ESPIX_FS_FD_MAX && f == NULL; i++) {
+        if (s_files[i].refs == 0 && s_files[i].node == NULL) {
+            f = &s_files[i];
+            f->refs  = 1;
+            f->pos   = 0;
+            f->flags = flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
+            f->owner = owner;
+        }
     }
-    return h;
+    portEXIT_CRITICAL(&s_mount_lock);
+    if (f == NULL) {
+        errno = EMFILE;
+    }
+    return f;
 }
 
-/*
- * LittleFS and FAT show a file's new data and size to others only once its writer syncs, where Linux
- * shows them at once: sync p's writers before it is opened or stat'ed. ext's files share one cache.
- */
-static void sync_writers(const lower_t *l, uint32_t path)
+/* One reference fewer. The last ends the open, and its result is the close's. */
+static int file_put(file_t *f)
 {
-    if (l->meta != NULL || NO_LOWER(l->ops->fsync_p)) {
-        return;
+    portENTER_CRITICAL(&s_mount_lock);
+    node_t *const n      = f->node;
+    const bool    writer = (f->flags & O_ACCMODE) != O_RDONLY;
+    const int     left   = (f->refs > 0) ? --f->refs : -1;
+    portEXIT_CRITICAL(&s_mount_lock);
+    if (left != 0) {
+        return (left < 0) ? ebadf() : 0;
     }
-    for (int key = ESPIX_FS_FD_BASE; key < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; key++) {
-        if (s_fds[key].path != path || !s_fds[key].unsynced) {
-            continue;
-        }
-        int lower_fd = -1;
-        portENTER_CRITICAL(&s_mount_lock);
-        if (s_fds[key].path == path && s_fds[key].unsynced && s_fds[key].mount == (uint8_t)((l - s_mounts) + 1)) {
-            lower_fd = s_fds[key].lower_fd;
-            s_fds[key].unsynced = false;
-        }
-        portEXIT_CRITICAL(&s_mount_lock);
-        if (lower_fd >= 0) {
-            (void)LOWER(l->ops->fsync_p(l->ctx, lower_fd));
+
+    int r = 0;
+    if (n != NULL) {
+        const lower_t *const l = &s_mounts[n->mount - 1];
+        if (espix_mount_enter(l)) {
+            r = espix_node_close(l, n, writer);
+            espix_mount_leave(l);
+        } else {
+            /* The device has gone, and the layer below with it. */
+            espix_mount_lock(l);
+            espix_node_drop(n);
+            espix_mount_leave(l);
+            errno = EIO;
+            r = -1;
         }
     }
+    portENTER_CRITICAL(&s_mount_lock);
+    f->node  = NULL;
+    f->owner = ESPIX_PID_NONE;
+    portEXIT_CRITICAL(&s_mount_lock);
+    return r;
 }
 
-/* n is what a change to key's file returned. */
-static ssize_t wrote(int key, ssize_t n)
+/* A call on a descriptor: its open, its file, and its mount locked. */
+typedef struct {
+    file_t        *f;
+    node_t        *n;
+    const lower_t *l;
+} use_t;
+
+/* `no` is the access mode the call cannot use: O_WRONLY for a read, O_RDONLY for a write, -1 for either. */
+static bool use_begin(int key, int no, use_t *u)
 {
-    if (n >= 0) {
-        __atomic_store_n(&s_fds[key].unsynced, true, __ATOMIC_RELEASE);
+    espix_proc_fs_enter();
+    u->f = file_of(key);
+    if (!file_ref(u->f)) {
+        espix_proc_fs_leave();
+        return false;
     }
-    return n;
+    u->n = u->f->node;
+    u->l = &s_mounts[u->n->mount - 1];
+    if ((u->f->flags & O_ACCMODE) == no) {
+        errno = EBADF;
+    } else if (espix_mount_enter(u->l)) {
+        if (u->n->lower_fd < 0) {
+            errno = EIO;
+        } else if (no != O_RDONLY || !espix_vfs_refuse_ro(u->l)) {
+            return true;
+        }
+        espix_mount_leave(u->l);
+    }
+    const int why = errno;
+    (void)file_put(u->f);
+    errno = why;
+    espix_proc_fs_leave();
+    return false;
+}
+
+static void use_end(const use_t *u)
+{
+    espix_mount_leave(u->l);
+    const int why = errno;
+    (void)file_put(u->f);
+    errno = why;
+    espix_proc_fs_leave();
 }
 
 static int vfs_open(void *ctx, const char *path, int flags, int mode)
@@ -1019,72 +855,32 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
     const lower_t *l = mount_by_path(p);
 
     if (NO_LOWER(l->ops->open_p)) {
-        return nolower(l);
+        return espix_vfs_nolower(l);
     }
 
-    /*
-     * Whether this call is the one that brings the file into existence has to
-     * be decided before the open, not after: O_CREAT on a file that is already
-     * there must not re-stamp an owner.
-     */
-    struct stat before;
-    const bool  creating = (flags & O_CREAT) && stat(p, &before) != 0;
-
-    /* As Linux: an existing file opens read-only on a read-only mount. */
-    if (((flags & O_ACCMODE) != O_RDONLY || (flags & O_TRUNC) || creating) &&
-        refuse_ro(l)) {
+    file_t *const f = file_alloc(flags);
+    if (f == NULL) {
+        return -1;
+    }
+    bool created = false;
+    if (espix_mount_enter(l)) {
+        f->node = espix_node_open(l, p, flags, mode, &created);
+        espix_mount_leave(l);
+    }
+    if (f->node == NULL) {
+        const int why = errno;
+        (void)file_put(f);
+        errno = why;
         return -1;
     }
 
-    const uint32_t hash = path_hash(p);
-    sync_writers(l, hash);
-    const int fd = LOWER(l->ops->open_p(l->ctx, p, flags, mode));
-
-    /*
-     * The device fd reservation, enforced rather than assumed. esp_vfs stores a
-     * local fd in a uint8_t, so devices take the top of that range; if the
-     * filesystem ever hands out an fd that far up, the two would alias and a
-     * read of somebody's file would come back as firmware. Refuse instead.
-     * littlefs indexes a cache that starts at a few entries and FD_SETSIZE here
-     * is MEMP_NUM_NETCONN, so this is unreachable in practice -- which is why
-     * it is worth a branch rather than a comment promising it cannot happen.
-     */
-    if (fd >= ESPIX_SYNTH_FD_BASE) {
-        if (!NO_LOWER(l->ops->close_p)) {
-            LOWER(l->ops->close_p(l->ctx, fd));
-        }
-        errno = EMFILE;
-        return -1;
-    }
-
-    if (fd < 0) {
-        return fd;                      /* the layer below set errno */
-    }
-
-    /*
-     * The caller never sees the filesystem's number. It gets one of espix's own,
-     * which travels to IDF as the file's `local_fd` -- stored verbatim there and
-     * handed back on every call -- so that two filesystems both counting from
-     * zero cannot share an entry. See the comment on s_fds.
-     */
-    const int key = fd_slot_alloc(fd, l, hash, flags);
-    if (key < 0) {
-        /* Out of keys rather than out of anything the caller can free: hand the
-         * lower fd back instead of leaking it. */
-        if (!NO_LOWER(l->ops->close_p)) {
-            LOWER(l->ops->close_p(l->ctx, fd));
-        }
-        errno = EMFILE;
-        return -1;
-    }
-
-    if (creating) {
+    if (created) {
         espix_fs_claim(p, (mode_t)mode);
     }
     if (flags & (O_CREAT | O_TRUNC)) {
         changed();
     }
-    return key;
+    return ESPIX_FS_FD_BASE + (int)(f - s_files);
 }
 
 static int vfs_close(void *ctx, int fd)
@@ -1092,24 +888,8 @@ static int vfs_close(void *ctx, int fd)
     if (espix_synth_fd(fd)) {
         return espix_synth_close(fd);
     }
-    fd_slot_t slot;
-    const int unref = fd_slot_unref(fd, &slot);
-    if (unref < 0) {
-        return ebadf();
-    }
-    if (unref == 0) {
-        /* Another descriptor still holds this open file, so this is not the
-         * close of the file. See refs in fd_slot_t. */
-        return 0;
-    }
-
-    const lower_t *l = mount_of_slot(&slot);
-    const int rc = NO_LOWER(l->ops->close_p)
-                       ? nolower(l) : LOWER(l->ops->close_p(l->ctx, slot.lower_fd));
-    /* Forgotten either way: a failed close still leaves the fd not ours. esp_vfs
-     * releases its own entry around this call, so nothing is unregistered. */
-    fd_slot_free(fd);
-    return rc;
+    file_t *const f = file_of(fd);
+    return (f == NULL) ? ebadf() : LOWER(file_put(f));
 }
 
 static ssize_t vfs_read(void *ctx, int fd, void *dst, size_t size)
@@ -1117,13 +897,16 @@ static ssize_t vfs_read(void *ctx, int fd, void *dst, size_t size)
     if (espix_synth_fd(fd)) {
         return espix_synth_read(fd, dst, size);
     }
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
+    use_t u;
+    if (!use_begin(fd, O_WRONLY, &u)) {
+        return -1;
     }
-    const lower_t *l = mount_of_slot(&slot);
-    return NO_LOWER(l->ops->read_p)
-               ? nolower(l) : LOWER(l->ops->read_p(l->ctx, slot.lower_fd, dst, size));
+    const ssize_t got = espix_node_read(u.l, u.n, dst, size, u.f->pos);
+    if (got > 0) {
+        u.f->pos += got;
+    }
+    use_end(&u);
+    return got;
 }
 
 static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
@@ -1132,16 +915,17 @@ static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
         return espix_synth_write(fd, data, size);
     }
     changed();
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
-    }
-    const lower_t *l = mount_of_slot(&slot);
-    if (refuse_ro(l)) {
+    use_t u;
+    if (!use_begin(fd, O_RDONLY, &u)) {
         return -1;
     }
-    return NO_LOWER(l->ops->write_p)
-               ? nolower(l) : wrote(fd, LOWER(l->ops->write_p(l->ctx, slot.lower_fd, data, size)));
+    const off_t   at  = (u.f->flags & O_APPEND) ? u.n->size : u.f->pos;
+    const ssize_t put = espix_node_write(u.l, u.n, data, size, at);
+    if (put > 0) {
+        u.f->pos = at + put;
+    }
+    use_end(&u);
+    return put;
 }
 
 static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
@@ -1149,13 +933,17 @@ static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
     if (espix_synth_fd(fd)) {
         return espix_synth_pread(fd, dst, size, off);
     }
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
+    use_t u;
+    if (off < 0) {
+        errno = EINVAL;
+        return -1;
     }
-    const lower_t *l = mount_of_slot(&slot);
-    return NO_LOWER(l->ops->pread_p)
-               ? nolower(l) : LOWER(l->ops->pread_p(l->ctx, slot.lower_fd, dst, size, off));
+    if (!use_begin(fd, O_WRONLY, &u)) {
+        return -1;
+    }
+    const ssize_t got = espix_node_read(u.l, u.n, dst, size, off);
+    use_end(&u);
+    return got;
 }
 
 static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
@@ -1168,17 +956,18 @@ static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
         return espix_synth_write(fd, src, size);
     }
     changed();
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
-    }
-    const lower_t *l = mount_of_slot(&slot);
-    if (refuse_ro(l)) {
+    use_t u;
+    if (off < 0) {
+        errno = EINVAL;
         return -1;
     }
-    return NO_LOWER(l->ops->pwrite_p)
-               ? nolower(l)
-               : wrote(fd, LOWER(l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off)));
+    if (!use_begin(fd, O_RDONLY, &u)) {
+        return -1;
+    }
+    /* O_APPEND wins over the offset, as on Linux. */
+    const ssize_t put = espix_node_write(u.l, u.n, src, size, (u.f->flags & O_APPEND) ? u.n->size : off);
+    use_end(&u);
+    return put;
 }
 
 static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
@@ -1186,27 +975,51 @@ static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
     if (espix_synth_fd(fd)) {
         return espix_synth_lseek(fd, size, mode);
     }
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
+    use_t u;
+    if (!use_begin(fd, -1, &u)) {
+        return -1;
     }
-    const lower_t *l = mount_of_slot(&slot);
-    return NO_LOWER(l->ops->lseek_p)
-               ? nolower(l) : LOWER(l->ops->lseek_p(l->ctx, slot.lower_fd, size, mode));
+    const off_t from = (mode == SEEK_SET) ? 0 : (mode == SEEK_CUR) ? u.f->pos : (mode == SEEK_END) ? u.n->size : -1;
+    off_t to = -1;
+    if (from < 0 || (size < 0 && from + size < 0)) {
+        errno = EINVAL;
+    } else {
+        to = u.f->pos = from + size;
+    }
+    use_end(&u);
+    return to;
 }
 
-/*
- * ESPIX_NOT_POSIX: st_uid and st_gid come back 0 from an fstat(), where vfs_stat()
- * now answers from the ownership rule. The rule is path-based and a descriptor is
- * not a path, so this cannot ask it -- the fix would be to remember the path on the
- * fd slot. Nothing reads these fields yet; docs/ROADMAP.md's surface table has it.
- */
-/* st_blocks, in 512-byte units, for a filesystem that leaves it 0: the size in whole 4 KB blocks, which du and ls -s read. */
-static void blocks_fill(struct stat *st)
+/* What a filesystem below leaves at 0: one link, and st_blocks, in 512-byte units, from the size in whole 4 KB blocks. */
+static void stat_fill(struct stat *st)
 {
+    if (st->st_nlink == 0) {
+        st->st_nlink = 1;
+    }
     if (st->st_blocks == 0 && st->st_size > 0) {
         st->st_blocks = (blkcnt_t)(((uint64_t)st->st_size + 4095) / 4096 * 8);
     }
+}
+
+/*
+ * The permissions and the owner, where the filesystem below keeps none: it says what a file is, and espix
+ * who may do what with it, which is how Linux splits its VFS from the filesystems under it.
+ */
+static int mode_fill(const char *path, struct stat *st)
+{
+    mode_t   mode = 0;
+    uint16_t uid  = 0;
+    uint16_t gid  = 0;
+    /* An undecidable mode fails the stat, as Linux's ENOMEM does, rather than guessing 0644. */
+    const int err = espix_fs_mode_owner(path, st, &mode, &uid, &gid);
+    if (err < 0) {
+        errno = -err;
+        return -1;
+    }
+    st->st_mode = (st->st_mode & ~(mode_t)ESPIX_MODE_BITS) | (mode & ESPIX_MODE_BITS);
+    st->st_uid  = uid;
+    st->st_gid  = gid;
+    return 0;
 }
 
 static int vfs_fstat(void *ctx, int fd, struct stat *st)
@@ -1214,16 +1027,20 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
     if (espix_synth_fd(fd)) {
         return espix_synth_fstat(fd, st);
     }
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
+    use_t u;
+    if (!use_begin(fd, -1, &u)) {
+        return -1;
     }
-    const lower_t *l = mount_of_slot(&slot);
-    if (NO_LOWER(l->ops->fstat_p)) {
-        return nolower(l);
+    char path[ESPIX_PATH_MAX];
+    strlcpy(path, u.n->path, sizeof(path));
+    const bool rules    = u.l->metadata == ESPIX_FS_META_ESPIX;
+    const bool unlinked = u.n->unlinked;
+    int r = u.l->ops->fstat_p(u.l->ctx, u.n->lower_fd, st);
+    st->st_size = u.n->size;
+    use_end(&u);
+    if (r == 0 && rules) {
+        r = mode_fill(path, st);
     }
-    const int r = LOWER(l->ops->fstat_p(l->ctx, slot.lower_fd, st));
-
     /*
      * stdio sizes its FILE buffer from st_blksize, and picolibc falls back to
      * 128 bytes when a filesystem reports none -- fatfs is configured with 0,
@@ -1237,21 +1054,23 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
         st->st_blksize = 4096;
     }
     if (r == 0) {
-        blocks_fill(st);
+        stat_fill(st);
+        if (unlinked) {
+            st->st_nlink = 0;
+        }
     }
     return r;
 }
 
 void espix_fs_sync_all(void)
 {
-    for (int key = ESPIX_FS_FD_BASE; key < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; key++) {
-        fd_slot_t slot;
-        if (fd_slot_get(key, &slot)) {
-            const lower_t *l = mount_of_slot(&slot);
-            if (!NO_LOWER(l->ops->fsync_p)) {
-                (void)LOWER(l->ops->fsync_p(l->ctx, slot.lower_fd));
-            }
+    for (size_t m = 0; m < ESPIX_FS_MAX_MOUNTS; m++) {
+        const lower_t *const l = &s_mounts[m];
+        if (!l->used || !espix_mount_enter(l)) {
+            continue;
         }
+        espix_node_sync_all(l);
+        espix_mount_leave(l);
     }
 #if CONFIG_ESPIX_FS_EXT4
     espix_fs_ext_sync_all();
@@ -1263,13 +1082,13 @@ static int vfs_fsync(void *ctx, int fd)
     if (espix_synth_fd(fd)) {
         return espix_synth_fsync(fd);
     }
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
+    use_t u;
+    if (!use_begin(fd, -1, &u)) {
+        return -1;
     }
-    const lower_t *l = mount_of_slot(&slot);
-    return NO_LOWER(l->ops->fsync_p)
-               ? nolower(l) : LOWER(l->ops->fsync_p(l->ctx, slot.lower_fd));
+    const int r = espix_node_sync(u.l, u.n);
+    use_end(&u);
+    return r;
 }
 
 static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
@@ -1280,23 +1099,36 @@ static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
         (void)cmd; (void)arg;
         return 0;
     }
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
+    use_t u;
+    if (!use_begin(fd, -1, &u)) {
+        return -1;
     }
+    int r;
     if (cmd == F_GETFL) {
-        return slot.flags;
+        r = u.f->flags;
+    } else if (cmd == F_SETFL) {
+        /* O_NONBLOCK changes nothing on a file, as on Linux. */
+        u.f->flags = (u.f->flags & O_ACCMODE) | (arg & (O_APPEND | O_NONBLOCK));
+        r = 0;
+    } else {
+        r = NO_LOWER(u.l->ops->fcntl_p) ? espix_vfs_nolower(u.l) : u.l->ops->fcntl_p(u.l->ctx, u.n->lower_fd, cmd, arg);
     }
-    const lower_t *l = mount_of_slot(&slot);
-    /* O_NONBLOCK changes nothing on a file, as on Linux: only O_APPEND is the filesystem's business. */
-    const bool below = cmd != F_SETFL || ((arg ^ slot.flags) & O_APPEND) != 0;
-    const int  r     = !below ? 0
-                     : NO_LOWER(l->ops->fcntl_p) ? nolower(l)
-                     : LOWER(l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg));
-    if (cmd == F_SETFL && r == 0) {
-        s_fds[fd].flags = (slot.flags & O_ACCMODE) | (arg & (O_APPEND | O_NONBLOCK));
-    }
+    use_end(&u);
     return r;
+}
+
+bool espix_fs_fd_path(int fd, char *out, size_t len)
+{
+    use_t u;
+    if (!use_begin(get_local_fd(get_vfs_for_fd(fd), fd), -1, &u)) {
+        return false;
+    }
+    const bool fits = strlcpy(out, u.n->path, len) < len;
+    use_end(&u);
+    if (!fits) {
+        errno = ENAMETOOLONG;
+    }
+    return fits;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1354,48 +1186,25 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
     const lower_t *l = mount_by_path(p);
 
     if (NO_LOWER(l->dir->stat_p)) {
-        return nolower(l);
+        return espix_vfs_nolower(l);
     }
 
-    sync_writers(l, path_hash(p));
-    const int rc = LOWER(l->dir->stat_p(l->ctx, p, st));
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    const int rc = l->dir->stat_p(l->ctx, p, st);
     if (rc == 0) {
-        /*
-         * Replaced, not or-ed. The filesystem below reports the type -- S_IFDIR,
-         * S_IFREG -- and espix decides the permissions, which is the split Linux
-         * draws between its VFS and the filesystems under it. FatFs fills in 0777
-         * of its own, so or-ing espix's bits into them left every file on a
-         * mounted stick world-writable and executable, while the access check
-         * computed 0644 from the very same rule: what stat() reported and what
-         * espix enforced disagreed.
-         */
-        mode_t   mode = 0;
-        uint16_t uid  = 0;
-        uint16_t gid  = 0;
-        /* An undecidable mode fails the stat, as Linux's ENOMEM does, rather than guessing 0644. */
-        const int merr = espix_fs_mode_owner(p, st, &mode, &uid, &gid);
-        if (merr < 0) {
-            errno = -merr;
-            return -1;
+        const node_t *const n = espix_node_find(l, p);
+        if (n != NULL) {
+            st->st_size = n->size;      /* with what is written and not yet synced */
         }
-        st->st_mode = (st->st_mode & ~(mode_t)ESPIX_MODE_BITS) | (mode & ESPIX_MODE_BITS);
-
-        /*
-         * And the owner, from the same rule the mode came from. Nothing ever
-         * filled these two fields, so every file in espix reported uid 0 -- while
-         * `ls -l` reported the real owner, because it asks espix_fs_owner(). Two
-         * different sources for one fact, and nothing said so: a caller reading
-         * ownership POSIX-style was told root, and an app that chowned something
-         * to the uid it read would have chowned it to root.
-         *
-         * A device node is not this path: espix_synth_stat() above leaves them at 0,
-         * which is right, because a device is the kernel's.
-         */
-        st->st_uid = uid;
-        st->st_gid = gid;
-        blocks_fill(st);
     }
-    return rc;
+    espix_mount_leave(l);
+    if (rc != 0 || mode_fill(p, st) != 0) {
+        return -1;
+    }
+    stat_fill(st);
+    return 0;
 }
 
 static int vfs_unlink(void *ctx, const char *path)
@@ -1415,42 +1224,19 @@ static int vfs_unlink(void *ctx, const char *path)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
-    if (refuse_ro(l)) {
+    if (espix_vfs_refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->unlink_p) ? nolower(l)
-                                      : LOWER(l->dir->unlink_p(l->ctx, p));
-}
-
-/*
- * POSIX's rename replaces what is at dst, which ext and FAT refuse with EEXIST: a file by a file, an
- * empty directory by a directory. The same file under both names is left alone, as POSIX says; on FAT,
- * which has no inode numbers, two names equal but for case may be one file, so that stays refused.
- */
-static int rename_over(const lower_t *l, const char *src, const char *dst)
-{
-    struct stat ss, ds;
-    if (NO_LOWER(l->dir->stat_p) || LOWER(l->dir->stat_p(l->ctx, src, &ss)) != 0 ||
-        LOWER(l->dir->stat_p(l->ctx, dst, &ds)) != 0) {
-        errno = EEXIST;
+    if (NO_LOWER(l->dir->unlink_p)) {
+        return espix_vfs_nolower(l);
+    }
+    if (!espix_mount_enter(l)) {
         return -1;
     }
-    if (ss.st_ino != 0 && ss.st_ino == ds.st_ino) {
-        return 0;
-    }
-    if (ss.st_ino == 0 && strcasecmp(src, dst) == 0) {
-        errno = EEXIST;
-        return -1;
-    }
-    if (S_ISDIR(ss.st_mode) != S_ISDIR(ds.st_mode)) {
-        errno = S_ISDIR(ds.st_mode) ? EISDIR : ENOTDIR;
-        return -1;
-    }
-    int (*const drop)(void *, const char *) = S_ISDIR(ds.st_mode) ? l->dir->rmdir_p : l->dir->unlink_p;
-    if (NO_LOWER(drop) || LOWER(drop(l->ctx, dst)) != 0) {
-        return -1;
-    }
-    return LOWER(l->dir->rename_p(l->ctx, src, dst));
+    node_t *const n = espix_node_find(l, p);
+    const int r = (n != NULL) ? espix_node_unlink(l, n) : l->dir->unlink_p(l->ctx, p);
+    espix_mount_leave(l);
+    return r;
 }
 
 static int vfs_rename(void *ctx, const char *src, const char *dst)
@@ -1493,15 +1279,19 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
         errno = EXDEV;
         return -1;
     }
-    if (refuse_ro(l)) {
+    if (espix_vfs_refuse_ro(l)) {
         return -1;
     }
 
     if (NO_LOWER(l->dir->rename_p)) {
-        return nolower(l);
+        return espix_vfs_nolower(l);
     }
-    const int r = LOWER(l->dir->rename_p(l->ctx, abs_src, abs_dst));
-    return (r != 0 && errno == EEXIST) ? rename_over(l, abs_src, abs_dst) : r;
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    const int r = espix_node_rename(l, abs_src, abs_dst);
+    espix_mount_leave(l);
+    return r;
 }
 
 static DIR *vfs_opendir(void *ctx, const char *name)
@@ -1567,7 +1357,7 @@ static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
         return ebadf();
     }
     return NO_LOWER(l->dir->readdir_r_p)
-               ? nolower(l) : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
+               ? espix_vfs_nolower(l) : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
 }
 
 static long vfs_telldir(void *ctx, DIR *pdir)
@@ -1579,7 +1369,7 @@ static long vfs_telldir(void *ctx, DIR *pdir)
     if (l == NULL) {
         return -1;
     }
-    return NO_LOWER(l->dir->telldir_p) ? nolower(l)
+    return NO_LOWER(l->dir->telldir_p) ? espix_vfs_nolower(l)
                                        : LOWER(l->dir->telldir_p(l->ctx, pdir));
 }
 
@@ -1606,7 +1396,7 @@ static int vfs_closedir(void *ctx, DIR *pdir)
     if (l == NULL) {
         return ebadf();
     }
-    const int rc = NO_LOWER(l->dir->closedir_p) ? nolower(l)
+    const int rc = NO_LOWER(l->dir->closedir_p) ? espix_vfs_nolower(l)
                                                 : LOWER(l->dir->closedir_p(l->ctx, pdir));
     dir_map_clear(pdir);
     return rc;
@@ -1631,7 +1421,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 
     const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_MKDIR, 0);
     const lower_t *l = mount_by_path(p);
-    if (err != 0 || refuse_ro(l)) {
+    if (err != 0 || espix_vfs_refuse_ro(l)) {
         /* A name that is taken says so first, as on Linux: mkdir -p relies on it. */
         const int why = (err != 0) ? err : errno;
         struct stat st;
@@ -1639,7 +1429,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
         return -1;
     }
     if (NO_LOWER(l->dir->mkdir_p)) {
-        return nolower(l);
+        return espix_vfs_nolower(l);
     }
 
     const int rc = LOWER(l->dir->mkdir_p(l->ctx, p, mode));
@@ -1666,10 +1456,10 @@ static int vfs_rmdir(void *ctx, const char *name)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
-    if (refuse_ro(l)) {
+    if (espix_vfs_refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->rmdir_p) ? nolower(l) : LOWER(l->dir->rmdir_p(l->ctx, p));
+    return NO_LOWER(l->dir->rmdir_p) ? espix_vfs_nolower(l) : LOWER(l->dir->rmdir_p(l->ctx, p));
 }
 
 static int vfs_truncate(void *ctx, const char *path, off_t length)
@@ -1688,11 +1478,33 @@ static int vfs_truncate(void *ctx, const char *path, off_t length)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
-    if (refuse_ro(l)) {
+    if (espix_vfs_refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->truncate_p)
-               ? nolower(l) : LOWER(l->dir->truncate_p(l->ctx, p, length));
+    if (length < 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (NO_LOWER(l->ops->open_p)) {
+        return espix_vfs_nolower(l);
+    }
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    bool created;
+    int  r = -1;
+    node_t *const n = espix_node_open(l, p, O_WRONLY, 0, &created);
+    if (n != NULL) {
+        const bool ok  = espix_node_truncate(l, n, length);
+        const int  why = errno;
+        r = espix_node_close(l, n, true);
+        if (!ok) {
+            errno = why;
+            r = -1;
+        }
+    }
+    espix_mount_leave(l);
+    return r;
 }
 
 static int vfs_ftruncate(void *ctx, int fd, off_t length)
@@ -1704,16 +1516,20 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
         return -1;
     }
     changed();
-    fd_slot_t slot;
-    if (!fd_slot_get(fd, &slot)) {
-        return ebadf();
-    }
-    const lower_t *l = mount_of_slot(&slot);
-    if (refuse_ro(l)) {
+    if (length < 0) {
+        errno = EINVAL;
         return -1;
     }
-    return NO_LOWER(l->dir->ftruncate_p)
-               ? nolower(l) : (int)wrote(fd, LOWER(l->dir->ftruncate_p(l->ctx, slot.lower_fd, length)));
+    use_t u;
+    if (!use_begin(fd, O_RDONLY, &u)) {
+        if (errno == EBADF && file_of(fd) != NULL && file_of(fd)->refs > 0) {
+            errno = EINVAL;         /* open, but not for writing */
+        }
+        return -1;
+    }
+    const bool ok = espix_node_truncate(u.l, u.n, length);
+    use_end(&u);
+    return ok ? 0 : -1;
 }
 
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
@@ -1726,11 +1542,23 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
         return -1;
     }
     const lower_t *l = mount_by_path(p);
-    if (refuse_ro(l)) {
+    if (espix_vfs_refuse_ro(l)) {
         return -1;
     }
-    return NO_LOWER(l->dir->utime_p) ? nolower(l)
-                                     : LOWER(l->dir->utime_p(l->ctx, p, times));
+    if (NO_LOWER(l->dir->utime_p)) {
+        return espix_vfs_nolower(l);
+    }
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    /* Synced first, or the sync to come would stamp its own time over this one. */
+    node_t *const n = espix_node_find(l, p);
+    if (n != NULL && n->dirty) {
+        (void)espix_node_sync(l, n);
+    }
+    const int r = l->dir->utime_p(l->ctx, p, times);
+    espix_mount_leave(l);
+    return r;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1798,8 +1626,12 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
         return ESP_ERR_INVALID_ARG;
     }
 
-    portENTER_CRITICAL(&s_mount_lock);
+    for (size_t i = 0; i < ESPIX_FS_MAX_MOUNTS && s_mounts[i].lock == NULL; i++) {
+        s_mounts[i].turn = xSemaphoreCreateMutexStatic(&s_mounts[i].turn_mem);
+        s_mounts[i].lock = xSemaphoreCreateMutexStatic(&s_mounts[i].lock_mem);
+    }
     lower_t *root = &s_mounts[0];
+    portENTER_CRITICAL(&s_mount_lock);
     root->ops      = lower_ops;
     root->dir      = lower_ops->dir;
     root->ctx      = lower_ctx;
@@ -1809,8 +1641,10 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
     root->metadata = ESPIX_FS_META_ESPIX;
     root->owner_uid = ESPIX_FS_OWNER_RULE;
     root->owner_gid = ESPIX_FS_OWNER_RULE;
+    root->id       = 1;
     root->used     = true;
     portEXIT_CRITICAL(&s_mount_lock);
+    espix_node_clear_unlinked(root);
 
     /*
      * "" is the fallback: any path no longer prefix claims. That is what makes
@@ -1823,10 +1657,6 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
      * The context is slot 0 and is used for nothing but identity: ops pick their
      * mount by path, fd or directory handle, this VFS serving every mount.
      */
-    /* Before either registration, so no fd can arrive before the table can
-     * answer. */
-    fd_table_init();
-
     /*
      * Not esp_vfs_register_fs_with_id(), which looks like the way to learn the
      * index dup() needs and is a trap: it registers a *path-less* VFS
@@ -1851,7 +1681,7 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
      * not need it -- the numbers espix hands out travel as `local_fd` instead,
      * which IDF stores verbatim (vfs.c:764) -- and a path-less VFS is skipped by
      * get_vfs_for_path() entirely (vfs.c:840), so it was a second thing to get
-     * wrong and no help at all. See the comment on s_fds.
+     * wrong and no help at all.
      */
     return err;
 }
@@ -1908,9 +1738,11 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
     slot->meta     = meta;
     slot->owner_uid = owner_uid;
     slot->owner_gid = owner_gid;
+    slot->id       = (uint8_t)((slot - s_mounts) + 1);
     slot->used     = true;
 
     portEXIT_CRITICAL(&s_mount_lock);
+    espix_node_clear_unlinked(slot);
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "mounted %s", prefix);
     return ESP_OK;
@@ -1936,24 +1768,21 @@ esp_err_t espix_vfs_del_mount(const char *prefix)
         return ESP_ERR_NOT_FOUND;
     }
 
-    /*
-     * Refused while a file is still open on it. There is no way to revoke a
-     * lower filesystem's fd -- it belongs to a task somewhere -- so the mount
-     * stays until the caller closes up; pulling the volume out from under a
-     * reader is the one outcome worse than a failed umount.
-     */
-    for (int fd = ESPIX_FS_FD_BASE; fd < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; fd++) {
-        if (s_fds[fd].lower_fd >= 0 &&
-            s_fds[fd].mount == (uint8_t)((slot - s_mounts) + 1)) {
-            portEXIT_CRITICAL(&s_mount_lock);
-            return ESP_ERR_INVALID_STATE;
-        }
+    portEXIT_CRITICAL(&s_mount_lock);
+
+    /* Behind whatever is under way on it, an open included. */
+    espix_mount_lock(slot);
+    portENTER_CRITICAL(&s_mount_lock);
+
+    /* Refused while a file or a directory is open on it: nothing can take one back from its holder. */
+    bool busy = !slot->used || espix_node_any(slot);
+    for (size_t i = 0; i < ESPIX_FS_DIRS && !busy; i++) {
+        busy = s_dir_map[i].mount == slot->id;
     }
-    for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
-        if (s_dir_map[i].mount == (uint8_t)((slot - s_mounts) + 1)) {
-            portEXIT_CRITICAL(&s_mount_lock);
-            return ESP_ERR_INVALID_STATE;
-        }
+    if (busy) {
+        portEXIT_CRITICAL(&s_mount_lock);
+        espix_mount_leave(slot);
+        return ESP_ERR_INVALID_STATE;
     }
 
     slot->used = false;
@@ -1971,6 +1800,7 @@ esp_err_t espix_vfs_del_mount(const char *prefix)
     slot->prefix[0] = '\0';
 
     portEXIT_CRITICAL(&s_mount_lock);
+    espix_mount_leave(slot);
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "unmounted %s", prefix);
     return ESP_OK;

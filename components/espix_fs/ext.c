@@ -115,8 +115,6 @@ typedef struct {
     char          path[192];
     ext4_file     file;
     ext4_dir      dir;
-    /* Read once at open. See ext_fstat(). */
-    struct stat   st;
     /* What readdir() hands back, owned by the handle so it outlives the call. */
     struct dirent cur;
     /* Entry count, for telldir/seekdir. lwext4 offers no position to hand out. */
@@ -442,11 +440,11 @@ static int ext_open(void *ctx, const char *path, int flags, int mode)
 
     /*
      * The caller's flags, masked to the ones ext4_fopen2() takes -- access mode,
-     * create, exclusive, truncate, append. The same bits, so this is a
+     * create, exclusive, truncate. The same bits, so this is a
      * translation rather than a mapping; espix's VFS passes its own flags
      * through, and they can carry more than these.
      */
-    const int wanted = flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND);
+    const int wanted = flags & (O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC);
 
     /*
      * Whether the file is already there, asked *before* the open rather than after
@@ -480,12 +478,6 @@ static int ext_open(void *ctx, const char *path, int flags, int mode)
         r3 = ext4_mode_set(r.path, (uint32_t)(mode & 0777 & ~022));
     }
 
-    /* Read now rather than at fstat(): the inode is already to hand, and an
-     * fstat that could fail is one more way for close to be reached by a path
-     * that has no error to report. */
-    if (r3 == EOK) {
-        r3 = stat_locked(r.path, &h->st);
-    }
     if (r3 != EOK && r2 == EOK) {
         ext4_fclose(&h->file);
     }
@@ -551,56 +543,6 @@ static ssize_t ext_read(void *ctx, int fd, void *dst, size_t size)
     return (ssize_t)rcnt;
 }
 
-/*
- * Read at an offset without moving the file position, which lwext4 has no call
- * for. Save, seek, read, restore -- under one lock hold, so another reader
- * cannot observe the position in between. The restore matters as much as the
- * seek: POSIX leaves the position alone across a pread, and espix's own
- * espix_synth_pread sets the same standard.
- */
-static ssize_t ext_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
-{
-    (void)ctx;
-
-    ext_handle_t *h = handle_of(fd);
-    if (h == NULL) {
-        errno = EBADF;
-        return -1;
-    }
-    if (h->is_dir) {
-        errno = EISDIR;
-        return -1;
-    }
-    if (off < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-
-    size_t  rcnt = 0;
-    ssize_t out  = -1;
-
-    ext_lock();
-    const uint64_t saved = ext4_ftell(&h->file);
-
-    if (ext4_fseek(&h->file, (int64_t)off, SEEK_SET) != EOK) {
-        errno = EINVAL;
-    } else {
-        const int err = ext4_fread(&h->file, dst, size, &rcnt);
-        if (err != EOK) {
-            errno = err;
-        } else {
-            out = (ssize_t)rcnt;
-        }
-    }
-
-    /* Restored even on failure: the position is the caller's, and an error is
-     * not a licence to move it. */
-    ext4_fseek(&h->file, (int64_t)saved, SEEK_SET);
-    ext_unlock();
-
-    return out;
-}
-
 static off_t ext_lseek(void *ctx, int fd, off_t off, int whence)
 {
     (void)ctx;
@@ -647,11 +589,6 @@ static int ext_fstat(void *ctx, int fd, struct stat *st)
         return -1;
     }
 
-    /*
-     * Read the inode now rather than answering from the snapshot the open took: a
-     * writable mount means the size and the times can have changed since, and a
-     * cached answer that outlives a write is worse than the cost of one lookup.
-     */
     ext_lock();
     const int rc = stat_locked(h->path, st);
     ext_unlock();
@@ -660,7 +597,6 @@ static int ext_fstat(void *ctx, int fd, struct stat *st)
         errno = rc;
         return -1;
     }
-    h->st = *st;
     return 0;
 }
 
@@ -693,56 +629,6 @@ static ssize_t ext_write(void *ctx, int fd, const void *data, size_t size)
     /* A short count is an answer, not a failure: lwext4 stops where it can no
      * longer write and reports what it did, the way write(2) does. */
     return (ssize_t)wcnt;
-}
-
-/*
- * Write at an offset without moving the file position -- the mirror of ext_pread,
- * and for the same reason: lwext4 has no call for it. Save, seek, write, restore,
- * under one lock hold so another writer cannot observe the position in between.
- */
-static ssize_t ext_pwrite(void *ctx, int fd, const void *src, size_t size, off_t off)
-{
-    (void)ctx;
-
-    ext_handle_t *h = handle_of(fd);
-    if (h == NULL) {
-        errno = EBADF;
-        return -1;
-    }
-    if (h->is_dir) {
-        errno = EISDIR;
-        return -1;
-    }
-    if (off < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    if (h->m->read_only) {
-        return refusero();
-    }
-
-    size_t  wcnt = 0;
-    ssize_t out  = -1;
-
-    ext_lock();
-    const uint64_t saved = ext4_ftell(&h->file);
-
-    if (ext4_fseek(&h->file, (int64_t)off, SEEK_SET) != EOK) {
-        errno = EINVAL;
-    } else {
-        const int err = ext4_fwrite(&h->file, src, size, &wcnt);
-        if (err != EOK) {
-            errno = err;
-        } else {
-            out = (ssize_t)wcnt;
-        }
-    }
-
-    /* Restored even on failure: the position is the caller's. */
-    ext4_fseek(&h->file, (int64_t)saved, SEEK_SET);
-    ext_unlock();
-
-    return out;
 }
 
 /*
@@ -1081,25 +967,6 @@ static int ext_rmdir(void *ctx, const char *name)
     return 0;
 }
 
-/*
- * Whether path is the last name of an open file: lwext4 would free its blocks under whoever holds it,
- * where Linux keeps them until the last close. Called with the lock held.
- */
-static bool last_name_open(const ext_route_t *r)
-{
-    struct stat st;
-    if (stat_locked(r->path, &st) != EOK || st.st_nlink > 1) {
-        return false;
-    }
-    for (size_t i = 0; i < EXT_MAX_HANDLES; i++) {
-        const ext_handle_t *h = s_handles[i];
-        if (h != NULL && h->used && !h->is_dir && h->m == r->m && h->file.inode == st.st_ino) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static int ext_unlink(void *ctx, const char *path)
 {
     (void)ctx;
@@ -1115,7 +982,7 @@ static int ext_unlink(void *ctx, const char *path)
     }
 
     ext_lock();
-    const int rc = last_name_open(&r) ? EBUSY : ext4_fremove(r.path);
+    const int rc = ext4_fremove(r.path);
     ext_unlock();
 
     if (rc != EOK) {
@@ -1165,53 +1032,6 @@ static int ext_rename(void *ctx, const char *src, const char *dst)
     return 0;
 }
 
-static int ext_truncate(void *ctx, const char *path, off_t length)
-{
-    (void)ctx;
-
-    if (length < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-
-    ext_route_t r;
-    const int   err = ext_resolve(path, &r);
-    if (err != 0) {
-        errno = err;
-        return -1;
-    }
-    if (r.m->read_only) {
-        return refusero();
-    }
-
-    /*
-     * Through a handle, because ext4_ftruncate() takes a file rather than a path
-     * and lwext4 offers no path-shaped equivalent. Opened read-write on purpose:
-     * a read-only handle is a request lwext4 refuses, and finding that out would
-     * cost the same open anyway.
-     */
-    ext4_file f;
-    int       rc;
-
-    ext_lock();
-    rc = ext4_fopen2(&f, r.path, O_RDWR);
-    if (rc == EOK) {
-        rc = ext4_ftruncate(&f, (uint64_t)length);
-
-        const int crc = ext4_fclose(&f);
-        if (rc == EOK) {
-            rc = crc;
-        }
-    }
-    ext_unlock();
-
-    if (rc != EOK) {
-        errno = rc;
-        return -1;
-    }
-    return 0;
-}
-
 static int ext_ftruncate(void *ctx, int fd, off_t length)
 {
     (void)ctx;
@@ -1235,13 +1055,10 @@ static int ext_ftruncate(void *ctx, int fd, off_t length)
 
     ext_lock();
     const int rc = ext4_ftruncate(&h->file, (uint64_t)length);
-
-    /* The snapshot the handle keeps is now wrong; stat_locked() is the way back. */
-    const int src = (rc == EOK) ? stat_locked(h->path, &h->st) : rc;
     ext_unlock();
 
-    if (src != EOK) {
-        errno = src;
+    if (rc != EOK) {
+        errno = rc;
         return -1;
     }
     return 0;
@@ -1353,7 +1170,6 @@ static const esp_vfs_dir_ops_t s_ext_dir_ops = {
     .closedir_p  = ext_closedir,
     .mkdir_p     = ext_mkdir,
     .rmdir_p     = ext_rmdir,
-    .truncate_p  = ext_truncate,
     .ftruncate_p = ext_ftruncate,
     .utime_p     = ext_utime,
 };
@@ -1364,9 +1180,7 @@ static const esp_vfs_fs_ops_t s_ext_ops = {
     .open_p   = ext_open,
     .close_p  = ext_close,
     .read_p   = ext_read,
-    .pread_p  = ext_pread,
     .write_p  = ext_write,
-    .pwrite_p = ext_pwrite,
     .lseek_p  = ext_lseek,
     .fstat_p  = ext_fstat,
     .fsync_p  = ext_fsync,

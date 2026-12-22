@@ -34,15 +34,11 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/lock.h>
 #include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
 
-#include "esp_heap_caps.h"
 #include "esp_vfs_ops.h"
 
 #include "diskio_bdl.h"
@@ -56,7 +52,7 @@
 
 #define TAG "fatfs"
 
-/* Open files per volume. Five is FatFs's own default for FIL capacity. */
+/* Files in use at once per volume, however many opens each has. */
 #define FAT_MAX_FILES 5
 
 /*
@@ -76,9 +72,6 @@ typedef struct {
     /* Everything on the volume, because FatFs keeps no owner of its own. */
     uint16_t                owner_uid;
     uint16_t                owner_gid;
-    /* The open files' names, by FatFs descriptor. `lock` makes an open, an unlink or a rename one step. */
-    char                   *open[FAT_MAX_FILES];
-    _lock_t                 lock;
 } fat_mount_t;
 
 static fat_mount_t s_mounts[ESPIX_FS_MAX_MOUNTS];
@@ -108,11 +101,6 @@ static fat_mount_t *slot_reserve(const char *prefix)
 
 static void slot_release(fat_mount_t *m)
 {
-    /* A pulled disk's files are never closed here. */
-    for (int i = 0; i < FAT_MAX_FILES; i++) {
-        free(m->open[i]);
-        m->open[i] = NULL;
-    }
     portENTER_CRITICAL(&s_fat_lock);
     m->used = false;
     m->len  = 0;
@@ -200,43 +188,8 @@ bool espix_fs_last_entry(espix_fs_entry_info_t *out)
 
 static int fat_open(void *ctx, const char *path, int flags, int mode)
 {
-    fat_mount_t *m    = ctx;
-    const char  *rel  = fat_relative(m, path);
-    const size_t len  = strlen(rel) + 1;
-    char        *name = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
-    if (name == NULL) {
-        errno = ENOMEM;
-        return -1;
-    }
-    memcpy(name, rel, len);
-
-    _lock_acquire(&m->lock);
-    const int fd = m->ops->open_p(m->fat_ctx, rel, flags, mode);
-    if (fd >= 0) {
-        m->open[fd] = name;
-    }
-    _lock_release(&m->lock);
-    if (fd < 0) {
-        free(name);
-    }
-    return fd;
-}
-
-/*
- * FatFs frees or moves an open file's directory entry and clusters under whoever holds it. Refuse, for
- * the file or for a directory above it. Called with the lock held.
- */
-static bool fat_held(const fat_mount_t *m, const char *rel)
-{
-    const size_t len = strlen(rel);
-    for (int i = 0; i < FAT_MAX_FILES; i++) {
-        const char *o = m->open[i];
-        if (o != NULL && strncasecmp(o, rel, len) == 0 && (o[len] == '\0' || o[len] == '/')) {
-            errno = EBUSY;
-            return true;
-        }
-    }
-    return false;
+    fat_mount_t *m = ctx;
+    return m->ops->open_p(m->fat_ctx, fat_relative(m, path), flags, mode);
 }
 
 /*
@@ -265,24 +218,15 @@ static int fat_stat(void *ctx, const char *path, struct stat *st)
 
 static int fat_unlink(void *ctx, const char *path)
 {
-    fat_mount_t *m   = ctx;
-    const char  *rel = fat_relative(m, path);
-
-    _lock_acquire(&m->lock);
-    const int r = fat_held(m, rel) ? -1 : m->ops->dir->unlink_p(m->fat_ctx, rel);
-    _lock_release(&m->lock);
-    return r;
+    fat_mount_t *m = ctx;
+    return m->ops->dir->unlink_p(m->fat_ctx, fat_relative(m, path));
 }
 
 static int fat_rename(void *ctx, const char *src, const char *dst)
 {
-    fat_mount_t *m    = ctx;
-    const char  *from = fat_relative(m, src);
-
-    _lock_acquire(&m->lock);
-    const int r = fat_held(m, from) ? -1 : m->ops->dir->rename_p(m->fat_ctx, from, fat_relative(m, dst));
-    _lock_release(&m->lock);
-    return r;
+    fat_mount_t *m = ctx;
+    return m->ops->dir->rename_p(m->fat_ctx, fat_relative(m, src),
+                                 fat_relative(m, dst));
 }
 
 static DIR *fat_opendir(void *ctx, const char *name)
@@ -303,12 +247,6 @@ static int fat_rmdir(void *ctx, const char *name)
     return m->ops->dir->rmdir_p(m->fat_ctx, fat_relative(m, name));
 }
 
-static int fat_truncate(void *ctx, const char *path, off_t length)
-{
-    fat_mount_t *m = ctx;
-    return m->ops->dir->truncate_p(m->fat_ctx, fat_relative(m, path), length);
-}
-
 static int fat_utime(void *ctx, const char *path, const struct utimbuf *times)
 {
     fat_mount_t *m = ctx;
@@ -318,17 +256,7 @@ static int fat_utime(void *ctx, const char *path, const struct utimbuf *times)
 static int fat_close(void *ctx, int fd)
 {
     fat_mount_t *m = ctx;
-
-    _lock_acquire(&m->lock);
-    const int r = m->ops->close_p(m->fat_ctx, fd);
-    char *name = NULL;
-    if (fd >= 0 && fd < FAT_MAX_FILES) {
-        name        = m->open[fd];
-        m->open[fd] = NULL;
-    }
-    _lock_release(&m->lock);
-    free(name);
-    return r;
+    return m->ops->close_p(m->fat_ctx, fd);
 }
 
 static ssize_t fat_read(void *ctx, int fd, void *dst, size_t size)
@@ -354,19 +282,6 @@ static ssize_t fat_write(void *ctx, int fd, const void *data, size_t size)
                    (int)n, (unsigned)size);
     }
     return n;
-}
-
-static ssize_t fat_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
-{
-    fat_mount_t *m = ctx;
-    return m->ops->pread_p(m->fat_ctx, fd, dst, size, off);
-}
-
-static ssize_t fat_pwrite(void *ctx, int fd, const void *src, size_t size,
-                          off_t off)
-{
-    fat_mount_t *m = ctx;
-    return m->ops->pwrite_p(m->fat_ctx, fd, src, size, off);
 }
 
 static off_t fat_lseek(void *ctx, int fd, off_t off, int mode)
@@ -473,7 +388,6 @@ static const esp_vfs_dir_ops_t s_fat_dir = {
     .mkdir_p     = &fat_mkdir,
     .rmdir_p     = &fat_rmdir,
     .access_p    = NULL,
-    .truncate_p  = &fat_truncate,
     .ftruncate_p = &fat_ftruncate,
     .utime_p     = &fat_utime,
 };
@@ -482,8 +396,6 @@ static const esp_vfs_fs_ops_t s_fat_ops = {
     .write_p  = &fat_write,
     .lseek_p  = &fat_lseek,
     .read_p   = &fat_read,
-    .pread_p  = &fat_pread,
-    .pwrite_p = &fat_pwrite,
     .open_p   = &fat_open,
     .close_p  = &fat_close,
     .fstat_p  = &fat_fstat,

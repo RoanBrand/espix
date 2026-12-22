@@ -191,11 +191,11 @@ void espix_posix_release(espix_proc_slot_t *slot)
 /* mmap without an MMU                                                 */
 /* ------------------------------------------------------------------ */
 
-/* A shared file's bytes written back from the block, up to the file's end; synced first, for littlefs's size. */
+/* A shared file's bytes written back from the block, up to the file's end. */
 static void writeback(const nmap_t *m)
 {
     struct stat st;
-    if (m->kfd < 0 || fsync(m->kfd) != 0 || fstat(m->kfd, &st) != 0 || m->off >= (uint64_t)st.st_size) {
+    if (m->kfd < 0 || fstat(m->kfd, &st) != 0 || m->off >= (uint64_t)st.st_size) {
         return;
     }
     const size_t n = (size_t)MIN((uint64_t)m->len, (uint64_t)st.st_size - m->off);

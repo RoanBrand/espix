@@ -34,9 +34,11 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "esp_littlefs.h"
 #include "freertos/FreeRTOS.h"
@@ -59,7 +61,7 @@
 /* ------------------------------------------------------------------ */
 
 /*
- * True if `abs_path` starts with the ELF magic.
+ * True if `abs_path` starts as a program does: the ELF magic, or a script's `#!`.
  *
  * This is the same test the shell used to gate execution on before there were
  * mode bits, moved here so "is it a program" is asked in one place. It costs an
@@ -83,19 +85,19 @@ static int looks_executable(const char *abs_path)
      * The four bytes read never reach the caller; only the answer does.
      */
     espix_fs_priv_begin();
-    FILE *f = fopen(abs_path, "rb");
+    const int fd = open(abs_path, O_RDONLY);    /* not stdio, whose fstat() asks for this very mode */
     espix_fs_priv_end();
 
     /* Out of memory or descriptors: the answer is unknown, not "not a program". */
-    if (f == NULL) {
+    if (fd < 0) {
         return (errno == ENOMEM || errno == EMFILE || errno == ENFILE) ? -errno : 0;
     }
 
-    char         magic[4] = { 0 };
-    const size_t got      = fread(magic, 1, sizeof(magic), f);
-    fclose(f);
+    char          magic[4] = { 0 };
+    const ssize_t got      = read(fd, magic, sizeof(magic));
+    close(fd);
 
-    return got == sizeof(magic) && memcmp(magic, "\177ELF", sizeof(magic)) == 0;
+    return got == (ssize_t)sizeof(magic) && (memcmp(magic, "\177ELF", sizeof(magic)) == 0 || memcmp(magic, "#!", 2) == 0);
 }
 
 static mode_t mode_from_rule(const char *abs_path, const struct stat *st, int *probe_err)
