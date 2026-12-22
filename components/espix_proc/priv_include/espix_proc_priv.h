@@ -632,6 +632,13 @@ espix_proc_slot_t *espix_proc_find(espix_pid_t pid);
  * caller is the process itself, so its slot cannot be recycled underneath it. */
 espix_proc_slot_t *espix_proc_self(void);
 
+/*
+ * The process whose memory the calling task runs on, as Linux's current->mm is: the caller's own,
+ * except that a vfork's child without an MMU borrows its parent's until it execs or ends. What lives
+ * in an app's memory -- its arena, its libc's locks, its libraries' data -- belongs to this one.
+ */
+espix_proc_slot_t *espix_proc_mm_self(void);
+
 /* espix_kthread_start(), as espix_proc does it; registered at init. */
 extern const espix_kthread_ops_t g_espix_kthread_ops;
 

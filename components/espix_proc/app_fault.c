@@ -28,8 +28,8 @@
 
 #define TAG "fault"
 
-/* What espix_app_fault() is told: the signal, the address and the pc. */
-void espix_app_fault(uint32_t sig, uint32_t addr, uint32_t pc) __attribute__((noreturn));
+/* What espix_app_fault() is told: the signal, the address, the pc and the faulting function's return address. */
+void espix_app_fault(uint32_t sig, uint32_t addr, uint32_t pc, uint32_t ra) __attribute__((noreturn));
 
 extern int _text_start, _text_end, _iram_text_start, _iram_text_end;
 
@@ -61,12 +61,12 @@ static void kill_task(void *arg)
     vTaskDelete(NULL);
 }
 
-void espix_app_fault(uint32_t sig, uint32_t addr, uint32_t pc)
+void espix_app_fault(uint32_t sig, uint32_t addr, uint32_t pc, uint32_t ra)
 {
     espix_proc_slot_t *const slot = espix_proc_self();
     const bool own = !kernel_code(pc);
-    espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: %s at pc 0x%08x, address 0x%08x, %s",
-               (int)slot->info.pid, what((int)sig), (unsigned)pc, (unsigned)addr,
+    espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: %s at pc 0x%08x, called from 0x%08x, address 0x%08x, %s",
+               (int)slot->info.pid, what((int)sig), (unsigned)pc, (unsigned)ra, (unsigned)addr,
                own ? "in the app" : "in the kernel for it; a lock it held stays held");
     if (espix_proc_fault_handler(slot, (int)sig, addr)) {
         espix_klog(ESPIX_KLOG_INFO, TAG, "pid %d: its handler returned; it ends", (int)slot->info.pid);
@@ -125,7 +125,7 @@ static int signal_of(uint32_t cause)
 /*
  * In the exception, on the faulting task's stack. Resumed by the exception's
  * return in espix_app_fault_tramp(), which calls espix_app_fault() from the
- * faulting function's frame with a2-a4 as its arguments.
+ * faulting function's frame with a2-a5 as its arguments.
  */
 static IRAM_ATTR void on_fault(XtExcFrame *f)
 {
@@ -138,6 +138,8 @@ static IRAM_ATTR void on_fault(XtExcFrame *f)
     f->a2 = signal_of((uint32_t)f->exccause);
     f->a3 = f->excvaddr;
     f->a4 = f->pc;
+    /* Its top bits are the call's window size, not the address's. */
+    f->a5 = (f->a0 & 0x3fffffff) | (f->pc & 0xc0000000);
     f->pc = (long)espix_app_fault_tramp;
 }
 
@@ -195,6 +197,7 @@ IRAM_ATTR void __wrap_xt_unhandled_exception(void *frame)
         f->a0   = (uint32_t)signal_of(cause);
         f->a1   = f->mtval;
         f->a2   = f->mepc;
+        f->a3   = f->ra;
         f->ra   = 0;
         f->mepc = (uint32_t)espix_app_fault;
         return;

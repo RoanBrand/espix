@@ -978,6 +978,11 @@ void espix_proc_streams_leave(espix_proc_slot_t *slot)
     if (slot->detached) {
         return;
     }
+    /* A vfork's child has its parent's until an exec gives it its own. */
+    if (slot->app->vfork_jb != NULL) {
+        slot->detached = true;
+        return;
+    }
     if (t != NULL && !slot->std_tty_ref) {
         espix_tty_get(t);
         slot->std_tty_ref = true;
@@ -1376,7 +1381,12 @@ static espix_proc_app_t *child_app(const espix_proc_app_t *pa)
     if (app == NULL) {
         return NULL;
     }
-    app->argv_block = pack_vec(pa->argc, pa->argv);
+    /* Without an MMU the program has this very array, and may have put a NULL in it, as find does for -exec. */
+    int argc = 0;
+    while (argc < pa->argc && pa->argv[argc] != NULL) {
+        argc++;
+    }
+    app->argv_block = pack_vec(argc, pa->argv);
     app->env_block  = (pa->envp != NULL) ? pack_vec(vec_count(pa->envp), pa->envp) : NULL;
     if (app->argv_block == NULL || (pa->envp != NULL && app->env_block == NULL)) {
         free(app->argv_block);
@@ -1385,7 +1395,7 @@ static espix_proc_app_t *child_app(const espix_proc_app_t *pa)
         return NULL;
     }
     app->argv        = app->argv_block;
-    app->argc        = pa->argc;
+    app->argc        = argc;
     app->envp        = app->env_block;
     app->root_active = pa->root_active;
     strlcpy(app->path, pa->path, sizeof(app->path));
@@ -1550,7 +1560,7 @@ int espix_proc_vfork_start(espix_proc_slot_t *slot)
     slot->app->vfork_jb   = NULL;
     slot->app->vfork_from = NULL;
     slot->std_tty         = NULL;
-    if (parent->std_tty_ref) {
+    if (slot->detached && parent->std_tty != NULL) {
         slot->std_tty     = espix_tty_get(parent->std_tty);
         slot->std_tty_ref = true;
     }

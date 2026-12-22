@@ -802,6 +802,15 @@ espix_proc_slot_t *espix_proc_self(void)
     return NULL;
 }
 
+espix_proc_slot_t *espix_proc_mm_self(void)
+{
+    espix_proc_slot_t *s = espix_proc_self();
+    while (s != NULL && s->app != NULL && s->app->vfork_from != NULL) {
+        s = s->app->vfork_from;
+    }
+    return s;
+}
+
 espix_pid_t espix_proc_next_pid(void)
 {
     return s_next_pid++;

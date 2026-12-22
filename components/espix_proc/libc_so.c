@@ -379,9 +379,10 @@ static void locks_free(espix_proc_app_t *app)
     }
 }
 
+/* The app whose memory the caller runs on, which its libc's locks and its libraries' data go with. */
 static espix_proc_app_t *self_app(void)
 {
-    espix_proc_slot_t *const self = espix_proc_self();
+    espix_proc_slot_t *const self = espix_proc_mm_self();
     return self != NULL ? self->app : NULL;
 }
 
