@@ -75,6 +75,14 @@ assert_not_contains "the old name is gone" "a.txt" "$b_out"
 dev_run "cp $T/b.txt $T/c.txt" >/dev/null
 assert_eq "cp copies the contents" "hello-espix" "$(dev_run "cat $T/c.txt")"
 
+# LittleFS keeps a writer's data to itself until a sync; the next reader's open makes one.
+if dev_testapp_present; then
+    held_out=$(dev_run "touch $T/held; $DEV_TESTAPP truncate $T/held 2000 2>&1")
+    assert_contains "a file's new data shows while its writer holds it open" "a second reader sees it ok" "$held_out"
+    assert_contains "and it cannot be removed meanwhile" "removing it while open: EBUSY" "$held_out"
+    assert_contains "and F_GETFL and F_SETFL answer" "its flags read back ok" "$held_out"
+fi
+
 dev_run "rm -r $T" >/dev/null
 assert_not_contains "rm -r removes the tree" "$TNAME" "$(dev_run 'ls /tmp')"
 
@@ -191,6 +199,9 @@ else
         trunc_out=$(dev_run "$DEV_TESTAPP truncate $vol_file 2000 2>&1")
         assert_contains "truncate() reaches a file on $vol_type" "truncate $vol_file 2000 ok" "$trunc_out"
         assert_contains "and ftruncate() takes it to half" "ftruncate $vol_file 1000 ok" "$trunc_out"
+        assert_contains "and another reader sees it before the close" "a second reader sees it ok" "$trunc_out"
+        assert_contains "and it cannot be removed meanwhile" "removing it while open: EBUSY" "$trunc_out"
+        assert_contains "and F_GETFL and F_SETFL answer" "its flags read back ok" "$trunc_out"
         assert_contains "the volume reports what they left" "1000" "$(dev_run "ls -l $vol_file")"
         dev_run "sudo rm $vol_file" >/dev/null 2>&1
         assert_status "and the file is gone again" 1 dev_status "ls $vol_file"

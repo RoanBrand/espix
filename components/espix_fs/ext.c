@@ -1081,6 +1081,25 @@ static int ext_rmdir(void *ctx, const char *name)
     return 0;
 }
 
+/*
+ * Whether path is the last name of an open file: lwext4 would free its blocks under whoever holds it,
+ * where Linux keeps them until the last close. Called with the lock held.
+ */
+static bool last_name_open(const ext_route_t *r)
+{
+    struct stat st;
+    if (stat_locked(r->path, &st) != EOK || st.st_nlink > 1) {
+        return false;
+    }
+    for (size_t i = 0; i < EXT_MAX_HANDLES; i++) {
+        const ext_handle_t *h = s_handles[i];
+        if (h != NULL && h->used && !h->is_dir && h->m == r->m && h->file.inode == st.st_ino) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int ext_unlink(void *ctx, const char *path)
 {
     (void)ctx;
@@ -1096,7 +1115,7 @@ static int ext_unlink(void *ctx, const char *path)
     }
 
     ext_lock();
-    const int rc = ext4_fremove(r.path);
+    const int rc = last_name_open(&r) ? EBUSY : ext4_fremove(r.path);
     ext_unlock();
 
     if (rc != EOK) {

@@ -226,9 +226,13 @@ typedef struct {
      * slot already freed.
      */
     int         refs;
+
+    uint32_t    path;       /* path_hash() of the name it was opened by */
+    bool        unsynced;   /* written since its last sync */
+    int         flags;      /* F_GETFL's answer */
 } fd_slot_t;
 
-static fd_slot_t s_fds[ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX];
+static EXT_RAM_BSS_ATTR fd_slot_t s_fds[ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX];
 
 /*
  * IDF's descriptor-table entry, copied from vfs's private esp_vfs_private.h.
@@ -417,7 +421,7 @@ esp_err_t espix_fs_mount_at(size_t index, char *out, size_t out_len)
  * stores that verbatim and hands it back on every op, and IDF's path-based open
  * makes the one table entry the caller's fd needs. See the comment on s_fds.
  */
-static int fd_slot_alloc(int lower_fd, const lower_t *mount)
+static int fd_slot_alloc(int lower_fd, const lower_t *mount, uint32_t path, int flags)
 {
     /*
      * Only a mount that lives in the array has an index. A dead one is answered
@@ -447,6 +451,9 @@ static int fd_slot_alloc(int lower_fd, const lower_t *mount)
             s_fds[i].mount    = (uint8_t)((mount - s_mounts) + 1);
             s_fds[i].owner    = owner;
             s_fds[i].refs     = 1;
+            s_fds[i].path     = path;
+            s_fds[i].unsynced = false;
+            s_fds[i].flags    = flags & (O_ACCMODE | O_APPEND | O_NONBLOCK);
             fd = i;
             break;
         }
@@ -926,6 +933,50 @@ uint32_t espix_fs_changes(void)
     return __atomic_load_n(&s_changes, __ATOMIC_RELAXED);
 }
 
+static uint32_t path_hash(const char *p)
+{
+    uint32_t h = 2166136261u;       /* FNV-1a */
+    while (*p != '\0') {
+        h = (h ^ (uint8_t)*p++) * 16777619u;
+    }
+    return h;
+}
+
+/*
+ * LittleFS and FAT show a file's new data and size to others only once its writer syncs, where Linux
+ * shows them at once: sync p's writers before it is opened or stat'ed. ext's files share one cache.
+ */
+static void sync_writers(const lower_t *l, uint32_t path)
+{
+    if (l->meta != NULL || NO_LOWER(l->ops->fsync_p)) {
+        return;
+    }
+    for (int key = ESPIX_FS_FD_BASE; key < ESPIX_FS_FD_BASE + ESPIX_FS_FD_MAX; key++) {
+        if (s_fds[key].path != path || !s_fds[key].unsynced) {
+            continue;
+        }
+        int lower_fd = -1;
+        portENTER_CRITICAL(&s_mount_lock);
+        if (s_fds[key].path == path && s_fds[key].unsynced && s_fds[key].mount == (uint8_t)((l - s_mounts) + 1)) {
+            lower_fd = s_fds[key].lower_fd;
+            s_fds[key].unsynced = false;
+        }
+        portEXIT_CRITICAL(&s_mount_lock);
+        if (lower_fd >= 0) {
+            (void)LOWER(l->ops->fsync_p(l->ctx, lower_fd));
+        }
+    }
+}
+
+/* n is what a change to key's file returned. */
+static ssize_t wrote(int key, ssize_t n)
+{
+    if (n >= 0) {
+        __atomic_store_n(&s_fds[key].unsynced, true, __ATOMIC_RELEASE);
+    }
+    return n;
+}
+
 static int vfs_open(void *ctx, const char *path, int flags, int mode)
 {
     RESOLVE_OR_FAIL(path, -1);
@@ -985,6 +1036,8 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
         return -1;
     }
 
+    const uint32_t hash = path_hash(p);
+    sync_writers(l, hash);
     const int fd = LOWER(l->ops->open_p(l->ctx, p, flags, mode));
 
     /*
@@ -1014,7 +1067,7 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
      * handed back on every call -- so that two filesystems both counting from
      * zero cannot share an entry. See the comment on s_fds.
      */
-    const int key = fd_slot_alloc(fd, l);
+    const int key = fd_slot_alloc(fd, l, hash, flags);
     if (key < 0) {
         /* Out of keys rather than out of anything the caller can free: hand the
          * lower fd back instead of leaking it. */
@@ -1088,7 +1141,7 @@ static ssize_t vfs_write(void *ctx, int fd, const void *data, size_t size)
         return -1;
     }
     return NO_LOWER(l->ops->write_p)
-               ? nolower(l) : LOWER(l->ops->write_p(l->ctx, slot.lower_fd, data, size));
+               ? nolower(l) : wrote(fd, LOWER(l->ops->write_p(l->ctx, slot.lower_fd, data, size)));
 }
 
 static ssize_t vfs_pread(void *ctx, int fd, void *dst, size_t size, off_t off)
@@ -1125,7 +1178,7 @@ static ssize_t vfs_pwrite(void *ctx, int fd, const void *src, size_t size,
     }
     return NO_LOWER(l->ops->pwrite_p)
                ? nolower(l)
-               : LOWER(l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off));
+               : wrote(fd, LOWER(l->ops->pwrite_p(l->ctx, slot.lower_fd, src, size, off)));
 }
 
 static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
@@ -1231,9 +1284,19 @@ static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
     if (!fd_slot_get(fd, &slot)) {
         return ebadf();
     }
+    if (cmd == F_GETFL) {
+        return slot.flags;
+    }
     const lower_t *l = mount_of_slot(&slot);
-    return NO_LOWER(l->ops->fcntl_p)
-               ? nolower(l) : LOWER(l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg));
+    /* O_NONBLOCK changes nothing on a file, as on Linux: only O_APPEND is the filesystem's business. */
+    const bool below = cmd != F_SETFL || ((arg ^ slot.flags) & O_APPEND) != 0;
+    const int  r     = !below ? 0
+                     : NO_LOWER(l->ops->fcntl_p) ? nolower(l)
+                     : LOWER(l->ops->fcntl_p(l->ctx, slot.lower_fd, cmd, arg));
+    if (cmd == F_SETFL && r == 0) {
+        s_fds[fd].flags = (slot.flags & O_ACCMODE) | (arg & (O_APPEND | O_NONBLOCK));
+    }
+    return r;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1294,6 +1357,7 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
         return nolower(l);
     }
 
+    sync_writers(l, path_hash(p));
     const int rc = LOWER(l->dir->stat_p(l->ctx, p, st));
     if (rc == 0) {
         /*
@@ -1649,7 +1713,7 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
         return -1;
     }
     return NO_LOWER(l->dir->ftruncate_p)
-               ? nolower(l) : LOWER(l->dir->ftruncate_p(l->ctx, slot.lower_fd, length));
+               ? nolower(l) : (int)wrote(fd, LOWER(l->dir->ftruncate_p(l->ctx, slot.lower_fd, length)));
 }
 
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)

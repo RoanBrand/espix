@@ -1350,8 +1350,23 @@ static int cmd_truncate(const char *path, const char *len_s)
         close(fd);
         return 1;
     }
-    close(fd);
     printf("ftruncate %s %lld ok\n", path, half);
+    const bool flags = fcntl(fd, F_GETFL) == O_RDWR && fcntl(fd, F_SETFL, O_RDWR | O_NONBLOCK) == 0;
+    printf("its flags read back %s\n", flags ? "ok" : errno_name(errno));
+
+    /* Seen through the name while fd is still open, as on Linux. */
+    struct stat st;
+    char got[3] = "";
+    const bool put = pwrite(fd, "new", 3, 0) == 3;
+    const int rd = open(path, O_RDONLY);
+    const bool seen = put && rd >= 0 && read(rd, got, 3) == 3 && memcmp(got, "new", 3) == 0 &&
+                      stat(path, &st) == 0 && st.st_size == half;
+    printf("a second reader sees it %s\n", seen ? "ok" : "stale");
+    close(rd);
+
+    /* No filesystem here keeps a removed file until its last close, so each must refuse. */
+    printf("removing it while open: %s\n", unlink(path) == 0 ? "ok" : errno_name(errno));
+    close(fd);
 
     return 0;
 }
