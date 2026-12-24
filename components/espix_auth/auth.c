@@ -737,12 +737,13 @@ static void split_shadow(void)
     if (recs == NULL) {
         return;
     }
-    const size_t n = load_all(recs, MAX_ACCOUNTS, true);
+    size_t n = load_all(recs, MAX_ACCOUNTS, false);
     bool old = false;
     for (size_t i = 0; i < n; i++) {
         old = old || recs[i].inline_hash;
     }
     if (old) {
+        n = load_all(recs, MAX_ACCOUNTS, true);
         esp_err_t err = keep_old(PASSWD_PATH);
         if (err == ESP_OK) {
             err = store_all(recs, n);
@@ -1789,6 +1790,30 @@ static void ensure_sudoers(void)
                SUDOERS_PATH, SUDO_GROUP);
 }
 
+/* An /etc/group of name:gid:members lines, rewritten in Linux's format. */
+static void convert_groups(void)
+{
+    char line[LINE_MAX_LEN], *fld[4];
+    FILE *const f = open_as_root(GROUP_PATH);
+    const bool old = f != NULL && fgets(line, sizeof(line), f) != NULL && split_fields(line, fld, 4) == 3;
+    if (f != NULL) {
+        fclose(f);
+    }
+    group_t *const all = old ? calloc(MAX_GROUPS, sizeof(*all)) : NULL;
+    if (all != NULL && keep_old(GROUP_PATH) == ESP_OK) {
+        (void)groups_store(all, groups_load(all, MAX_GROUPS));
+    }
+    free(all);
+}
+
+void espix_auth_convert_files(void)
+{
+    if (espix_fs_root_state() == ESPIX_FS_ROOT_RW) {
+        split_shadow();
+        convert_groups();
+    }
+}
+
 /*
  * Seed /etc/group, if there is none.
  *
@@ -1801,15 +1826,7 @@ static void ensure_groups(void)
 {
     FILE *probe = open_as_root(GROUP_PATH);
     if (probe != NULL) {
-        /* name:gid:members, from before: rewritten in Linux's format. */
-        char line[LINE_MAX_LEN], *fld[4];
-        const bool old = fgets(line, sizeof(line), probe) != NULL && split_fields(line, fld, 4) == 3;
         fclose(probe);
-        group_t *const all = old ? calloc(MAX_GROUPS, sizeof(*all)) : NULL;
-        if (all != NULL && keep_old(GROUP_PATH) == ESP_OK) {
-            (void)groups_store(all, groups_load(all, MAX_GROUPS));
-        }
-        free(all);
         return;
     }
 
@@ -1853,9 +1870,6 @@ esp_err_t espix_auth_init(void)
     /* Nothing is written to a root that cannot take it; boot goes on without. */
     const bool writable = espix_fs_root_state() == ESPIX_FS_ROOT_RW;
 
-    if (writable) {
-        split_shadow();
-    }
     if (find_record(DEFAULT_USER, &rec, false)) {
         /* Detect the shipped password so we can nag, without storing a marker:
          * verifying it is cheap and cannot be wrong. */

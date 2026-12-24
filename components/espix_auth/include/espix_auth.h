@@ -77,6 +77,12 @@ typedef struct {
 esp_err_t espix_auth_init(void);
 
 /*
+ * Account files an older espix wrote, into Linux's formats, the old ones kept as passwd- and group-.
+ * Called once this boot is confirmed: the image a rollback goes back to cannot read the new ones.
+ */
+void espix_auth_convert_files(void);
+
+/*
  * Constant-time-ish comparison against the stored hash. Returns false for an
  * unknown user, a malformed record, or a wrong password — deliberately without
  * distinguishing them to a caller that might report the difference.

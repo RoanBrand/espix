@@ -329,6 +329,7 @@ void app_main(void)
      * docs/OTA.md.
      */
     espix_ota_confirm_boot();
+    espix_auth_convert_files();
 
     /*
      * What a viewer sees when nothing else owns the screen. Registered here
