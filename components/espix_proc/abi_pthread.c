@@ -324,14 +324,22 @@ static int espix_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
     }
 
     /*
-     * A POSIX app's syscalls run on the calling thread's stack, where Linux's run on a kernel stack
-     * beside it: its threads get the main task's room, in PSRAM, and a size it asks for that much more.
+     * A thread has its process's priority, as on Linux, unless the app has given IDF one: IDF's default is
+     * above it, and a busy thread then kept the main one, which stays on core 1, from running for seconds.
      */
     pthread_attr_t    a;
     esp_pthread_cfg_t was;
-    bool              had = false;
-    const bool        posix = slot->app != NULL && slot->app->posix != NULL;
-    if (posix) {
+    if (esp_pthread_get_cfg(&was) != ESP_OK) {
+        was      = esp_pthread_get_default_config();
+        was.prio = CONFIG_ESPIX_PROC_PRIORITY;
+    }
+    esp_pthread_cfg_t cfg = was;
+
+    /*
+     * A POSIX app's syscalls run on the calling thread's stack, where Linux's run on a kernel stack
+     * beside it: its threads get the main task's room, in PSRAM, and a size it asks for that much more.
+     */
+    if (slot->app != NULL && slot->app->posix != NULL) {
         size_t asked = CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT;
         if (attr != NULL) {
             a = *attr;
@@ -343,22 +351,14 @@ static int espix_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                                                 ? CONFIG_ESPIX_PROC_STACK_SIZE
                                                 : asked + POSIX_KSTACK);
         attr = &a;
-        /* The task's own config, if it has one: IDF zeroes the struct when it has not. */
-        had = esp_pthread_get_cfg(&was) == ESP_OK;
-        esp_pthread_cfg_t cfg = had ? was : esp_pthread_get_default_config();
         cfg.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
         cfg.inherit_cfg      = false;
-        (void)esp_pthread_set_cfg(&cfg);
     }
+    (void)esp_pthread_set_cfg(&cfg);
 
     const espix_pid_t tid = st->tid;
     const int rc = pthread_create(thread, attr, espix_pthread_trampoline, st);
-    if (posix) {
-        if (!had) {
-            was = esp_pthread_get_default_config();
-        }
-        (void)esp_pthread_set_cfg(&was);
-    }
+    (void)esp_pthread_set_cfg(&was);
     if (rc != 0) {
         free(st);       /* the trampoline will never run to free it */
         xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
