@@ -14,6 +14,9 @@
 #include "esp_core_dump.h"
 #include "esp_crypto_lock.h"
 #include "esp_log.h"
+#if CONFIG_IDF_TARGET_ESP32S31
+#include "hal/sec_ll.h"
+#endif
 
 #include "espix_fault.h"
 #include "espix_kernel.h"
@@ -78,6 +81,10 @@ esp_err_t espix_fault_coredump_status(espix_coredump_info_t *out)
          * is still worth reporting and still worth pulling off with idf.py. */
         has_summary = (esp_core_dump_get_summary(&summary) == ESP_OK);
     }
+#if CONFIG_IDF_TARGET_ESP32S31
+    /* The check, and IDF's own at boot, leave the crypto hardware on the 40 MHz crystal. */
+    sec_ll_crypto_clk_src_sel(SOC_MOD_CLK_PLL_F240M);
+#endif
     esp_crypto_sha_aes_lock_release();
 
     if (!present) {

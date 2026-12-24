@@ -124,6 +124,20 @@ never takes the lock, so this cannot deadlock.
 **Upstream:** take that lock when not on the panic path, or use the mbedtls port
 at runtime.
 
+### A core-dump check leaves the crypto hardware on the crystal (S31)
+
+`core_dump_sha256_start()` (`core_dump_sha.c`) selects the 40 MHz crystal as the
+crypto clock, for the panic path, and nothing selects the 240 MHz PLL again.
+With `CONFIG_ESP_CRYPTO_CLK_ON_DEMAND` off, `esp_crypto_common_clk_enable()` has
+set it once and will not a second time. So with a dump stored,
+`CONFIG_ESP_COREDUMP_CHECK_BOOT` slows every later crypto operation: 20,000
+iterations of PBKDF2 took 473 ms instead of 268, an X25519 agreement 141 instead
+of 94. `release/v6.1` still does it.
+
+**espix:** selects the PLL again after its own check, which follows IDF's
+(`components/espix_fault/coredump.c`).
+**Upstream:** put the clock back in `core_dump_sha256_finish()`.
+
 ### PSA's PBKDF2 re-derives the HMAC key on every iteration
 
 `psa_key_derivation_pbkdf2_generate_block()` (`tf-psa-crypto/core/psa_crypto.c`)

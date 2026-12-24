@@ -396,10 +396,6 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## Updates and crash dumps
 
-- **An S31 with a stored core dump runs at a little over half speed**: a
-  login's hash takes 473 ms instead of 268, and every boot is as slow until
-  the dump is gone. `sudo coredump erase`, then a reboot, brings it back. The
-  cause is not known.
 - **`/dev/factory` does not exist on the 16 MB table**: `/dev/ota0` and
   `/dev/ota1` take its place, and `upgrade --slots` says which is running.
 - **The S31's rootfs has no room for a second kernel** (3.9 MB): `upgrade`
