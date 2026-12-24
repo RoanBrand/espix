@@ -1,0 +1,20 @@
+diff --git a/newlib/libc/string/strsep.c b/newlib/libc/string/strsep.c
+--- a/newlib/libc/string/strsep.c
++++ b/newlib/libc/string/strsep.c
+@@ -10,5 +10,15 @@ char *
+ strsep (register char **source_ptr,
+ 	register const char *delim)
+ {
+-	return __strtok_r (*source_ptr, delim, source_ptr, 0);
++	/* An empty last field is an empty string, not NULL, as in the BSDs, glibc and musl. */
++	char *field = *source_ptr;
++	if (field != NULL) {
++		char *end = field + strcspn (field, delim);
++		*source_ptr = NULL;
++		if (*end != '\0') {
++			*end = '\0';
++			*source_ptr = end + 1;
++		}
++	}
++	return field;
+ }

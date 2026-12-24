@@ -1,5 +1,6 @@
 /* Clocks and sleeping. */
 #include <sys/time.h>
+#include <sys/times.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -70,4 +71,9 @@ int usleep(useconds_t us)
 {
     const struct timespec req = { .tv_sec = us / 1000000, .tv_nsec = (long)(us % 1000000) * 1000 };
     return nanosleep(&req, NULL);
+}
+
+clock_t times(struct tms *t)
+{
+    return (clock_t)espix_sys1(ESPIX_SYS_TIMES, t);
 }

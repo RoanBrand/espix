@@ -11,6 +11,7 @@
 #include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <time.h>
+#include <sys/uio.h>
 #include <unistd.h>
 #include <utime.h>
 
@@ -24,6 +25,16 @@ ssize_t read(int fd, void *buf, size_t n)
 ssize_t write(int fd, const void *buf, size_t n)
 {
     return espix_ret(espix_sys3(ESPIX_SYS_WRITE, fd, buf, n));
+}
+
+ssize_t readv(int fd, const struct iovec *iov, int count)
+{
+    return (ssize_t)espix_ret(espix_sys3(ESPIX_SYS_READV, fd, iov, count));
+}
+
+ssize_t writev(int fd, const struct iovec *iov, int count)
+{
+    return (ssize_t)espix_ret(espix_sys3(ESPIX_SYS_WRITEV, fd, iov, count));
 }
 
 ssize_t pread(int fd, void *buf, size_t n, off_t off)

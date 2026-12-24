@@ -35,7 +35,9 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <sys/syscall.h>
@@ -1027,8 +1029,57 @@ static int sig_killself(void)
     return 1;
 }
 
+#if ESPIX_UMODE_APP
+static pthread_t s_thr_ran;
+static volatile int s_thr_sig;
+static volatile bool s_thr_alt;
+static char s_altstack[8192];
+
+static void on_thr_signal(int sig)
+{
+    char here;
+    s_thr_ran = pthread_self();
+    s_thr_alt = &here >= s_altstack && &here < s_altstack + sizeof(s_altstack);
+    s_thr_sig = sig;
+}
+
+static void *thr_wait(void *arg)
+{
+    const stack_t alt = { .ss_sp = s_altstack, .ss_size = sizeof(s_altstack) };
+    *(int *)arg = sigaltstack(&alt, NULL);
+    while (s_thr_sig == 0) {
+        usleep(10000);
+    }
+    return NULL;
+}
+
+/* pthread_kill() reaches the thread it names, above 31 too, whose handler runs on its alternate stack. */
+static int sig_thread(void)
+{
+    const int sig = 40;
+    struct sigaction act = { .sa_handler = on_thr_signal, .sa_flags = SA_ONSTACK };
+    pthread_t t;
+    int alt = -1;
+    if (sigaction(sig, &act, NULL) != 0 || pthread_create(&t, NULL, thr_wait, &alt) != 0) {
+        printf("sig: cannot start: errno %d\n", errno);
+        return 1;
+    }
+    usleep(100000);
+    const int r = pthread_kill(t, sig);
+    pthread_join(t, NULL);
+    printf("sigthread: kill %d, signal %d, in that thread %d, sigaltstack %d, on it %d\n", r, s_thr_sig,
+           pthread_equal(s_thr_ran, t) != 0, alt, s_thr_alt);
+    return 0;
+}
+#endif
+
 static int cmd_sig(const char *mode)
 {
+#if ESPIX_UMODE_APP
+    if (mode != NULL && strcmp(mode, "thread") == 0) {
+        return sig_thread();
+    }
+#endif
     if (mode == NULL || strcmp(mode, "handlers") == 0) {
         return sig_handlers();
     }
@@ -1076,6 +1127,44 @@ static int cmd_sig(const char *mode)
     }
     printf("sig: unknown mode '%s'\n", mode);
     return 2;
+}
+
+/* Several buffers in one call, over a pipe and a datagram; a filesystem's size; strsep's empty last field. */
+static int cmd_iov(void)
+{
+    char a[4] = "", b[8] = "", fields[] = "x::";
+    struct iovec out[2] = { { "one", 3 }, { "two", 3 } }, in[2] = { { a, 3 }, { b, sizeof(b) } };
+    int fds[2];
+    if (pipe(fds) != 0) {
+        return 1;
+    }
+    const int w = (int)writev(fds[1], out, 2), r = (int)readv(fds[0], in, 2);
+    printf("iov: writev %d, readv %d: %.3s|%.3s\n", w, r, a, b);
+
+    struct sockaddr_in me = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }, from = { 0 };
+    socklen_t len = sizeof(me);
+    const int s = socket(AF_INET, SOCK_DGRAM, 0);
+    const struct msghdr tx = { .msg_name = &me, .msg_namelen = sizeof(me), .msg_iov = out, .msg_iovlen = 2 };
+    struct msghdr rx = { .msg_name = &from, .msg_namelen = sizeof(from), .msg_iov = in, .msg_iovlen = 2 };
+    memset(a, 0, sizeof(a));
+    memset(b, 0, sizeof(b));
+    if (bind(s, (struct sockaddr *)&me, sizeof(me)) != 0 || getsockname(s, (struct sockaddr *)&me, &len) != 0) {
+        printf("iov: no socket: errno %d\n", errno);
+        return 1;
+    }
+    const int sent = (int)sendmsg(s, &tx, 0), got = (int)recvmsg(s, &rx, 0);
+    printf("iov: sendmsg %d, recvmsg %d: %.3s|%.3s, from itself %d\n", sent, got, a, b, from.sin_port == me.sin_port);
+
+    struct statvfs v = { 0 };
+    const int st = statvfs("/", &v);
+    printf("iov: statvfs %d, size %d\n", st, v.f_blocks > 0 && v.f_bfree <= v.f_blocks);
+
+    char *p = fields;
+    (void)strsep(&p, ":");
+    (void)strsep(&p, ":");
+    const char *const last = strsep(&p, ":");
+    printf("iov: strsep's last field %s\n", last == NULL ? "NULL" : *last == '\0' ? "empty" : last);
+    return 0;
 }
 
 /*
@@ -3016,7 +3105,7 @@ static void usage(void)
            "  cat                 echo stdin, then its byte count\n"
            "  sink                read stdin, report the byte count only\n"
            "  sig [mode]          handlers (default) | ignore | spin | alarm | size | winch | pipe | select\n"
-           "                      | mutex | threadsleep | group\n"
+           "                      | mutex | threadsleep | group | thread (S31)\n"
            "  ids                 pid, parent, process group and session\n"
            "  sleep <secs>        sleep, for signal and job-control tests\n"
            "  hold <secs> <bytes>...  hold memory, sleeping secs, then release\n"
@@ -3040,6 +3129,7 @@ static void usage(void)
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
+           "  iov                 readv, writev, sendmsg, recvmsg, statvfs and strsep\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
            "  exec <dir>          exec in place: what stays and what goes\n"
            "  execn <n>           exec itself n more times\n"
@@ -3093,6 +3183,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "fault") == 0 && argc > 2) {
         return fault(argv[2]);
+    }
+    if (strcmp(cmd, "iov") == 0) {
+        return cmd_iov();
     }
     if (strcmp(cmd, "hog") == 0) {
         for (void *volatile p;;) {

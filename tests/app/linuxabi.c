@@ -244,6 +244,29 @@ static void others(void)
     } else {
         want("no terminal is ENOTTY", r, -25);
     }
+    const struct {
+        const void *base;
+        uint32_t len;
+    } iov[2] = { { "linux", 5 }, { "abi", 3 } };
+    int32_t fds[2] = { -1, -1 };
+    want("pipe2", SYS(59, fds, 0), 0);
+    const long wrote = SYS(66, fds[1], iov, 2);
+    want("writev", wrote, 8);
+    if (wrote != 8) {
+        (void)syscall(64, fds[1], "        ", 8);      /* the read below has something to end on */
+    }
+    uint32_t in[4] = { 1u << (fds[0] % 32) }, none[4] = { 0 };
+    const int64_t now[2] = { 0, 0 };
+    want("pselect6 of a pipe with bytes", SYS(413, fds[0] + 1, in, none, NULL, now, NULL), 1);
+    want("read", SYS(63, fds[0], b, 16), 8);
+    want("both parts, in order", memcmp(b, "linuxabi", 8), 0);
+    want("pselect6 of an empty one", SYS(413, fds[0] + 1, in, none, NULL, now, NULL), 0);
+    want("leaves no bit set", (long)in[0], 0);
+    (void)syscall(57, fds[0]);
+    (void)syscall(57, fds[1]);
+    want("statfs64", SYS(43, "/", 88, b), 0);
+    want("f_blocks at 8, f_bfree at 16", u64(b, 8) >= u64(b, 16) && u64(b, 8) > 0, 1);
+    want("times", SYS(153, b) > 0, 1);
     uint32_t cpu = 9;
     want("getcpu", SYS(168, &cpu, NULL, NULL), 0);
     want("a core", cpu < 2, 1);
@@ -261,6 +284,13 @@ static void others(void)
     want("FUTEX_WAIT on another value is EAGAIN", SYS(422, &word, 128, 4, NULL), -11);
     want("and past its time ETIMEDOUT", SYS(422, &word, 128, 5, soon), -110);
     want("set_tid_address gives the tid", SYS(96, NULL), SYS(178));
+    want("FUTEX_REQUEUE with nobody waiting", SYS(422, &word, 128 | 3, 1, 1, &cpu), 0);
+    struct {
+        uint32_t sp, flags, size;
+    } alt = { 0 };
+    want("sigaltstack", SYS(132, NULL, &alt), 0);
+    want("SS_DISABLE is 2", (long)alt.flags, 2);
+    want("tkill of no thread is ESRCH", SYS(130, 0x7fffff, 0), -3);
     const long pid = SYS(220, 17, 0, NULL, 0, NULL);        /* fork: SIGCHLD alone */
     if (pid == 0) {
         (void)syscall(94, 7);

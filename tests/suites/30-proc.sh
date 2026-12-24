@@ -392,6 +392,13 @@ out=$(dev_run "$APP linuxabi /tmp")
 assert_contains "the system calls take and give Linux's values" "as on Linux, 0 not" "$out"
 assert_not_contains "each of them" "linuxabi: FAIL" "$out"
 
+# Libc's calls over several buffers, statvfs, and strsep's empty last field.
+out=$(dev_run "$APP iov")
+assert_contains "writev and readv keep each buffer's part" "iov: writev 6, readv 6: one|two" "$out"
+assert_contains "so do sendmsg and recvmsg, with the sender" "iov: sendmsg 6, recvmsg 6: one|two, from itself 1" "$out"
+assert_contains "statvfs gives the root's size" "iov: statvfs 0, size 1" "$out"
+assert_contains "strsep's empty last field is a string" "last field empty" "$out"
+
 # mmap, munmap, mprotect, msync, madvise: by pages on the S31, by heap blocks without an MMU.
 assert_contains "the mapping calls keep their contract" "mmap ok" "$(dev_run "$APP mmap /tmp")"
 assert_contains "exec keeps the process, its plain descriptors and ignored signals" \

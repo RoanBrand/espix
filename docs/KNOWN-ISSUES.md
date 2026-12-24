@@ -234,8 +234,6 @@ Defects the code allows, with nothing yet observed.
   kernel lock held when it faulted inside a kernel call. A blown M-mode stack,
   and on Xtensa `__builtin_trap()`, still reboot.
 - **`ps` keeps the last eight exits** (`ESPIX_PROC_DONE_MAX`).
-- **`strsep()` gives NULL for an empty last field**, where POSIX systems give an
-  empty string: picolibc's, and the ROM's the kernel links.
 - **App start-up costs about 300 ms** for a 25 KB app: the command lookup, the
   spawn and reading the image take about 80 ms each.
 - **An SSH key exchange starves apps** for its ~200 ms of CPU: connections run at
@@ -255,8 +253,9 @@ Defects the code allows, with nothing yet observed.
 An app built with `tools/espix-cc` runs in U-mode in an address space of its own
 ([USER-MODE.md](USER-MODE.md)). What it cannot do yet:
 
-- **One thread takes a process's signal**, as on Linux; there is no
-  `pthread_kill` to another thread, `sigwait`, `sigqueue` or `sigaltstack`.
+- **A real-time signal is not queued**: one sent again while it is pending
+  arrives once, as the others do. There is no `sigwait` or `sigqueue`.
+- **No robust or priority-inheriting mutexes.**
 - **No process-shared mutexes or condition variables**: futexes are private to a
   process, so a waiter on memory a `fork()` shares is never woken from the other
   side. There is no `shm_open`.
@@ -339,6 +338,10 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **`sudo` asks for no password**: it authorises on `/etc/sudoers` membership,
   so an unattended authenticated session is a way in. There is no password
   prompt in espix yet (`passwd` takes the password as an argument), and no `su`.
+- **Firmware from before `/etc/shadow` cannot read the accounts.** It finds none
+  it knows and makes `esp` again, with the default password. The first
+  confirmed boot keeps the old files as `/etc/passwd-` and `/etc/group-`: copy
+  them back before going back.
 - **A group change needs a new login**: groups are resolved when a session
   starts.
 - **Eight accounts, twelve groups, eight groups an identity**; membership beyond

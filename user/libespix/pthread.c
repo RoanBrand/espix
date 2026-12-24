@@ -430,6 +430,13 @@ static pid_t tid_of(const struct thread *t)
     return (t == &s_main) ? getpid() : t->tid;
 }
 
+/* A thread that has ended and waits to be joined takes it and does nothing, as on Linux. */
+int pthread_kill(pthread_t t, int sig)
+{
+    const pid_t tid = tid_of((const struct thread *)t);
+    return (tid != 0) ? (int)-espix_sys2(ESPIX_SYS_TKILL, tid, sig) : (sig < 0 || sig >= NSIG) ? EINVAL : 0;
+}
+
 int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p)
 {
     const struct thread *const th = (const struct thread *)(uintptr_t)t;

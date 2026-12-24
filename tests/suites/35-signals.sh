@@ -446,6 +446,10 @@ fi
 
 assert_contains "sigaction's siginfo, mask and reset; sigsuspend; pthread_sigmask" \
     "siginfo 1, deferred 1, reset 1, sigsuspend 1, pthread_sigmask 1" "$(dev_run "$APP sig action")"
+if [ "$ESPIX_TARGET" = esp32s31 ]; then
+    assert_contains "pthread_kill reaches its thread, with signal 40, on its alternate stack" \
+        "sigthread: kill 0, signal 40, in that thread 1, sigaltstack 0, on it 1" "$(dev_run "$APP sig thread")"
+fi
 killself_out=$(dev_run "$APP sig killself; echo rc=\$?")
 assert_contains "an app's SIGKILL to its own group ends it with 137" "rc=137" "$killself_out"
 assert_not_contains "and nothing after it runs" "still here" "$killself_out"

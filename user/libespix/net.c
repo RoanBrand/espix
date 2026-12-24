@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -618,4 +619,17 @@ int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *tmo, const sig
         ts = (struct espix_timespec){ .sec = tmo->tv_sec, .nsec = (int32_t)tmo->tv_nsec };
     }
     return (int)espix_ret(espix_sys5(ESPIX_SYS_PPOLL, fds, nfds, tmo ? &ts : NULL, mask, sizeof(*mask)));
+}
+
+_Static_assert(sizeof(struct msghdr) == sizeof(struct espix_msghdr) &&
+               offsetof(struct msghdr, msg_flags) == offsetof(struct espix_msghdr, flags), "msghdr is the kernel's");
+
+ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
+{
+    return (ssize_t)espix_ret(espix_sys3(ESPIX_SYS_SENDMSG, fd, msg, flags));
+}
+
+ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
+{
+    return (ssize_t)espix_ret(espix_sys3(ESPIX_SYS_RECVMSG, fd, msg, flags));
 }

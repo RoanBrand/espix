@@ -1,4 +1,4 @@
-/* statvfs(): espix's VFS has no filesystem statistics yet, so it fails with ENOSYS (libespix). */
+/* statvfs(): a filesystem's size and room. No count of files is kept, so f_files is 0. */
 #pragma once
 
 struct statvfs {

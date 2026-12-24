@@ -93,7 +93,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 
 | | | |
 |---|---|---|
-| Password authentication | **yes** | PBKDF2-SHA256, per-user salt, `/etc/passwd` |
+| Password authentication | **yes** | PBKDF2-SHA256, per-user salt, in `/etc/shadow`, root's alone; `/etc/passwd` and `/etc/group` are Linux's format and anyone's to read |
 | `passwd`, `whoami`, `id` | **yes** | `passwd` refuses to change another account's, unless root |
 | More than one account | **yes** | `useradd` allocates a free uid; 8 accounts and 12 groups |
 | uid/gid and file ownership | **yes** | stored per file on the rootfs, plus a rule so an unstamped rootfs still answers; a volume that keeps none — FAT — reports the owner it was mounted as |

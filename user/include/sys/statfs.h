@@ -1,4 +1,4 @@
-/* Linux's statfs(): as statvfs.h, ENOSYS until the VFS keeps filesystem statistics (libespix). */
+/* Linux's statfs(); f_files as in statvfs.h. */
 #pragma once
 
 struct statfs {

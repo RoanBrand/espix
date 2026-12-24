@@ -46,6 +46,11 @@ int raise(int sig)
     return (int)espix_ret(espix_sys2(ESPIX_SYS_TKILL, espix_sys0(ESPIX_SYS_GETTID), sig));
 }
 
+int sigaltstack(const stack_t *restrict set, stack_t *restrict old)
+{
+    return (int)espix_ret(espix_sys2(ESPIX_SYS_SIGALTSTACK, set, old));
+}
+
 int killpg(pid_t pgrp, int sig)
 {
     return kill(-pgrp, sig);

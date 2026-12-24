@@ -1137,6 +1137,7 @@ pthread_getspecific
 pthread_join
 pthread_key_create
 pthread_key_delete
+pthread_kill
 pthread_mutex_clocklock
 pthread_mutex_destroy
 pthread_mutex_getprioceiling
@@ -1211,12 +1212,14 @@ readdir
 readdir_r
 readlink
 readlinkat
+readv
 realloc
 reallocarray
 reallocf
 realpath
 recv
 recvfrom
+recvmsg
 regcomp
 regerror
 regexec
@@ -1268,6 +1271,7 @@ sem_timedwait
 sem_trywait
 sem_wait
 send
+sendmsg
 sendto
 set_constraint_handler_s
 set_fortify_handler
@@ -1294,6 +1298,7 @@ setvbuf
 shutdown
 sig2str
 sigaction
+sigaltstack
 signal
 signgam
 significand
@@ -1566,6 +1571,7 @@ wmempcpy
 wmemset
 wprintf
 write
+writev
 wscanf
 xdr_array
 xdr_bool

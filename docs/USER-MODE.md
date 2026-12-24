@@ -224,7 +224,7 @@ unmapped guard page below; a fault in the guard is SIGSEGV. A thread's is an
 anonymous mapping `libespix` makes, unmapped when it is joined, or by the thread
 itself as it ends when nobody will.
 
-**Futexes** (`FUTEX`, wait and wake) are private to the process: its own list of
+**Futexes** (`FUTEX`: wait, wake and requeue) are private to the process: its own list of
 waiters, under its lock. A waker notifies while holding that lock, so the waiter
 cannot leave, nor its task end, before the notify lands. `libespix` builds
 mutexes, condition variables, rwlocks, barriers, spinlocks, semaphores, once and
@@ -259,11 +259,13 @@ an interrupt.
   pc, x1-x31, f0-f31 and `fcsr`. It is entered with the signal in `a0`, the
   `siginfo_t` in `a1`, the `ucontext_t` in `a2`, and in `ra` a pc that is never
   mapped, whose fault puts everything back: Linux returns to its vDSO there.
-  `SA_SIGINFO`, `SA_RESTART`, `SA_RESETHAND` and `SA_NODEFER` work; reads and
-  writes restart, sleeps and futex waits return `EINTR`.
+  `SA_SIGINFO`, `SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER` and `SA_ONSTACK`
+  (`sigaltstack()`) work, for signals 1 to 64; reads and writes restart, sleeps
+  and futex waits return `EINTR`.
 - **Actions are the process's, masks each thread's.** A process's signal goes to
   one thread that does not block it: the first back to U, or the first blocking
-  call to claim it. `raise()` and a fault go to the calling thread.
+  call to claim it. `raise()` and a fault go to the calling thread, and
+  `pthread_kill()` to the one it names.
 - **A fault is a signal**, with `si_addr` set. Blocked or not caught, it ends the
   process with 128 + the signal, and the board keeps running.
 - **SIGSTOP** parks each thread as it next returns to U or wakes in a blocking

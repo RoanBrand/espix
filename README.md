@@ -211,9 +211,9 @@ bootloader, the partition table, the loader (`ota_0`) and the kernel (`ota_1`)
 -- and leaves the filesystem alone. `make flash-fs` writes the rootfs: the apps
 built out of `apps/`, in a small image the kernel grows to the whole partition
 on first mount. espix creates the rest for itself on first boot — the directory
-skeleton, `/etc/passwd`, `/etc/group`, `/etc/sudoers`, `/etc/hostname`, your
-home directory and the SSH host key — so skipping `make flash-fs` costs you
-`/bin`, not a working system.
+skeleton, `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/sudoers`,
+`/etc/hostname`, your home directory and the SSH host key — so skipping
+`make flash-fs` costs you `/bin`, not a working system.
 
 There is no separate download or configure step. The first build fetches the
 managed components at the versions pinned in `dependencies.lock.<target>` — it needs
