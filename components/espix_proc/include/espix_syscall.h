@@ -93,6 +93,7 @@
     X(SOCKET,                 socket,                   198)  /* (domain, type | SOCK_NONBLOCK | SOCK_CLOEXEC, protocol) */ \
     X(BIND,                   bind,                     200)  /* (fd, addr, len) */ \
     X(LISTEN,                 listen,                   201)  /* (fd, backlog) */ \
+    X(ACCEPT,                 accept,                   202)  /* (fd, addr or 0, socklen_t *len) */ \
     X(CONNECT,                connect,                  203)  /* (fd, addr, len) */ \
     X(GETSOCKNAME,            getsockname,              204)  /* (fd, addr, socklen_t *len) */ \
     X(GETPEERNAME,            getpeername,              205)  /* (fd, addr, socklen_t *len) */ \
@@ -112,7 +113,7 @@
     X(MSYNC,                  msync,                    227)  /* (addr, len, flags) */ \
     X(MINCORE,                mincore,                  232)  /* (addr, len, uint8_t *vec): 1 a page resident */ \
     X(MADVISE,                madvise,                  233)  /* (addr, len, advice) */ \
-    X(ACCEPT,                 accept,                   242)  /* (fd, addr or 0, socklen_t *len, SOCK_* flags); Linux's accept4 */ \
+    X(ACCEPT4,                accept4,                  242)  /* (fd, addr or 0, socklen_t *len, SOCK_* flags) */ \
     X(PRLIMIT64,              prlimit64,                261)  /* (0 or the caller's pid, resource, const uint64_t[2] or 0, uint64_t[2] or 0): read; none can be raised or lowered yet */ \
     X(RENAMEAT2,              renameat2,                276)  /* (dirfd or AT_FDCWD, from, dirfd or AT_FDCWD, to, 0) */ \
     X(GETRANDOM,              getrandom,                278)  /* (buf, len, flags) */ \
@@ -121,8 +122,9 @@
     X(CLOCK_SETTIME,          clock_settime,            404)  /* (CLOCK_REALTIME, const struct espix_timespec *): root's; Linux's clock_settime64 */ \
     X(CLOCK_NANOSLEEP,        clock_nanosleep,          407)  /* (clock, TIMER_ABSTIME or 0, const struct espix_timespec *, rem or 0); Linux's clock_nanosleep_time64 */ \
     X(UTIMENSAT,              utimensat,                412)  /* (dirfd or AT_FDCWD, path or 0 for dirfd's file, const struct espix_timespec[2] or 0, flags); Linux's utimensat_time64 */ \
+    X(PSELECT6,               pselect6,                 413)  /* (n, uint32_t *read, *write, *except, const struct espix_timespec * or 0, const uint32_t {mask, 8} * or 0); Linux's pselect6_time64 */ \
     X(PPOLL,                  ppoll,                    414)  /* (struct pollfd *, nfds, const struct espix_timespec * or 0, const uint64_t *mask or 0, 8); Linux's ppoll_time64 */ \
-    X(FUTEX,                  futex,                    422)  /* (uaddr, op, val, const struct espix_timespec *); Linux's futex_time64 */
+    X(FUTEX,                  futex,                    422)  /* (uaddr, op, val, const struct espix_timespec *, uaddr2): wait, wake or requeue; Linux's futex_time64 */
 
 /* espix's own, from ESPIX_SYS_OWN: what Linux has no call for, or does in libc. */
 #define ESPIX_SYS_OWN 2048
@@ -248,6 +250,7 @@ struct espix_termios {
 /* FUTEX ops: wait while *uaddr == val (a relative timeout, or none), or wake up to val waiters. */
 #define ESPIX_FUTEX_WAIT    0
 #define ESPIX_FUTEX_WAKE    1
+#define ESPIX_FUTEX_REQUEUE 3
 #define ESPIX_FUTEX_PRIVATE 128     /* accepted on both: every futex here is */
 
 /* CLONE's flags: SIGCHLD alone is fork, with VM and VFORK vfork, and the THREAD set a thread. */

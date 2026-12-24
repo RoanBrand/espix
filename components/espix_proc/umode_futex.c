@@ -89,15 +89,19 @@ int32_t espix_um_futex_wait(espix_um_proc_t *p, uint32_t uaddr, uint32_t val, in
     return r;
 }
 
-int32_t espix_um_futex_wake(espix_um_proc_t *p, uint32_t uaddr, int32_t n)
+int32_t espix_um_futex_requeue(espix_um_proc_t *p, uint32_t uaddr, int32_t n, int32_t move, uint32_t to)
 {
-    int32_t woke = 0;
+    int32_t woke = 0, moved = 0;
     /* The word's new value is seen before the waiters are: Linux's smp_mb() in futex_wake. */
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     xSemaphoreTake(p->lock, portMAX_DELAY);
-    for (espix_um_waiter_t **pp = &p->futex_waiters; *pp != NULL && woke < n;) {
+    for (espix_um_waiter_t **pp = &p->futex_waiters; *pp != NULL && (woke < n || moved < move);) {
         espix_um_waiter_t *const w = *pp;
-        if (w->uaddr != uaddr) {
+        if (w->uaddr != uaddr || woke == n) {
+            if (w->uaddr == uaddr) {
+                w->uaddr = to;
+                moved++;
+            }
             pp = &w->next;
             continue;
         }
@@ -107,7 +111,12 @@ int32_t espix_um_futex_wake(espix_um_proc_t *p, uint32_t uaddr, int32_t n)
         woke++;
     }
     xSemaphoreGive(p->lock);
-    return woke;
+    return woke + moved;
+}
+
+int32_t espix_um_futex_wake(espix_um_proc_t *p, uint32_t uaddr, int32_t n)
+{
+    return espix_um_futex_requeue(p, uaddr, n, 0, 0);
 }
 
 #endif /* CONFIG_ESPIX_UMODE */

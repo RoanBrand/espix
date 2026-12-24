@@ -1520,6 +1520,8 @@ static int32_t um_sys_futex(um_call_t *c)
     }
     case ESPIX_FUTEX_WAKE:
         return espix_um_futex_wake(c->p, c->a[0], (int32_t)c->a[2]);
+    case ESPIX_FUTEX_REQUEUE:
+        return espix_um_futex_requeue(c->p, c->a[0], (int32_t)c->a[2], (int32_t)c->a[3], c->a[4]);
     default:
         return -ENOSYS;
     }

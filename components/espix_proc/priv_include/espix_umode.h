@@ -60,6 +60,8 @@ void espix_um_sig_nudge(uint32_t satp);
 int32_t espix_um_futex_wait(espix_um_proc_t *p, uint32_t uaddr, uint32_t val, int64_t timeout_us);
 /* How many waiters on uaddr were woken, at most n. */
 int32_t espix_um_futex_wake(espix_um_proc_t *p, uint32_t uaddr, int32_t n);
+/* The same, and at most move of those left wait on to instead; how many of both. */
+int32_t espix_um_futex_requeue(espix_um_proc_t *p, uint32_t uaddr, int32_t n, int32_t move, uint32_t to);
 
 /* Signals (umode_sig.c). Run on the thread's own task, in the trap a diverted return to U takes. */
 void espix_um_sig_deliver(espix_um_thread_t *t, RvExcFrame *u);

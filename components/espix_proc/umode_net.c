@@ -474,9 +474,8 @@ int32_t um_sys_listen(um_call_t *c)
     return r;
 }
 
-int32_t um_sys_accept(um_call_t *c)
+static int32_t accept_flags(um_call_t *c, uint32_t flags)
 {
-    const uint32_t flags = c->a[3];
     if (flags & ~(LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC)) {
         return -EINVAL;
     }
@@ -513,6 +512,9 @@ int32_t um_sys_accept(um_call_t *c)
     n->connected = true;
     return sock_install(c, n, (flags & LX_SOCK_CLOEXEC) != 0);
 }
+
+int32_t um_sys_accept(um_call_t *c)  { return accept_flags(c, 0); }
+int32_t um_sys_accept4(um_call_t *c) { return accept_flags(c, c->a[3]); }
 
 /* lwIP says ECONNRESET of a connection that never was; Linux, that nothing listens there. */
 static int connect_error(int err)
@@ -897,20 +899,12 @@ int32_t um_sys_ioctl(um_call_t *c)
  * Sockets, devices and stdin's tty wait in espix_abi_poll(); a regular file or directory is always
  * ready, as POSIX has it, and so is stdout. stdin with no tty behind it (a redirect) is ready too.
  */
-static int32_t poll_fds(um_call_t *c, int ms)
+static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
 {
-    const uint32_t nfds = c->a[1];
-    if (nfds > UM_POLL_MAX) {
-        return -EINVAL;
-    }
-    struct pollfd u[nfds ? nfds : 1], k[nfds ? nfds : 1];
+    struct pollfd k[nfds ? nfds : 1];
     espix_um_sock_t *held[nfds ? nfds : 1];
     int files[nfds ? nfds : 1];
     short asked[nfds ? nfds : 1];
-    int32_t r = espix_um_copyin(c->p->as, u, c->a[0], nfds * sizeof(u[0]));
-    if (r != 0) {
-        return r;
-    }
 
     xSemaphoreTake(c->p->lock, portMAX_DELAY);
     for (uint32_t i = 0; i < nfds; i++) {
@@ -959,7 +953,7 @@ static int32_t poll_fds(um_call_t *c, int ms)
     }
 
     const int rc = espix_abi_poll(k, nfds, ready ? 0 : ms);
-    r = (rc < 0) ? -errno : 0;
+    const int32_t r = (rc < 0) ? -errno : 0;
     for (uint32_t i = 0; i < nfds; i++) {
         if (held[i] != NULL) {
             um_sock_close(held[i]);
@@ -974,35 +968,117 @@ static int32_t poll_fds(um_call_t *c, int ms)
         if (k[i].fd >= 0) {
             u[i].revents = (files[i] >= 0 && espix_pipe_is(files[i])) ? espix_pipe_events(files[i]) : k[i].revents;
         }
-        /* Only revents is the call's to write. */
-        const short revents = lx_poll_out(u[i].revents) & (asked[i] | LX_POLL_ERRS);
-        ready += revents != 0;
-        r = (r == 0) ? espix_um_copyout(c->p->as, c->a[0] + i * sizeof(u[0]) + offsetof(struct pollfd, revents),
-                                        &revents, sizeof(revents)) : r;
+        u[i].revents = lx_poll_out(u[i].revents) & (asked[i] | LX_POLL_ERRS);
+        ready += u[i].revents != 0;
+    }
+    return ready;
+}
+
+static int32_t poll_fds(um_call_t *c, int ms)
+{
+    const uint32_t nfds = c->a[1];
+    if (nfds > UM_POLL_MAX) {
+        return -EINVAL;
+    }
+    struct pollfd u[nfds ? nfds : 1];
+    int32_t r = espix_um_copyin(c->p->as, u, c->a[0], nfds * sizeof(u[0]));
+    const int32_t ready = (r == 0) ? poll_set(c, u, nfds, ms) : r;
+    /* Only revents is the call's to write. */
+    for (uint32_t i = 0; r == 0 && ready >= 0 && i < nfds; i++) {
+        r = espix_um_copyout(c->p->as, c->a[0] + i * sizeof(u[0]) + offsetof(struct pollfd, revents),
+                             &u[i].revents, sizeof(u[i].revents));
     }
     return (r == 0) ? ready : r;
 }
 
-/* ppoll(): poll with the caller's signal mask swapped for the wait, as sigsuspend swaps it, so no signal slips in between. */
-int32_t um_sys_ppoll(um_call_t *c)
+#define LX_POLLIN   0x01
+#define LX_POLLPRI  0x02
+#define LX_POLLOUT  0x04
+#define LX_POLLERR  0x08
+#define LX_POLLHUP  0x10
+#define LX_POLLNVAL 0x20
+
+/* What a set of select()'s asks of poll, and which of poll's answers put a descriptor in it. */
+static const struct {
+    short ask, got;
+} s_select[3] = {
+    { LX_POLLIN, LX_POLLIN | LX_POLLHUP | LX_POLLERR }, { LX_POLLOUT, LX_POLLOUT | LX_POLLERR }, { LX_POLLPRI, LX_POLLPRI },
+};
+
+static int32_t select_fds(um_call_t *c, int ms)
 {
-    int ms = -1;
-    if (c->a[2] != 0) {
-        struct espix_timespec ts;
-        const int32_t r = espix_um_copyin(c->p->as, &ts, c->a[2], sizeof(ts));
-        if (r != 0) {
-            return r;
-        }
-        if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000) {
-            return -EINVAL;
-        }
-        ms = (ts.sec >= INT32_MAX / 1000) ? INT32_MAX : (int)(ts.sec * 1000 + (ts.nsec + 999999) / 1000000);
+    const uint32_t words = MIN((c->a[0] + 31) / 32, (uint32_t)(ESPIX_UM_FDS + 31) / 32);
+    uint32_t set[3][(ESPIX_UM_FDS + 31) / 32] = { 0 };
+    struct pollfd u[UM_POLL_MAX];
+    int32_t r = ((int32_t)c->a[0] < 0) ? -EINVAL : 0;
+    for (int s = 0; r == 0 && s < 3; s++) {
+        r = (c->a[1 + s] != 0) ? espix_um_copyin(c->p->as, set[s], c->a[1 + s], words * 4) : 0;
     }
-    if (c->a[3] == 0) {
-        return poll_fds(c, ms);
+    uint32_t n = 0;
+    for (uint32_t fd = 0; r == 0 && fd < MIN(c->a[0], words * 32); fd++) {
+        short ask = 0;
+        for (int s = 0; s < 3; s++) {
+            ask |= (set[s][fd / 32] >> (fd % 32) & 1) ? s_select[s].ask : 0;
+        }
+        if (ask != 0 && n == UM_POLL_MAX) {
+            r = -EINVAL;
+        } else if (ask != 0) {
+            u[n++] = (struct pollfd){ .fd = (int)fd, .events = ask };
+        }
+    }
+    r = (r == 0) ? poll_set(c, u, n, ms) : r;
+    if (r < 0) {
+        return r;
+    }
+    int32_t ready = 0;
+    uint32_t out[3][(ESPIX_UM_FDS + 31) / 32] = { 0 };
+    for (uint32_t i = 0; i < n; i++) {
+        if (u[i].revents & LX_POLLNVAL) {
+            return -EBADF;
+        }
+        for (int s = 0; s < 3; s++) {
+            const uint32_t bit = 1u << (u[i].fd % 32);
+            if ((set[s][u[i].fd / 32] & bit) && (u[i].revents & s_select[s].got)) {
+                out[s][u[i].fd / 32] |= bit;
+                ready++;
+            }
+        }
+    }
+    r = 0;
+    for (int s = 0; r == 0 && s < 3; s++) {
+        r = (c->a[1 + s] != 0) ? espix_um_copyout(c->p->as, c->a[1 + s], out[s], words * 4) : 0;
+    }
+    return (r == 0) ? ready : r;
+}
+
+
+/* A timeout in ms from a timespec at uva, -1 for none at all. */
+static int32_t timeout_in(um_call_t *c, uint32_t uva, int *ms)
+{
+    *ms = -1;
+    if (uva == 0) {
+        return 0;
+    }
+    struct espix_timespec ts;
+    const int32_t r = espix_um_copyin(c->p->as, &ts, uva, sizeof(ts));
+    if (r != 0) {
+        return r;
+    }
+    if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000) {
+        return -EINVAL;
+    }
+    *ms = (ts.sec >= INT32_MAX / 1000) ? INT32_MAX : (int)(ts.sec * 1000 + (ts.nsec + 999999) / 1000000);
+    return 0;
+}
+
+/* wait with the caller's signal mask swapped for it, as sigsuspend swaps it, so no signal slips in between. */
+static int32_t wait_masked(um_call_t *c, uint32_t uset, uint32_t len, int ms, int32_t (*wait)(um_call_t *c, int ms))
+{
+    if (uset == 0) {
+        return wait(c, ms);
     }
     uint64_t set;
-    const int32_t r = (c->a[4] != sizeof(set)) ? -EINVAL : espix_um_copyin(c->p->as, &set, c->a[3], sizeof(set));
+    const int32_t r = (len != sizeof(set)) ? -EINVAL : espix_um_copyin(c->p->as, &set, uset, sizeof(set));
     if (r != 0) {
         return r;
     }
@@ -1012,7 +1088,7 @@ int32_t um_sys_ppoll(um_call_t *c)
         espix_proc_slot_t *const s = c->t->slot;
         const espix_sigmask_t saved = s->sig_blocked;
         s->sig_blocked = mask;
-        const int32_t n = poll_fds(c, ms);
+        const int32_t n = wait(c, ms);
         s->sig_blocked = saved;
         return n;
     }
@@ -1020,12 +1096,30 @@ int32_t um_sys_ppoll(um_call_t *c)
     c->t->sig_saved   = c->t->sig_blocked;
     c->t->suspended   = true;
     c->t->sig_blocked = mask;
-    const int32_t n = poll_fds(c, ms);
+    const int32_t n = wait(c, ms);
     if (n != -EINTR) {
         c->t->sig_blocked = c->t->sig_saved;
         c->t->suspended   = false;
     }
     return n;
+}
+
+int32_t um_sys_ppoll(um_call_t *c)
+{
+    int ms;
+    const int32_t r = timeout_in(c, c->a[2], &ms);
+    return (r != 0) ? r : wait_masked(c, c->a[3], c->a[4], ms, poll_fds);
+}
+
+int32_t um_sys_pselect6(um_call_t *c)
+{
+    int ms;
+    uint32_t mask[2] = { 0 };
+    int32_t r = timeout_in(c, c->a[4], &ms);
+    if (r == 0 && c->a[5] != 0) {
+        r = espix_um_copyin(c->p->as, mask, c->a[5], sizeof(mask));
+    }
+    return (r != 0) ? r : wait_masked(c, mask[0], mask[1], ms, select_fds);
 }
 
 /* ------------------------------------------------------------------ */

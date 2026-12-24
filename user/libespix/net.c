@@ -37,7 +37,7 @@ int listen(int fd, int backlog)
 
 int accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
 {
-    return (int)espix_ret(espix_sys6(ESPIX_SYS_ACCEPT, fd, (long)addr, (long)len, flags, 0, 0));
+    return (int)espix_ret(espix_sys6(ESPIX_SYS_ACCEPT4, fd, (long)addr, (long)len, flags, 0, 0));
 }
 
 int accept(int fd, struct sockaddr *addr, socklen_t *len)

@@ -80,6 +80,7 @@
 #define SYS_socket 198
 #define SYS_bind 200
 #define SYS_listen 201
+#define SYS_accept 202
 #define SYS_connect 203
 #define SYS_getsockname 204
 #define SYS_getpeername 205
@@ -108,6 +109,7 @@
 #define SYS_clock_settime64 404
 #define SYS_clock_nanosleep_time64 407
 #define SYS_utimensat_time64 412
+#define SYS_pselect6_time64 413
 #define SYS_ppoll_time64 414
 #define SYS_futex_time64 422
 

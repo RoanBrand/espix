@@ -493,7 +493,7 @@ static int split_fields(char *line, char **field, int max)
 {
     line[strcspn(line, "\r\n")] = '\0';
     int n = 0;
-    /* Not strsep(): newlib's has NULL for an empty last field. */
+    /* Not strsep(): the ROM's, and picolibc's, has NULL for an empty last field. */
     for (char *p = line; p != NULL && n < max; n++) {
         field[n] = p;
         p = strchr(p, ':');
