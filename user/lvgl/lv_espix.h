@@ -47,7 +47,8 @@ lv_indev_t *lv_espix_pointer_create(lv_display_t *d);
 lv_indev_t *lv_espix_keypad_create(lv_display_t *d);
 
 /* LVGL's loop: input as it arrives and timers when due, until *stop is set or the window's
- * close button is pressed. */
+ * close button is pressed. It sleeps in between; a change another thread makes under
+ * lv_lock() wakes it. */
 void lv_espix_run(const volatile sig_atomic_t *stop);
 
 #ifdef __cplusplus

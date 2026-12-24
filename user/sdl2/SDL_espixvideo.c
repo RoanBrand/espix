@@ -20,6 +20,11 @@
 
 #ifdef SDL_VIDEO_DRIVER_ESPIX
 
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+
 #include "SDL_hints.h"
 #include "SDL_video.h"
 #include "SDL_mouse.h"
@@ -46,6 +51,9 @@ typedef struct {
     Uint8                buttons; /* RFB's mask, as of the last pointer event */
     SDL_bool             ctrl, alt;
 } ESPIX_WindowData;
+
+/* What SDL_WaitEvent() sleeps on beside the windows: SDL_PushEvent() from another thread. */
+static int s_wake[2] = { -1, -1 };
 
 static void ESPIX_DeleteDevice(SDL_VideoDevice *device)
 {
@@ -76,12 +84,21 @@ static int ESPIX_VideoInit(_THIS)
         mode.h = sizes[i].h;
         SDL_AddDisplayMode(&_this->displays[0], &mode);
     }
+    if (pipe2(s_wake, O_NONBLOCK | O_CLOEXEC) != 0) {
+        s_wake[0] = s_wake[1] = -1;     /* SDL looks for events every millisecond instead */
+    }
     return 0;
 }
 
 static void ESPIX_VideoQuit(_THIS)
 {
     (void)_this;
+    for (int i = 0; i < 2; i++) {
+        if (s_wake[i] >= 0) {
+            close(s_wake[i]);
+            s_wake[i] = -1;
+        }
+    }
 }
 
 static int ESPIX_GetDisplayBounds(_THIS, SDL_VideoDisplay *display, SDL_Rect *rect)
@@ -458,6 +475,54 @@ static void ESPIX_PumpEvents(_THIS)
     }
 }
 
+static void ESPIX_SendWakeupEvent(_THIS, SDL_Window *window)
+{
+    (void)_this;
+    (void)window;
+    (void)!write(s_wake[1], "", 1);
+}
+
+/* 1 when there may be something to pump, 0 at the timeout, -1 to have SDL poll instead. */
+static int ESPIX_WaitEventTimeout(_THIS, int timeout)
+{
+    struct pollfd p[1 + 8];
+    SDL_Window   *of[SDL_arraysize(p)];
+    nfds_t        n = 1;
+
+    p[0] = (struct pollfd){ .fd = s_wake[0], .events = POLLIN };
+    for (SDL_Window *window = _this->windows; window != NULL; window = window->next) {
+        const ESPIX_WindowData *wd = (const ESPIX_WindowData *)window->driverdata;
+        if (wd == NULL || wd->g == NULL) {
+            continue;
+        }
+        const int fd = espix_gfx_event_fd(wd->g);
+        if (fd < 0 || n == SDL_arraysize(p)) {
+            return -1;
+        }
+        of[n]  = window;
+        p[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
+    }
+    if (s_wake[0] < 0) {
+        return -1;
+    }
+    const int r = poll(p, n, timeout);
+    if (r < 0) {
+        return (errno == EINTR) ? 1 : -1;   /* a signal: SDL may have made it an SDL_QUIT */
+    }
+    if (p[0].revents != 0) {
+        char b[8];
+        while (read(s_wake[0], b, sizeof(b)) > 0) {
+        }
+    }
+    for (nfds_t i = 1; r > 0 && i < n; i++) {
+        /* Another app took the whole screen: this window gets no more. */
+        if ((p[i].revents & (POLLIN | POLLHUP)) == POLLHUP) {
+            SDL_SendWindowEvent(of[i], SDL_WINDOWEVENT_CLOSE, 0, 0);
+        }
+    }
+    return r > 0;
+}
+
 static int ESPIX_Available(void)
 {
     const char *envr = SDL_GetHint(SDL_HINT_VIDEODRIVER);
@@ -493,6 +558,8 @@ static SDL_VideoDevice *ESPIX_CreateDevice(void)
     device->UpdateWindowFramebuffer  = ESPIX_UpdateWindowFramebuffer;
     device->DestroyWindowFramebuffer = ESPIX_DestroyWindowFramebuffer;
     device->PumpEvents               = ESPIX_PumpEvents;
+    device->WaitEventTimeout         = ESPIX_WaitEventTimeout;
+    device->SendWakeupEvent          = ESPIX_SendWakeupEvent;
     device->free                     = ESPIX_DeleteDevice;
     return device;
 }

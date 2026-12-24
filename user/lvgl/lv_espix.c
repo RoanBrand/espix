@@ -15,12 +15,20 @@
  *
  * Keys are fed to LVGL as they arrive; the pointer is queued for LVGL's own reads (pointer()).
  *
+ * Between LVGL's timers the loop sleeps in poll() on the window's events. LVGL stops its refresh
+ * and animation timers while nothing changes, and the pointer's stops here, so an idle app is
+ * woken by input alone.
+ *
  * Paced with LV_ESPIX_PACE=1: LVGL keeps one frame ahead of what the kernel has taken
  * (ESPIX_INPUT_FRAME) and no more. One ahead, not none: a frame drawn only once the last was
  * taken arrives a render late for the viewer's next request. Only once a FRAME has been seen,
  * and never longer than PACE_GIVE_UP_MS. Off by default: it saved no CPU on either chip, and on
  * the S3 a viewer got fewer updates with it.
  */
+#define _GNU_SOURCE     /* pipe2() */
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,11 +37,16 @@
 
 #include "espix_gfx.h"
 #include "lv_espix.h"
+#if LV_USE_PERF_MONITOR
+#include "display/lv_display_private.h"
+#endif
 
 /* How far one wheel notch scrolls. */
 #define WHEEL_STEP 48
-/* The longest the loop sleeps, so input waits at most this long. */
-#define IDLE_MAX_MS 10
+/* The longest the loop sleeps: a stop asked for just before it does is seen this late at worst. */
+#define IDLE_MAX_MS 1000
+/* And when there is no descriptor to be woken by. */
+#define BLIND_MAX_MS 10
 
 #ifdef ESPIX_NOMMU_APP
 #define BAND_ROWS 100               /* the S3: the app draws in the canvas itself otherwise */
@@ -75,7 +88,11 @@ static struct {
     uint32_t       key;
     bool           kdown;
 
-    bool           closed;          /* the window's close button */
+    bool           closed;          /* the window's close button, or another app took the screen */
+
+    pthread_t      loop;            /* the thread in lv_espix_run() */
+    int            wake[2];         /* a pipe another thread wakes it by */
+    bool           woken;           /* and has written to */
 
     bool           paced;           /* the kernel sends FRAME */
     bool           pace_off;        /* not LV_ESPIX_PACE=1 */
@@ -242,6 +259,18 @@ static void render_ready_cb(lv_event_t *e)
     unlock();
 }
 
+#if LV_USE_PERF_MONITOR
+/* LVGL built with its monitor never stops the refresh timer, to count frames: stopped here, where LVGL does without. */
+static void refr_start_cb(lv_event_t *e)
+{
+    lv_display_t *const d = lv_event_get_target(e);
+
+    if (d->perf_sysmon_backend.timer == NULL || lv_timer_get_paused(d->perf_sysmon_backend.timer)) {
+        lv_timer_pause(lv_display_get_refr_timer(d));
+    }
+}
+#endif
+
 static void delete_cb(lv_event_t *e)
 {
     LV_UNUSED(e);
@@ -306,7 +335,9 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
     s.disp = d;
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB565);
 #if LV_USE_PERF_MONITOR && defined(LV_ESPIX_PERF_HIDDEN)
-    lv_sysmon_hide_performance(d);      /* still measured; lv_sysmon_show_performance() shows it */
+    /* lv_sysmon_performance_resume() measures, and lv_sysmon_show_performance() shows it. */
+    lv_sysmon_hide_performance(d);
+    lv_sysmon_performance_pause(d);
 #endif
 
     const char *env  = getenv("LV_ESPIX_BAND");
@@ -328,6 +359,9 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
         lv_display_add_event_cb(d, render_start_cb, LV_EVENT_RENDER_START, NULL);
         lv_display_add_event_cb(d, render_ready_cb, LV_EVENT_RENDER_READY, NULL);
     }
+#if LV_USE_PERF_MONITOR
+    lv_display_add_event_cb(d, refr_start_cb, LV_EVENT_REFR_START, NULL);
+#endif
     lv_display_add_event_cb(d, delete_cb, LV_EVENT_DELETE, NULL);
     s.px   = s.qx = fb.w / 2;
     s.py   = s.qy = fb.h / 2;
@@ -336,7 +370,6 @@ lv_display_t *lv_espix_window_create(const char *title, int32_t w, int32_t h, ui
 
 static void ptr_read(lv_indev_t *in, lv_indev_data_t *data)
 {
-    LV_UNUSED(in);
     if (s.pq_n > 0) {
         int i = s.pq_head;
 
@@ -358,6 +391,10 @@ static void ptr_read(lv_indev_t *in, lv_indev_data_t *data)
     data->point.y          = s.py;
     data->state            = s.down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     data->continue_reading = s.pq_n > 0;
+    /* Read again when something comes: only a pressed pointer has more to say by standing still. */
+    if (s.pq_n == 0 && !s.down) {
+        lv_timer_pause(lv_indev_get_read_timer(in));
+    }
 }
 
 lv_indev_t *lv_espix_pointer_create(lv_display_t *d)
@@ -438,6 +475,9 @@ static void pq_push(int32_t x, int32_t y, bool down)
     s.pq[i].x    = (int16_t)x;
     s.pq[i].y    = (int16_t)y;
     s.pq[i].down = down;
+    if (s.ptr != NULL) {
+        lv_timer_resume(lv_indev_get_read_timer(s.ptr));
+    }
 }
 
 static void pointer(int32_t x, int32_t y, uint8_t buttons)
@@ -588,10 +628,89 @@ static void input(void)
     }
 }
 
+#if LV_USE_OS != LV_OS_NONE
+/* A timer was made or resumed: by another thread, with lv_lock(), while the loop sleeps until the ones it knew of. */
+static void timers_changed(void *arg)
+{
+    LV_UNUSED(arg);
+    if (!pthread_equal(pthread_self(), s.loop) && !__atomic_load_n(&s.woken, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&s.woken, true, __ATOMIC_SEQ_CST);
+        (void)!write(s.wake[1], "", 1);
+    }
+}
+
+static bool wake_open(void)
+{
+    s.loop  = pthread_self();
+    s.woken = false;
+    if (pipe2(s.wake, O_NONBLOCK | O_CLOEXEC) != 0) {
+        s.wake[0] = -1;
+        return false;
+    }
+    lv_timer_handler_set_resume_cb(timers_changed, NULL);
+    return true;
+}
+
+static void wake_close(void)
+{
+    if (s.wake[0] >= 0) {
+        lv_lock();
+        lv_timer_handler_set_resume_cb(NULL, NULL);
+        lv_unlock();
+        close(s.wake[0]);
+        close(s.wake[1]);
+    }
+}
+#else
+static bool wake_open(void)
+{
+    s.wake[0] = -1;
+    return true;
+}
+
+static void wake_close(void) { }
+#endif
+
+/* Until input, another thread's wake, a signal, or ms. */
+static void idle(uint32_t ms)
+{
+    struct pollfd p[2] = {
+        { .fd = espix_gfx_event_fd(s.g), .events = POLLIN }, { .fd = s.wake[0], .events = POLLIN },
+    };
+
+    if (p[0].fd < 0) {
+        ms = LV_MIN(ms, BLIND_MAX_MS);
+    }
+    if (s.owed) {
+        ms = LV_MIN(ms, PACE_GIVE_UP_MS);
+    }
+    if (poll(p, 2, (int)ms) <= 0) {
+        return;
+    }
+    if ((p[0].revents & (POLLIN | POLLHUP)) == POLLHUP) {
+        s.closed = true;
+    }
+    if (p[1].revents != 0) {
+        char b[8];
+        while (read(s.wake[0], b, sizeof(b)) > 0) {
+        }
+        __atomic_store_n(&s.woken, false, __ATOMIC_SEQ_CST);     /* after the read: from here on a change is seen by the next turn */
+    }
+}
+
+static bool done(const volatile sig_atomic_t *stop)
+{
+    return s.g == NULL || s.closed || (stop != NULL && *stop);
+}
+
 void lv_espix_run(const volatile sig_atomic_t *stop)
 {
+    const uint32_t max = wake_open() ? IDLE_MAX_MS : BLIND_MAX_MS;
+
     s.closed = false;
-    while (s.g != NULL && !s.closed && (stop == NULL || !*stop)) {
+    while (!done(stop)) {
+        /* Around the screen's lock too, so a thread that renders with lv_lock() takes the two in the same order. */
+        lv_lock();
         input();
         if (s.owed && tick_ms() - s.owed_ms > PACE_GIVE_UP_MS) {
             frame_taken();
@@ -601,13 +720,12 @@ void lv_espix_run(const volatile sig_atomic_t *stop)
         } else if (s.resized) {
             band_resize();
         }
-        uint32_t next = lv_timer_handler();
+        const uint32_t next = lv_timer_handler();
         unlock();
-        if (next > IDLE_MAX_MS) {
-            next = IDLE_MAX_MS;
-        }
-        if (next > 0) {
-            usleep(next * 1000u);
+        lv_unlock();
+        if (next > 0 && !done(stop)) {
+            idle(LV_MIN(next, max));
         }
     }
+    wake_close();
 }

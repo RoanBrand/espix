@@ -112,6 +112,8 @@ a translation:
   turns it into a scancode (SDL derives the keycode and the text) and the
   printable range into UTF-8. The pointer is absolute from a viewer and a delta
   from a local mouse, and RFB's buttons 4 and 5 are the wheel.
+- `SDL_WaitEvent()` sleeps in `poll()` on every window's event descriptor and a
+  pipe that `SDL_PushEvent()` writes to, so an app that waits uses no processor.
 - The close button is `SDL_WINDOWEVENT_CLOSE`; a resize or a maximise is
   `SDL_WINDOWEVENT_RESIZED` then `SIZE_CHANGED`, which makes SDL ask for a new
   framebuffer at the content's new size, and the backend attaches that. An app draws at the renderer's current

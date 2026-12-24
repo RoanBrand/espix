@@ -30,7 +30,8 @@
 #define LV_USE_OS                LV_OS_PTHREAD
 #define LV_DRAW_SW_DRAW_UNIT_CNT 2
 
-#define LV_DEF_REFR_PERIOD 16
+/* A frame every 16 ms: a timer fires on the first of the kernel's 4 ms ticks after its time, and is set a little into one. */
+#define LV_DEF_REFR_PERIOD 14
 
 #define LV_USE_LOG    1
 #define LV_LOG_LEVEL  LV_LOG_LEVEL_WARN

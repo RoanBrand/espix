@@ -92,10 +92,12 @@ int main(int argc, char **argv)
     lv_espix_keypad_create(d);
 
     if (strcmp(demo, "benchmark") == 0) {
+        lv_sysmon_performance_resume(d);
         lv_demo_benchmark_set_end_cb(on_benchmark_end);
         lv_demo_benchmark();
     } else {
         lv_sysmon_hide_performance(d);
+        lv_sysmon_performance_pause(d);
         lv_demo_widgets();
     }
     if (secs > 0) {
