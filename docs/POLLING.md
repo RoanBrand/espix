@@ -1,102 +1,58 @@
-# Polling and sleeps: every place espix waits
+# Polling and sleeps
 
-The rule this is measured against:
+**A consumer blocks on the thing it is waiting for. A timeout is a backstop for a
+notification that could be missed, never the mechanism.** A fixed sleep whose only
+job is to look at a condition again is the thing to remove.
 
-**A consumer should block on the thing it is waiting for. A timeout is a
-backstop for a notification that could be missed, never the mechanism. A fixed
-sleep whose only job is to sample a condition again is the thing to remove.**
+## An app
 
-IDF code is often written the other way -- short sleeps beside a watchdog that
-wants idle time -- so each case is judged on what it is actually waiting for.
+`poll()` waits for all of it at once: sockets, pipes, the terminal, a timeout and
+the window's events (`espix_gfx_event_fd()`), and a signal ends it.
 
-## Convert: a wake source exists, or is cheap to add
+- LVGL's loop (`lv_espix_run()`) sleeps until its next timer or an event. LVGL
+  stops its own timers while nothing changes, and the driver stops the pointer's,
+  so a still window wakes about once a second, the backstop for a stop asked for
+  just before it slept. A change another thread makes under `lv_lock()` wakes it.
+- SDL's `SDL_WaitEvent()` sleeps the same way, and `SDL_PushEvent()` wakes it.
+- A game that draws every frame takes the events once a frame with
+  `espix_gfx_poll_event()`, and needs no wait.
 
-| where | waits for | now | replacement |
-|---|---|---|---|
-| tty_console.c:791 (boot settle) | boot work to finish, then the log to drain | 50 ms poll of espix_kernel_boot_pending + klog echo time | the kernel signals when pending reaches zero, and the flusher signals when it has drained; wait on those |
-| session.c:853 (job stop) | background job tasks to leave | 10 ms poll of the job table | each job task gives a counting semaphore as its last act; wait with the existing deadline |
-| canvas_console.c:334 | the console task to exit | 10 ms poll of s_con.task | the task notifies the waiter before it deletes itself |
-| rfb.c:2194 | the VNC task to exit | 10 ms poll of s_task | same |
-| espix_audio.c:153 and :648 | the audio task to exit | 10 ms poll of s_task | same |
-| espix_audio.c:187 (feed) | the sink to have room | 10 ms delay when write returns 0 | block until the sink signals space |
-| ssh_transport.c:266 and :374 | a socket to become readable / writable | vTaskDelay(1) in the retry loop | block in poll()/select() on the fd with the existing stall timeout |
-| term.c:577 and tty_console read | a key | xQueueReceive with a 100 ms timeout | block on the queue; a stop is a separate notification |
-| abi_gfx.c:295 (app-facing) | an input event | non-blocking queue read, so apps spin | add a blocking espix_gfx_wait_event(g, ev, timeout_ms) beside the poll |
+A wait ends on the first 4 ms tick at or after its time, never before it. A
+`usleep()` under 20 ms is IDF's, which spins for less than a tick.
 
-## Keep: deliberate, or already event-driven with a documented backstop
+## An idle board
 
-| where | why it stays |
-|---|---|
-| klog.c:325 | notify-driven; the 100 ms is the documented backstop for an ISR or a race |
-| ota.c:1110 | notify-driven (GOT_IP); the timeout is the 24 h re-check |
-| usb/host.c:2451 | usb_host_lib_handle_events blocks on the library queue; 50 ms is the backstop for the monitor client, which has its own queue |
-| usb/host.c:2456 | error backoff for a library that is not in a state to be serviced |
-| ssh_auth.c:215 | failed-password rate limit, not a poll |
-| ssh_server.c:607 | accept error backoff, not a poll |
-| tty_console.c:685 | editor error backoff, not a poll |
-| history.c:270 | deliberate pacing |
-| abi_signal.c nanosleep and sigsuspend | these *are* the delivery points; blocking is the point |
-| cmd_text.c:729 (sleep), cmd_sys.c:371 (ps -d), desktop.c:2164 (appdata panel) | the sleep is the requested behaviour |
-| espix_audio.c:563 | the 5 s idle yield kept by R-P4.2 for the SMP tick |
-| wifi.c:318 | uses a timer rather than blocking the event loop -- the right shape already |
-| reaper.c:80 | portMAX_DELAY -- the model to copy |
+What still wakes with nothing to do:
 
-## Shared primitives worth building once
+| task | how often | why |
+|---|---|---|
+| `espix:klog` | 100 ms | a line logged from an interrupt cannot wake it |
+| `espix:vnc` | 500 ms, or 250 with a viewer | its `accept()` or read looks for a stop; a change to the screen wakes it |
+| `espix:desktop` | 1 s | backstop |
+| `usb:dev` | 5 s | backstop for a missed attach |
+| the update check | 15 min | the daily check, and a route that was already up |
 
-1. **Task-exit notification.** Four sites hand-roll "wait for the task to clear
-   its own handle". One helper -- the exiting task notifies, the waiter blocks
-   on a binary semaphore or a task notification -- replaces all four.
-2. **Session key bit.** A per-session event group with FINISH and KEY turns the
-   three UI waits (cmd_run, top, and later Ctrl-Z) into blocking waits.
-3. **The audio ring.** The sink should signal space rather than the producer
-   sleeping and retrying.
-4. **A blocking gfx event wait**, published for apps.
+## Waits that look again
 
-## esp_event as a bus
+Each lasts only as long as the operation it is part of:
 
-IDF's event loop is *already* created in every espix build (espix_time, espix_net
-and espix_ota each call esp_event_loop_create_default(); the first wins), so an
-espix event base costs a queue and heap, not another task.
+| where | waits for | every |
+|---|---|---|
+| `espix_audio.c`, `feed_ex()` and `feed()` | the sink or the ring to take more | 10 ms |
+| `espix_audio.c`, `espix_bt.c`: closing a stream | what is queued to play out | 10 ms |
+| `espix_bt.c`, `rssi_wait()` | the radio's answer | 10 ms |
+| `ssh_transport.c`, `write_all()` | a peer that stopped reading, 15 s at most | a tick |
+| `abi_gfx.c`, `win_begin()` | the desktop's copy of a window to finish | a tick |
+| `proc.c`, `kill` | a filesystem call, a pipe or the allocator to let go | a tick |
 
-It is the right tool for a **state broadcast with several independent
-consumers** -- and the wrong one for a single waiter, which wants a semaphore or
-a task notification (a default-loop handler must not block, so it cannot be the
-thing that waits).
+Pauses that are the behaviour asked for are not in it: a failed password's delay,
+`sleep`, `top`'s frame, `history`'s pacing, and the back-off after an error.
 
-Today the multi-consumer cases are all IDF's already (WiFi/IP events, which
-espix_net consumes). The candidates here are one-consumer each: boot-settled
-(the console), USB hotplug (the monitor), net-up (SSH, SNTP, OTA -- already
-event-sourced). So: build the direct primitives now, and reach for esp_event
-when a third subsystem needs to observe the same state (power, services, a
-reclaimer), rather than to move these.
+## What to wake with
 
-## Outcome
-
-**Converted:** item 1 (task-exit notification, three modules), item 3 (boot
-barrier and log flusher), item 4 (job-stop), and the read half of item 5 --
-the per-connection reader task, which is also the SSH task split the roadmap
-entry asked for. Item 2 (R-P8.7): the foreground wait blocks on the second notification the
-deferral asked for -- index 1, which a child's exit or stop sends its shell; ^C
-and ^Z are the session's tty's, which signals the job itself. Stdin is that tty
-on every transport, so a read and a select on it block, and top's frame slice
-is espix_proc_sleep().
-
-**Deferred, with the reason:**
-
-- **Item 6, the gfx wait.** espix_gfx_poll_event is poll-shaped and an
-  event-driven app would spin, but the two apps that exist (plasma, doom)
-  animate and must poll once per frame; a blocking wait is for the first app
-  that redraws only on input.
-
-**Kept, with the reason written down:**
-
-- **Item 6, the audio ring.** espix_bt_audio_write() already blocks in
-  xStreamBufferSend (20 ms); feed()'s 10 ms delay is the retry after that
-  timeout, not a poll of an idle resource.
-- **Item 5, the write half.** write_all()'s EAGAIN retry fires only when a peer
-  has stopped draining, and its 15 s bound is deliberate.
-- **term's 100 ms queue read.** The bound is what lets a stop be noticed while
-  the queue is being waited on.
-- klog and OTA (notify plus backstop), the USB library's own blocking call,
-  the error backoffs, the rate limit, pacing, and the sleep-family delivery
-  points -- as the keep table above says.
+- **A task's end**: `espix_task_exit_*`, which the task gives as its last act.
+- **A child's end or stop**: notification index 1, which wakes its shell.
+- **Records for an app**: a pipe whose writing end is the kernel's
+  (`espix_kpipe_*`), which the app polls and reads.
+- **A state several parts watch** (Wi-Fi, an address): IDF's default event loop.
+  Its handlers may not block, so it is not for a single waiter.

@@ -25,7 +25,7 @@ assert_contains "and the text is there" "rc=0" "$draw_out"
 
 if [ "$ESPIX_TARGET" = esp32s31 ]; then
     lv_line=$(dev_run "$LVT dl" | grep "/lib/liblvgl.so.9 at")
-    assert_contains "liblvgl.so is loaded by name, in the libraries' window" "/lib/liblvgl.so.9 at 0x6" "$lv_line"
+    assert_contains "liblvgl.so is loaded by name, in the libraries' window" "/lib/liblvgl.so.9 at 0x7" "$lv_line"
 fi
 loads_before=$(lv_loads)
 dev_once "$LVT hold 4" > "$LV_DIR/hold" 2>&1 & lv_holder=$!

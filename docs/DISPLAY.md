@@ -157,9 +157,8 @@ channel per connection, so a forward and a shell cannot share one.
   the destination (`read_carry()`), and a resize keeps the pixels being read
   until it ends (`espix_canvas_read_begin`).
 - **What wakes it.** A viewer keeps one `FramebufferUpdateRequest` outstanding,
-  and the server holds it rather than answering empty. So a change from another
-  task waits for the loop's receive timeout: 10 ms while an update is owed, 250
-  ms while none is.
+  and the server holds it rather than answering empty. While one is owed, a
+  change to the canvas wakes the loop through an eventfd.
 - **A viewer's buffers outlive it.** A row, a ZRLE tile and a 64 KB output
   buffer stay allocated for the next viewer, and go with `vnc stop` or a canvas
   resize, so a reconnect works on an S3 whose PSRAM an app has fragmented.
