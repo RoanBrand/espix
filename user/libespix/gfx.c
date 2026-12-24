@@ -12,6 +12,7 @@ struct espix_gfx {
     long                 handle;
     bool                 window;
     bool                 resized;       /* the window's size changed: a new screen surface */
+    long                 events;        /* the descriptor its events come on, or 0 before it is asked for */
     espix_gfx_surface_t *screen;
 };
 
@@ -195,10 +196,22 @@ void espix_gfx_attach(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y
     }
 }
 
+int espix_gfx_event_fd(espix_gfx_t *g)
+{
+    if (g == NULL) {
+        return -1;
+    }
+    if (g->events <= 0) {
+        g->events = espix_sys1(ESPIX_SYS_GFX_EVENTS, g->handle);
+    }
+    return (g->events > 0) ? (int)g->events : -1;
+}
+
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
 {
     struct espix_input u;
-    if (g == NULL || ev == NULL || espix_sys2(ESPIX_SYS_GFX_POLL, g->handle, &u) <= 0) {
+    const int fd = espix_gfx_event_fd(g);
+    if (fd < 0 || ev == NULL || espix_sys3(ESPIX_SYS_READ, fd, &u, sizeof(u)) != sizeof(u)) {
         return false;
     }
     *ev = (espix_input_event_t){

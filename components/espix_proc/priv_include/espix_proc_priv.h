@@ -809,6 +809,22 @@ short     espix_pipe_events(int fd);
 /* A second descriptor for the same end. */
 int       espix_pipe_dup(int fd);
 
+/*
+ * A pipe whose writing end is the kernel's, for records an app polls for and reads: a window's
+ * events. `at` is where the kernel keeps it, so one task may close it while another writes.
+ * A record goes in whole or, with no room, not at all; none of these waits.
+ */
+typedef struct espix_pipe espix_pipe_t;
+bool espix_kpipe_open(espix_pipe_t **at);
+void espix_kpipe_close(espix_pipe_t **at);      /* its reader then finds the end */
+/* A kernel descriptor on the reading end, non-blocking; -1 with errno. */
+int  espix_kpipe_fd(espix_pipe_t *const *at);
+/* *end, unless NULL, is where the stream then ends, for espix_kpipe_read_to(). */
+bool espix_kpipe_put(espix_pipe_t *const *at, const void *rec, size_t len, uint32_t *end);
+bool espix_kpipe_get(espix_pipe_t *const *at, void *rec, size_t len);
+/* Whether the stream has been read as far as end. */
+bool espix_kpipe_read_to(espix_pipe_t *const *at, uint32_t end);
+
 /* True once this state means the process is over. */
 bool espix_proc_state_is_finished(espix_proc_state_t s);
 

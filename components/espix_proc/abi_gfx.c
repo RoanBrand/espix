@@ -3,8 +3,8 @@
  *
  * The implementation is thin on purpose: it is the display service's owner
  * model with a poll-shaped face on it. A game wants a framebuffer and the keys,
- * not callbacks, so the owner's input callback pushes into a queue the app
- * drains once a frame.
+ * not callbacks, so the owner's input callback writes into a pipe, which the app
+ * drains once a frame or sleeps on in poll() beside its sockets and timers.
  *
  * One static handle, not one per app, and that is deliberate. The display keeps
  * a pointer to the screen it was handed, and an app's heap does not outlive it:
@@ -20,7 +20,6 @@
 #include <termios.h>
 
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
@@ -34,15 +33,16 @@
 #include "espix_kernel.h"
 #include "espix_proc.h"
 #include "espix_proc_priv.h"
+#include "espix_syscall.h"
 #include "espix_tty.h"
+#include "umode_sys.h"
 
 #define TAG "gfx"
 
-#define GFX_EVENTS 32
-
 struct espix_gfx {
     espix_screen_t screen;      /* what the display calls; see the note above */
-    QueueHandle_t  events;
+    espix_pipe_t  *events;      /* struct espix_input after struct espix_input */
+    int            events_fd;   /* the app's descriptor on them, or -1 */
     bool           open;
     bool           canvas_locked;
     espix_pid_t    lock_pid;    /* who holds the canvas; see espix_gfx_recover() */
@@ -50,11 +50,11 @@ struct espix_gfx {
     espix_tty_t   *tty;         /* the terminal it was started from, held; NULL for none */
     bool           ctrl;        /* a Control key is down */
     espix_gfx_win_t *win;       /* this handle's window; NULL for the screen */
-    /* Pacing: what was presented as of canvas seq frame_seq waits to be taken (frame_owed), and a
-     * FRAME is in the queue (frame_queued) -- one at a time, so they never crowd the keys out. */
+    /* Pacing: what was presented as of canvas seq frame_seq waits to be taken (frame_owed). The last
+     * FRAME ends at frame_end: another only once it is read, so they never crowd the keys out. */
     uint32_t       frame_seq;
+    uint32_t       frame_end;
     bool           frame_owed;
-    bool           frame_queued;
 };
 
 struct espix_gfx_surface {
@@ -113,6 +113,7 @@ void espix_gfx_gone(espix_pid_t pid)
 {
     /* Killed, crashed or hung up without closing: the screen and windows go as a close would. */
     if (s_gfx.owner == pid) {
+        s_gfx.events_fd = -1;       /* its descriptors have gone already */
         espix_gfx_close(&s_gfx);
     }
     for (espix_gfx_win_t *c; (c = win_of(pid)) != NULL;) {
@@ -163,8 +164,17 @@ static bool to_terminal(struct espix_gfx *g, uint32_t keysym)
     return true;
 }
 
-/* Runs in whoever posted the input -- the RFB connection task. Never blocks: a
- * full queue drops the event rather than stalling the viewer. */
+/* Dropped when the app has left 4 KB of them unread. */
+static bool event_put(struct espix_gfx *g, const espix_input_event_t *ev, uint32_t *end)
+{
+    const struct espix_input u = {
+        .kind = ev->kind, .x = ev->x, .y = ev->y, .buttons = ev->buttons, .keysym = ev->keysym, .down = ev->down,
+    };
+    return espix_kpipe_put(&g->events, &u, sizeof(u), end);
+}
+
+/* Runs in whoever posted the input -- the RFB connection task. Never blocks: an
+ * app that does not read loses the event rather than stalling the viewer. */
 static void gfx_input(void *ctx, const espix_input_event_t *ev)
 {
     struct espix_gfx *g = ctx;
@@ -176,9 +186,7 @@ static void gfx_input(void *ctx, const espix_input_event_t *ev)
             return;
         }
     }
-    if (g->events != NULL) {
-        (void)xQueueSend(g->events, ev, 0);
-    }
+    (void)event_put(g, ev, NULL);
 }
 
 /*
@@ -203,14 +211,6 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
         return NULL;            /* no display up: nothing to draw on */
     }
 
-    if (s_gfx.events == NULL) {
-        s_gfx.events = xQueueCreate(GFX_EVENTS, sizeof(espix_input_event_t));
-        if (s_gfx.events == NULL) {
-            return NULL;
-        }
-    }
-    xQueueReset(s_gfx.events);
-
     s_gfx.screen = (espix_screen_t){
         .name    = "app",
         .input   = gfx_input,
@@ -225,6 +225,11 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
     if (espix_display_claim(&s_gfx.screen) != ESP_OK) {
         return NULL;
     }
+    espix_kpipe_close(&s_gfx.events);       /* an app's that opened twice */
+    if (!espix_kpipe_open(&s_gfx.events)) {
+        espix_display_release(&s_gfx.screen);
+        return NULL;
+    }
     espix_tty_t *const tty = espix_proc_std_tty();
 
     if (s_gfx.tty != NULL) {
@@ -234,7 +239,8 @@ espix_gfx_t *espix_gfx_open_mode(int full_w, int full_h)
     s_gfx.owner        = espix_proc_self_pid();
     s_gfx.ctrl         = false;
     s_gfx.frame_owed   = false;
-    s_gfx.frame_queued = false;
+    s_gfx.frame_end    = 0;
+    s_gfx.events_fd    = -1;
     s_gfx.open         = true;
     return &s_gfx;
 }
@@ -278,20 +284,15 @@ static espix_gfx_win_t      *s_wins;
 /* A FRAME for g once what it presented has been taken. */
 static void frame_check(struct espix_gfx *g)
 {
-    bool send = false;
-
     taskENTER_CRITICAL(&s_win_mux);
-    if (g->frame_owed && espix_display_frame_taken(g->frame_seq)) {
-        g->frame_owed   = false;
-        send            = !g->frame_queued;
-        g->frame_queued = true;
+    const bool taken = g->frame_owed && espix_display_frame_taken(g->frame_seq);
+    if (taken) {
+        g->frame_owed = false;
     }
     taskEXIT_CRITICAL(&s_win_mux);
-    if (send) {
+    if (taken && espix_kpipe_read_to(&g->events, g->frame_end)) {
         const espix_input_event_t ev = { .kind = ESPIX_INPUT_FRAME };
-        if (g->events == NULL || xQueueSend(g->events, &ev, 0) != pdTRUE) {
-            g->frame_queued = false;
-        }
+        (void)event_put(g, &ev, &g->frame_end);
     }
 }
 
@@ -366,7 +367,7 @@ static espix_gfx_win_t *win_of(espix_pid_t pid)
 static void win_event(espix_gfx_win_t *c, espix_input_kind_t kind)
 {
     const espix_input_event_t ev = { .kind = kind };
-    (void)xQueueSend(c->g.events, &ev, 0);
+    (void)event_put(&c->g, &ev, NULL);
 }
 
 /* The app takes its buffer, once the WM is not copying from it. */
@@ -475,11 +476,11 @@ static espix_gfx_win_t *win_open(const char *title, int w, int h, unsigned flags
     if (c == NULL) {
         return NULL;
     }
-    c->g.events = xQueueCreate(GFX_EVENTS, sizeof(espix_input_event_t));
-    if (c->g.events == NULL) {
+    if (!espix_kpipe_open(&c->g.events)) {
         free(c);
         return NULL;
     }
+    c->g.events_fd = -1;
     const espix_proc_slot_t *self = espix_proc_self();
     if (title == NULL) {
         title = (self != NULL) ? self->info.name : "app";
@@ -538,7 +539,7 @@ static void win_close(espix_gfx_win_t *c)
     }
     espix_surface_free(c->buf);
     espix_surface_free(c->next_buf);
-    vQueueDelete(c->g.events);
+    espix_kpipe_close(&c->g.events);
     if (c->g.tty != NULL) {
         espix_tty_put(c->g.tty);
     }
@@ -663,7 +664,7 @@ bool espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
     if (c->attached) {
         /* The app draws its own surfaces: it is told, and attaches one at the new size. */
         const espix_input_event_t ev = { .kind = ESPIX_INPUT_RESIZE, .x = (int16_t)w, .y = (int16_t)h };
-        (void)xQueueSend(c->g.events, &ev, 0);
+        (void)event_put(&c->g, &ev, NULL);
         return true;
     }
     espix_surface_t *nb = espix_surface_new(w, h);
@@ -697,7 +698,7 @@ bool espix_gfx_win_resize(espix_gfx_win_t *c, int w, int h)
     espix_surface_free(stale);
 
     const espix_input_event_t ev = { .kind = ESPIX_INPUT_RESIZE, .x = (int16_t)w, .y = (int16_t)h };
-    (void)xQueueSend(c->g.events, &ev, 0);
+    (void)event_put(&c->g, &ev, NULL);
     return true;
 }
 
@@ -735,11 +736,15 @@ void espix_gfx_close(espix_gfx_t *g)
     if (g == NULL || !g->open) {
         return;
     }
+    if (g->events_fd >= 0 && g->owner == espix_proc_self_pid()) {
+        um_fd_close(espix_posix_thread_of(espix_proc_self())->proc, (uint32_t)g->events_fd);
+    }
     if (g->win != NULL) {
         win_close(g->win);
         return;
     }
     espix_display_release(&g->screen);
+    espix_kpipe_close(&g->events);
     g->open = false;
     if (g->tty != NULL) {
         espix_tty_put(g->tty);
@@ -1021,14 +1026,33 @@ void espix_gfx_size(espix_gfx_t *g, int *w, int *h)
     }
 }
 
+int espix_gfx_event_fd(espix_gfx_t *g)
+{
+    espix_um_thread_t *const t = espix_posix_thread_of(espix_proc_self());
+
+    /* The screen's handle may be another app's by now, and the number one of its descriptors. */
+    if (g == NULL || !g->open || t == NULL || g->owner != espix_proc_self_pid()) {
+        return -1;
+    }
+    if (g->events_fd < 0) {
+        const int kfd = espix_kpipe_fd(&g->events);
+        const int32_t fd = (kfd >= 0) ? um_fd_add(t->proc, kfd, true) : -1;
+        g->events_fd = (fd >= 0) ? (int)fd : -1;
+    }
+    return g->events_fd;
+}
+
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev)
 {
-    if (g == NULL || ev == NULL || g->events == NULL || xQueueReceive(g->events, ev, 0) != pdTRUE) {
+    struct espix_input u;
+
+    if (g == NULL || ev == NULL || !espix_kpipe_get(&g->events, &u, sizeof(u))) {
         return false;
     }
-    if (ev->kind == ESPIX_INPUT_FRAME) {
-        g->frame_queued = false;
-    }
+    *ev = (espix_input_event_t){
+        .kind = (espix_input_kind_t)u.kind, .x = u.x, .y = u.y,
+        .buttons = (uint8_t)u.buttons, .keysym = u.keysym, .down = u.down != 0,
+    };
     return true;
 }
 
@@ -1053,6 +1077,7 @@ static esp_elf_symbol_table_t s_gfx_syms[] = {
     ESP_ELFSYM_EXPORT(espix_gfx_present_surface_rect),
     ESP_ELFSYM_EXPORT(espix_gfx_attach),
     ESP_ELFSYM_EXPORT(espix_gfx_poll_event),
+    ESP_ELFSYM_EXPORT(espix_gfx_event_fd),
     /* A key arrives as a keysym; this is how an app turns it into a character. */
     ESP_ELFSYM_EXPORT(espix_keysym_char),
     ESP_ELFSYM_END

@@ -2807,6 +2807,25 @@ static int now_ms(void)
     return (int)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
+/* Asleep until a window has an event or it is `at`, on nothing else: an event that wakes no one is a check that fails. */
+static void gfx_sleep(espix_gfx_t *const *g, int n, int at)
+{
+    struct pollfd p[2];
+    for (int i = 0; i < n; i++) {
+        p[i] = (struct pollfd){ .fd = (g[i] != NULL) ? espix_gfx_event_fd(g[i]) : -1, .events = POLLIN };
+    }
+    const int left = at - now_ms();
+    const struct timespec ts = { left / 1000, (left % 1000) * 1000000L };
+    sigset_t term, old;
+    sigemptyset(&term);
+    sigaddset(&term, SIGTERM);
+    sigprocmask(SIG_BLOCK, &term, &old);
+    if (left > 0 && !s_stop) {
+        (void)ppoll(p, (nfds_t)n, &ts, &old);
+    }
+    sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
 /* Two halves, so a pixel either side of the middle shows what width the app last drew at. */
 static void gfx_halves(espix_gfx_t *g)
 {
@@ -2870,7 +2889,9 @@ static int gfx_two(int w, int h, int secs)
                 dirty[i] = false;
             }
         }
-        usleep(5000);
+        if (open > 0) {
+            gfx_sleep(g, 2, end);
+        }
     }
     printf("gfx: end with %d open\n", open);
     espix_gfx_close(g[0]);
@@ -2954,7 +2975,9 @@ static int cmd_gfx_attach(const char *how, int w, int h, int secs)
                 why = "close";
             }
         }
-        usleep(5000);
+        if (why[0] == 't') {
+            gfx_sleep(&g, 1, end);
+        }
     }
     printf("gfx: end by %s\n", s_stop ? "SIGTERM" : why);
     espix_gfx_surface_free(s);
@@ -3058,7 +3081,9 @@ static int cmd_gfx(int argc, char **argv)
             gfx_wave(g, s, frames++);
             last = now_ms();
         }
-        usleep(5000);
+        if (why[0] == 't') {
+            gfx_sleep(&g, 1, win ? end : last + 20);
+        }
     }
     printf("gfx: end by %s, %d frames, %d taken\n", s_stop ? "SIGTERM" : why, frames, taken);
     espix_gfx_surface_free(s);

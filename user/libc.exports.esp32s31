@@ -546,6 +546,7 @@ espix_audio_stream_volume
 espix_audio_stream_write
 espix_gfx_attach
 espix_gfx_close
+espix_gfx_event_fd
 espix_gfx_is_window
 espix_gfx_lock
 espix_gfx_open

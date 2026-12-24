@@ -266,22 +266,15 @@ int32_t um_sys_gfx_attach(um_call_t *c)
     return ok ? 0 : -ENODEV;
 }
 
-int32_t um_sys_gfx_poll(um_call_t *c)
+int32_t um_sys_gfx_events(um_call_t *c)
 {
-    espix_um_obj_t     *g = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
-    espix_input_event_t ev;
-    const bool          got = g != NULL && espix_gfx_poll_event(g->obj, &ev);
-    if (g != NULL) {
-        obj_put(c->p, g);
+    espix_um_obj_t *g = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_GFX);
+    if (g == NULL) {
+        return -EBADF;
     }
-    if (!got) {
-        return (g == NULL) ? -EBADF : 0;
-    }
-    const struct espix_input u = {
-        .kind = ev.kind, .x = ev.x, .y = ev.y, .buttons = ev.buttons, .keysym = ev.keysym, .down = ev.down,
-    };
-    const int32_t r = espix_um_copyout(c->p->as, c->a[1], &u, sizeof(u));
-    return (r < 0) ? r : 1;
+    const int fd = espix_gfx_event_fd(g->obj);
+    obj_put(c->p, g);
+    return (fd >= 0) ? fd : -EMFILE;
 }
 
 /* ------------------------------------------------------------------ */

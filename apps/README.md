@@ -184,8 +184,10 @@ render surface, and a queue of input events. An app claims the screen with
 `espix_gfx_open()`, draws into the framebuffer from
 `espix_gfx_lock()` -- or into a surface and `espix_gfx_present_surface()`,
 which the PPA scales -- presents, and drains `espix_gfx_poll_event()` once a
-frame. `espix_gfx_close()` gives the screen back. `apps/plasma` is the worked
-example.
+frame. An app that draws only when something happens sleeps instead, in `poll()`
+on `espix_gfx_event_fd()`, beside its sockets and timeouts
+([POLLING.md](../docs/POLLING.md)). `espix_gfx_close()` gives the screen back.
+`apps/plasma` is the worked example.
 
 `espix_gfx_open_mode(w, h)` is the same claim with the app's video mode: the
 canvas it wants to itself while it owns the screen. `espix_gfx_open()` is

@@ -41,6 +41,9 @@ espix_um_fd_t *um_fd_get(espix_um_proc_t *p, uint32_t fd);
 /* e into the lowest free number from `from`; the number, or -EMFILE. */
 int um_fd_install(espix_um_proc_t *p, const espix_um_fd_t *e, uint32_t from);
 int um_fd_release(espix_um_fd_t *e);
+/* A kernel descriptor into the table, closed if there is no room; and one out of it, closed. */
+int32_t um_fd_add(espix_um_proc_t *p, int kfd, bool cloexec);
+int um_fd_close(espix_um_proc_t *p, uint32_t fd);
 
 /* Sockets (umode_net.c): read, write and fcntl on descriptor fd, and a descriptor's reference dropped. */
 int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len);
@@ -82,7 +85,7 @@ UM_NET_SYS_DECL_(gfx_surface_fmt)
 UM_NET_SYS_DECL_(gfx_free)
 UM_NET_SYS_DECL_(gfx_present)
 UM_NET_SYS_DECL_(gfx_attach)
-UM_NET_SYS_DECL_(gfx_poll)
+UM_NET_SYS_DECL_(gfx_events)
 UM_NET_SYS_DECL_(gfx_window)
 UM_NET_SYS_DECL_(gfx_hints)
 UM_NET_SYS_DECL_(audio_open)

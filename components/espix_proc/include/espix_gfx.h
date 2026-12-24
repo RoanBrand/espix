@@ -168,7 +168,8 @@ void espix_gfx_attach(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y
 
 /*
  * One pending event, or false when there is none. Never blocks: a game loop
- * polls this once a frame and gets on with drawing.
+ * polls this once a frame and gets on with drawing. An app that draws only when
+ * something happens sleeps on espix_gfx_event_fd() instead.
  *
  * POINTER events carry absolute canvas coordinates and the button mask; MOTION
  * carries a delta; KEY carries an X11 keysym (see espix_keysym_char() for the
@@ -181,6 +182,15 @@ void espix_gfx_attach(espix_gfx_t *g, const espix_gfx_surface_t *s, int x, int y
  * a time, so an app that ignores them loses no other events.
  */
 bool espix_gfx_poll_event(espix_gfx_t *g, espix_input_event_t *ev);
+
+/*
+ * A descriptor that is readable while events wait, for poll() or select() beside
+ * the app's sockets, pipes and timeouts, as a Wayland or X11 connection's is. Take
+ * the events with espix_gfx_poll_event(), until it says there are none. The same
+ * one every time; it closes with g, so the app neither reads nor closes it. -1
+ * when the process has no descriptor to spare.
+ */
+int espix_gfx_event_fd(espix_gfx_t *g);
 
 #ifdef __cplusplus
 }

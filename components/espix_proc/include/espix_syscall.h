@@ -141,12 +141,12 @@
     X(GFX_FREE,               gfx_free,                2060)  /* (handle): its pixels are unmapped */ \
     X(GFX_PRESENT,            gfx_present,             2061)  /* (gfx, surface, x, y, w, h): w 0 scales it to fill the screen */ \
     X(GFX_ATTACH,             gfx_attach,              2062)  /* (gfx, surface, x, y, w, h): the window shows the surface; w 0 for all of it */ \
-    X(GFX_POLL,               gfx_poll,                2063)  /* (gfx, struct espix_input *): 1 with an event, 0 without */ \
     X(GFX_HINTS,              gfx_hints,               2064)  /* (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none */ \
     X(AUDIO_OPEN,             audio_open,              2065)  /* (const struct espix_audio_fmt *): a handle */ \
     X(AUDIO_WRITE,            audio_write,             2066)  /* (handle, buf, len): bytes taken, blocking while the ring is full */ \
     X(AUDIO_CTL,              audio_ctl,               2067)  /* (handle, ESPIX_AUDIO_*, arg) */ \
-    X(AUDIO_CLOSE,            audio_close,             2068)  /* (handle): what is queued plays out */
+    X(AUDIO_CLOSE,            audio_close,             2068)  /* (handle): what is queued plays out */ \
+    X(GFX_EVENTS,             gfx_events,              2069)  /* (gfx): a descriptor to poll and read struct espix_input from; it closes with gfx */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 

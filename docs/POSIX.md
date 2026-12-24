@@ -312,10 +312,10 @@ price of re-merging ~58 KB of core code at every IDF upgrade.
 | `gfx_free` | 2060 | espix's own | (handle): its pixels are unmapped |
 | `gfx_present` | 2061 | espix's own | (gfx, surface, x, y, w, h): w 0 scales it to fill the screen |
 | `gfx_attach` | 2062 | espix's own | (gfx, surface, x, y, w, h): the window shows the surface; w 0 for all of it |
-| `gfx_poll` | 2063 | espix's own | (gfx, struct espix_input *): 1 with an event, 0 without |
 | `gfx_hints` | 2064 | espix's own | (gfx, min_w, min_h, max_w, max_h): the window's size limits, 0 for none |
 | `audio_open` | 2065 | espix's own | (const struct espix_audio_fmt *): a handle |
 | `audio_write` | 2066 | espix's own | (handle, buf, len): bytes taken, blocking while the ring is full |
 | `audio_ctl` | 2067 | espix's own | (handle, ESPIX_AUDIO_*, arg) |
 | `audio_close` | 2068 | espix's own | (handle): what is queued plays out |
+| `gfx_events` | 2069 | espix's own | (gfx): a descriptor to poll and read struct espix_input from; it closes with gfx |
 <!-- syscalls.py: end -->

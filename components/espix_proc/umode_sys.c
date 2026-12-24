@@ -119,6 +119,25 @@ int um_fd_release(espix_um_fd_t *e)
     return r;
 }
 
+int32_t um_fd_add(espix_um_proc_t *p, int kfd, bool cloexec)
+{
+    espix_um_fd_t e;
+    int32_t n = file_entry(kfd, cloexec, &e);
+    if (n == 0 && (n = um_fd_install(p, &e, 0)) < 0) {
+        um_fd_release(&e);
+    }
+    return n;
+}
+
+int um_fd_close(espix_um_proc_t *p, uint32_t fd)
+{
+    if (um_fd_get(p, fd) == NULL) {
+        return -EBADF;
+    }
+    espix_um_fd_t e = fd_take(p, fd);
+    return um_fd_release(&e);
+}
+
 /* The session's stream behind std descriptor i: the process's own, or the console's, never one routed back through the table. */
 FILE *um_std_stream(const um_call_t *c, int i)
 {
@@ -843,11 +862,7 @@ static int32_t um_sys_uname(um_call_t *c)
 
 static int32_t um_sys_close(um_call_t *c)
 {
-    if (um_fd_get(c->p, c->a[0]) == NULL) {
-        return -EBADF;
-    }
-    espix_um_fd_t e = fd_take(c->p, c->a[0]);
-    return um_fd_release(&e);
+    return um_fd_close(c->p, c->a[0]);
 }
 
 static int32_t um_sys_llseek(um_call_t *c)
@@ -1659,24 +1674,12 @@ static int32_t um_sys_pipe2(um_call_t *c)
     if (espix_pipe(k, lx_open_in(flags & LX_O_NONBLOCK)) != 0) {
         return -errno;
     }
-    int32_t n[2] = { -1, -1 };
-    for (int i = 0; i < 2; i++) {
-        espix_um_fd_t e;
-        n[i] = file_entry(k[i], (flags & LX_O_CLOEXEC) != 0, &e);
-        if (n[i] == 0) {
-            n[i] = um_fd_install(c->p, &e, 0);
-            if (n[i] < 0) {
-                um_fd_release(&e);
-            }
-        }
-    }
-    int32_t r = (n[0] < 0) ? n[0] : (n[1] < 0) ? n[1] : espix_um_copyout(c->p->as, c->a[0], n, sizeof(n));
-    if (r != 0) {
-        for (int i = 0; i < 2; i++) {
-            if (n[i] >= 0) {
-                espix_um_fd_t e = fd_take(c->p, (uint32_t)n[i]);
-                um_fd_release(&e);
-            }
+    const bool cloexec = (flags & LX_O_CLOEXEC) != 0;
+    const int32_t n[2] = { um_fd_add(c->p, k[0], cloexec), um_fd_add(c->p, k[1], cloexec) };
+    const int32_t r = (n[0] < 0) ? n[0] : (n[1] < 0) ? n[1] : espix_um_copyout(c->p->as, c->a[0], n, sizeof(n));
+    for (int i = 0; r != 0 && i < 2; i++) {
+        if (n[i] >= 0) {
+            (void)um_fd_close(c->p, (uint32_t)n[i]);
         }
     }
     return r;
@@ -2162,7 +2165,7 @@ static int32_t um_sys_sysinfo(um_call_t *c)
     X(SCHED_SETPARAM, sched_setparam) X(SCHED_SETSCHEDULER, sched_setscheduler) \
     X(SCHED_GETPARAM, sched_getparam) X(SCHED_GETSCHEDULER, sched_getscheduler) \
     X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) \
-    X(GFX_FREE, gfx_free) X(GFX_PRESENT, gfx_present) X(GFX_ATTACH, gfx_attach) X(GFX_POLL, gfx_poll) \
+    X(GFX_FREE, gfx_free) X(GFX_PRESENT, gfx_present) X(GFX_ATTACH, gfx_attach) X(GFX_EVENTS, gfx_events) \
     X(GFX_WINDOW, gfx_window) X(GFX_HINTS, gfx_hints) X(AUDIO_OPEN, audio_open) X(AUDIO_WRITE, audio_write) \
     X(AUDIO_CTL, audio_ctl) X(AUDIO_CLOSE, audio_close)
 
