@@ -446,6 +446,7 @@ fi
 
 assert_contains "sigaction's siginfo, mask and reset; sigsuspend; pthread_sigmask" \
     "siginfo 1, deferred 1, reset 1, sigsuspend 1, pthread_sigmask 1" "$(dev_run "$APP sig action")"
+assert_contains "a caught signal ends a read, or with SA_RESTART does not" "ended 1, went on 1" "$(dev_run "$APP sig restart")"
 if [ "$ESPIX_TARGET" = esp32s31 ]; then
     assert_contains "pthread_kill reaches its thread, with signal 40, on its alternate stack" \
         "sigthread: kill 0, signal 40, in that thread 1, sigaltstack 0, on it 1" "$(dev_run "$APP sig thread")"

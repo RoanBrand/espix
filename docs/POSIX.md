@@ -33,7 +33,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | `ps`, `top` | **yes** | live CPU and memory, per core |
 | Stop a running command — Ctrl-C, `kill` | **yes** | a command is a process like an app; Ctrl-C is SIGINT to the foreground job's group; `kill` asks, then insists |
 | Process tree — `$$`, `$!`, `getppid`, `getpgrp`, `getsid`, `kill -<pgid>`, `killpg` | **yes** | a shell is a process and its apps' parent; each job is its own group |
-| Signals and handlers — `signal()`, `kill -9`, `-STOP`/`-CONT` | **yes** | Linux's numbers, with `sigaction`'s mask and flags, `sigsuspend` and `pthread_sigmask`; an M-mode app takes them when it calls in, under one mask per process, and a U-mode app (S31) at any instruction, with per-thread masks and `SA_RESTART` |
+| Signals and handlers — `signal()`, `kill -9`, `-STOP`/`-CONT` | **yes** | Linux's numbers, with `sigaction`'s mask and flags, `sigsuspend` and `pthread_sigmask`; an M-mode app takes them when it calls in, under one mask per process, and a U-mode app (S31) at any instruction, with per-thread masks. A caught signal ends a blocking call with `EINTR` unless it has `SA_RESTART` |
 | `kill -l`, `ps` showing `T` for stopped | **yes** | |
 | A crashing app not taking the system down | **yes** | a fault ends the app with 128 + its signal, or runs its handler, in both modes and on both targets; what it wrote before the fault, a lock it held in the kernel and a blown stack are not undone ([crash handling](../README.md#crash-handling-and-isolation)) |
 | `sed` | **planned** | |

@@ -361,8 +361,9 @@ bool espix_sigcheck(void);
 /*
  * espix_sigcheck() for a stdio read callback, which runs inside fgets() with
  * the FILE's lock held: handlers run, but a signal that would terminate is left
- * pending for the next delivery point. True when the read should end, as at
- * EOF: the process was asked to stop, or such a signal is waiting.
+ * pending for the next delivery point. True when the read should end: the
+ * process was asked to stop, such a signal is waiting, or a handler without
+ * SA_RESTART ran.
  */
 bool espix_sigcheck_io(void);
 

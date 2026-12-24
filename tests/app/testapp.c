@@ -1020,6 +1020,40 @@ static int sig_action(void)
     return (info && deferred && reset && suspend && pmask) ? 0 : 1;
 }
 
+static int s_restart_fd = -1;
+
+static void on_restart(int sig)
+{
+    (void)sig;
+    if (s_restart_fd >= 0) {
+        (void)!write(s_restart_fd, "x", 1);
+    }
+}
+
+/* A caught signal ends a read with EINTR; with SA_RESTART the read goes on, here to what the handler wrote. */
+static int sig_restart(void)
+{
+    const struct itimerval soon = { .it_value.tv_usec = 100000 };
+    struct sigaction act = { .sa_handler = on_restart };
+    int p[2];
+    char c;
+
+    sigemptyset(&act.sa_mask);
+    if (pipe(p) != 0) {
+        return 1;
+    }
+    sigaction(SIGALRM, &act, NULL);
+    setitimer(ITIMER_REAL, &soon, NULL);
+    const bool ended = read(p[0], &c, 1) == -1 && errno == EINTR;
+    act.sa_flags = SA_RESTART;
+    s_restart_fd = p[1];
+    sigaction(SIGALRM, &act, NULL);
+    setitimer(ITIMER_REAL, &soon, NULL);
+    const bool went_on = read(p[0], &c, 1) == 1;
+    printf("sig: read: ended %d, went on %d\n", ended, went_on);
+    return !(ended && went_on);
+}
+
 /* SIGKILL to its own group, itself included, ends it with 137 and returns nowhere. */
 static int sig_killself(void)
 {
@@ -1121,6 +1155,9 @@ static int cmd_sig(const char *mode)
     }
     if (strcmp(mode, "killself") == 0) {
         return sig_killself();
+    }
+    if (strcmp(mode, "restart") == 0) {
+        return sig_restart();
     }
     if (strcmp(mode, "action") == 0) {
         return sig_action();
@@ -1876,6 +1913,44 @@ static int cmd_threaded(const char *count_s)
     const bool own = pthread_equal(pthread_self(), pthread_self()) && !pthread_equal(pthread_self(), s_bumper);
     printf("the main thread is %s\n", own ? "its own" : "not itself, or another");
     return (made == THREADS && s_bumped == THREADS * n && own) ? 0 : 1;
+}
+
+static volatile bool s_hogging;
+
+static void *hog_core(void *arg)
+{
+    while (s_hogging) {
+    }
+    return arg;
+}
+
+/* Two threads that only compute, and the main one waking every few ms: the longest it was kept waiting. */
+static int cmd_shared(void)
+{
+    pthread_t t[2];
+    long worst = 0;
+    s_hogging = true;
+    for (int i = 0; i < 2; i++) {
+        if (pthread_create(&t[i], NULL, hog_core, NULL) != 0) {
+            printf("shared: pthread_create failed\n");
+            return 1;
+        }
+    }
+    for (int i = 0; i < 100; i++) {
+        struct timespec a, b;
+        const struct timespec ms20 = { .tv_nsec = 20000000 };
+        clock_gettime(CLOCK_MONOTONIC, &a);
+        nanosleep(&ms20, NULL);
+        clock_gettime(CLOCK_MONOTONIC, &b);
+        const long late = (long)(b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 - 20;
+        worst = (late > worst) ? late : worst;
+    }
+    s_hogging = false;
+    for (int i = 0; i < 2; i++) {
+        pthread_join(t[i], NULL);
+    }
+    printf("shared: the main thread was never %s (%ld ms at most)\n", (worst < 100) ? "kept waiting" : "served in time", worst);
+    return worst >= 100;
 }
 
 static void *outlive_main(void *arg)
@@ -3302,6 +3377,7 @@ static void usage(void)
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
+           "  shared              the main thread beside two that only compute\n"
            "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
            "  iov                 readv, writev, sendmsg, recvmsg, statvfs and strsep\n"
@@ -3361,6 +3437,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "names") == 0 && argc > 2) {
         return cmd_names(argv[2], (argc > 3) ? atoi(argv[3]) : 200, (argc > 4) ? atoi(argv[4]) : 1);
+    }
+    if (strcmp(cmd, "shared") == 0) {
+        return cmd_shared();
     }
     if (strcmp(cmd, "mainexit") == 0) {
         return cmd_mainexit();

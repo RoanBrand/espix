@@ -1552,9 +1552,8 @@ bool espix_sigcheck_io(void)
     const espix_sigmask_t got = sig_dispatch(slot, false);
     sig_park(slot, false);
 
-    /* A U-mode thread's caught signal ends the read too: its handler runs in U, after it. */
-    return slot->stop_requested || espix_proc_termsig(slot) != 0 ||
-           (ends_in_user_mode(slot) && got != 0);
+    /* A caught signal ends it too: a U-mode thread's handler runs in U, after it; another's has run, and may want the call to go on. */
+    return slot->stop_requested || espix_proc_termsig(slot) != 0 || (got != 0 && !wait_restarts(slot, got));
 }
 
 int espix_proc_termsig(const espix_proc_slot_t *slot)
