@@ -52,7 +52,8 @@ unordered.
   they move with it. That also gives the S31 room for a second kernel, which
   `upgrade` and rollback need. One option beside it: `/etc` kept on flash
   (littlefs), since it decides what starts at boot and how espix behaves, which
-  should hold with the disk unplugged. ext4 can carry it now: listings report
+  should hold with the disk unplugged; a missing or damaged disk still boots, to a
+  shell that can repair it. ext4 can carry it now: listings report
   failures, crashes and pulls replay with nothing lost, and a USB stick reads at
   11 MB/s and writes at 1.6 MB/s. FAT has no owners or modes to give a rootfs.
 
@@ -76,9 +77,10 @@ unordered.
   needs it.
 - **Ports as compatibility tests.** Each port notes in `apps/README.md` what it
   needed from espix (calls, filesystem, sockets, signals, memory), so the ABI
-  grows from real programs. Candidates: iperf3, curl, dnsmasq, lighttpd, an mDNS
-  client, vsftpd. A small web UI over an espix management API comes before any
-  attempt at OpenWrt's LuCI, which needs rpcd, ubus, uci and ucode.
+  grows from real programs. Candidates: SQLite (file locks, `fsync`, random
+  access), iperf3, curl, dnsmasq, lighttpd, an mDNS client, vsftpd. A small web
+  UI over an espix management API comes before any attempt at OpenWrt's LuCI,
+  which needs rpcd, ubus, uci and ucode.
 - **raylib, and TinyGL or PortableGL, on SDL2** ([SDL.md](SDL.md)): ports of
   libraries, not kernel work.
 - **Showcase apps.** A system monitor over `/proc` and `/sys` (CPU per core,
@@ -142,8 +144,9 @@ unordered.
   `fork()`: a shared futex keyed by the frame rather than the address.
 - **espix's own commands and daemons as U-mode processes (S31)**, linked into
   the kernel image as their own section, text shared and data copy-on-write.
-- **Drivers for U-mode apps**: RMT and GPIO with a syscall face, so an IDF-style
-  app such as neopixel runs on the S31.
+- **Drivers for U-mode apps**: GPIO as Linux's `/dev/gpiochip0` and its ioctls,
+  which libgpiod's tools use, and RMT with a face of its own, so an app such as
+  neopixel runs on the S31.
 - **A fairer scheduler**: a periodic pass that moves each app's priority within
   a band by its recent CPU use, as 4.4BSD's decay scheduler did, with `nice` as
   the bias.
@@ -157,8 +160,19 @@ An app carries its own libc and names only what espix publishes
 ([ARCHITECTURE.md](ARCHITECTURE.md#decisions)); on the S31 its libraries are
 Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)). The direction is
 one ABI on both chips, and it is Linux's: its generic call numbers (RISC-V's),
-structures and values, with espix's own calls only for what Linux has none for,
-the screen and sound. picolibc stays the kernel's libc.
+structures and values, with espix's own calls only where they earn their place.
+picolibc stays the kernel's libc.
+
+- **espix's own calls (18)**, and where each goes. The screen, windows and sound
+  (14) stay: Linux's way is a socket to a compositor or a sound server, and here
+  the processor draws and mixes, so a direct call costs least. `syslog` goes to
+  `/dev/log` once there are Unix sockets, `getifaddrs` to rtnetlink with the
+  network tools, and `getaddrinfo` into libc over `/etc/resolv.conf`, where a
+  signal can end a slow lookup. `vfork` stays the S3's: its apps call the kernel
+  on their own stack.
+- **Window events on a descriptor**, so an app waits in `poll()` for input,
+  sockets and a timer together. `espix_gfx_poll_event()` only asks, and LVGL's
+  loop asks every 10 ms.
 
 - **The S3's OS calls in the shared libc.** Members that call the OS are copied
   into every S3 app today; they could be bound once when `libc.so` loads.
@@ -360,7 +374,14 @@ render, 5 to present), the S3 27 FPS.
   syscall the kernel runs on the PPA (S31), fills first, then blending and
   scaling; an LVGL image decoder over the kernel's `espix_image_jpeg`; S31 SIMD
   for masked blends, on core 1; draw threads pinned if a benchmark says so.
-- **An SDL render driver on the PPA** ([SDL.md](SDL.md#next)).
+- **An SDL render driver on the PPA** ([SDL.md](SDL.md#next)), before LVGL's: the
+  PPA pays for whole frames, scaled or converted (a 32-bit texture runs Doom at
+  3.7 fps, drawing 565 straight at 42), and loses below about 64x64, where most of
+  a user interface is.
+- **PPA jobs queued, not waited for**: the processor draws on while one runs, turns
+  are taken between apps and the desktop, and an ended app's jobs go with it.
+- **Windows that never tear**: SDL draws into two surfaces in turn, as
+  `espix_gfx_attach()` allows, for an app that can spare the memory.
 - **A full-screen flip**, as KMS does: a present costs 2, 10 and 20 ms at
   320x240, 800x600 and 1280x800 on the S31. Worth it for a double-buffered app
   at a large mode. Windows already attach their surfaces.

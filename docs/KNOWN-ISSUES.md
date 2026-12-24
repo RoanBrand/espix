@@ -119,9 +119,6 @@ of these.
 
 Defects the code allows, with nothing yet observed.
 
-- **A process killed inside an allocation orphans the arena lock**
-  (`s_region_lock`): the next taker walks the freed TCB for priority
-  inheritance, the class the SSH locks were fixed for.
 - **A process killed inside libc can leave a stdio lock held.**
   `proc_force_kill()` gives it `KILL_UNWIND_MS` to leave libc first, and one
   that stays is deleted anyway; a console app writes through the kernel's
