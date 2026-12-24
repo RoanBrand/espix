@@ -9,8 +9,6 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <grp.h>
-#include <pwd.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -29,7 +27,6 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 
-#include "espix_auth.h"
 #include "espix_fs.h"
 #include "espix_time.h"
 #include "espix_kernel.h"
@@ -1581,24 +1578,6 @@ static int32_t um_sys_setgroups(um_call_t *c)
     return espix_proc_setgroups(n, list);
 }
 
-/* Every group a user belongs to, primary first, as 32-bit ids: the count, of which size land. */
-static int32_t um_sys_getgrouplist(um_call_t *c)
-{
-    char name[ESPIX_USER_MAX];
-    const int r = espix_um_strin(c->p->as, name, c->a[0], sizeof(name));
-    if (r < 0) {
-        return r;
-    }
-    espix_gid_t ids[32];
-    const size_t n = espix_auth_groups(name, ids, sizeof(ids) / sizeof(ids[0]));
-    uint32_t out[sizeof(ids) / sizeof(ids[0])];
-    const size_t copy = MIN(n, (size_t)c->a[2]);
-    for (size_t i = 0; i < copy; i++) {
-        out[i] = ids[i];
-    }
-    return (copy > 0 && espix_um_copyout(c->p->as, c->a[1], out, copy * sizeof(out[0])) < 0) ? -EFAULT : (int32_t)n;
-}
-
 /* capget(): uid 0 holds every capability, as Linux's root does, and anyone else none; Linux's versions and errors. */
 #define CAP_V1   0x19980330u
 #define CAP_V2   0x20071026u
@@ -1666,63 +1645,6 @@ static int32_t um_sys_syslog(um_call_t *c)
     }
     espix_syslog_put((int)c->a[0], c->a[1] ? tag : c->t->slot->info.name, msg);
     return 0;
-}
-
-/* name, then home and shell, after the ids; -ERANGE when len cannot take them. */
-static int32_t pwent_out(um_call_t *c, uint32_t id, uint32_t gid, const char *const *strs, int n)
-{
-    char rec[sizeof(struct espix_pwent) + 3 * ESPIX_PATH_MAX];
-    struct espix_pwent *e = (struct espix_pwent *)rec;
-    e->id  = id;
-    e->gid = gid;
-    size_t len = sizeof(*e);
-    for (int i = 0; i < n; i++) {
-        const size_t l = strnlen(strs[i], ESPIX_PATH_MAX - 1) + 1;
-        memcpy(rec + len, strs[i], l - 1);
-        rec[len + l - 1] = '\0';
-        len += l;
-    }
-    return (len > c->a[3]) ? -ERANGE : espix_um_copyout(c->p->as, c->a[2], rec, len);
-}
-
-static int32_t um_sys_getpw(um_call_t *c)
-{
-    char name[64], buf[256];
-    struct passwd pw, *res = NULL;
-    int r;
-    if (c->a[0] != 0) {
-        if ((r = espix_um_strin(c->p->as, name, c->a[0], sizeof(name))) < 0) {
-            return r;
-        }
-        r = getpwnam_r(name, &pw, buf, sizeof(buf), &res);
-    } else {
-        r = getpwuid_r((uid_t)c->a[1], &pw, buf, sizeof(buf), &res);
-    }
-    if (r != 0 || res == NULL) {
-        return r ? -r : -ENOENT;
-    }
-    const char *const strs[] = { pw.pw_name, pw.pw_dir, pw.pw_shell ? pw.pw_shell : "" };
-    return pwent_out(c, pw.pw_uid, pw.pw_gid, strs, 3);
-}
-
-static int32_t um_sys_getgr(um_call_t *c)
-{
-    char name[64], buf[256];
-    struct group gr, *res = NULL;
-    int r;
-    if (c->a[0] != 0) {
-        if ((r = espix_um_strin(c->p->as, name, c->a[0], sizeof(name))) < 0) {
-            return r;
-        }
-        r = getgrnam_r(name, &gr, buf, sizeof(buf), &res);
-    } else {
-        r = getgrgid_r((gid_t)c->a[1], &gr, buf, sizeof(buf), &res);
-    }
-    if (r != 0 || res == NULL) {
-        return r ? -r : -ENOENT;
-    }
-    const char *const strs[] = { gr.gr_name };
-    return pwent_out(c, gr.gr_gid, gr.gr_gid, strs, 1);
 }
 
 static int32_t um_sys_kill(um_call_t *c)    { return um_kret(espix_abi_kill((pid_t)c->a[0], (int)c->a[1])); }

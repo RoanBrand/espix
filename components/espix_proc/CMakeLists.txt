@@ -76,7 +76,7 @@ idf_component_register(
         lwip
         # A session's terminal: proc.c lends it signals and the wait a signal ends.
         espix_tty
-        # GETGROUPLIST: a user's groups.
+        # kcmd.c: a kernel command's user by name.
         espix_auth
         # CLOCK_SETTIME: the wall clock, marked set.
         espix_time

@@ -91,9 +91,8 @@ long sysconf(int name)
     case _SC_HOST_NAME_MAX:
         return 64;
     case _SC_GETPW_R_SIZE_MAX:
-        return 512;
     case _SC_GETGR_R_SIZE_MAX:
-        return 256;
+        return 512;
     default:
         errno = EINVAL;
         return -1;

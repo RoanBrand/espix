@@ -130,9 +130,6 @@
 #define ESPIX_SYS_OWN 2048
 #define ESPIX_SYSCALLS_OWN(X) \
     X(GETADDRINFO,            getaddrinfo,             2048)  /* (node, service, hints, out, max): a count, -errno, or -ESPIX_EAI_* */ \
-    X(GETPW,                  getpw,                   2049)  /* (name or 0, uid, struct espix_pwent *, len) */ \
-    X(GETGR,                  getgr,                   2050)  /* (name or 0, gid, struct espix_pwent *, len) */ \
-    X(GETGROUPLIST,           getgrouplist,            2051)  /* (name, uint32_t *list, size): user's groups, the count; size 0 only counts */ \
     X(GETIFADDRS,             getifaddrs,              2052)  /* (struct espix_ifaddr *, max): how many */ \
     X(SYSLOG,                 syslog,                  2053)  /* (priority, ident or 0, message): to the kernel log */ \
     X(VFORK,                  vfork,                   2054)  /* (0 or a resume point): an app's without an MMU, around libespix's setjmp; with one, vfork is clone */ \
@@ -387,12 +384,6 @@ struct espix_addrinfo {
     int32_t  flags, family, socktype, protocol;
     uint32_t addrlen;
     uint8_t  addr[28];
-};
-
-/* A user's or a group's record: its ids, then name, home and shell (a group: its name), each NUL-ended. */
-struct espix_pwent {
-    uint32_t id, gid;
-    char     strs[];
 };
 
 /* One getifaddrs() entry: an interface and one of its addresses (an AF_UNSPEC addr: none). */

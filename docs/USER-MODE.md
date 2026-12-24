@@ -379,7 +379,7 @@ lookup, the user database).
 - **The table holds only kernel work**, since libc is inside the app: files and
   directories, sockets and poll, processes, signals and identity, time, memory,
   the futex, gfx, audio and espix's drivers. A result the kernel would point into
-  its own memory for (getpw*, name lookup) is copied into a buffer the app passes.
+  its own memory for (a name lookup) is copied into a buffer the app passes.
 
 **Each process has its own descriptor table**, as on Linux: the lowest free
 number for each open, 0-2 the process's streams, and behind each a kernel
