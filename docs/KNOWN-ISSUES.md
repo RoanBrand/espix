@@ -234,6 +234,8 @@ Defects the code allows, with nothing yet observed.
   kernel lock held when it faulted inside a kernel call. A blown M-mode stack,
   and on Xtensa `__builtin_trap()`, still reboot.
 - **`ps` keeps the last eight exits** (`ESPIX_PROC_DONE_MAX`).
+- **`strsep()` gives NULL for an empty last field**, where POSIX systems give an
+  empty string: picolibc's, and the ROM's the kernel links.
 - **App start-up costs about 300 ms** for a 25 KB app: the command lookup, the
   spawn and reading the image take about 80 ms each.
 - **An SSH key exchange starves apps** for its ~200 ms of CPU: connections run at
@@ -391,6 +393,10 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## Updates and crash dumps
 
+- **An S31 with a stored core dump runs at a little over half speed**: a
+  login's hash takes 473 ms instead of 268, and every boot is as slow until
+  the dump is gone. `sudo coredump erase`, then a reboot, brings it back. The
+  cause is not known.
 - **`/dev/factory` does not exist on the 16 MB table**: `/dev/ota0` and
   `/dev/ota1` take its place, and `upgrade --slots` says which is running.
 - **The S31's rootfs has no room for a second kernel** (3.9 MB): `upgrade`
