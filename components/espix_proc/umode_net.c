@@ -372,6 +372,10 @@ int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg)
 int32_t um_sys_socket(um_call_t *c)
 {
     const int type = (int)(c->a[1] & ~(UM_SOCK_NONBLOCK | UM_SOCK_CLOEXEC));
+    /* A raw socket sees and forges other programs' packets: root's, as CAP_NET_RAW is. */
+    if (type == SOCK_RAW && c->t->slot->info.uid != 0) {
+        return -EPERM;
+    }
     const int kfd = lwip_socket((int)c->a[0], type, (int)c->a[2]);
     if (kfd < 0) {
         return -errno;
