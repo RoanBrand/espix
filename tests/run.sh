@@ -133,6 +133,8 @@ WORKER_PIDS=""
 WORKER_PID=()       # by worker number, for the per-suite deadline
 
 cleanup() {
+    # bash 5.3 runs the EXIT trap in a finished worker too, which must not end the run (3.2 has no BASHPID).
+    [ "${BASHPID:-$$}" = "$$" ] || return 0
     : > "$RUNDIR/stop" 2>/dev/null
     local p
     for p in $WORKER_PIDS $MONITOR_PID; do
