@@ -474,6 +474,27 @@ void espix_fs_act_as_none(void);
 void espix_fs_fds_close_owned(int32_t pid);
 /* The file behind fd is shared by processes that close it themselves (a fork's): no sweep closes it. */
 void espix_fs_fd_disown(int fd);
+
+/*
+ * Advisory locks, as Linux's (locks.c). A range is held by `process`, any pointer that stands for it, or
+ * by fd's open file when that is NULL; `whole` is flock()'s, held by the open file. 0 or -errno: -EAGAIN when
+ * another holds it, or with `wait` asleep until it does not, or a signal is due.
+ */
+typedef enum { ESPIX_LOCK_NONE, ESPIX_LOCK_SHARED, ESPIX_LOCK_EXCLUSIVE } espix_lock_type_t;
+typedef struct {
+    espix_lock_type_t type;         /* NONE unlocks */
+    bool              whole;
+    int               whence;
+    int64_t           start, len;   /* len 0 for all there is and will be */
+    const void       *process;
+    int32_t           pid;          /* what the test below tells of the holder; -1 for an open file */
+} espix_fs_lock_t;
+int  espix_fs_lock(int fd, const espix_fs_lock_t *l, bool wait);
+/* The lock in the way of l, in l; type NONE when there is none. */
+int  espix_fs_lock_test(int fd, espix_fs_lock_t *l);
+/* A process closes one of its descriptors of the file: every lock it holds there goes, whichever it was made by. */
+void espix_fs_lock_gone(int fd, const void *process);
+
 /* The name of the file behind fd now, whatever it was opened by. False with errno for anything else. */
 bool espix_fs_fd_path(int fd, char *out, size_t len);
 

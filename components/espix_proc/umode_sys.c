@@ -129,13 +129,22 @@ int32_t um_fd_add(espix_um_proc_t *p, int kfd, bool cloexec)
     return n;
 }
 
+/* One of p's own descriptors closes, and with it goes every lock p holds on the file. */
+static int fd_shut(espix_um_proc_t *p, espix_um_fd_t *e)
+{
+    if (e->kind == ESPIX_UM_FD_FILE) {
+        espix_fs_lock_gone(e->kfd, p);
+    }
+    return um_fd_release(e);
+}
+
 int um_fd_close(espix_um_proc_t *p, uint32_t fd)
 {
     if (um_fd_get(p, fd) == NULL) {
         return -EBADF;
     }
     espix_um_fd_t e = fd_take(p, fd);
-    return um_fd_release(&e);
+    return fd_shut(p, &e);
 }
 
 /* The session's stream behind std descriptor i: the process's own, or the console's, never one routed back through the table. */
@@ -179,7 +188,7 @@ bool um_sig_due(const um_call_t *c)
 void espix_um_fds_drop(espix_um_proc_t *p)
 {
     for (int fd = 0; fd < ESPIX_UM_FDS; fd++) {
-        um_fd_release(&p->fds[fd]);
+        fd_shut(p, &p->fds[fd]);
     }
 }
 
@@ -187,7 +196,7 @@ void espix_um_fds_cloexec(espix_um_proc_t *p)
 {
     for (int fd = 0; fd < ESPIX_UM_FDS; fd++) {
         if (p->fds[fd].cloexec) {
-            um_fd_release(&p->fds[fd]);
+            fd_shut(p, &p->fds[fd]);
         }
     }
 }
@@ -1183,8 +1192,78 @@ static int32_t um_sys_dup3(um_call_t *c)
     espix_um_fd_t old = c->p->fds[n];
     c->p->fds[n] = d;
     xSemaphoreGive(c->p->lock);
-    um_fd_release(&old);
+    fd_shut(c->p, &old);
     return (int32_t)n;
+}
+
+/* On fd's file, which another thread may close meanwhile: the lock is then not kept. */
+static int32_t lock_set(um_call_t *c, const espix_um_fd_t *e, const espix_fs_lock_t *l, bool wait)
+{
+    espix_um_fd_t held;
+    (void)fd_dup(e, &held);
+    const int32_t r = espix_fs_lock(held.kfd, l, wait);
+    const espix_um_fd_t *const now = um_fd_get(c->p, c->a[0]);
+    if (r == 0 && l->process != NULL && (now == NULL || now->kind != ESPIX_UM_FD_FILE || now->kfd != held.kfd)) {
+        espix_fs_lock_gone(held.kfd, l->process);
+    }
+    um_fd_release(&held);
+    return r;
+}
+
+/* Files alone have locks here: a pipe, a socket or a directory answers as a file that supports none. */
+static bool lockable(const espix_um_fd_t *e)
+{
+    return e->kind == ESPIX_UM_FD_FILE && !espix_pipe_is(e->kfd);
+}
+
+static int32_t um_sys_flock(um_call_t *c)
+{
+    const espix_um_fd_t *const e = um_fd_get(c->p, c->a[0]);
+    const uint32_t op = c->a[1] & ~LX_LOCK_NB;
+    if (e == NULL) {
+        return -EBADF;
+    }
+    if (!lockable(e) || (op != LX_LOCK_SH && op != LX_LOCK_EX && op != LX_LOCK_UN)) {
+        return -EINVAL;
+    }
+    const espix_fs_lock_t l = {
+        .type  = (op == LX_LOCK_EX) ? ESPIX_LOCK_EXCLUSIVE : (op == LX_LOCK_SH) ? ESPIX_LOCK_SHARED : ESPIX_LOCK_NONE,
+        .whole = true, .pid = -1,
+    };
+    return lock_set(c, e, &l, !(c->a[1] & LX_LOCK_NB));
+}
+
+static int32_t fcntl_lock(um_call_t *c, const espix_um_fd_t *e, uint32_t cmd)
+{
+    const bool ofd = cmd >= LX_F_OFD_GETLK, test = cmd == LX_F_GETLK || cmd == LX_F_OFD_GETLK;
+    struct espix_flock f;
+    int32_t r = espix_um_copyin(c->p->as, &f, c->a[2], sizeof(f));
+    if (r < 0) {
+        return r;
+    }
+    if (!lockable(e) || f.type < LX_F_RDLCK || f.type > LX_F_UNLCK || (test && f.type == LX_F_UNLCK) ||
+        (ofd && f.pid != 0)) {
+        return -EINVAL;
+    }
+    espix_fs_lock_t l = {
+        .type    = (f.type == LX_F_WRLCK) ? ESPIX_LOCK_EXCLUSIVE : (f.type == LX_F_RDLCK) ? ESPIX_LOCK_SHARED : ESPIX_LOCK_NONE,
+        .whence  = f.whence, .start = f.start, .len = f.len,
+        .process = ofd ? NULL : c->p, .pid = ofd ? -1 : c->t->slot->info.pid,
+    };
+    if (!test) {
+        return lock_set(c, e, &l, cmd == LX_F_SETLKW || cmd == LX_F_OFD_SETLKW);
+    }
+    if ((r = espix_fs_lock_test(e->kfd, &l)) < 0) {
+        return r;
+    }
+    f.type = (l.type == ESPIX_LOCK_NONE) ? LX_F_UNLCK : (l.type == ESPIX_LOCK_EXCLUSIVE) ? LX_F_WRLCK : LX_F_RDLCK;
+    if (l.type != ESPIX_LOCK_NONE) {
+        f.whence = SEEK_SET;
+        f.start  = l.start;
+        f.len    = l.len;
+        f.pid    = l.pid;
+    }
+    return espix_um_copyout(c->p->as, c->a[2], &f, sizeof(f));
 }
 
 static int32_t um_sys_fcntl(um_call_t *c)
@@ -1217,6 +1296,13 @@ static int32_t um_sys_fcntl(um_call_t *c)
             return (fl < 0) ? -errno : (int32_t)lx_open_out(fl);
         }
         return (e->kind == ESPIX_UM_FD_STD && e->std != 0) ? O_WRONLY : O_RDONLY;
+    case LX_F_GETLK:
+    case LX_F_SETLK:
+    case LX_F_SETLKW:
+    case LX_F_OFD_GETLK:
+    case LX_F_OFD_SETLK:
+    case LX_F_OFD_SETLKW:
+        return fcntl_lock(c, e, (uint32_t)cmd);
     default:
         return -EINVAL;
     }

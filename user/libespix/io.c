@@ -197,6 +197,36 @@ int fcntl(int fd, int cmd, ...)
     return espix_ret(espix_sys3(ESPIX_SYS_FCNTL, fd, cmd, arg));
 }
 
+int flock(int fd, int op)
+{
+    return espix_ret(espix_sys2(ESPIX_SYS_FLOCK, fd, op));
+}
+
+int lockf(int fd, int op, off_t size)
+{
+    const short type = (op == F_ULOCK) ? F_UNLCK : (op == F_TEST) ? F_RDLCK : F_WRLCK;
+    struct flock l = { .l_type = type, .l_whence = SEEK_CUR, .l_len = size };
+    switch (op) {
+    case F_ULOCK:
+    case F_TLOCK:
+        return fcntl(fd, F_SETLK, &l);
+    case F_LOCK:
+        return fcntl(fd, F_SETLKW, &l);
+    case F_TEST:
+        if (fcntl(fd, F_GETLK, &l) != 0) {
+            return -1;
+        }
+        if (l.l_type == F_UNLCK) {
+            return 0;
+        }
+        errno = EACCES;
+        return -1;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+
 int isatty(int fd)
 {
     struct winsize ws;

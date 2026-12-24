@@ -34,6 +34,22 @@
 
 #define LX_F_DUPFD_CLOEXEC 1030
 
+/* A 32-bit Linux's commands for the locks with 64-bit offsets: a process's, and an open file's. */
+#define LX_F_GETLK      12
+#define LX_F_SETLK      13
+#define LX_F_SETLKW     14
+#define LX_F_OFD_GETLK  36
+#define LX_F_OFD_SETLK  37
+#define LX_F_OFD_SETLKW 38
+#define LX_F_RDLCK 0
+#define LX_F_WRLCK 1
+#define LX_F_UNLCK 2
+
+#define LX_LOCK_SH 1
+#define LX_LOCK_EX 2
+#define LX_LOCK_NB 4
+#define LX_LOCK_UN 8
+
 #define LX_TIMER_ABSTIME 1
 
 #define LX_P_ALL  0

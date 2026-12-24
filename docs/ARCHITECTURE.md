@@ -332,6 +332,11 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   a time. Whoever changes a file calls `espix_names_forget()` once the change is
   made; a new way to change one has to. FAT is left out, where one file answers to
   many spellings. `testapp names` checks it against random changes.
+- File locks (`locks.c`) are a list on the file's `node_t`, so every open of the
+  file sees them and they go with its last close. The owner is a pointer: the
+  process, or the `file_t` for `flock()` and the `F_OFD_` commands. The filesystem
+  below knows nothing of them. `testapp locks` is one source with a Linux program
+  (`tests/app/locks.c`), which is where its answers come from.
 - The descriptor table is `FD_SETSIZE` wide (128, set in `CMakeLists.txt`), at 3
   bytes an entry. lwIP keeps the top `CONFIG_LWIP_MAX_SOCKETS` of it, so raising
   the socket count leaves fewer for files and pipes.

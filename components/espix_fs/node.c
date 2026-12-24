@@ -326,6 +326,7 @@ static node_t *node_join(const lower_t *l, node_t *n, int flags)
 
 static void node_free(node_t *n)
 {
+    espix_locks_drop(n, NULL);
     free(n->path);
     n->path = NULL;
     n->refs = 0;

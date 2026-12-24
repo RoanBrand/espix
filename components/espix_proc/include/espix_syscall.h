@@ -18,13 +18,14 @@
     X(GETCWD,                 getcwd,                    17)  /* (buf, size): the length with its NUL */ \
     X(DUP,                    dup,                       23)  /* (fd) */ \
     X(DUP3,                   dup3,                      24)  /* (fd, newfd, O_CLOEXEC or 0) */ \
-    X(FCNTL,                  fcntl,                     25)  /* (fd, cmd, arg); Linux's fcntl64 */ \
+    X(FCNTL,                  fcntl,                     25)  /* (fd, cmd, arg, or struct espix_flock * for a lock); Linux's fcntl64 */ \
     X(IOCTL,                  ioctl,                     29)  /* (fd, request, arg): a socket's FIONBIO and FIONREAD, and a terminal's */ \
     X(MKDIRAT,                mkdirat,                   34)  /* (dirfd or AT_FDCWD, path, mode) */ \
     X(UNLINKAT,               unlinkat,                  35)  /* (dirfd or AT_FDCWD, path, AT_REMOVEDIR or 0) */ \
     X(STATFS,                 statfs,                    43)  /* (path, sizeof(struct espix_statfs), struct espix_statfs *); Linux's statfs64 */ \
     X(FSTATFS,                fstatfs,                   44)  /* (fd, sizeof(struct espix_statfs), struct espix_statfs *); Linux's fstatfs64 */ \
     X(TRUNCATE,               truncate,                  45)  /* (path, len_lo, len_hi); Linux's truncate64 */ \
+    X(FLOCK,                  flock,                     32)  /* (fd, LOCK_*) */ \
     X(FTRUNCATE,              ftruncate,                 46)  /* (fd, len_lo, len_hi); Linux's ftruncate64 */ \
     X(CHDIR,                  chdir,                     49)  /* (path) */ \
     X(FACCESSAT,              faccessat,                 48)  /* (dirfd or AT_FDCWD, path, R_OK | W_OK | X_OK or 0) */ \
@@ -298,6 +299,14 @@ struct espix_itimerval {
     struct {
         int32_t sec, usec;
     } interval, value;
+};
+
+/* fcntl()'s lock, Linux's struct flock64. */
+struct espix_flock {
+    int16_t type, whence;
+    int32_t pad;
+    int64_t start, len;
+    int32_t pid, pad2;
 };
 
 struct espix_iovec {

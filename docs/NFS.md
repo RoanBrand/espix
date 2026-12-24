@@ -233,7 +233,8 @@ the bugs in this file were found by exactly that.
   also why `/etc/exports` is not narrowed by default.
 - **No advisory locking.** statd answers so that a client will mount; there is no
   lock manager behind it, so `flock`/POSIX locks between clients are not
-  arbitrated and a lock is local to the client that took it.
+  arbitrated: a lock is local to the client that took it, and the board's own
+  apps do not see it.
 - **No hostname clients.** A name in `/etc/exports` is not resolved; write the
   address.
 - **A shutdown is not announced.** NFSv3 has no message for it, so a client is told nothing and an NFS hard mount simply waits for the server to come back — seconds for a reboot, the whole timer for a `poweroff`. Nothing in flight is lost: the unmount flushes what the client had not committed, and the next boot's changed `writeverf3` is the protocol's own signal to re-send it.

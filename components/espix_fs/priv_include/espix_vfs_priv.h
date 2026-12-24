@@ -12,9 +12,11 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 #include "esp_vfs_ops.h"
 
+#include "espix_fs.h"
 #include "espix_fs_priv.h"
 
 /* Opens at once in the whole system, and so files in use. */
@@ -84,6 +86,7 @@ typedef struct {
     bool     dirty;         /* written since its last sync */
     bool     failed;        /* a write failed, so the open below may hold less than was accepted */
     bool     unlinked;      /* removed, and kept out of sight until its last close */
+    struct espix_file_lock *locks;
 } node_t;
 
 /* Refuse rather than crash when the layer below does not implement something. */
@@ -112,3 +115,11 @@ int     espix_node_unlink(const lower_t *l, node_t *n);
 int     espix_node_rename(const lower_t *l, const char *src, const char *dst);
 bool    espix_node_any(const lower_t *l);
 void    espix_node_clear_unlinked(const lower_t *l);
+
+/* The locks on a file in use (locks.c), with its mount entered: `start` to `end`, the last byte, for `owner`. */
+int  espix_locks_set(node_t *n, const espix_fs_lock_t *l, const void *owner, int64_t start, int64_t end,
+                     TaskHandle_t waiter);      /* -EAGAIN with a waiter: it will be notified, or calls the next */
+void espix_locks_unwait(TaskHandle_t task);
+void espix_locks_test(const node_t *n, espix_fs_lock_t *l, const void *owner, int64_t start, int64_t end);
+void espix_locks_drop(node_t *n, const void *owner);    /* NULL: everyone's */
+int  espix_locks_count(void);

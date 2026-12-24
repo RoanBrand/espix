@@ -90,6 +90,7 @@ void unregister_fd(int fd);
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_proc.h"
+#include "espix_task.h"
 
 #include "espix_vfs_priv.h"
 
@@ -809,6 +810,7 @@ static int file_put(file_t *f)
     if (n != NULL) {
         const lower_t *const l = &s_mounts[n->mount - 1];
         if (espix_mount_enter(l)) {
+            espix_locks_drop(n, f);
             r = espix_node_close(l, n, writer);
             espix_mount_leave(l);
         } else {
@@ -1194,6 +1196,82 @@ static int vfs_fcntl(void *ctx, int fd, int cmd, int arg)
     }
     use_end(&u);
     return r;
+}
+
+/* As Linux's fcntl() works a range out. */
+static int lock_range(const use_t *u, const espix_fs_lock_t *l, int64_t *start, int64_t *end)
+{
+    int64_t at = (l->whence == SEEK_CUR) ? u->f->pos : (l->whence == SEEK_END) ? u->n->size : 0;
+    if (l->whence != SEEK_SET && l->whence != SEEK_CUR && l->whence != SEEK_END) {
+        return -EINVAL;
+    }
+    if (l->start > INT64_MAX - at) {
+        return -EOVERFLOW;
+    }
+    at += l->start;
+    if (at < 0 || (l->len < 0 && at + l->len < 0)) {
+        return -EINVAL;
+    }
+    if (l->len > 0 && l->len - 1 > INT64_MAX - at) {
+        return -EOVERFLOW;
+    }
+    *start = (l->len < 0) ? at + l->len : at;
+    *end   = (l->len < 0) ? at - 1 : (l->len == 0) ? INT64_MAX : at + l->len - 1;
+    return 0;
+}
+
+int espix_fs_lock(int fd, const espix_fs_lock_t *l, bool wait)
+{
+    const TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    for (;;) {
+        use_t   u;
+        int64_t start = 0, end = INT64_MAX;
+        if (!use_begin(get_local_fd(get_vfs_for_fd(fd), fd), -1, &u)) {
+            return -errno;
+        }
+        const int mode = u.f->flags & O_ACCMODE;
+        int r = l->whole ? 0 : lock_range(&u, l, &start, &end);
+        if (r == 0 && !l->whole && mode == ((l->type == ESPIX_LOCK_EXCLUSIVE) ? O_RDONLY : O_WRONLY) &&
+            l->type != ESPIX_LOCK_NONE) {
+            r = -EBADF;
+        }
+        if (r == 0) {
+            r = espix_locks_set(u.n, l, (l->process != NULL) ? l->process : u.f, start, end, wait ? self : NULL);
+        }
+        use_end(&u);
+        if (r != -EAGAIN || !wait) {
+            return r;
+        }
+        if (espix_sigcheck_io()) {
+            espix_locks_unwait(self);
+            return -EINTR;
+        }
+        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, pdMS_TO_TICKS(1000));
+    }
+}
+
+int espix_fs_lock_test(int fd, espix_fs_lock_t *l)
+{
+    use_t   u;
+    int64_t start, end;
+    if (!use_begin(get_local_fd(get_vfs_for_fd(fd), fd), -1, &u)) {
+        return -errno;
+    }
+    const int r = lock_range(&u, l, &start, &end);
+    if (r == 0) {
+        espix_locks_test(u.n, l, (l->process != NULL) ? l->process : u.f, start, end);
+    }
+    use_end(&u);
+    return r;
+}
+
+void espix_fs_lock_gone(int fd, const void *process)
+{
+    use_t u;
+    if (espix_locks_count() > 0 && use_begin(get_local_fd(get_vfs_for_fd(fd), fd), -1, &u)) {
+        espix_locks_drop(u.n, process);
+        use_end(&u);
+    }
 }
 
 bool espix_fs_fd_path(int fd, char *out, size_t len)

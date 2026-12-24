@@ -321,10 +321,11 @@ picolibc stays the kernel's libc.
   requests counted, tied to a task and released by the reaper, and naming a
   quality rather than an IDF mode.
 - **NFS**: handles as (offset, length) into a path pool (~72 KB for 2,000 paths,
-  against 264 KB now), NLM locking, more than one request at a time, then NFSv4
-  (weeks: COMPOUND, a pseudo-filesystem, leases).
+  against 264 KB now), NLM locking into the kernel's own locks, more than one
+  request at a time, then NFSv4 (weeks: COMPOUND, a pseudo-filesystem, leases).
 - **SMB**: named streams, so macOS stops writing `._` files; CHANGE_NOTIFY;
-  locks; NT ACLs from espix's owners and modes; SMB 3.1.1.
+  locks in the kernel's table (`espix_fs_lock()`), where every one is granted
+  today; NT ACLs from espix's owners and modes; SMB 3.1.1.
 
 ## Audio
 

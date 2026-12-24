@@ -647,6 +647,7 @@ fileno_unlocked
 finite
 finitef
 finitel
+flock
 flockfile
 floor
 floorf
@@ -916,6 +917,7 @@ llroundl
 localeconv
 localtime
 localtime_r
+lockf
 log
 log10
 log10f

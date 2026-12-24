@@ -3377,6 +3377,7 @@ static void usage(void)
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
+           "  locks <file>        file locks between two processes (locks.c)\n"
            "  shared              the main thread beside two that only compute\n"
            "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
@@ -3398,6 +3399,8 @@ static void usage(void)
 }
 
 int cmd_linuxabi(const char *dir);      /* linuxabi.c */
+int cmd_locks(const char *self, const char *file);    /* locks.c */
+int locks_peer(const char *file);
 
 int main(int argc, char **argv)
 {
@@ -3437,6 +3440,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "names") == 0 && argc > 2) {
         return cmd_names(argv[2], (argc > 3) ? atoi(argv[3]) : 200, (argc > 4) ? atoi(argv[4]) : 1);
+    }
+    if (strcmp(cmd, "locks") == 0 && argc > 2) {
+        return cmd_locks(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "locks-peer") == 0 && argc > 2) {
+        return locks_peer(argv[2]);
     }
     if (strcmp(cmd, "shared") == 0) {
         return cmd_shared();
