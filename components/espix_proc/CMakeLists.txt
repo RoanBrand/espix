@@ -9,6 +9,7 @@ idf_component_register(
         "proc.c"
         "exec.c"
         "binfmt.c"
+        "kcmd.c"
         "abi_cxx.cpp"
         "abi_drivers.c"
         "abi_alloc.c"

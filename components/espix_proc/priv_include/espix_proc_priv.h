@@ -172,6 +172,17 @@ typedef struct {
      */
     volatile bool root_active;
 
+    /* The program when it is a function of the kernel rather than an ELF (kcmd.c); and set by one whose exec
+     * is to be started now that it has returned. */
+    const struct espix_cmd *cmd;
+    bool exec_next;
+
+    /* What its task was made with, and set while a new task takes the process over (task_move()). */
+    uint32_t   task_stack;
+    BaseType_t task_core;
+    bool       task_internal;
+    bool       task_moved;
+
     /* An M-mode app's syscall state once it makes one, as a POSIX app built by espix-cc does (posix.c). */
     void *posix;
 
@@ -750,6 +761,7 @@ typedef struct {
     char   name[ESPIX_PROC_NAME_MAX];   /* the process's: a script's own, not its interpreter's */
     char   given[ESPIX_PATH_MAX];       /* the path as it was written */
     char   line[256];                   /* a script's first, as much as Linux reads */
+    const struct espix_cmd *cmd;        /* the program is this, in the kernel, and no ELF; or NULL */
     int    argc;
     char **argv;                        /* one block, the caller's to take (set to NULL) */
 } espix_prog_t;
@@ -757,6 +769,9 @@ typedef struct {
 /* Checks that it may be run, too. 0 or -errno: ENOENT, EACCES, ENOEXEC, ELOOP. */
 int  espix_prog_find(const char *path, int argc, char *const argv[], espix_prog_t **out);
 void espix_prog_free(espix_prog_t *g);
+
+/* Runs slot->app->cmd on the process's own task: its status, or with app->exec_next set the exec it asked for (kcmd.c). */
+int  espix_kcmd_run(espix_proc_slot_t *slot);
 
 /* An exec's new program: its path, arguments, environment, name and set-id credentials. 0 or -errno. */
 int  espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const envp[]);

@@ -714,9 +714,9 @@ static int cmd_sleep(espix_session_t *s, int argc, char **argv)
 /* ------------------------------------------------------------------ */
 
 static espix_cmd_t s_text_cmds[] = {
-    { .name = "true",  .fn = cmd_true, .shell = true,
+    { .name = "true",  .fn = cmd_true, .shell = true, .bin = true,
       .help = "do nothing, successfully", .usage = "true" },
-    { .name = "false", .fn = cmd_false, .shell = true,
+    { .name = "false", .fn = cmd_false, .shell = true, .bin = true,
       .help = "do nothing, unsuccessfully", .usage = "false" },
     { .name = "wc",    .fn = cmd_wc,
       .help = "count lines, words and bytes", .usage = "wc [-lwc] <file>..." },
@@ -731,9 +731,9 @@ static espix_cmd_t s_text_cmds[] = {
       .help = "sort lines", .usage = "sort [-rnu] <file>..." },
     { .name = "find",  .fn = cmd_find,
       .help = "walk a directory tree", .usage = "find [path...]" },
-    { .name = "test",  .fn = cmd_test, .shell = true,
+    { .name = "test",  .fn = cmd_test, .shell = true, .bin = true,
       .help = "evaluate an expression", .usage = "test <expr>" },
-    { .name = "[",     .fn = cmd_bracket, .shell = true,
+    { .name = "[",     .fn = cmd_bracket, .shell = true, .bin = true,
       .help = "test, with a closing ]", .usage = "[ <expr> ]" },
     { .name = "sleep", .fn = cmd_sleep,
       .help = "pause for a number of seconds", .usage = "sleep <seconds>" },

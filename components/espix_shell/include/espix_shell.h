@@ -228,6 +228,14 @@ struct espix_session {
     /* The terminal's type as its client named it (SSH's pty-req), or empty for the shell's default. */
     char        term[32];
 
+    /*
+     * Of a command that is a program of its own (espix_proc's kcmd.c), NULL for a shell's: the process's
+     * environment, and execve(): `path` with argv takes the process over once the command returns 0, as the
+     * identity the session has at this call and with envp for its environment. 0 or -errno.
+     */
+    char      **environ;
+    int       (*exec)(espix_session_t *s, const char *path, int argc, char *const argv[], char *const envp[]);
+
     void       *transport;                 /* implementation-owned */
     espix_pid_t fg_pgid;                   /* foreground job's group, or NONE */
     espix_pid_t pid;                       /* the shell's own process, for $$ */
@@ -286,6 +294,9 @@ struct espix_session {
      * it has no stdin stream of its own. See R-P2.4.
      */
     FILE       *redirect_in;
+
+    /* A pipeline stage's copy: what it runs is a builtin, whatever /bin holds. */
+    bool        piped;
 
     /*
      * Where espix_printf() formats, rather than on the stack of whoever called
@@ -351,11 +362,23 @@ typedef struct espix_cmd {
      */
     bool             shell;
 
+    /* In /bin though `shell` is set: it needs nothing of the shell that calls it (echo, true). Any
+     * command that is not `shell` is there. */
+    bool             bin;
+
     struct espix_cmd *next;                /* registry-owned; do not set */
 } espix_cmd_t;
 
 esp_err_t espix_shell_register(espix_cmd_t *cmd);
 const espix_cmd_t *espix_shell_find(const char *name);
+/* The command a program in /bin is, or NULL for a name the shell keeps to itself. */
+const espix_cmd_t *espix_shell_find_bin(const char *name);
+/* Whether a file in /bin has the command's name, and so is what the name means. */
+bool espix_shell_replaced(const espix_cmd_t *cmd);
+/* Runs it, answering --help from its entry in the registry. */
+int espix_cmd_run(const espix_cmd_t *cmd, espix_session_t *s, int argc, char **argv);
+/* Puts the registered commands in /bin; once, at boot, after they are all there. */
+void espix_shell_publish_bin(void);
 
 /*
  * Per-session command history, newest at index 0. Each transport owns one, so

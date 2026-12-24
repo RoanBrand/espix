@@ -17,6 +17,7 @@ set(espix_fs_srcs
     "node.c"
     "access.c"
     "synth.c"
+    "bin.c"
     "dev.c"
     "proc.c"
     "sys.c"

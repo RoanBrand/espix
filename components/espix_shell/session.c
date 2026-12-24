@@ -567,11 +567,11 @@ static int take_assignments(espix_session_t *s, int argc, char **argv,
  * because the shell carries on.
  */
 typedef struct {
-    espix_session_t *s;
-    espix_cmd_fn     fn;
-    int              argc;
-    char           **argv;
-    bool             owned;     /* a job's, in one allocation; freed at the end */
+    espix_session_t   *s;
+    const espix_cmd_t *cmd;
+    int                argc;
+    char             **argv;
+    bool               owned;   /* a job's, in one allocation; freed at the end */
 } cmd_proc_t;
 
 static int cmd_proc(void *arg)
@@ -579,7 +579,7 @@ static int cmd_proc(void *arg)
     cmd_proc_t *const c = arg;
 
     espix_shell_set_current(c->s);
-    const int status = c->fn(c->s, c->argc, c->argv);
+    const int status = espix_cmd_run(c->cmd, c->s, c->argc, c->argv);
     espix_shell_set_current(NULL);
 
     if (c->owned) {
@@ -606,7 +606,7 @@ static esp_err_t cmd_spawn(espix_session_t *s, const espix_cmd_t *cmd,
 static int run_as_process(espix_session_t *s, const espix_cmd_t *cmd,
                           int argc, char **argv)
 {
-    cmd_proc_t  c   = { .s = s, .fn = cmd->fn, .argc = argc, .argv = argv };
+    cmd_proc_t  c   = { .s = s, .cmd = cmd, .argc = argc, .argv = argv };
     espix_pid_t pid = ESPIX_PID_NONE;
 
     const esp_err_t err = cmd_spawn(s, cmd, &c, &pid, true);
@@ -701,7 +701,7 @@ static int start_background_job(espix_session_t *s, const espix_cmd_t *cmd,
     }
     av[argc] = NULL;
 
-    *c = (cmd_proc_t){ .s = copy, .fn = cmd->fn, .argc = argc, .argv = av,
+    *c = (cmd_proc_t){ .s = copy, .cmd = cmd, .argc = argc, .argv = av,
                        .owned = true };
 
     espix_pid_t     pid = ESPIX_PID_NONE;
@@ -926,6 +926,10 @@ static int exec_one(espix_session_t *s, const char *line)
     }
 
     const espix_cmd_t *cmd = espix_shell_find(av[0]);
+    /* Not in a pipeline, whose stages are builtins. */
+    if (cmd != NULL && !s->piped && s_exec_fallback != NULL && espix_shell_replaced(cmd)) {
+        cmd = NULL;
+    }
 
     if (cmd == NULL && s_exec_fallback == NULL) {
         s->background = prev_background;
@@ -966,7 +970,7 @@ static int exec_one(espix_session_t *s, const char *line)
         }
     } else if (cmd->shell ||
                (!on_shell && (!cmd->internal_stack || s_proc == NULL))) {
-        status = cmd->fn(s, argc, av);
+        status = espix_cmd_run(cmd, s, argc, av);
     } else {
         /* Including under sudo, for a command that maps flash: the caller's
          * stack is in PSRAM, which the cache freeze makes unreachable. */
@@ -1284,6 +1288,7 @@ static int run_pipeline(espix_session_t *s, char *line)
         const bool last = (i == n - 1);
 
         st[i].s             = *s;
+        st[i].s.piped       = true;
         st[i].s.redirect    = last ? s->redirect : pipes[i].wr;
         st[i].s.redirect_in = (i > 0) ? pipes[i - 1].rd : s->redirect_in;
         st[i].s.err_to_out  = last && s->err_to_out;

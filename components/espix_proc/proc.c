@@ -2449,6 +2449,24 @@ bool espix_proc_loaded(void)
     return !stop;
 }
 
+int espix_proc_set_root(const char *abs_dir)
+{
+    espix_proc_slot_t *const slot = espix_proc_self();
+    if (slot == NULL || slot->app == NULL || strlen(abs_dir) >= sizeof(slot->app->root)) {
+        return -EINVAL;
+    }
+    espix_proc_app_t *const app = slot->app;
+    if (app->root[0] != '\0' && !espix_fs_within(abs_dir, app->root)) {
+        return -EPERM;
+    }
+    strlcpy(app->root, abs_dir, sizeof(app->root));
+    app->root_active = false;       /* until the program is loaded, which may be from outside it */
+    if (!espix_fs_within(app->cwd, app->root)) {
+        strlcpy(app->cwd, app->root, sizeof(app->cwd));
+    }
+    return 0;
+}
+
 esp_err_t espix_proc_chdir(const char *abs_path)
 {
     espix_proc_slot_t *slot = espix_proc_self();

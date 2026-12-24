@@ -370,7 +370,7 @@ int32_t espix_posix_exec_prepare(espix_um_thread_t *t, const char *path, int arg
     if (r != 0) {
         return r;
     }
-    r = !mmode_image(g->abs) ? -ENOEXEC : slot->stop_requested ? -EINTR : espix_proc_exec_commit(slot, g, envp);
+    r = (g->cmd == NULL && !mmode_image(g->abs)) ? -ENOEXEC : slot->stop_requested ? -EINTR : espix_proc_exec_commit(slot, g, envp);
     espix_prog_free(g);
     return r;
 }

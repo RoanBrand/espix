@@ -104,6 +104,9 @@ unordered.
   PostgreSQL's local socket). Pipes have the buffers and the wake-ups already.
   Passing a descriptor is one more reference to its open file; a file and a pipe
   have one to count, a socket is still only an entry in IDF's table.
+- **One copy of a program's code on the S3 too**: each start relocates its own,
+  where Linux without an MMU shares it (FDPIC), and can run it from flash. It
+  needs a compiler that builds Xtensa that way.
 - **`/proc/<pid>/fd`**: what a process has open, which `lsof`, `find` and shells
   read.
 - **Capabilities, then saved uids.** `capset()` with a capability set that
@@ -170,9 +173,19 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   lwext4 and in `e2fsck` and keeps every call that returned before the cut. On
   the S31, panics and pulls during writes replay the same way. Still to do: a
   write that fails once on a device that stays, then `statvfs` for every
-  filesystem, and hardlinks and symlinks, which need `link()` and resolution in
-  the VFS. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
+  filesystem. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
+- **Symbolic links**, on both. The VFS follows them as it resolves a path, 40 at
+  most, and not at all on a mount that has none, so other paths cost what they do
+  now. ext4 has them, and lwext4 the calls. On LittleFS a link is a small file
+  holding its target, inline in its directory's metadata, with `S_IFLNK` in the
+  mode attribute espix keeps already.
+- **Hard links on ext4** (`ext4_flink()`). LittleFS cannot have them: a file is
+  its directory entry, with no inode for two names to share.
+- **Named pipes**: `S_IFIFO` in the same attribute (`mknod` on ext4), the pipe
+  itself on the one node an open file has.
+- **`/proc/mounts`, then `mount(2)`**: espix's rules for who may mount what, and
+  how, are in the `mount` command; in the kernel they would serve any program's.
 - **Fewer ext writes per `write()`.** On a USB stick an ext volume reads at
   11 MB/s and writes at 1.6 MB/s in 64 KB calls, but at 230 KB/s in 4 KB calls.
   lwext4 commits a journal transaction per call and writes the journal
@@ -215,17 +228,26 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Shell and services
 
-- **A ported `/bin/sh`.** BusyBox runs as a trial (`apps/busybox`): ash on the
-  S31, hush on the S3. In order:
-  1. espix's builtins that stay (`mount`, `ping`, `service`...) listed in `/bin`
-     and run without loading a program.
-  2. BusyBox linked statically, as an initramfs's shell is, and held in the
-     kernel image as `/bin/sh`. It then needs no `libc.so`, so there is a shell
-     with no rootfs. A file at `/bin/sh` takes precedence. Built that way it is
-     343 KB on the S31 and 274 KB on the S3, and starts sooner than the shared
-     build.
-  3. Logins on `/bin/sh`.
-  4. espix's command language, history and the builtins BusyBox replaces removed.
+- **BusyBox as `/bin/sh` and the standard tools.** It runs as a trial
+  (`apps/busybox`): ash on the S31, hush on the S3. In order:
+  1. BusyBox linked statically, as an initramfs's shell is, and held in the
+     kernel image: `/bin/sh`, `/bin/ls` and the rest appear as the kernel's
+     commands do, and a file of the same name is used instead. It needs no
+     `libc.so`, so there is a shell with no rootfs. About 243 KB on the S31
+     (ash alone, no symbol table) and 274 KB on the S3; compressed, 170 and
+     169 KB, unpacked into PSRAM once.
+  2. Logins on `/bin/sh`, after what its tools miss: `/proc/mounts` (`df`),
+     `sysinfo()` (`uptime`), and on the S3 its `timeout`, which restarts itself
+     with arguments its own parser stops short of.
+  3. espix's command language and history removed, and the commands BusyBox
+     replaces, once its own start about as quickly: the file and text tools,
+     `env`, `kill`, `date`, `uname`, `id`, `stty`, `ping`, `hostname`.
+
+  Kept, and left out of its build: what shows both memories and FreeRTOS's tasks
+  (`ps`, `top`, `free`, `dmesg`), what reads the kernel's own tables (`mount`,
+  `lsblk`, `lsusb`, `ip`, `host`), accounts and `sudo`, `sha256sum` (the SHA
+  hardware), `fetch` (BusyBox's own HTTPS checks no certificate), `nano`, and
+  everything that is espix's alone.
 - **Redirection and `VAR=x` with `&`**: open the target into the new process's
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against
@@ -256,6 +278,9 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 ## Networking and time
 
 - **A firewall.**
+- **Linux's network interfaces for ported tools**: `/proc/net/dev`,
+  `/proc/net/route` and the `SIOCGIF*` ioctls first, which are what `ifconfig`,
+  `route` and `netstat` read, then as much rtnetlink as `ip` needs to list.
 - **VNC that is safe by default** before espix ships as an appliance: a
   per-device password, and no security type None.
 - **ESP-NOW as `/dev/espnow`**, espix's first device driver of its own: frames

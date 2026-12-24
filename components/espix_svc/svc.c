@@ -196,7 +196,7 @@ static int builtin_unit_main(void *arg)
     svc_builtin_t *const c = arg;
 
     espix_shell_set_current(&s_svc_session);
-    const int code = c->cmd->fn(&s_svc_session, c->argc, c->argv);
+    const int code = espix_cmd_run(c->cmd, &s_svc_session, c->argc, c->argv);
     espix_shell_set_current(NULL);
 
     free(c->block);
@@ -222,6 +222,12 @@ static void unit_start(svc_unit_t *u)
     if (argc == 0) {
         u->enabled = false;
         return;
+    }
+
+    /* A daemon of the kernel's by its path in /bin is that command, unless a file has the name. */
+    struct stat st;
+    if (argv[0][0] == '/' && stat(argv[0], &st) == 0 && espix_fs_is_kernel(&st)) {
+        argv[0] = strrchr(argv[0], '/') + 1;
     }
 
     if (argv[0][0] == '/') {

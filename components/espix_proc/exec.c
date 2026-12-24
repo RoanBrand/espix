@@ -43,7 +43,15 @@
 
 #define TAG "exec"
 
-static void app_task_shape(const char *abs_path, uint32_t *app_stack, BaseType_t *core);
+/* The task a program needs: its stack, where that comes from, and its core. */
+typedef struct {
+    uint32_t   stack;
+    BaseType_t core;
+    bool       internal;
+} task_shape_t;
+
+static task_shape_t app_task_shape(const char *abs_path, const espix_cmd_t *cmd);
+static BaseType_t   app_task_start(espix_proc_slot_t *slot, const task_shape_t *shape);
 
 /* Largest app file read into RAM: a bound for a file that is not an app; past it, the allocation decides. */
 #define EXEC_IMAGE_MAX (8 * 1024 * 1024)
@@ -517,6 +525,37 @@ static void mmode_exec_reset(espix_proc_slot_t *slot)
     xSemaphoreGive(g_espix_proc_lock);
 }
 
+/*
+ * An exec whose program needs another task than this one -- a bigger stack, an internal one, its own core.
+ * The process goes on there, its streams and descriptors as they are, and this task ends. Returns only
+ * when there is no such task to be had.
+ */
+static void task_move(espix_proc_slot_t *slot, const task_shape_t *shape)
+{
+    TaskStatus_t st;
+    vTaskGetInfo(NULL, &st, pdFALSE, eRunning);
+
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    slot->app->task_moved = true;
+    const bool ok = app_task_start(slot, shape) == pdPASS;
+    if (ok) {
+        slot->cpu_threads_done += st.ulRunTimeCounter;
+#if CONFIG_ESPIX_UMODE
+        if (slot->app->um != NULL) {
+            ((espix_um_thread_t *)slot->app->um)->task = slot->info.task;
+        }
+#endif
+    } else {
+        slot->app->task_moved = false;
+    }
+    xSemaphoreGive(g_espix_proc_lock);
+    if (ok) {
+        espix_shell_set_current(NULL);
+        vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_PROC_IDX, NULL);
+        espix_task_end();
+    }
+}
+
 static void proc_task(void *arg)
 {
     espix_proc_slot_t *slot = arg;
@@ -583,12 +622,19 @@ static void proc_task(void *arg)
      */
     espix_session_t *const session = slot->info.session;
 
-    /* The kernel's own until something below replaces them: the console. */
-    slot->std[0] = stdin;
-    slot->std[1] = stdout;
-    slot->std[2] = stderr;
+    /* The same process on a new task (task_move()) has its streams already. */
+    const bool moved = slot->app->task_moved;
+    slot->app->task_moved = false;
+    if (!moved) {
+        /* The kernel's own until something below replaces them: the console. */
+        slot->std[0] = stdin;
+        slot->std[1] = stdout;
+        slot->std[2] = stderr;
+    }
 
-    if (slot->detached) {
+    if (moved) {
+        /* nothing to make */
+    } else if (slot->detached) {
         /* A fork's child of a process that left its session: the same streams its parent has. */
         for (int fd = 0; fd < 3; fd++) {
             slot->own_std[fd] = detached_stream(slot, fd);
@@ -651,8 +697,32 @@ static void proc_task(void *arg)
     }
 #endif
 
-    esp_err_t err;
-load:
+    esp_err_t    err;
+    task_shape_t shape;
+    goto start;
+
+exec:
+    /* The program an exec has put in slot->app, on this task if it will do. */
+    slot->app->exec_next = false;
+    shape = app_task_shape(slot->app->path, slot->app->cmd);
+    if (shape.stack > slot->app->task_stack || (shape.internal && !slot->app->task_internal) ||
+        (shape.core != tskNO_AFFINITY && shape.core != slot->app->task_core)) {
+        task_move(slot, &shape);
+        espix_eprintf(slot->info.session, "espix: %s: no task to run it\n", slot->app->path);
+        status = 126;
+        goto done;
+    }
+
+start:
+    if (slot->app->cmd != NULL) {
+        ran    = true;
+        status = espix_kcmd_run(slot);
+        if (slot->app->exec_next) {
+            goto exec;
+        }
+        goto done;
+    }
+
     errno = 0;
     err = load_image(slot->app->path, &slot->app->image, &slot->info.image_bytes);
     if (err != ESP_OK) {
@@ -725,17 +795,11 @@ umode:
                 status = slot->exit_status;
                 break;
             }
-            /* An exec: the same process, its new program loaded on this task. */
+            /* An exec: the same process, its new program started from here. */
             slot->exit_jmp = NULL;
             espix_um_exec_reset(slot);
             espix_libc_release(slot);
-            err = load_image(slot->app->path, &slot->app->image, &slot->info.image_bytes);
-            if (err != ESP_OK || !espix_um_is_exec(slot->app->image, slot->info.image_bytes)) {
-                espix_eprintf(slot->info.session, "espix: %s: %s\n", slot->app->path,
-                              (err != ESP_OK) ? esp_err_to_name(err) : "not a U-mode executable");
-                status = (err != ESP_OK) ? 127 : 126;
-                break;
-            }
+            goto exec;
         }
         slot->exit_jmp = NULL;
         goto done;
@@ -867,10 +931,10 @@ umode:
             espix_proc_app_fini(slot);
         }
     } else if (how == ESPIX_PROC_EXEC_JUMP) {
-        /* An exec: the same process, its new program loaded on this task. */
+        /* An exec: the same process, its new program started from here. */
         slot->exit_jmp = NULL;
         mmode_exec_reset(slot);
-        goto load;
+        goto exec;
     } else {
         status = slot->exit_status;
     }
@@ -1109,6 +1173,7 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
     }
 
     strlcpy(slot->app->path, g->abs, sizeof(slot->app->path));
+    slot->app->cmd = g->cmd;
     strlcpy(slot->info.name, g->name, sizeof(slot->info.name));
     slot->info.pid        = espix_proc_next_pid();
 
@@ -1211,18 +1276,6 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
     slot->info.started_us = esp_timer_get_time();
     slot->info.exit_code  = 0;
 
-    /* FreeRTOS truncates task names to configMAX_TASK_NAME_LEN anyway; do it
-     * explicitly so the app name, not the "app:" prefix, is what gets cut. */
-    char task_name[configMAX_TASK_NAME_LEN];
-    snprintf(task_name, sizeof(task_name), "app:%.*s",
-             (int)(sizeof(task_name) - sizeof("app:")), slot->info.name);
-
-    TaskHandle_t task = NULL;
-
-    uint32_t   app_stack;
-    BaseType_t core;
-    app_task_shape(g->abs, &app_stack, &core);
-
     /*
      * An M-mode app pinned to core 1, with a PSRAM stack.
      *
@@ -1239,16 +1292,13 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
      * thing that cannot spill. Deleted with the matching vTaskDeleteWithCaps()
      * on both the self-exit and kill paths.
      */
-    const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-        proc_task, task_name, app_stack, slot,
-        CONFIG_ESPIX_PROC_PRIORITY, &task, core, ESPIX_STACK_CAPS);
-    if (ok != pdPASS) {
+    const task_shape_t shape = app_task_shape(g->abs, g->cmd);
+    if (app_task_start(slot, &shape) != pdPASS) {
         spawn_abandon(slot);
         xSemaphoreGive(g_espix_proc_lock);
         return ESP_ERR_NO_MEM;
     }
 
-    slot->info.task  = task;
     slot->info.state = ESPIX_PROC_RUNNING;
     if (foreground) {
         espix_proc_fg_spawned_locked(session, espix_proc_self(), slot->info.pgid);
@@ -1313,26 +1363,47 @@ static uint32_t elf_stack_size(const char *path)
     return size;
 }
 
-static void app_task_shape(const char *abs_path, uint32_t *app_stack, BaseType_t *core)
+static task_shape_t app_task_shape(const char *abs_path, const espix_cmd_t *cmd)
 {
-    /* Without an MMU the stack cannot grow, and a syscall runs on it too: the default, or more if the app asks. */
-    *app_stack = CONFIG_ESPIX_PROC_STACK_SIZE;
-    /* Core 1 unless U-mode; see espix_proc_spawn_elf(). */
-    *core = 1;
-#if CONFIG_ESPIX_UMODE
-    /* A U-mode app's own stack is in its address space; this one is only its kernel stack. */
-    if (espix_um_file_is_exec(abs_path)) {
-        *app_stack = CONFIG_ESPIX_UM_KSTACK;
-        /* No PIE in it; it stays on the core it first runs on, for the FPU. */
-        *core = tskNO_AFFINITY;
-    } else
-#endif
-    {
-        const uint32_t asked = elf_stack_size(abs_path);
-        if (asked > *app_stack) {
-            *app_stack = (asked + 15u) & ~15u;
-        }
+    if (cmd != NULL) {
+        /* What the command asks for is measured from its own frame; the rest is proc_task()'s and kcmd.c's. */
+        return (task_shape_t){ .stack = ((cmd->stack != 0) ? cmd->stack : ESPIX_CMD_STACK) + 1024,
+                               .core = tskNO_AFFINITY, .internal = cmd->internal_stack };
     }
+#if CONFIG_ESPIX_UMODE
+    /* A U-mode app's own stack is in its address space; this one is only its kernel stack. No PIE in it; it
+     * stays on the core it first runs on, for the FPU. */
+    if (espix_um_file_is_exec(abs_path)) {
+        return (task_shape_t){ .stack = CONFIG_ESPIX_UM_KSTACK, .core = tskNO_AFFINITY };
+    }
+#endif
+    /* Without an MMU the stack cannot grow, and a syscall runs on it too: the default, or more if the app asks.
+     * Core 1; see espix_proc_spawn_elf(). */
+    const uint32_t asked = elf_stack_size(abs_path);
+    return (task_shape_t){ .stack = (asked > CONFIG_ESPIX_PROC_STACK_SIZE) ? (asked + 15u) & ~15u
+                                                                          : CONFIG_ESPIX_PROC_STACK_SIZE,
+                           .core = 1 };
+}
+
+/* A task of that shape for the process, which slot->info.task then names. Under the lock, which proc_task() waits for. */
+static BaseType_t app_task_start(espix_proc_slot_t *slot, const task_shape_t *shape)
+{
+    /* FreeRTOS truncates task names to configMAX_TASK_NAME_LEN anyway; do it
+     * explicitly so the app name, not the "app:" prefix, is what gets cut. */
+    char task_name[configMAX_TASK_NAME_LEN];
+    snprintf(task_name, sizeof(task_name), "app:%.*s", (int)(sizeof(task_name) - sizeof("app:")), slot->info.name);
+
+    TaskHandle_t task = NULL;
+    const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
+        proc_task, task_name, shape->stack, slot, CONFIG_ESPIX_PROC_PRIORITY, &task, shape->core,
+        shape->internal ? (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : ESPIX_STACK_CAPS);
+    if (ok == pdPASS) {
+        slot->info.task         = task;
+        slot->app->task_stack    = shape->stack;
+        slot->app->task_core     = shape->core;
+        slot->app->task_internal = shape->internal;
+    }
+    return ok;
 }
 
 static int vec_count(char *const *v)
@@ -1435,12 +1506,8 @@ int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_p
         slot->std_tty_ref = true;
     }
 
-    char task_name[configMAX_TASK_NAME_LEN];
-    snprintf(task_name, sizeof(task_name), "app:%.*s", (int)(sizeof(task_name) - sizeof("app:")), slot->info.name);
-    TaskHandle_t task = NULL;
-    if (xTaskCreatePinnedToCoreWithCaps(proc_task, task_name, CONFIG_ESPIX_UM_KSTACK, slot,
-                                        CONFIG_ESPIX_PROC_PRIORITY, &task, tskNO_AFFINITY,
-                                        ESPIX_STACK_CAPS) != pdPASS) {
+    const task_shape_t shape = { .stack = CONFIG_ESPIX_UM_KSTACK, .core = tskNO_AFFINITY };
+    if (app_task_start(slot, &shape) != pdPASS) {
         if (slot->std_tty_ref) {
             espix_tty_put(slot->std_tty);
         }
@@ -1449,7 +1516,6 @@ int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_p
         xSemaphoreGive(g_espix_proc_lock);
         return -EAGAIN;
     }
-    slot->info.task  = task;
     slot->info.state = ESPIX_PROC_RUNNING;
     *out_pid = slot->info.pid;
     xSemaphoreGive(g_espix_proc_lock);
@@ -1509,21 +1575,14 @@ int espix_proc_vfork_child(espix_proc_slot_t *parent, void *posix, void *jb, esp
 
 int espix_proc_vfork_start(espix_proc_slot_t *slot)
 {
-    uint32_t   stack;
-    BaseType_t core;
-    app_task_shape(slot->app->path, &stack, &core);
-    char task_name[configMAX_TASK_NAME_LEN];
-    snprintf(task_name, sizeof(task_name), "app:%.*s", (int)(sizeof(task_name) - sizeof("app:")), slot->info.name);
+    const task_shape_t shape = app_task_shape(slot->app->path, slot->app->cmd);
 
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    TaskHandle_t task = NULL;
-    if (xTaskCreatePinnedToCoreWithCaps(proc_task, task_name, stack, slot, CONFIG_ESPIX_PROC_PRIORITY, &task, core,
-                                        ESPIX_STACK_CAPS) != pdPASS) {
+    if (app_task_start(slot, &shape) != pdPASS) {
         xSemaphoreGive(g_espix_proc_lock);
         return -EAGAIN;
     }
     /* proc_task() waits for this lock, then makes the streams its own. */
-    slot->info.task       = task;
     slot->loading         = true;
     const espix_proc_slot_t *const parent = slot->app->vfork_from;
     slot->app->vfork_jb   = NULL;
@@ -1570,6 +1629,7 @@ int espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const
     g->argv         = NULL;
     app->env_block  = app->envp = ev;
     strlcpy(app->path, g->abs, sizeof(app->path));
+    app->cmd        = g->cmd;
     strlcpy(slot->info.name, g->name, sizeof(slot->info.name));
     if (gid != slot->info.gid && slot->info.ngroups < ESPIX_NGROUPS_MAX) {
         slot->info.groups[slot->info.ngroups++] = gid;

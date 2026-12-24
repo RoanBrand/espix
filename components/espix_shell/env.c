@@ -86,6 +86,15 @@ const char *espix_env_get(const espix_session_t *s, const char *name)
     if (s == NULL || name == NULL) {
         return NULL;
     }
+    if (s->environ != NULL) {
+        const size_t len = strlen(name);
+        for (char *const *e = s->environ; *e != NULL; e++) {
+            if (strncmp(*e, name, len) == 0 && (*e)[len] == '=') {
+                return *e + len + 1;
+            }
+        }
+        return NULL;
+    }
     const int i = find(s->env, name);
     if (i >= 0) {
         return s->env->v[i].value;

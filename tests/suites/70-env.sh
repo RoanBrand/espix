@@ -200,6 +200,53 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# The kernel's commands are programs in /bin: any program can run them, and a
+# file of the same name is used instead. `tone` stands in, as nothing else here
+# runs it.
+# ---------------------------------------------------------------------------
+
+assert_contains "/bin lists the kernel's commands" "tone" "$(dev_run 'ls /bin')"
+assert_eq "as files of no bytes" "0" "$(dev_run 'ls -l /bin/tone' | awk '{ print $4 }')"
+assert_contains "that read as what they are" "Part of the kernel" "$(dev_run 'cat /bin/tone')"
+assert_contains "and answer --help" "usage: tone" "$(dev_run '/bin/tone --help')"
+assert_contains "none can be removed" "Read-only" "$(dev_run 'sudo rm /bin/tone' 2>&1)"
+assert_contains "type says where a command is" "in the kernel (/bin/tone)" "$(dev_run 'type tone')"
+
+if dev_testapp_present; then
+    APP="/home/$ESPIX_USER/testapp"
+    KDIR="/tmp/kcmd-$ESPIX_WORKER"
+    dev_run "mkdir -p $KDIR; echo abc > $KDIR/abc" >/dev/null
+
+    assert_eq "a program can exec one" "$ESPIX_USER" "$(dev_run "$APP execv /bin/whoami")"
+    assert_eq "in its own directory" "/etc" "$(dev_run "cd /etc; $APP execv /bin/pwd; cd")"
+    assert_contains "with its environment" "KCMD=yes" "$(dev_run "KCMD=yes $APP execv /bin/env")"
+    assert_contains "its status is the program's" "st=1" "$(dev_run "$APP execv /bin/false; echo st=\$?")"
+    assert_eq "its output goes where the program's did" "$ESPIX_USER" \
+        "$(dev_run "$APP execv /bin/whoami > $KDIR/out; cat $KDIR/out")"
+    assert_contains "sudo becomes the command, as root" "uid=0(root)" "$(dev_run "$APP execv /bin/sudo id")"
+    assert_eq "with its arguments as they were" "a  b" "$(dev_run "$APP execv /bin/sudo echo 'a  b'")"
+    assert_contains "or a program" "argc 2" "$(dev_run "$APP execv /bin/sudo $APP argv")"
+    assert_contains "confine becomes a program that sees one directory" "No such file" \
+        "$(dev_run "$APP execv /bin/confine $KDIR /bin/cat /etc/hostname" 2>&1)"
+    assert_eq "and what is in it" "abc" "$(dev_run "$APP execv /bin/confine $KDIR /bin/cat $KDIR/abc")"
+    assert_contains "sha256sum -c checks what sha256sum wrote" "abc: OK" \
+        "$(dev_run "sha256sum $KDIR/abc > $KDIR/sums; sha256sum -c $KDIR/sums")"
+
+    dev_run "echo '#!$APP argv' > $KDIR/tone; chmod 755 $KDIR/tone; sudo cp $KDIR/tone /bin/tone" >/dev/null 2>&1
+    assert_contains "a file in /bin is used instead" "/bin/tone" "$(dev_run "$APP execv /bin/tone x")"
+    assert_contains "by its name as well" "argc 4" "$(dev_run 'tone x')"
+    assert_eq "and type says so" "tone is /bin/tone" "$(dev_run 'type tone')"
+    dev_run 'sudo rm /bin/tone' >/dev/null
+    assert_contains "removing it brings the kernel's back" "usage: tone" "$(dev_run 'tone --help')"
+    dev_run "rm -r $KDIR" >/dev/null
+
+    assert_contains "a raw socket is root's" "rawsock: EPERM" "$(dev_run "$APP rawsock")"
+    assert_contains "and root may have one" "rawsock: ok" "$(dev_run "sudo $APP rawsock")"
+else
+    espix_skip "kernel commands from a program: no test app (make test-app)"
+fi
+
+# ---------------------------------------------------------------------------
 # The limits are refusals, not truncations
 # ---------------------------------------------------------------------------
 

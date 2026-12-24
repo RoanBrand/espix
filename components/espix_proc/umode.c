@@ -1531,7 +1531,7 @@ int32_t espix_um_exec_prepare(espix_um_thread_t *t, const char *path, int argc, 
         return r;
     }
     espix_proc_slot_t *const slot = t->slot;
-    if (!espix_um_file_is_exec(g->abs)) {
+    if (g->cmd == NULL && !espix_um_file_is_exec(g->abs)) {
         r = -ENOEXEC;       /* an M-mode image needs a task of its own size: not yet from U-mode */
     } else if (slot->stop_requested || t->proc->exiting) {
         r = -EINTR;

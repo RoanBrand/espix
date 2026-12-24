@@ -41,6 +41,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | Per-process working directory | **yes** | an app's `chdir()` does not move the shell that ran it |
 | `mmap`, `munmap`, `mprotect`, `msync`, `madvise`, `mincore` | **yes** for POSIX apps | U-mode apps: anonymous and file mappings, private or shared, top-down above the heap; a shared file's pages are written back by `msync`, `munmap` and exit; a `malloc` of 128 KiB or more is a mapping ([USER-MODE.md](USER-MODE.md#mappings)). S3 apps: a block of the app's memory, no `MAP_FIXED`, unmapped whole ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)) |
 | `fork()`, `vfork()`, the `exec` family, `wait`/`waitpid` | **yes**, POSIX apps on both, but `fork` ENOSYS on S3 as on a Linux without an MMU | U-mode apps: `fork` on copy-on-write, `vfork` lending the parent's memory until the child's `exec` or end, `exec` in place keeping the pid and the descriptors not marked close-on-exec, and Linux's wait statuses; `posix_spawn`, `system`, `popen` and `daemon` on top ([USER-MODE.md](USER-MODE.md#processes-fork-vfork-exec-wait)). S3 apps: `vfork`'s child runs on the parent's task, `exec` reloads on the process's own, and `posix_spawn`, `system` and `popen` work over them ([USER-MODE.md](USER-MODE.md#the-s3-posix-apps-without-an-mmu)) |
+| The kernel's commands in `/bin` | **yes**, on both | `mount`, `ping`, `service`, `sshd` and the rest are programs to any other: a script, a ported shell, `execve`. Nothing is stored: an entry lists as 0 bytes, as `/proc`'s files do, reads as a line of help, and cannot be removed. A file of the same name is used instead, and removing it brings the kernel's back; `type` says which it is. Each answers `--help` |
 | `pipe`, `pipe2` for apps | **yes**, POSIX apps (`espix-cc`) on both | a kernel pipe of 4 KB between two descriptors, blocking until data, room or the other end's close, with EPIPE and SIGPIPE; `PIPE_BUF` is 512 |
 | `setsid`, `setpgid`, `getpgid`, `umask` | **yes**, POSIX apps on both | `setsid` leaves the shell's session, its streams becoming the terminal's own, so a daemon outlives the login that started it |
 | MMU-backed process isolation | **no** on S3, **yes** on S31 | a U-mode app has its own address space, and its fault ends only it; see [hardware targets](../README.md#targets) and [crash handling](../README.md#crash-handling-and-isolation) |
@@ -67,14 +68,15 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | Read and write bits enforced | **yes** | in espix's root VFS, so builtins, loaded apps and SFTP are all checked the same way |
 | `chown`, `chgrp`, owner and group | **yes** | stored per file, plus a rule so an unstamped rootfs still answers |
 | setuid, setgid, sticky | **yes** | each consulted; `/tmp` is `1777` and sticky is what makes that safe |
-| Symlinks, `ln` | **no** | cost, not principle: LittleFS has no link type, and following one means loop detection in every path lookup |
+| Symlinks, hard links, `ln`, `mkfifo` | **no** | [planned](ROADMAP.md#filesystem), except hard links on LittleFS, which has no inodes for two names to share |
 
 ### Networking
 
 | | | |
 |---|---|---|
 | WiFi station, DHCP lease, default route | **yes** | `wlan0`, reconnects on boot |
-| `ip`, `ifconfig`, `route`, `ping` | **yes** | `ping` resolves names |
+| `ip`, `ifconfig`, `route`, `ping` | **yes** | `ping` resolves names, and exits 1 when nothing answers |
+| Raw sockets | **yes** | root's to open, as `CAP_NET_RAW` is |
 | SSH server | **yes** | password auth — [read this first](../README.md#a-word-on-the-ssh-server) |
 | `scp` / `sftp` | **yes** | SFTP subsystem, permission-checked like the shell; starts in your home |
 | NFSv3 server | **yes** | the stick is a mount on a Linux or macOS client: the portmapper, mountd, nfsd and statd, an export writable unless it says `ro`, and an enforced squash that governs access rather than ownership — [NFS](NFS.md) |
@@ -97,7 +99,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | uid/gid and file ownership | **yes** | stored per file on the rootfs, plus a rule so an unstamped rootfs still answers; a volume that keeps none — FAT — reports the owner it was mounted as |
 | Enforced read/write/execute | **yes** | in espix's VFS, for builtins and loaded apps alike |
 | `chown`, `chgrp` | **yes** | changing an owner is root's, as in chown(2) |
-| `sudo`, `sudo -u <user>` | **yes** | gated by `/etc/sudoers`, which takes names or `%group`; does not re-prompt, see below |
+| `sudo`, `sudo -u <user>` | **yes** | gated by `/etc/sudoers`, which takes names or `%group`; from a script or a ported shell it becomes the command, with `HOME`, `USER` and `SUDO_USER` set as sudo(8) does; does not re-prompt, see below |
 | `su` | **no** | `sudo` covers the need, and `su` wants the password prompt espix cannot give |
 | Groups with members | **yes** | `/etc/group`, supplementary membership, and the group triad actually checked |
 | Changing a process's credentials | **yes** | `setuid`, `setgid`, `setgroups`, `initgroups` and `getgrouplist`, by Linux's rules; no saved ids, so root's drop is for good and there is no `seteuid` or `setresuid` |

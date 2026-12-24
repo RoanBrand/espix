@@ -79,6 +79,11 @@ FreeRTOS tasks are what the scheduler runs. espix adds a process table on top:
 a session's shell is a process, and an app or command it starts is its child, a
 job of its own (a process group, which is what Ctrl-C reaches) in the shell's
 session; only the shell builtins (`cd`, `fg`, `echo`...) run on its task.
+A command is also a program in `/bin`, though it is a function of the kernel:
+started by its path or an `exec`, it runs as the process that asked, on its
+descriptors, directory, environment and identity, with nothing to load
+(`espix_proc/kcmd.c`). It holds kernel locks, so a signal asks it to stop and
+never deletes it.
 espix's own tasks are processes too: the unit supervisor is `init`, pid 1, and
 the rest start through `espix_kthread_start()` as kernel processes or threads
 of one -- an SSH connection is sshd's child, becomes the shell at login, and

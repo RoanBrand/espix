@@ -88,6 +88,10 @@ typedef struct {
 void espix_cmds_fetch_progress(void *ctx, const char *path,
                                size_t done, size_t total);
 
+/* A command word's program, by its path or through PATH: 0 with it in abs, -1 for none, or the status for one
+ * that may not be run, which has been said (cmd_run.c). */
+int espix_cmd_program(espix_session_t *s, const char *word, char *abs, size_t len);
+
 /* Register a NULL-terminated array of commands, logging any duplicates. */
 void espix_cmds_register_table(espix_cmd_t *table, size_t count);
 

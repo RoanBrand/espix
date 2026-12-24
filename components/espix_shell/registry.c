@@ -9,10 +9,13 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "espix_fs.h"
+#include "espix_kernel.h"
 #include "espix_shell.h"
 
 static espix_cmd_t       *s_head;
@@ -77,6 +80,68 @@ const espix_cmd_t *espix_shell_find(const char *name)
         }
     }
     return NULL;
+}
+
+const espix_cmd_t *espix_shell_find_bin(const char *name)
+{
+    const espix_cmd_t *const c = espix_shell_find(name);
+    return (c != NULL && (!c->shell || c->bin)) ? c : NULL;
+}
+
+bool espix_shell_replaced(const espix_cmd_t *cmd)
+{
+    if (cmd->shell) {
+        return false;
+    }
+    char        path[ESPIX_PATH_MAX];
+    struct stat st;
+    snprintf(path, sizeof(path), "/bin/%s", cmd->name);
+    return stat(path, &st) == 0 && !espix_fs_is_kernel(&st);
+}
+
+static bool wants_help(const espix_cmd_t *cmd, int argc, char **argv)
+{
+    /* echo and test say what they are given, as coreutils' and the shells' do. */
+    return argc == 2 && strcmp(argv[1], "--help") == 0 && !cmd->shell;
+}
+
+int espix_cmd_run(const espix_cmd_t *cmd, espix_session_t *s, int argc, char **argv)
+{
+    if (wants_help(cmd, argc, argv)) {
+        espix_printf(s, "usage: %s\n", (cmd->usage != NULL) ? cmd->usage : cmd->name);
+        espix_printf(s, "%s\n", (cmd->help != NULL) ? cmd->help : "");
+        return 0;
+    }
+    return cmd->fn(s, argc, argv);
+}
+
+/* What reading a command's entry in /bin gives; key is its place in the registry. */
+static size_t bin_text(char *buf, size_t cap, int32_t key)
+{
+    const espix_cmd_t *c = s_head;
+    while (c != NULL && key-- > 0) {
+        c = c->next;
+    }
+    if (c == NULL) {
+        return 0;
+    }
+    const int n = snprintf(buf, cap, "%s: %s\nPart of the kernel. A file at /bin/%s is used instead of it.\n",
+                           c->name, (c->help != NULL) ? c->help : "", c->name);
+    return (n < 0) ? 0 : ((size_t)n < cap) ? (size_t)n : cap - 1;
+}
+
+void espix_shell_publish_bin(void)
+{
+    int32_t key = 0;
+    for (const espix_cmd_t *c = s_head; c != NULL; c = c->next, key++) {
+        if (c->shell && !c->bin) {
+            continue;
+        }
+        const esp_err_t err = espix_fs_bin_add(c->name, bin_text, key);
+        if (err != ESP_OK) {
+            espix_klog(ESPIX_KLOG_ERROR, "shell", "/bin/%s: %s", c->name, esp_err_to_name(err));
+        }
+    }
 }
 
 void espix_shell_foreach(espix_cmd_iter_fn cb, void *ctx)

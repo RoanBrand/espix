@@ -237,6 +237,18 @@ static int cmd_confine(espix_session_t *s, int argc, char **argv)
         return gate;
     }
 
+    /* The program itself: its process takes the root, then becomes it. */
+    if (s->exec != NULL) {
+        int r = s->exec(s, abs, argc - 2, argv + 2, s->environ);
+        if (r == 0) {
+            r = espix_proc_set_root(abs_root);
+        }
+        if (r != 0) {
+            espix_eprintf(s, "confine: %s: %s\n", argv[2], strerror(-r));
+        }
+        return (r == 0) ? 0 : 126;
+    }
+
     /* The app sees argv[0] as its own path, then its own arguments. */
     char *app_argv[ESPIX_ARGS_MAX];
     int   app_argc = 0;
@@ -275,8 +287,7 @@ static int cmd_confine(espix_session_t *s, int argc, char **argv)
  * Shared by the exec fallback and timeout, so both answer the same way about
  * what a command word names.
  */
-static int resolve_program(espix_session_t *s, const char *word,
-                           char *abs, size_t len)
+int espix_cmd_program(espix_session_t *s, const char *word, char *abs, size_t len)
 {
     if (strchr(word, '/') != NULL) {
         if (!espix_cmd_path(s, word, abs, len)) {
@@ -334,7 +345,7 @@ static int exec_fallback(espix_session_t *s, int argc, char **argv)
 {
     char abs[ESPIX_PATH_MAX];
 
-    const int resolved = resolve_program(s, argv[0], abs, sizeof(abs));
+    const int resolved = espix_cmd_program(s, argv[0], abs, sizeof(abs));
     if (resolved < 0) {
         return ESPIX_SHELL_ENOENT;
     }
@@ -386,7 +397,7 @@ static int cmd_timeout(espix_session_t *s, int argc, char **argv)
     }
 
     char abs[ESPIX_PATH_MAX];
-    const int resolved = resolve_program(s, argv[2], abs, sizeof(abs));
+    const int resolved = espix_cmd_program(s, argv[2], abs, sizeof(abs));
     if (resolved < 0) {
         espix_eprintf(s, "timeout: %s: command not found\n", argv[2]);
         return 127;
@@ -436,10 +447,11 @@ static int cmd_type(espix_session_t *s, int argc, char **argv)
         const espix_cmd_t *cmd = espix_shell_find(argv[i]);
         char               abs[ESPIX_PATH_MAX];
 
-        if (cmd != NULL) {
-            espix_printf(s, "%s is a %s\n", argv[i],
-                         cmd->shell ? "shell builtin" : "command, run as a process");
-        } else if (resolve_program(s, argv[i], abs, sizeof(abs)) == 0) {
+        if (cmd != NULL && cmd->shell) {
+            espix_printf(s, "%s is a shell builtin\n", argv[i]);
+        } else if (cmd != NULL && !espix_shell_replaced(cmd)) {
+            espix_printf(s, "%s is a command in the kernel (/bin/%s)\n", argv[i], argv[i]);
+        } else if (espix_cmd_program(s, argv[i], abs, sizeof(abs)) == 0) {
             espix_printf(s, "%s is %s\n", argv[i], abs);
         } else {
             espix_eprintf(s, "type: %s: not found\n", argv[i]);
@@ -827,7 +839,7 @@ static espix_cmd_t s_run_cmds[] = {
     { .name = "timeout", .fn = cmd_timeout, .shell = true,
       .help = "run a program, ending it if it overruns",
       .usage = "timeout <seconds> <program> [args...]" },
-    { .name = "confine", .fn = cmd_confine, .backgrounds = true, .shell = true,
+    { .name = "confine", .fn = cmd_confine, .backgrounds = true, .shell = true, .bin = true,
       .help = "run a program that can name nothing outside <dir>",
       .usage = "confine <dir> <path> [args...] [&]" },
     { .name = "type", .fn = cmd_type, .shell = true,

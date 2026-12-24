@@ -1,6 +1,6 @@
 /*
  * What starting a path loads: the program itself, or for a script the interpreter its first line names,
- * as Linux's binfmt_elf and binfmt_script decide it.
+ * as Linux's binfmt_elf and binfmt_script decide it; or nothing, for a program the kernel carries (kcmd.c).
  */
 
 #include <errno.h>
@@ -16,6 +16,7 @@
 #include "espix_proc.h"
 
 #include "espix_proc_priv.h"
+#include "espix_shell.h"
 
 /* How many scripts may stand behind one another: Linux's limit. */
 #define DEPTH_MAX 5
@@ -93,6 +94,10 @@ static int find(espix_prog_t *g)
         }
         if (!S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) {
             return -EACCES;
+        }
+        if (espix_fs_is_kernel(&st)) {
+            g->cmd = espix_shell_find_bin(strrchr(g->abs, '/') + 1);
+            return (g->cmd != NULL) ? 0 : -ENOEXEC;
         }
 
         const int fd = open(g->abs, O_RDONLY);

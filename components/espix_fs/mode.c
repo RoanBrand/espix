@@ -230,6 +230,10 @@ static void attr_from_rule(const char *abs_path, const struct stat *st,
 static bool attr_effective(const char *abs_path, const struct stat *st,
                            espix_fs_posix_attr_t *out, int *probe_err)
 {
+    if (espix_fs_is_kernel(st)) {
+        *out = (espix_fs_posix_attr_t){ .mode = (uint16_t)(st->st_mode & ESPIX_MODE_BITS) };
+        return true;
+    }
     if (espix_vfs_metadata(abs_path) == ESPIX_FS_META_LOWER && st != NULL) {
         out->mode = (uint16_t)(st->st_mode & ESPIX_MODE_BITS);
         out->uid  = (uint16_t)st->st_uid;
@@ -259,6 +263,11 @@ static bool attr_effective(const char *abs_path, const struct stat *st,
 static esp_err_t attr_store(const char *abs_path, const struct stat *st,
                             const espix_fs_posix_attr_t *attr)
 {
+    if (espix_fs_is_kernel(st)) {
+        errno = EROFS;
+        return ESP_ERR_NOT_ALLOWED;
+    }
+
     /*
      * A filesystem that keeps its own metadata is asked to change it -- the other
      * half of the precedence attr_effective() reads, and the reason chmod works on
@@ -304,7 +313,6 @@ static esp_err_t attr_store(const char *abs_path, const struct stat *st,
     }
 
     /* Stored even when the rule agrees: stat() then reads it rather than opening the file. */
-    (void)st;
     return LITTLEFS(esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, abs_path,
                                 ESPIX_FS_ATTR_POSIX, attr, sizeof(*attr)));
 }
@@ -488,6 +496,10 @@ static void stamp_dir(const char *dir, int depth, uint32_t *stamped)
         const bool            is_dir = (e->d_type == DT_DIR);
         espix_fs_posix_attr_t attr;
         if (attr_read(path, &attr) != ESP_OK) {
+            struct stat own;
+            if (espix_bin_lookup(path) != NULL && stat(path, &own) == 0 && espix_fs_is_kernel(&own)) {
+                continue;
+            }
             /* The type is all the rule asks of a stat; the real one would sniff the file too. */
             const struct stat st = { .st_mode = is_dir ? S_IFDIR : S_IFREG };
             attr_from_rule(path, &st, &attr, NULL);

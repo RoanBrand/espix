@@ -247,6 +247,9 @@ bool espix_proc_sleep(uint32_t ms);
  */
 FILE *espix_proc_stdin_open(espix_session_t *s);
 
+/* The calling process's root, for the program it is about to exec: inside the one it has. 0 or -errno. */
+int espix_proc_set_root(const char *abs_dir);
+
 /*
  * Load the ELF at `abs_path` and run it as a new process. Returns as soon as
  * the process is admitted; use espix_proc_wait() to block for completion.

@@ -52,6 +52,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -208,8 +209,9 @@ static bool file_ref(file_t *f)
 
 #define ESPIX_FS_DIRS  8
 static struct {
-    DIR    *dirp;
-    uint8_t mount;                 /* index + 1 */
+    DIR             *dirp;
+    espix_bin_dir_t *bin;          /* /bin's, to list the kernel's programs after its files */
+    uint8_t          mount;        /* index + 1 */
 } s_dir_map[ESPIX_FS_DIRS];
 
 /*
@@ -583,35 +585,77 @@ static const lower_t *mount_by_dir(DIR *pdir)
     return l;
 }
 
-static void dir_map_set(DIR *pdir, const lower_t *mount)
+static void dir_map_set(DIR *pdir, const lower_t *mount, espix_bin_dir_t *bin)
 {
     portENTER_CRITICAL(&s_mount_lock);
     for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
         if (s_dir_map[i].dirp == pdir || s_dir_map[i].mount == 0) {
             s_dir_map[i].dirp  = pdir;
             s_dir_map[i].mount = mount->id;
+            s_dir_map[i].bin   = bin;
+            bin = NULL;
             break;
         }
     }
     portEXIT_CRITICAL(&s_mount_lock);
+    free(bin);
 }
 
 static void dir_map_clear(DIR *pdir)
 {
+    espix_bin_dir_t *bin = NULL;
     portENTER_CRITICAL(&s_mount_lock);
     for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
         if (s_dir_map[i].dirp == pdir) {
+            bin = s_dir_map[i].bin;
             s_dir_map[i].dirp  = NULL;
             s_dir_map[i].mount = 0;
+            s_dir_map[i].bin   = NULL;
             break;
         }
     }
     portEXIT_CRITICAL(&s_mount_lock);
+    free(bin);
+}
+
+/* An open directory's own, so only its reader uses it. */
+static espix_bin_dir_t *dir_map_bin(DIR *pdir)
+{
+    espix_bin_dir_t *bin = NULL;
+    portENTER_CRITICAL(&s_mount_lock);
+    for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
+        if (s_dir_map[i].dirp == pdir) {
+            bin = s_dir_map[i].bin;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_mount_lock);
+    return bin;
 }
 
 /* A call into the filesystem below: a kill waits for it to return. */
 #define LOWER(call) ({ espix_proc_fs_enter(); __typeof__(call) r__ = (call); \
                        espix_proc_fs_leave(); r__; })
+
+/* The kernel's program at p while no file has the name, or NULL. */
+static const synth_node_t *bin_showing(const lower_t *l, const char *p)
+{
+    const synth_node_t *const n = espix_bin_lookup(p);
+    struct stat st;
+    if (n == NULL) {
+        return NULL;
+    }
+    return (l->dir->stat_p != NULL && LOWER(l->dir->stat_p(l->ctx, p, &st)) == 0) ? NULL : n;
+}
+
+/* A change to p that failed: the kernel's program there cannot be changed, rather than not being there. */
+static int bin_kept(const char *p, int r)
+{
+    if (r != 0 && errno == ENOENT && espix_bin_lookup(p) != NULL) {
+        errno = EROFS;
+    }
+    return r;
+}
 
 /* An fd this VFS never handed out: not a device, and not on any mount. */
 static int ebadf(void)
@@ -856,6 +900,24 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
 
     if (NO_LOWER(l->ops->open_p)) {
         return espix_vfs_nolower(l);
+    }
+
+    const synth_node_t *const prog = bin_showing(l, p);
+    if (prog != NULL) {
+        if ((flags & O_CREAT) && (flags & O_EXCL)) {
+            errno = EEXIST;
+            return -1;
+        }
+        if ((flags & O_ACCMODE) == O_RDONLY) {
+            return espix_synth_open(prog, flags);
+        }
+        if (!(flags & O_TRUNC)) {
+            errno = EROFS;
+            return -1;
+        }
+        /* Written from the start: a file of that name from here on, with the mode of what it replaces. */
+        flags |= O_CREAT;
+        mode   = prog->mode & ESPIX_MODE_BITS;
     }
 
     file_t *const f = file_alloc(flags);
@@ -1200,7 +1262,15 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
         }
     }
     espix_mount_leave(l);
-    if (rc != 0 || mode_fill(p, st) != 0) {
+    if (rc != 0) {
+        const synth_node_t *const prog = (errno == ENOENT) ? espix_bin_lookup(p) : NULL;
+        if (prog == NULL) {
+            return -1;
+        }
+        espix_bin_stat(prog, st);
+        return 0;
+    }
+    if (mode_fill(p, st) != 0) {
         return -1;
     }
     stat_fill(st);
@@ -1236,7 +1306,7 @@ static int vfs_unlink(void *ctx, const char *path)
     node_t *const n = espix_node_find(l, p);
     const int r = (n != NULL) ? espix_node_unlink(l, n) : l->dir->unlink_p(l->ctx, p);
     espix_mount_leave(l);
-    return r;
+    return bin_kept(p, r);
 }
 
 static int vfs_rename(void *ctx, const char *src, const char *dst)
@@ -1291,7 +1361,7 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     }
     const int r = espix_node_rename(l, abs_src, abs_dst);
     espix_mount_leave(l);
-    return r;
+    return bin_kept(abs_src, r);
 }
 
 static DIR *vfs_opendir(void *ctx, const char *name)
@@ -1324,7 +1394,7 @@ static DIR *vfs_opendir(void *ctx, const char *name)
      */
     DIR *pdir = LOWER(l->dir->opendir_p(l->ctx, p));
     if (pdir != NULL) {
-        dir_map_set(pdir, l);
+        dir_map_set(pdir, l, espix_bin_dir_open(p));
     }
     return pdir;
 }
@@ -1343,7 +1413,23 @@ static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
         errno = ENOSYS;
         return NULL;
     }
-    return LOWER(l->dir->readdir_p(l->ctx, pdir));
+    espix_bin_dir_t *const bin = dir_map_bin(pdir);
+    if (bin == NULL) {
+        return LOWER(l->dir->readdir_p(l->ctx, pdir));
+    }
+    if (!espix_bin_dir_files_done(bin)) {
+        const int why = errno;
+        errno = 0;
+        struct dirent *const de = LOWER(l->dir->readdir_p(l->ctx, pdir));
+        if (de != NULL) {
+            espix_bin_dir_seen(bin, de->d_name);
+        }
+        if (de != NULL || errno != 0) {
+            return de;
+        }
+        errno = why;
+    }
+    return espix_bin_dir_next(bin);
 }
 
 static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
@@ -1355,6 +1441,15 @@ static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
     const lower_t *l = mount_by_dir(pdir);
     if (l == NULL) {
         return ebadf();
+    }
+    if (dir_map_bin(pdir) != NULL) {
+        errno = 0;
+        const struct dirent *const de = vfs_readdir(ctx, pdir);
+        if (de != NULL) {
+            *entry = *de;
+        }
+        *out = (de != NULL) ? entry : NULL;
+        return (de != NULL) ? 0 : errno;
     }
     return NO_LOWER(l->dir->readdir_r_p)
                ? espix_vfs_nolower(l) : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
@@ -1369,6 +1464,11 @@ static long vfs_telldir(void *ctx, DIR *pdir)
     if (l == NULL) {
         return -1;
     }
+    const espix_bin_dir_t *const bin = dir_map_bin(pdir);
+    const long at = (bin != NULL) ? espix_bin_dir_tell(bin) : -1;
+    if (at >= 0) {
+        return at;
+    }
     return NO_LOWER(l->dir->telldir_p) ? espix_vfs_nolower(l)
                                        : LOWER(l->dir->telldir_p(l->ctx, pdir));
 }
@@ -1377,6 +1477,10 @@ static void vfs_seekdir(void *ctx, DIR *pdir, long offset)
 {
     if (espix_synth_dirp(pdir)) {
         espix_synth_seekdir(pdir, offset);
+        return;
+    }
+    espix_bin_dir_t *const bin = dir_map_bin(pdir);
+    if (bin != NULL && espix_bin_dir_seek(bin, offset)) {
         return;
     }
     const lower_t *l = mount_by_dir(pdir);
@@ -1430,6 +1534,10 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
     }
     if (NO_LOWER(l->dir->mkdir_p)) {
         return espix_vfs_nolower(l);
+    }
+    if (bin_showing(l, p) != NULL) {
+        errno = EEXIST;
+        return -1;
     }
 
     const int rc = LOWER(l->dir->mkdir_p(l->ctx, p, mode));
@@ -1504,7 +1612,7 @@ static int vfs_truncate(void *ctx, const char *path, off_t length)
         }
     }
     espix_mount_leave(l);
-    return r;
+    return bin_kept(p, r);
 }
 
 static int vfs_ftruncate(void *ctx, int fd, off_t length)
@@ -1558,7 +1666,7 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
     }
     const int r = l->dir->utime_p(l->ctx, p, times);
     espix_mount_leave(l);
-    return r;
+    return bin_kept(p, r);
 }
 
 /* ------------------------------------------------------------------ */

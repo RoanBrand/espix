@@ -148,4 +148,5 @@ void espix_cmds_register_all(void)
     espix_cmds_register_umode();
 #endif
     espix_cmds_register_exec_fallback();
+    espix_shell_publish_bin();
 }

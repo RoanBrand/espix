@@ -2255,6 +2255,54 @@ static int cmd_groups(espix_session_t *s, int argc, char **argv)
     return 0;
 }
 
+/* sudo as a program of its own: the process, the target by now, becomes the command, in the target's environment. */
+static int sudo_exec(espix_session_t *s, const char *from, const char *home, int argc, char **argv)
+{
+    char abs[ESPIX_PATH_MAX];
+    const int found = espix_cmd_program(s, argv[0], abs, sizeof(abs));
+    if (found != 0) {
+        if (found < 0) {
+            espix_eprintf(s, "sudo: %s: command not found\n", argv[0]);
+        }
+        return 1;
+    }
+
+    char  set[4][ESPIX_ENV_NAME_MAX + 64];
+    const char *const names[] = { "HOME", "USER", "LOGNAME", "SUDO_USER" };
+    const char *const vals[]  = { home, s->user, s->user, from };
+    int   n = 0;
+    while (s->environ[n] != NULL) {
+        n++;
+    }
+    char **const envp = calloc((size_t)n + 5, sizeof(*envp));
+    if (envp == NULL) {
+        espix_eprintf(s, "sudo: out of memory\n");
+        return 1;
+    }
+    int out = 0;
+    for (int i = 0; i < n; i++) {
+        bool ours = false;
+        for (int k = 0; k < 4; k++) {
+            const size_t len = strlen(names[k]);
+            ours = ours || (strncmp(s->environ[i], names[k], len) == 0 && s->environ[i][len] == '=');
+        }
+        if (!ours) {
+            envp[out++] = s->environ[i];
+        }
+    }
+    for (int k = 0; k < 4; k++) {
+        snprintf(set[k], sizeof(set[k]), "%s=%s", names[k], vals[k]);
+        envp[out++] = set[k];
+    }
+    const int r = s->exec(s, abs, argc, argv, envp);
+    free(envp);
+    if (r != 0) {
+        espix_eprintf(s, "sudo: %s: %s\n", argv[0], strerror(-r));
+        return 1;
+    }
+    return 0;
+}
+
 /*
  * Run one command as root.
  *
@@ -2331,6 +2379,9 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
         const int wrote = snprintf(line + n, sizeof(line) - n, "%s%s",
                                    (i > first) ? " " : "", argv[i]);
         if (wrote < 0 || (size_t)wrote >= sizeof(line) - n) {
+            if (s->exec != NULL) {
+                break;                  /* only the log's copy; the program gets the words themselves */
+            }
             espix_eprintf(s, "sudo: command line too long\n");
             return 1;
         }
@@ -2375,7 +2426,9 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
         strlcpy(s->user, ESPIX_AUTH_ROOT_USER, sizeof(s->user));
     }
 
-    const int status = espix_shell_run_line(s, line);
+    const int status = (s->exec != NULL)
+                     ? sudo_exec(s, saved_user, (as != NULL) ? target.home : "/", argc - first, argv + first)
+                     : espix_shell_run_line(s, line);
 
     s->uid     = saved_uid;
     s->gid     = saved_gid;
@@ -2513,7 +2566,7 @@ static espix_cmd_t s_sys_cmds[] = {
     { .name = "sudo",   .fn = cmd_sudo,
       .help = "run a command as root, or as another user",
       .usage = "sudo [-u <user>] <command> [args...]" },
-    { .name = "echo",   .fn = cmd_echo, .shell = true,
+    { .name = "echo",   .fn = cmd_echo, .shell = true, .bin = true,
       .help = "print arguments",                .usage = "echo [text]..." },
     { .name = "clear",  .fn = cmd_clear,
       .help = "clear the screen",               .usage = "clear" },

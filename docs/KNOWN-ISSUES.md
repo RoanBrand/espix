@@ -316,6 +316,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **No symbolic links, device nodes or FIFOs**: `symlink` and `mknod` answer
   EPERM. `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
   caller's own descriptor, as Linux's links do, but are not listed.
+- **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`
+  too asks it to stop, and it ends at its next check.
 - **No `/proc/mounts`, `/dev/tty` or `/proc/<pid>/fd`**, and a process's
   `status` has no signal masks: `df` lists nothing, and a shell finds its
   terminal on fds 0-2 instead.

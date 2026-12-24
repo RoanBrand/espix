@@ -49,6 +49,13 @@ static int cmd_env(espix_session_t *s, int argc, char **argv)
     (void)argc;
     (void)argv;
 
+    for (char **e = s->environ; e != NULL && *e != NULL; e++) {
+        espix_printf(s, "%s\n", *e);
+    }
+    if (s->environ != NULL) {
+        return 0;
+    }
+
     /*
      * The system environment first, then the session's exports over it, which
      * is the order a spawned process sees them merged in. Printing them in that

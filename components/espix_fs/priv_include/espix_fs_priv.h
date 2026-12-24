@@ -266,6 +266,20 @@ const synth_tree_t *espix_fs_sys_tree(void);
 void                espix_fs_sys_init(void);
 void                espix_fs_proc_init(void);
 
+/* The kernel's program at a path in /bin, whether or not a file has the name too (bin.c); its stat(). */
+const synth_node_t *espix_bin_lookup(const char *abs_path);
+void                espix_bin_stat(const synth_node_t *n, struct stat *st);
+
+/* What an open /bin needs to list them after its files: NULL for any other directory. free() ends it. */
+typedef struct espix_bin_dir espix_bin_dir_t;
+espix_bin_dir_t *espix_bin_dir_open(const char *abs_path);
+void             espix_bin_dir_seen(espix_bin_dir_t *d, const char *name);
+bool             espix_bin_dir_files_done(const espix_bin_dir_t *d);
+struct dirent   *espix_bin_dir_next(espix_bin_dir_t *d);
+/* -1 while the position is still among the files; and seek says whether it is past them. */
+long             espix_bin_dir_tell(const espix_bin_dir_t *d);
+bool             espix_bin_dir_seek(espix_bin_dir_t *d, long offset);
+
 /* NULL when the path is not a device. The handle is opaque to vfs.c. */
 const void *espix_synth_lookup(const char *abs_path);
 void        espix_synth_stat(const void *handle, struct stat *st);

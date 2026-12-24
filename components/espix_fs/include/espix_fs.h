@@ -540,6 +540,18 @@ void espix_fs_mode_str(mode_t mode, bool is_dir, char *out, size_t len);
 bool espix_fs_conf_get(const char *path, const char *key,
                        char *out, size_t len);
 
+/*
+ * The programs that are functions of the kernel, shown in /bin wherever no file has the name (bin.c).
+ * `text` fills buf with what reading the entry gives, about the program `key`; called at boot, once a name.
+ */
+#define ESPIX_FS_BIN_MAX 160
+typedef size_t (*espix_fs_bin_text_t)(char *buf, size_t cap, int32_t key);
+esp_err_t espix_fs_bin_add(const char *name, espix_fs_bin_text_t text, int32_t key);
+
+/* Whether a stat() answered for one of those rather than for a file: st_rdev says so. */
+#define ESPIX_FS_RDEV_KERNEL 0x4b45
+bool espix_fs_is_kernel(const struct stat *st);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1616,7 +1616,7 @@ static int cmd_chown(espix_session_t *s, int argc, char **argv)
 }
 
 static espix_cmd_t s_fs_cmds[] = {
-    { .name = "pwd",   .fn = cmd_pwd, .shell = true,
+    { .name = "pwd",   .fn = cmd_pwd, .shell = true, .bin = true,
       .help = "print the working directory",     .usage = "pwd" },
     { .name = "cd",    .fn = cmd_cd, .shell = true,
       .help = "change the working directory",    .usage = "cd [dir]" },
