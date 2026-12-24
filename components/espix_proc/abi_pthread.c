@@ -87,6 +87,9 @@ static void espix_pthread_unregister(espix_proc_slot_t *slot)
     const int32_t tid = espix_threads_tid_of(&s_threads, self);
     if (tid >= 0 && espix_threads_remove(&s_threads, tid, NULL) && slot != NULL) {
         slot->cpu_threads_done += task_cpu_us(self);
+        if (slot->info.task != NULL) {
+            xTaskNotifyGiveIndexed(slot->info.task, ESPIX_NOTIFY_SIG_IDX);     /* it may wait in main_exit() */
+        }
     }
     xSemaphoreGive(g_espix_proc_lock);
 }
@@ -504,9 +507,42 @@ void espix_pthread_exit_self(void)
     }
 }
 
+/*
+ * The main thread is not one of IDF's, whose pthread_self() and pthread_exit() assert on it, and with
+ * the lock held that every thread of every process is made under.
+ */
+static bool is_main(const espix_proc_slot_t *slot)
+{
+    return slot != NULL && slot->info.task == xTaskGetCurrentTaskHandle();
+}
+
+static pthread_t app_self(void)
+{
+    return is_main(espix_proc_self()) ? (pthread_t)(uintptr_t)xTaskGetCurrentTaskHandle() : pthread_self();
+}
+
+/* As on Linux, the process goes on until its last thread ends. */
+static void __attribute__((noreturn)) main_exit(espix_proc_slot_t *slot)
+{
+    for (;;) {
+        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+        const size_t left = espix_threads_of(&s_threads, slot, NULL, 0);
+        xSemaphoreGive(g_espix_proc_lock);
+        if (left == 0) {
+            espix_proc_exit(0);
+        }
+        (void)espix_sigcheck_mask();
+        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, portMAX_DELAY);
+    }
+}
+
 static void espix_pthread_exit(void *retval)
 {
     espix_proc_slot_t *const slot = espix_proc_self();
+
+    if (is_main(slot)) {
+        main_exit(slot);
+    }
 
     /* Unwinding this way skips the trampoline's tail, so the process's books
      * have to be cleared here or the entry names a task that is gone. */
@@ -587,7 +623,7 @@ static const abi_sym_t s_pthread_syms[] = {
  */
 static const struct esp_elfsym s_pthread_syms_sync[] = {
     /* Identity. */
-    ESP_ELFSYM_EXPORT(pthread_self),
+    { "pthread_self", (void *)app_self },
     ESP_ELFSYM_EXPORT(pthread_equal),
 
     /* Attributes beyond the two the loader answers for. */

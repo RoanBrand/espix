@@ -1823,11 +1823,13 @@ static int cmd_leakthread(const char *bytes_s)
  */
 static pthread_mutex_t s_bump_lock;
 static int             s_bumped;
+static pthread_t       s_bumper;
 
 static void *bump_counter(void *arg)
 {
     const int n = (int)(intptr_t)arg;
 
+    s_bumper = pthread_self();
     printf("thread running for %d\n", n);
     for (int i = 0; i < n; i++) {
         pthread_mutex_lock(&s_bump_lock);
@@ -1871,7 +1873,28 @@ static int cmd_threaded(const char *count_s)
     pthread_mutex_destroy(&s_bump_lock);
 
     printf("counter %d after %d thread(s) x %d\n", s_bumped, made, n);
-    return (made == THREADS && s_bumped == THREADS * n) ? 0 : 1;
+    const bool own = pthread_equal(pthread_self(), pthread_self()) && !pthread_equal(pthread_self(), s_bumper);
+    printf("the main thread is %s\n", own ? "its own" : "not itself, or another");
+    return (made == THREADS && s_bumped == THREADS * n && own) ? 0 : 1;
+}
+
+static void *outlive_main(void *arg)
+{
+    usleep(300000);
+    printf("still here after main\n");
+    fflush(stdout);
+    return arg;
+}
+
+/* The main thread leaves with pthread_exit(): the process is its last thread's to end, with 0. */
+static int cmd_mainexit(void)
+{
+    pthread_t t;
+    if (pthread_create(&t, NULL, outlive_main, NULL) != 0) {
+        printf("mainexit: pthread_create failed\n");
+        return 1;
+    }
+    pthread_exit(NULL);
 }
 
 /*
@@ -3254,6 +3277,7 @@ static void usage(void)
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
+           "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
            "  iov                 readv, writev, sendmsg, recvmsg, statvfs and strsep\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
@@ -3312,6 +3336,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "names") == 0 && argc > 2) {
         return cmd_names(argv[2], (argc > 3) ? atoi(argv[3]) : 200, (argc > 4) ? atoi(argv[4]) : 1);
+    }
+    if (strcmp(cmd, "mainexit") == 0) {
+        return cmd_mainexit();
     }
     if (strcmp(cmd, "iov") == 0) {
         return cmd_iov();

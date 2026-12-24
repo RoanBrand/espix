@@ -352,6 +352,9 @@ assert_contains "a thread's output reaches the session" \
     "thread running for 5000" "$out"
 assert_contains "four threads share a counter under a mutex" \
     "counter 20000 after 4 thread(s) x 5000" "$out"
+assert_contains "the main thread has an identity too" "the main thread is its own" "$out"
+assert_eq "and leaving with pthread_exit, leaves the process to its threads" "still here after main
+rc=0" "$(dev_run "$APP mainexit; echo rc=\$?")"
 assert_contains "and the device is still up" "espix" "$(dev_run uname)"
 
 
