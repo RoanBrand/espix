@@ -105,10 +105,24 @@ unordered.
   Passing a descriptor is one more reference to its open file; a file and a pipe
   have one to count, a socket is still only an entry in IDF's table.
 - **One copy of a program's code on the S3 too**: each start relocates its own,
-  where Linux without an MMU shares it (FDPIC), and can run it from flash. It
-  needs a compiler that builds Xtensa that way.
+  where Linux without an MMU shares it (FDPIC), and can run it from flash.
+  Espressif's GCC has no `-mfdpic`; the Xtensa port's maintainer keeps a GCC and
+  binutils that do, and a musl for it beside uClibc-ng's support. That build is
+  for the `call0` ABI, so an app and the kernel would differ in theirs.
 - **`/proc/<pid>/fd`**: what a process has open, which `lsof`, `find` and shells
   read.
+- **Landlock in place of `confine`.** Linux's own way for a process to give up
+  all but some directories, for good and for its children, with paths unchanged:
+  `landlock_create_ruleset()`, `landlock_add_rule()` and
+  `landlock_restrict_self()` over the root a process has now, and more than one
+  directory with rights for each. `setpriv --landlock-rule` and units use it, and
+  `confine` goes.
+- **A small `strace`**: a flag on a process, and a line from the call dispatcher
+  for each call, its arguments, result and time.
+- **`fork()` on the S3.** Parent and child share their addresses, and the cache
+  MMU swaps their 64 KB pages when one runs after the other, as
+  [paulneja's Linux port](https://github.com/paulneja/linux-esp32s3) does. Both
+  cores see one mapping, so the two never run at once.
 - **Capabilities, then saved uids.** `capset()` with a capability set that
   privileged checks consult; then saved uids, for `seteuid()` and `setresuid()`.
 - **`dlopen()`.** For M-mode apps through elf_loader's
@@ -141,7 +155,10 @@ unordered.
 
 An app carries its own libc and names only what espix publishes
 ([ARCHITECTURE.md](ARCHITECTURE.md#decisions)); on the S31 its libraries are
-Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
+Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)). The direction is
+one ABI on both chips, and it is Linux's: its generic call numbers (RISC-V's),
+structures and values, with espix's own calls only for what Linux has none for,
+the screen and sound. picolibc stays the kernel's libc.
 
 - **The S3's OS calls in the shared libc.** Members that call the OS are copied
   into every S3 app today; they could be bound once when `libc.so` loads.
@@ -154,8 +171,15 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
   ([USER-MODE.md](USER-MODE.md#what-the-s31-demands)) goes unused.
 - **A vDSO on the S31**: `clock_gettime` without a trap, from a page the kernel
   keeps current. A syscall costs 2.9 µs.
-- **Linux's own syscall interface**, so an unmodified musl and a user-space
-  `ld.so` could run: 48 of the 106 calls use espix's numbers and structs today.
+- **Linux's values and calls for apps.** The numbers of 68 calls are Linux's, but
+  errno, signals, open flags, socket constants and addresses are picolibc's and
+  lwIP's; 31 more calls are Linux's under numbers of espix's own.
+- **musl as the S31's libc for apps**, in place of picolibc and most of
+  `libespix`: a trial with static programs, measured against picolibc. Dynamic
+  ones would bring its own `ld.so`, which needs the page cache below to share
+  library text, and C++ a libstdc++ built for it.
+- **An app SDK**: `espix-cc`, its headers and libraries as one archive, so an app
+  builds without espix's source.
 - **Random bases (ASLR)**, which needs library text shared by content rather
   than by address.
 - **Per-app export tables** for M-mode apps: a manifest choosing which table an
@@ -228,26 +252,20 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 
 ## Shell and services
 
-- **BusyBox as `/bin/sh` and the standard tools.** It runs as a trial
-  (`apps/busybox`): ash on the S31, hush on the S3. In order:
-  1. BusyBox linked statically, as an initramfs's shell is, and held in the
-     kernel image: `/bin/sh`, `/bin/ls` and the rest appear as the kernel's
-     commands do, and a file of the same name is used instead. It needs no
-     `libc.so`, so there is a shell with no rootfs. About 243 KB on the S31
-     (ash alone, no symbol table) and 274 KB on the S3; compressed, 170 and
-     169 KB, unpacked into PSRAM once.
-  2. Logins on `/bin/sh`, after what its tools miss: `/proc/mounts` (`df`),
-     `sysinfo()` (`uptime`), and on the S3 its `timeout`, which restarts itself
-     with arguments its own parser stops short of.
-  3. espix's command language and history removed, and the commands BusyBox
-     replaces, once its own start about as quickly: the file and text tools,
-     `env`, `kill`, `date`, `uname`, `id`, `stty`, `ping`, `hostname`.
-
-  Kept, and left out of its build: what shows both memories and FreeRTOS's tasks
-  (`ps`, `top`, `free`, `dmesg`), what reads the kernel's own tables (`mount`,
-  `lsblk`, `lsusb`, `ip`, `host`), accounts and `sudo`, `sha256sum` (the SHA
-  hardware), `fetch` (BusyBox's own HTTPS checks no certificate), `nano`, and
-  everything that is espix's alone.
+- **BusyBox, an optional app** (`apps/busybox`, built when named): ash on the
+  S31, hush on the S3. Its shell tests and tools are what show the next missing
+  interface: `/proc/mounts` for `df`, `sysinfo()` for `uptime`, and on the S3 its
+  `timeout`, which restarts itself with arguments its own parser stops short of.
+- **A shell and standard tools in the kernel image**, in `/bin` as the kernel's
+  commands are, so there is one with no rootfs. It has to be free of the GPL,
+  which would bind every image built on espix. The candidate is toybox (0BSD,
+  made for chips without an MMU too), once its `sh`, `awk`, `vi`, `diff`, `tr`
+  and `expr` are finished. espix's command language, and the commands it would
+  replace, stay until then. These stay after it too: what shows both memories and
+  FreeRTOS's tasks (`ps`, `top`, `free`, `dmesg`), what reads the kernel's own
+  tables (`mount`, `lsblk`, `lsusb`, `ip`, `host`), accounts and `sudo`,
+  `sha256sum` (the SHA hardware), `fetch`, `nano`, and everything that is espix's
+  alone.
 - **Redirection and `VAR=x` with `&`**: open the target into the new process's
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against
@@ -255,7 +273,7 @@ Linux's shape ([USER-MODE.md](USER-MODE.md#shared-libraries)).
 - **A service manager closer to systemd.** In order: more than eight units and
   a restart delay that grows; per-unit `User=`, `WorkingDirectory=`,
   `Environment=` and a filesystem view (`ProtectSystem=`, `ReadWritePaths=`,
-  absorbing `confine`); unit files in a directory with systemd's keys, and
+  over Landlock); unit files in a directory with systemd's keys, and
   `systemctl`'s verbs.
 - **A terminfo database, then ncurses as a system library** (`-lncurses`), so
   htop stops building its own.

@@ -106,7 +106,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | Capabilities | **partial** | `capget` says uid 0 holds every capability and anyone else none; there is no `capset` |
 | `useradd`, `userdel`, `usermod` | **yes** | `-r` for a service account: locked, low uid, no home |
 | `groupadd`, `groupdel`, `groups` | **yes** | |
-| A root for an app, `confine <dir>` | **yes** | it cannot *name* a path outside, which is the question permissions never ask |
+| A root for an app, `confine <dir>` | **yes** | it cannot *name* a path outside, which is the question permissions never ask; [Landlock](ROADMAP.md#processes) is to replace the command |
 | Restricting what an app may call | **partial** | the ELF loader's export table is one, but it is fixed rather than per-app |
 | An editor | **yes** | `nano` (also `edit`), a builtin |
 

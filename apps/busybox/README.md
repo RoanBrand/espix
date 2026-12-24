@@ -1,8 +1,10 @@
 # BusyBox on espix
 
 [BusyBox](https://busybox.net/) 1.38.0: a POSIX shell and the commands a script
-reaches for, in one program. It is a trial: a manual app (`manual`), built only
-when named and never staged into the rootfs.
+reaches for, in one program. It is an optional app (`manual`), built only when
+named and never staged into the rootfs, and its tests show what espix's
+interfaces still miss. It is GPL-2.0: whoever passes a build on owes its licence
+and source with it.
 
     tools/build-apps.sh busybox        # apps/busybox/build-<target>/busybox.staged
 
