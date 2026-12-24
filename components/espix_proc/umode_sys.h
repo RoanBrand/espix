@@ -45,6 +45,9 @@ int um_fd_release(espix_um_fd_t *e);
 /* Sockets (umode_net.c): read, write and fcntl on descriptor fd, and a descriptor's reference dropped. */
 int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len);
 int32_t um_sock_write(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len);
+/* The same, from and to kernel memory. */
+int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len);
+int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len);
 int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg);
 int     um_sock_close(espix_um_sock_t *s);
 
@@ -57,6 +60,8 @@ UM_NET_SYS_DECL_(connect)
 UM_NET_SYS_DECL_(sendto)
 UM_NET_SYS_DECL_(recvfrom)
 UM_NET_SYS_DECL_(shutdown)
+UM_NET_SYS_DECL_(sendmsg)
+UM_NET_SYS_DECL_(recvmsg)
 UM_NET_SYS_DECL_(getsockopt)
 UM_NET_SYS_DECL_(setsockopt)
 UM_NET_SYS_DECL_(getsockname)

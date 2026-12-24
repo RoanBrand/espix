@@ -9,8 +9,11 @@
 #define SYS_ioctl 29
 #define SYS_mkdirat 34
 #define SYS_unlinkat 35
+#define SYS_statfs64 43
+#define SYS_fstatfs64 44
 #define SYS_truncate64 45
 #define SYS_ftruncate64 46
+#define SYS_faccessat 48
 #define SYS_chdir 49
 #define SYS_fchmod 52
 #define SYS_fchmodat 53
@@ -23,6 +26,8 @@
 #define SYS_llseek 62
 #define SYS_read 63
 #define SYS_write 64
+#define SYS_readv 65
+#define SYS_writev 66
 #define SYS_pread64 67
 #define SYS_pwrite64 68
 #define SYS_readlinkat 78
@@ -39,6 +44,7 @@
 #define SYS_sched_setscheduler 119
 #define SYS_sched_getscheduler 120
 #define SYS_sched_getparam 121
+#define SYS_sched_getaffinity 123
 #define SYS_sched_yield 124
 #define SYS_sched_get_priority_max 125
 #define SYS_sched_get_priority_min 126
@@ -80,6 +86,8 @@
 #define SYS_setsockopt 208
 #define SYS_getsockopt 209
 #define SYS_shutdown 210
+#define SYS_sendmsg 211
+#define SYS_recvmsg 212
 #define SYS_brk 214
 #define SYS_munmap 215
 #define SYS_clone 220
@@ -90,6 +98,7 @@
 #define SYS_mincore 232
 #define SYS_madvise 233
 #define SYS_accept4 242
+#define SYS_prlimit64 261
 #define SYS_renameat2 276
 #define SYS_getrandom 278
 #define SYS_statx 291

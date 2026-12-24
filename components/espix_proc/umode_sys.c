@@ -476,6 +476,156 @@ static int32_t um_sys_read(um_call_t *c)
     return file_rw(c, e->kfd, uva, len, false, -1);
 }
 
+/* At most n bytes of a stream into kernel memory, as one read() gives them: a terminal, a pipe, a socket or redirected input. */
+static int32_t kread(um_call_t *c, uint32_t fd, char *buf, uint32_t n)
+{
+    const espix_um_fd_t *const e = um_fd_get(c->p, fd);
+    if (e == NULL || (e->kind == ESPIX_UM_FD_STD && e->std != 0)) {
+        return -EBADF;
+    }
+    if (e->kind == ESPIX_UM_FD_SOCK) {
+        return um_sock_kread(c, fd, buf, n);
+    }
+    if (e->kind == ESPIX_UM_FD_FILE) {
+        const ssize_t got = read(e->kfd, buf, n);
+        return (got < 0) ? -errno : (int32_t)got;
+    }
+    espix_tty_t *const tty = c->t->slot->std_tty;
+    if (e->kind != ESPIX_UM_FD_STD || tty == NULL) {
+        return (e->kind == ESPIX_UM_FD_STD) ? -EAGAIN : -EISDIR;
+    }
+    ssize_t got;
+    do {
+        got = espix_tty_read(tty, buf, n, false);
+    } while (got == -EINTR && !um_sig_due(c));
+    return (int32_t)got;
+}
+
+#define UM_IOV_MAX 1024
+/* The most a readv or a socket's writev moves through the kernel at once: a FILE's buffer and the caller's. */
+#define UM_IOV_CHUNK 4096u
+
+static int32_t iov_in(um_call_t *c, uint32_t uiov, uint32_t i, struct espix_iovec *v)
+{
+    return espix_um_copyin(c->p->as, v, uiov + i * sizeof(*v), sizeof(*v));
+}
+
+/* A file's segments in turn; a stream's through one read, which waits once however many there are. */
+static int32_t um_sys_readv(um_call_t *c)
+{
+    const uint32_t fd = c->a[0], uiov = c->a[1], n = c->a[2];
+    const espix_um_fd_t *const e = um_fd_get(c->p, fd);
+    if (e == NULL || n > UM_IOV_MAX) {
+        return (e == NULL) ? -EBADF : -EINVAL;
+    }
+    struct espix_iovec v;
+    const bool in_turn = (e->kind == ESPIX_UM_FD_FILE && !espix_pipe_is(e->kfd)) ||
+                         (e->kind == ESPIX_UM_FD_STD && c->t->slot->std_tty == NULL);
+    if (in_turn) {
+        int32_t done = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            int32_t r = iov_in(c, uiov, i, &v);
+            if (r == 0 && v.len > 0) {
+                const uint32_t a[3] = { fd, v.base, v.len };
+                um_call_t one = *c;
+                one.a = a;
+                r = um_sys_read(&one);
+            }
+            if (r < 0) {
+                return (done > 0) ? done : r;
+            }
+            done += r;
+            if ((uint32_t)r < v.len) {
+                break;
+            }
+        }
+        return done;
+    }
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < n && total < UM_IOV_CHUNK; i++) {
+        const int32_t r = iov_in(c, uiov, i, &v);
+        if (r < 0) {
+            return r;
+        }
+        total += MIN(v.len, UM_IOV_CHUNK - total);
+    }
+    if (total == 0) {
+        return 0;
+    }
+    char *const buf = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        return -ENOMEM;
+    }
+    const int32_t got = kread(c, fd, buf, total);
+    int32_t r = 0;
+    for (uint32_t i = 0, at = 0; r == 0 && got > 0 && i < n && at < (uint32_t)got; i++) {
+        r = iov_in(c, uiov, i, &v);
+        const uint32_t part = MIN(v.len, (uint32_t)got - at);
+        r = (r == 0) ? espix_um_copyout(c->p->as, v.base, buf + at, part) : r;
+        at += part;
+    }
+    free(buf);
+    return (r < 0) ? r : got;
+}
+
+/* The whole of a short vector as one piece, so a pipe's or a socket's reader sees it as one write. */
+static int32_t um_sys_writev(um_call_t *c)
+{
+    const uint32_t fd = c->a[0], uiov = c->a[1], n = c->a[2];
+    const espix_um_fd_t *const e = um_fd_get(c->p, fd);
+    if (e == NULL || n > UM_IOV_MAX) {
+        return (e == NULL) ? -EBADF : -EINVAL;
+    }
+    struct espix_iovec v;
+    if (e->kind == ESPIX_UM_FD_SOCK || (e->kind == ESPIX_UM_FD_FILE && espix_pipe_is(e->kfd))) {
+        char buf[PIPE_CHUNK];
+        uint32_t total = 0, i;
+        for (i = 0; i < n; i++) {
+            const int32_t r = iov_in(c, uiov, i, &v);
+            if (r < 0) {
+                return r;
+            }
+            if (v.len > sizeof(buf) - total) {
+                break;
+            }
+            const int32_t w = espix_um_copyin(c->p->as, buf + total, v.base, v.len);
+            if (w < 0) {
+                return w;
+            }
+            total += v.len;
+        }
+        if (i == n) {
+            if (e->kind == ESPIX_UM_FD_SOCK) {
+                return um_sock_kwrite(c, fd, buf, total);
+            }
+            const ssize_t put = write(e->kfd, buf, total);
+            if (put < 0 && errno == EPIPE) {
+                um_raise(c, SIGPIPE);
+                return -EPIPE;
+            }
+            return (put < 0) ? -errno : (int32_t)put;
+        }
+    }
+    int32_t done = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t r = iov_in(c, uiov, i, &v);
+        if (r == 0 && v.len > 0) {
+            const uint32_t a[3] = { fd, v.base, v.len };
+            um_call_t one = *c;
+            one.a = a;
+            r = um_sys_write(&one);
+        }
+        if (r < 0) {
+            return (done > 0) ? done : r;
+        }
+        done += r;
+        if ((uint32_t)r < v.len) {
+            break;
+        }
+    }
+    return done;
+}
+
 static int32_t um_sys_write(um_call_t *c)
 {
     espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
@@ -829,6 +979,83 @@ static int32_t um_sys_fchown(um_call_t *c)
     char path[ESPIX_PATH_MAX];
     const int32_t r = fd_path(c, c->a[0], path);
     return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[1], c->a[2]));
+}
+
+/* Against the owner's, the group's or everyone's bits; root may do all but run what nobody may. */
+static int32_t um_sys_faccessat(um_call_t *c)
+{
+    const uint32_t want = c->a[2];
+    char path[ESPIX_PATH_MAX];
+    struct stat st;
+    int32_t r = (want & ~7u) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], path);
+    if (r == 0) {
+        r = um_kret(stat(path, &st));
+    }
+    if (r != 0) {
+        return r;
+    }
+    const espix_proc_info_t *const in = &c->t->slot->info;
+    if (in->uid == 0) {
+        return ((want & 1) && S_ISREG(st.st_mode) && !(st.st_mode & 0111)) ? -EACCES : 0;
+    }
+    bool group = st.st_gid == in->gid;
+    for (int i = 0; i < in->ngroups; i++) {
+        group |= st.st_gid == in->groups[i];
+    }
+    const uint32_t have = (st.st_uid == in->uid) ? st.st_mode >> 6 : group ? st.st_mode >> 3 : st.st_mode;
+    return (want & ~have) ? -EACCES : 0;
+}
+
+#define FS_BLOCK 4096u
+
+/* The filesystem holding an absolute path: the mount with the longest name over it, or the root. */
+static int32_t statfs_out(um_call_t *c, const char *abs, uint32_t size, uint32_t uout)
+{
+    struct espix_statfs s = { .bsize = FS_BLOCK, .frsize = FS_BLOCK, .namelen = 255 };
+    if (size != sizeof(s)) {
+        return -EINVAL;
+    }
+    char mount[ESPIX_PATH_MAX] = "", at[ESPIX_PATH_MAX];
+    for (size_t i = 0; espix_fs_mount_at(i, at, sizeof(at)) == ESP_OK; i++) {
+        const size_t n = strlen(at);
+        if (strncmp(abs, at, n) == 0 && (abs[n] == '/' || abs[n] == '\0') && n > strlen(mount)) {
+            strlcpy(mount, at, sizeof(mount));
+        }
+    }
+    uint64_t total = 0, avail = 0;
+    if (mount[0] == '\0') {
+        espix_fs_info_t root;
+        if (espix_fs_stat_root(&root) != ESP_OK) {
+            return -EIO;
+        }
+        total  = root.total_bytes;
+        avail  = root.total_bytes - root.used_bytes;
+    } else if (espix_fs_stat_fat(mount, &total, &avail) == ESP_OK) {
+        s.type = 0x4d44;        /* MSDOS_SUPER_MAGIC */
+    } else if (espix_fs_stat_ext(mount, &total, &avail) == ESP_OK) {
+        s.type = 0xef53;        /* EXT4_SUPER_MAGIC */
+    } else {
+        return -EIO;
+    }
+    s.blocks = total / FS_BLOCK;
+    s.bfree  = s.bavail = avail / FS_BLOCK;
+    return espix_um_copyout(c->p->as, uout, &s, sizeof(s));
+}
+
+static int32_t um_sys_statfs(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    struct stat st;
+    int32_t r = at_path(c, LX_AT_FDCWD, c->a[0], path);
+    r = (r == 0) ? um_kret(stat(path, &st)) : r;
+    return (r != 0) ? r : statfs_out(c, path, c->a[1], c->a[2]);
+}
+
+static int32_t um_sys_fstatfs(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    const int32_t r = fd_path(c, c->a[0], path);
+    return (r != 0) ? r : statfs_out(c, path, c->a[1], c->a[2]);
 }
 
 static int32_t um_sys_sync(um_call_t *c)
@@ -1212,6 +1439,42 @@ static int32_t prio_limit(uint32_t policy, int limit)
 
 static int32_t um_sys_sched_get_priority_max(um_call_t *c) { return prio_limit(c->a[0], ESPIX_THREAD_PRIO_MAX); }
 static int32_t um_sys_sched_get_priority_min(um_call_t *c) { return prio_limit(c->a[0], ESPIX_THREAD_PRIO_MIN); }
+
+static int32_t um_sys_sched_getaffinity(um_call_t *c)
+{
+    const uint32_t mask = (1u << portNUM_PROCESSORS) - 1;
+    if (c->a[1] < sizeof(mask) || (c->a[1] % sizeof(mask)) != 0) {
+        return -EINVAL;
+    }
+    const int32_t r = espix_um_copyout(c->p->as, c->a[2], &mask, sizeof(mask));
+    return (r == 0) ? (int32_t)sizeof(mask) : r;
+}
+
+/* What espix holds a process to; setting one to what it is succeeds, as a shell's ulimit does. */
+static int32_t um_sys_prlimit64(um_call_t *c)
+{
+    enum { LX_RLIMIT_STACK = 3, LX_RLIMIT_CORE = 4, LX_RLIMIT_NOFILE = 7, LX_RLIMITS = 16 };
+    if (c->a[1] >= LX_RLIMITS) {
+        return -EINVAL;
+    }
+    if (c->a[0] != 0 && c->a[0] != (uint32_t)c->t->slot->info.pid) {
+        return -ESRCH;
+    }
+    uint64_t have[2] = { ~0ull, ~0ull };
+    switch (c->a[1]) {
+    case LX_RLIMIT_STACK:  have[0] = 8u * 1024 * 1024;       break;
+    case LX_RLIMIT_CORE:   have[0] = have[1] = 0;            break;
+    case LX_RLIMIT_NOFILE: have[0] = have[1] = ESPIX_UM_FDS; break;
+    }
+    if (c->a[2] != 0) {
+        uint64_t to[2];
+        const int32_t r = espix_um_copyin(c->p->as, to, c->a[2], sizeof(to));
+        if (r != 0 || to[0] != have[0] || to[1] != have[1]) {
+            return (r != 0) ? r : (to[0] > to[1]) ? -EINVAL : -EPERM;
+        }
+    }
+    return (c->a[3] != 0) ? espix_um_copyout(c->p->as, c->a[3], have, sizeof(have)) : 0;
+}
 
 static int32_t um_sys_gettid(um_call_t *c)
 {

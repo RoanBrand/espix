@@ -20,6 +20,7 @@
 
 #include <sys/poll.h>
 
+#include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 
@@ -181,6 +182,34 @@ static int32_t send_failed(um_call_t *c, espix_um_sock_t *s, int err, int flags)
     return -err;
 }
 
+/* From kernel memory: a datagram whole, a stream's bytes until all are taken or it may not wait. */
+static int32_t sock_ksend(um_call_t *c, espix_um_sock_t *s, const void *buf, uint32_t len, int flags,
+                          const struct sockaddr *to, socklen_t tolen)
+{
+    const bool block = !s->nonblock && !(flags & MSG_DONTWAIT);
+    const int kflags = (flags & ~MSG_NOSIGNAL) | MSG_DONTWAIT;
+    const int64_t deadline = deadline_of(s->snd_us);
+    uint32_t done = 0;
+    for (;;) {
+        const ssize_t n = lwip_sendto(s->kfd, (const char *)buf + done, len - done, kflags, to, tolen);
+        if (n >= 0) {
+            done += (uint32_t)n;
+            if (s->type != SOCK_STREAM || done >= len) {
+                return (int32_t)done;
+            }
+            continue;
+        }
+        int32_t r = -errno;
+        if (r != -EAGAIN || !block) {
+            return (done > 0) ? (int32_t)done : send_failed(c, s, -r, flags);
+        }
+        r = sock_wait(s->kfd, true, deadline);
+        if (r != 0) {
+            return (done > 0) ? (int32_t)done : r;
+        }
+    }
+}
+
 static int32_t sock_send(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_t len, int flags,
                          const struct sockaddr *to, socklen_t tolen)
 {
@@ -198,19 +227,7 @@ static int32_t sock_send(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
             return -ENOMEM;
         }
         int32_t r = espix_um_copyin(c->p->as, buf, uva, len);
-        while (r == 0) {
-            const ssize_t n = lwip_sendto(s->kfd, buf, len, kflags, to, tolen);
-            if (n >= 0) {
-                r = (int32_t)n;
-                break;
-            }
-            r = -errno;
-            if (r != -EAGAIN || !block) {
-                r = send_failed(c, s, -r, flags);
-                break;
-            }
-            r = sock_wait(s->kfd, true, deadline);
-        }
+        r = (r == 0) ? sock_ksend(c, s, buf, len, flags, to, tolen) : r;
         free(buf);
         return r;
     }
@@ -244,6 +261,28 @@ static int32_t sock_send(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
         return (n < 0) ? send_failed(c, s, err, flags) : 0;
     }
     return (int32_t)done;
+}
+
+/* Into kernel memory, one receive's worth; *from and what the message lost go with it. */
+static int32_t sock_krecv(espix_um_sock_t *s, void *buf, uint32_t cap, int flags, struct sockaddr_storage *from,
+                          socklen_t *fromlen, int *mflags)
+{
+    const bool block = !s->nonblock && !(flags & MSG_DONTWAIT);
+    const int64_t deadline = deadline_of(s->rcv_us);
+    for (;;) {
+        struct iovec v = { .iov_base = buf, .iov_len = cap };
+        struct msghdr m = { .msg_name = from, .msg_namelen = sizeof(*from), .msg_iov = &v, .msg_iovlen = 1 };
+        const ssize_t n = lwip_recvmsg(s->kfd, &m, flags | MSG_DONTWAIT);
+        if (n >= 0) {
+            *fromlen = m.msg_namelen;
+            *mflags  = m.msg_flags;
+            return (int32_t)n;
+        }
+        int32_t r = -errno;
+        if (r != -EAGAIN || !block || (r = sock_wait(s->kfd, false, deadline)) != 0) {
+            return r;
+        }
+    }
 }
 
 static int32_t sock_recv(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_t len, int flags,
@@ -322,6 +361,31 @@ int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
     espix_um_sock_t *s = sock_get(c, fd, &r);
     if (s != NULL) {
         r = sock_recv(c, s, uva, len, 0, 0, 0);
+        um_sock_close(s);
+    }
+    return r;
+}
+
+int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len)
+{
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, fd, &r);
+    if (s != NULL) {
+        struct sockaddr_storage from;
+        socklen_t fromlen;
+        int mflags;
+        r = sock_krecv(s, buf, len, 0, &from, &fromlen, &mflags);
+        um_sock_close(s);
+    }
+    return r;
+}
+
+int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len)
+{
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, fd, &r);
+    if (s != NULL) {
+        r = sock_ksend(c, s, buf, len, 0, NULL, 0);
         um_sock_close(s);
     }
     return r;
@@ -523,6 +587,96 @@ int32_t um_sys_recvfrom(um_call_t *c)
         um_sock_close(s);
     }
     return r;
+}
+
+#define MSG_IOV_MAX 64
+
+/* A message's header and segments, and a kernel buffer for all of them; the bytes, or -errno. */
+static int32_t msg_in(um_call_t *c, uint32_t umsg, struct espix_msghdr *m, struct espix_iovec v[MSG_IOV_MAX], void **buf)
+{
+    int32_t r = espix_um_copyin(c->p->as, m, umsg, sizeof(*m));
+    if (r != 0 || m->iovlen > MSG_IOV_MAX) {
+        return (r != 0) ? r : -EMSGSIZE;
+    }
+    r = espix_um_copyin(c->p->as, v, m->iov, m->iovlen * sizeof(v[0]));
+    uint32_t total = 0;
+    for (uint32_t i = 0; r == 0 && i < m->iovlen; i++) {
+        if (v[i].len > UM_DGRAM_MAX - total) {
+            v[i].len = UM_DGRAM_MAX - total;
+        }
+        total += v[i].len;
+    }
+    if (r != 0) {
+        return r;
+    }
+    *buf = heap_caps_malloc(MAX(total, 1u), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return (*buf != NULL) ? (int32_t)total : -ENOMEM;
+}
+
+int32_t um_sys_sendmsg(um_call_t *c)
+{
+    struct espix_msghdr m;
+    struct espix_iovec v[MSG_IOV_MAX];
+    void *buf = NULL;
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
+    if (s == NULL) {
+        return r;
+    }
+    const int32_t total = r = msg_in(c, c->a[1], &m, v, &buf);
+    struct sockaddr_storage to;
+    socklen_t tolen = 0;
+    if (r >= 0) {
+        r = (m.name != 0) ? addr_in(c, m.name, m.namelen, &to, &tolen) : 0;
+    }
+    for (uint32_t i = 0, at = 0; r == 0 && i < m.iovlen; at += v[i++].len) {
+        r = espix_um_copyin(c->p->as, (char *)buf + at, v[i].base, v[i].len);
+    }
+    if (r == 0) {
+        r = sock_ksend(c, s, buf, (uint32_t)total, lx_msg_in((int)c->a[2]),
+                       (m.name != 0) ? (struct sockaddr *)&to : NULL, tolen);
+    }
+    free(buf);
+    um_sock_close(s);
+    return r;
+}
+
+int32_t um_sys_recvmsg(um_call_t *c)
+{
+    struct espix_msghdr m;
+    struct espix_iovec v[MSG_IOV_MAX];
+    void *buf = NULL;
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
+    if (s == NULL) {
+        return r;
+    }
+    struct sockaddr_storage from = { 0 };
+    socklen_t fromlen = 0;
+    int mflags = 0;
+    int32_t got = r = msg_in(c, c->a[1], &m, v, &buf);
+    if (r >= 0) {
+        got = r = sock_krecv(s, buf, (uint32_t)r, lx_msg_in((int)c->a[2]), &from, &fromlen, &mflags);
+    }
+    um_sock_close(s);
+    for (uint32_t i = 0, at = 0; r >= 0 && i < m.iovlen && at < (uint32_t)got; at += v[i++].len) {
+        r = espix_um_copyout(c->p->as, v[i].base, (char *)buf + at, MIN(v[i].len, (uint32_t)got - at));
+    }
+    free(buf);
+    if (r < 0) {
+        return r;
+    }
+    if (m.name != 0) {
+        lx_sockaddr_out(&from);
+        r = espix_um_copyout(c->p->as, m.name, &from, MIN(m.namelen, fromlen));
+        m.namelen = fromlen;
+    }
+    m.controllen = 0;
+    m.flags = (mflags & MSG_TRUNC) ? 0x20 : 0;      /* Linux's MSG_TRUNC */
+    if (r >= 0) {
+        r = espix_um_copyout(c->p->as, c->a[1], &m, sizeof(m));
+    }
+    return (r < 0) ? r : got;
 }
 
 int32_t um_sys_shutdown(um_call_t *c)

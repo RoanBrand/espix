@@ -22,9 +22,12 @@
     X(IOCTL,                  ioctl,                     29)  /* (fd, request, arg): a socket's FIONBIO and FIONREAD, and a terminal's */ \
     X(MKDIRAT,                mkdirat,                   34)  /* (dirfd or AT_FDCWD, path, mode) */ \
     X(UNLINKAT,               unlinkat,                  35)  /* (dirfd or AT_FDCWD, path, AT_REMOVEDIR or 0) */ \
+    X(STATFS,                 statfs,                    43)  /* (path, sizeof(struct espix_statfs), struct espix_statfs *); Linux's statfs64 */ \
+    X(FSTATFS,                fstatfs,                   44)  /* (fd, sizeof(struct espix_statfs), struct espix_statfs *); Linux's fstatfs64 */ \
     X(TRUNCATE,               truncate,                  45)  /* (path, len_lo, len_hi); Linux's truncate64 */ \
     X(FTRUNCATE,              ftruncate,                 46)  /* (fd, len_lo, len_hi); Linux's ftruncate64 */ \
     X(CHDIR,                  chdir,                     49)  /* (path) */ \
+    X(FACCESSAT,              faccessat,                 48)  /* (dirfd or AT_FDCWD, path, R_OK | W_OK | X_OK or 0) */ \
     X(FCHMOD,                 fchmod,                    52)  /* (fd, mode) */ \
     X(FCHMODAT,               fchmodat,                  53)  /* (dirfd or AT_FDCWD, path, mode) */ \
     X(FCHOWNAT,               fchownat,                  54)  /* (dirfd or AT_FDCWD, path, uid or -1, gid or -1, flags): root's, or a group the owner holds */ \
@@ -36,6 +39,8 @@
     X(LLSEEK,                 llseek,                    62)  /* (fd, off_hi, off_lo, uint64_t *pos, whence) */ \
     X(READ,                   read,                      63)  /* (fd, buf, len) */ \
     X(WRITE,                  write,                     64)  /* (fd, buf, len) */ \
+    X(READV,                  readv,                     65)  /* (fd, const struct espix_iovec *, count) */ \
+    X(WRITEV,                 writev,                    66)  /* (fd, const struct espix_iovec *, count) */ \
     X(PREAD,                  pread,                     67)  /* (fd, buf, len, off_lo, off_hi); Linux's pread64 */ \
     X(PWRITE,                 pwrite,                    68)  /* (fd, buf, len, off_lo, off_hi); Linux's pwrite64 */ \
     X(READLINKAT,             readlinkat,                78)  /* (dirfd or AT_FDCWD, path, buf, len): the target's length, no NUL */ \
@@ -52,6 +57,7 @@
     X(SCHED_SETSCHEDULER,     sched_setscheduler,       119)  /* (tid, policy, const int *priority): 1..10 under SCHED_FIFO or SCHED_RR, above the process's own for root; SCHED_OTHER with 0 puts it back */ \
     X(SCHED_GETSCHEDULER,     sched_getscheduler,       120)  /* (tid): SCHED_RR, which every thread is under */ \
     X(SCHED_GETPARAM,         sched_getparam,           121)  /* (tid, int *priority) */ \
+    X(SCHED_GETAFFINITY,      sched_getaffinity,        123)  /* (tid, len, uint32_t *mask): both cores */ \
     X(SCHED_YIELD,            sched_yield,              124)  /* () */ \
     X(SCHED_GET_PRIORITY_MAX, sched_get_priority_max,   125)  /* (policy) */ \
     X(SCHED_GET_PRIORITY_MIN, sched_get_priority_min,   126)  /* (policy) */ \
@@ -93,6 +99,8 @@
     X(SETSOCKOPT,             setsockopt,               208)  /* (fd, level, name, val, len) */ \
     X(GETSOCKOPT,             getsockopt,               209)  /* (fd, level, name, val, socklen_t *len) */ \
     X(SHUTDOWN,               shutdown,                 210)  /* (fd, how) */ \
+    X(SENDMSG,                sendmsg,                  211)  /* (fd, const struct espix_msghdr *, flags): no control data */ \
+    X(RECVMSG,                recvmsg,                  212)  /* (fd, struct espix_msghdr *, flags): no control data */ \
     X(BRK,                    brk,                      214)  /* (addr): the break, moved there if it could be */ \
     X(MUNMAP,                 munmap,                   215)  /* (addr, len) */ \
     X(CLONE,                  clone,                    220)  /* (flags, stack or 0, uint32_t *ptid, tls, uint32_t *ctid): fork, vfork or a thread; the child returns 0 */ \
@@ -103,6 +111,7 @@
     X(MINCORE,                mincore,                  232)  /* (addr, len, uint8_t *vec): 1 a page resident */ \
     X(MADVISE,                madvise,                  233)  /* (addr, len, advice) */ \
     X(ACCEPT,                 accept,                   242)  /* (fd, addr or 0, socklen_t *len, SOCK_* flags); Linux's accept4 */ \
+    X(PRLIMIT64,              prlimit64,                261)  /* (0 or the caller's pid, resource, const uint64_t[2] or 0, uint64_t[2] or 0): read; none can be raised or lowered yet */ \
     X(RENAMEAT2,              renameat2,                276)  /* (dirfd or AT_FDCWD, from, dirfd or AT_FDCWD, to, 0) */ \
     X(GETRANDOM,              getrandom,                278)  /* (buf, len, flags) */ \
     X(STATX,                  statx,                    291)  /* (dirfd or AT_FDCWD, path, flags, mask, struct espix_statx *): AT_EMPTY_PATH with an empty path for dirfd's file */ \
@@ -287,6 +296,21 @@ struct espix_itimerval {
     struct {
         int32_t sec, usec;
     } interval, value;
+};
+
+struct espix_iovec {
+    uint32_t base, len;
+};
+
+struct espix_msghdr {
+    uint32_t name, namelen, iov, iovlen, control, controllen, flags;
+};
+
+struct espix_statfs {
+    uint32_t type, bsize;
+    uint64_t blocks, bfree, bavail, files, ffree;
+    int32_t  fsid[2];
+    uint32_t namelen, frsize, flags, spare[4];
 };
 
 /* SA_* flags; the handler is SIG_DFL (0), SIG_IGN (1) or a function. A mask's bit is the signal less one. */

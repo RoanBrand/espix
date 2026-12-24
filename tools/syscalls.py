@@ -24,6 +24,8 @@ BEGIN, END = "<!-- syscalls.py: begin -->", "<!-- syscalls.py: end -->"
 # Linux's asm-generic numbers for rv32 (scripts/syscall.tbl), for the calls espix has:
 # rv32 has only the time64 calls, and passes a 64-bit offset as a register pair.
 RV32 = {
+    "statfs64": 43, "fstatfs64": 44, "faccessat": 48, "readv": 65, "writev": 66, "sched_getaffinity": 123,
+    "sendmsg": 211, "recvmsg": 212, "prlimit64": 261,
     "getcwd": 17, "dup": 23, "dup3": 24, "fcntl64": 25, "ioctl": 29, "mkdirat": 34, "unlinkat": 35,
     "truncate64": 45, "ftruncate64": 46, "chdir": 49, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
     "fchown": 55, "openat": 56, "close": 57, "pipe2": 59, "getdents64": 61, "llseek": 62, "read": 63,
