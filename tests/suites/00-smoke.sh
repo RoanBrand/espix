@@ -24,7 +24,7 @@ assert_contains "motd reports the IDF version"  "ESP-IDF"  "$motd_out"
 
 # The rootfs the device builds for itself. These exist because espix creates
 # them, not because an image shipped them -- fsroot/ is empty of all of this.
-for f in /etc/passwd /etc/group /etc/sudoers /etc/hostname; do
+for f in /etc/passwd /etc/shadow /etc/group /etc/sudoers /etc/hostname; do
     assert_contains "$f exists" "$f" "$(dev_run "ls -l $f")"
 done
 assert_contains "/tmp is sticky and world-writable" "drwxrwxrwt" "$(dev_run 'ls -l /')"

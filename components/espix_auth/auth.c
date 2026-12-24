@@ -1,16 +1,14 @@
 /*
- * espix users: /etc/passwd parsing and PBKDF2 password verification.
+ * espix users: /etc/passwd, /etc/shadow and PBKDF2 password verification.
  *
- * Record format, one account per line:
+ * The files are Linux's, one account per line in each:
  *
- *   name:$pbkdf2-sha256$<iterations>$<salt-hex>$<hash-hex>:<uid>:<gid>:<home>
+ *   /etc/passwd  name:x:<uid>:<gid>::<home>:/bin/sh
+ *   /etc/shadow  name:$pbkdf2-sha256$<iterations>$<salt-hex>$<hash-hex>:::::::
  *
- * Close enough to a crypt(3) string to be recognisable, and hex rather than
- * base64 so the file stays readable with `cat` and needs no decoder. Field
- * order follows /etc/passwd as far as espix has fields for.
- *
- * A `!` where the hash goes is a locked account: it has a name, a uid and a
- * home, and no password will ever match it. root is seeded that way.
+ * Hex rather than base64, so the hash needs no decoder. A `!` in its place is a
+ * locked account: it has a name, a uid and a home, and no password will ever
+ * match it. root is seeded that way.
  *
  * Hashed rather than stored plaintext, unlike the WiFi PSK in /etc/wifi.conf.
  * The reasoning differs: a PSK protects one network the device is already on,
@@ -49,13 +47,13 @@
 void espix_auth_abi_register(void);
 
 #define PASSWD_PATH     "/etc/passwd"
+#define SHADOW_PATH     "/etc/shadow"
 #define SUDOERS_PATH    "/etc/sudoers"
 #define GROUP_PATH      "/etc/group"
 /*
  * Long enough for the widest record the format allows: a 16-character name, the
  * algorithm tag, 20000, a 32-hex salt, a 64-hex hash, uid, gid and a 63-byte
- * home is 213 bytes. The old 192 predated uid and gid and was already one long
- * name away from truncating a hash.
+ * home is 213 bytes, which one line held before the hash had its own file.
  */
 #define LINE_MAX_LEN    256
 #define SALT_LEN        16
@@ -468,6 +466,7 @@ typedef struct {
     espix_uid_t uid;
     espix_gid_t gid;
     bool        locked;     /* no password will match; still a real account */
+    bool        inline_hash;    /* its hash was in /etc/passwd, where espix kept it before /etc/shadow */
 } record_t;
 
 /*
@@ -489,34 +488,26 @@ static bool parse_id(const char *s, uint16_t *out)
     return true;
 }
 
-/* name:$pbkdf2-sha256$iters$salthex$hashhex:uid:gid:home */
-static bool parse_line(char *line, record_t *out)
+/* A line's colon-separated fields, empty ones included; the line is cut up in place. */
+static int split_fields(char *line, char **field, int max)
 {
-    memset(out, 0, sizeof(*out));
-
-    /*
-     * Take every colon-separated field before touching the hash's internals.
-     * Splitting the hash calls strtok() again, which resets the state this
-     * depends on -- the original code was careful about that too, and it is
-     * easy to undo by accident when adding a field.
-     */
-    char *name = strtok(line, ":");
-    char *hash = strtok(NULL, ":");
-    char *uid  = strtok(NULL, ":\r\n");
-    char *gid  = strtok(NULL, ":\r\n");
-    char *home = strtok(NULL, ":\r\n");
-
-    if (name == NULL || hash == NULL) {
-        return false;
+    line[strcspn(line, "\r\n")] = '\0';
+    int n = 0;
+    /* Not strsep(): newlib's has NULL for an empty last field. */
+    for (char *p = line; p != NULL && n < max; n++) {
+        field[n] = p;
+        p = strchr(p, ':');
+        if (p != NULL) {
+            *p++ = '\0';
+        }
     }
-    if (!parse_id(uid, &out->uid) || !parse_id(gid, &out->gid)) {
-        return false;
-    }
+    return n;
+}
 
-    strlcpy(out->name, name, sizeof(out->name));
-    strlcpy(out->home, home != NULL ? home : "/", sizeof(out->home));
-
-    if (strcmp(hash, LOCKED_TAG) == 0) {
+/* $pbkdf2-sha256$iters$salthex$hashhex, or a locked account's mark. */
+static bool parse_hash(char *hash, record_t *out)
+{
+    if (hash[0] == '!' || hash[0] == '*') {
         out->locked = true;
         return true;
     }
@@ -525,99 +516,93 @@ static bool parse_line(char *line, record_t *out)
     }
 
     char *p = hash + strlen(ALGO_TAG);
-    char *iters_s = strtok(p, "$");
-    char *salt_s  = strtok(NULL, "$");
-    char *hash_s  = strtok(NULL, "$");
-    if (iters_s == NULL || salt_s == NULL || hash_s == NULL) {
+    char *iters_s = strsep(&p, "$");
+    char *salt_s  = strsep(&p, "$");
+    char *hash_s  = strsep(&p, "$");
+    if (salt_s == NULL || hash_s == NULL) {
         return false;
     }
 
     out->iters = (uint32_t)strtoul(iters_s, NULL, 10);
-    if (out->iters == 0) {
-        return false;
-    }
-    if (!from_hex(salt_s, out->salt, SALT_LEN) ||
-        !from_hex(hash_s, out->hash, HASH_LEN)) {
-        return false;
-    }
-
-    return true;
+    return out->iters != 0 && from_hex(salt_s, out->salt, SALT_LEN) &&
+           from_hex(hash_s, out->hash, HASH_LEN);
 }
 
-/* The canonical line for a record, newline included. */
-static void format_record(const record_t *rec, char *out, size_t len)
+/* An /etc/passwd line; locked until /etc/shadow says otherwise, unless it is name:hash:uid:gid:home. */
+static bool parse_line(char *line, record_t *out)
 {
-    if (rec->locked) {
-        snprintf(out, len, "%s:%s:%u:%u:%s\n", rec->name, LOCKED_TAG,
-                 (unsigned)rec->uid, (unsigned)rec->gid, rec->home);
-        return;
+    char *fld[7];
+    const int n = split_fields(line, fld, 7);
+
+    memset(out, 0, sizeof(*out));
+    if (n < 4 || fld[0][0] == '\0' || !parse_id(fld[2], &out->uid) || !parse_id(fld[3], &out->gid)) {
+        return false;
     }
-
-    char salt_hex[SALT_LEN * 2 + 1];
-    char hash_hex[HASH_LEN * 2 + 1];
-    to_hex(rec->salt, SALT_LEN, salt_hex);
-    to_hex(rec->hash, HASH_LEN, hash_hex);
-
-    snprintf(out, len, "%s:%s%u$%s$%s:%u:%u:%s\n", rec->name, ALGO_TAG,
-             (unsigned)rec->iters, salt_hex, hash_hex,
-             (unsigned)rec->uid, (unsigned)rec->gid, rec->home);
+    const char *const home = (n == 7) ? fld[5] : (n == 5) ? fld[4] : "/";
+    strlcpy(out->name, fld[0], sizeof(out->name));
+    strlcpy(out->home, home[0] != '\0' ? home : "/", sizeof(out->home));
+    if (n == 7) {
+        out->locked = true;
+        return true;
+    }
+    out->inline_hash = true;
+    return parse_hash(fld[1], out);
 }
 
-static bool find_record(const char *user, record_t *out)
+static FILE *open_as_root(const char *path)
 {
     /*
-     * Raised for the open, because /etc/passwd is root's and this runs with the
-     * credentials of whoever is asking -- a login from an unprivileged session,
-     * or `whoami` in a shell. espix_auth is the component that owns this file;
-     * see espix_fs_priv_begin() for why that is the whole justification.
+     * Raised for the open, because this runs with the credentials of whoever is
+     * asking -- a login from an unprivileged session, or `whoami` in a shell --
+     * and /etc/shadow is root's. espix_auth is the component that owns these
+     * files; see espix_fs_priv_begin() for why that is the whole justification.
      */
     espix_fs_priv_begin();
-    FILE *f = fopen(PASSWD_PATH, "r");
+    FILE *f = fopen(path, "r");
     espix_fs_priv_end();
+    return f;
+}
 
+static void load_hashes(record_t *recs, size_t count)
+{
+    FILE *f = open_as_root(SHADOW_PATH);
     if (f == NULL) {
-        return false;
+        return;
     }
-
     char line[LINE_MAX_LEN];
-    bool found = false;
-
     while (fgets(line, sizeof(line), f) != NULL) {
-        if (line[0] == '#' || line[0] == '\n') {
+        char *fld[2];
+        if (split_fields(line, fld, 2) < 2) {
             continue;
         }
-        record_t rec;
-        /* parse_line uses strtok, so it consumes `line`; that is fine, we
-         * refill it on the next iteration. */
-        if (parse_line(line, &rec) && strcmp(rec.name, user) == 0) {
-            *out  = rec;
-            found = true;
-            break;
+        for (size_t i = 0; i < count; i++) {
+            if (!recs[i].inline_hash && strcmp(recs[i].name, fld[0]) == 0) {
+                recs[i].locked = false;
+                recs[i].locked = !parse_hash(fld[1], &recs[i]) || recs[i].locked;
+                break;
+            }
         }
     }
-
     fclose(f);
-    return found;
+    mbedtls_platform_zeroize(line, sizeof(line));
 }
 
 /*
- * The whole file, parsed. Returns how many records landed in `recs`.
+ * Every account. Returns how many records landed in `recs`, with their hashes
+ * when those are asked for: a name or a home is not worth reading them for.
  *
- * Every write rewrites the file from one of these, which is what lets a record
+ * Every write rewrites both files from one of these, which is what lets a record
  * gain fields without any caller having to preserve the ones it does not care
  * about. A handful of accounts makes this cheaper than editing in place, and
- * the file is small enough that the flash write is not worth optimising.
+ * the files are small enough that the flash write is not worth optimising.
  *
  * A line that will not parse is dropped with a warning rather than carried
  * through: it cannot authenticate anyone, and re-emitting something this code
  * could not read would be pretending to understand it.
  */
-static size_t load_all(record_t *recs, size_t max)
+static size_t load_all(record_t *recs, size_t max, bool hashes)
 {
-    espix_fs_priv_begin();
-    FILE *f = fopen(PASSWD_PATH, "r");
-    espix_fs_priv_end();
-
+    FILE *f = open_as_root(PASSWD_PATH);
     if (f == NULL) {
         return 0;
     }
@@ -629,47 +614,144 @@ static size_t load_all(record_t *recs, size_t max)
         if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') {
             continue;
         }
-        char keep[LINE_MAX_LEN];
-        strlcpy(keep, line, sizeof(keep));
-
         if (parse_line(line, &recs[n])) {
             n++;
         } else {
-            keep[strcspn(keep, "\r\n")] = '\0';
-            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: ignoring unreadable line '%s'",
-                       PASSWD_PATH, keep);
+            /* The name alone: the rest may hold a hash. */
+            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: ignoring the unreadable line of '%.*s'",
+                       PASSWD_PATH, ESPIX_USER_MAX, line);
         }
     }
 
     fclose(f);
+    if (hashes) {
+        load_hashes(recs, n);
+    }
     return n;
 }
 
-static esp_err_t store_all(const record_t *recs, size_t count)
+static bool find_record(const char *user, record_t *out, bool hash)
+{
+    record_t *const recs = calloc(MAX_ACCOUNTS, sizeof(*recs));
+    if (recs == NULL) {
+        return false;
+    }
+    const size_t n = load_all(recs, MAX_ACCOUNTS, hash);
+    bool found = false;
+    for (size_t i = 0; i < n && !found; i++) {
+        if (strcmp(recs[i].name, user) == 0) {
+            *out  = recs[i];
+            found = true;
+        }
+    }
+    mbedtls_platform_zeroize(recs, MAX_ACCOUNTS * sizeof(*recs));
+    free(recs);
+    return found;
+}
+
+static void put_account(FILE *f, const record_t *rec)
+{
+    fprintf(f, "%s:x:%u:%u::%s:/bin/sh\n", rec->name, (unsigned)rec->uid, (unsigned)rec->gid, rec->home);
+}
+
+static void put_hash(FILE *f, const record_t *rec)
+{
+    if (rec->locked) {
+        fprintf(f, "%s:%s:::::::\n", rec->name, LOCKED_TAG);
+        return;
+    }
+    char salt_hex[SALT_LEN * 2 + 1];
+    char hash_hex[HASH_LEN * 2 + 1];
+    to_hex(rec->salt, SALT_LEN, salt_hex);
+    to_hex(rec->hash, HASH_LEN, hash_hex);
+    fprintf(f, "%s:%s%u$%s$%s:::::::\n", rec->name, ALGO_TAG, (unsigned)rec->iters, salt_hex, hash_hex);
+}
+
+static esp_err_t store_file(const char *path, uint32_t mode, void (*put)(FILE *f, const record_t *rec),
+                            const record_t *recs, size_t count)
 {
     /*
-     * The write, too: `passwd` is a builtin running as the user changing their
-     * own password, and without this it could not rewrite the file that holds
-     * it. This is the seam that stands in for setuid, which espix does not have.
+     * Raised for the write, too: `passwd` is a builtin running as the user
+     * changing their own password, and without this it could not rewrite the
+     * file that holds it. This is the seam that stands in for setuid, which
+     * espix does not have.
      */
     char tmp[64];
     espix_fs_priv_begin();
-    FILE *out = espix_fs_replace_open(PASSWD_PATH, tmp, sizeof(tmp));
-    if (out == NULL) {
-        espix_fs_priv_end();
-        return ESP_FAIL;
+    FILE *const f = espix_fs_replace_open(path, tmp, sizeof(tmp));
+    esp_err_t err = ESP_FAIL;
+    if (f != NULL) {
+        err = espix_fs_chmod(tmp, mode);        /* before a hash is in it */
+        for (size_t i = 0; err == ESP_OK && i < count; i++) {
+            put(f, &recs[i]);
+        }
+        const esp_err_t closed = espix_fs_replace_close(f, tmp, path);
+        err = (err != ESP_OK) ? err : closed;
+        if (err == ESP_OK) {
+            err = espix_fs_chmod(path, mode);
+        }
     }
-
-    for (size_t i = 0; i < count; i++) {
-        char line[LINE_MAX_LEN];
-        format_record(&recs[i], line, sizeof(line));
-        fputs(line, out);
-    }
-
-    const esp_err_t err = espix_fs_replace_close(out, tmp, PASSWD_PATH);
     espix_fs_priv_end();
+    return err;
+}
+
+/* The hashes first: an account without one is locked, and a hash without an account is nobody's. */
+static esp_err_t store_all(const record_t *recs, size_t count)
+{
+    esp_err_t err = store_file(SHADOW_PATH, 0600, put_hash, recs, count);
+    if (err == ESP_OK) {
+        err = store_file(PASSWD_PATH, 0644, put_account, recs, count);
+    }
     cache_invalidate();
     return err;
+}
+
+/* path as it was, in path-, root's alone: what passwd(5)'s tools keep before a change. */
+static esp_err_t keep_old(const char *path)
+{
+    char old[64], tmp[72], line[LINE_MAX_LEN];
+    snprintf(old, sizeof(old), "%s-", path);
+    FILE *const in = open_as_root(path);
+    espix_fs_priv_begin();
+    FILE *const out = (in != NULL) ? espix_fs_replace_open(old, tmp, sizeof(tmp)) : NULL;
+    esp_err_t err = (out != NULL) ? espix_fs_chmod(tmp, 0600) : ESP_FAIL;
+    while (err == ESP_OK && fgets(line, sizeof(line), in) != NULL) {
+        err = (fputs(line, out) >= 0) ? ESP_OK : ESP_FAIL;
+    }
+    if (out != NULL) {
+        const esp_err_t closed = espix_fs_replace_close(out, tmp, old);
+        err = (err != ESP_OK) ? err : closed;
+    }
+    espix_fs_priv_end();
+    if (in != NULL) {
+        fclose(in);
+    }
+    mbedtls_platform_zeroize(line, sizeof(line));
+    return err;
+}
+
+/* An /etc/passwd with the hashes in it becomes the two files; the accounts keep their passwords. */
+static void split_shadow(void)
+{
+    record_t *const recs = calloc(MAX_ACCOUNTS, sizeof(*recs));
+    if (recs == NULL) {
+        return;
+    }
+    const size_t n = load_all(recs, MAX_ACCOUNTS, true);
+    bool old = false;
+    for (size_t i = 0; i < n; i++) {
+        old = old || recs[i].inline_hash;
+    }
+    if (old) {
+        esp_err_t err = keep_old(PASSWD_PATH);
+        if (err == ESP_OK) {
+            err = store_all(recs, n);
+        }
+        espix_klog((err == ESP_OK) ? ESPIX_KLOG_INFO : ESPIX_KLOG_ERROR, TAG,
+                   "%u account(s) moved to %s: %s", (unsigned)n, SHADOW_PATH, esp_err_to_name(err));
+    }
+    mbedtls_platform_zeroize(recs, MAX_ACCOUNTS * sizeof(*recs));
+    free(recs);
 }
 
 /* Replace the record named by `rec`, or append it if there is none. */
@@ -680,7 +762,7 @@ static esp_err_t upsert(const record_t *rec)
         return ESP_ERR_NO_MEM;
     }
 
-    size_t count   = load_all(recs, MAX_ACCOUNTS);
+    size_t count   = load_all(recs, MAX_ACCOUNTS, true);
     bool   replaced = false;
 
     for (size_t i = 0; i < count; i++) {
@@ -750,7 +832,7 @@ bool espix_auth_verify(const char *user, const char *password)
     }
 
     record_t rec;
-    if (!find_record(user, &rec)) {
+    if (!find_record(user, &rec, true)) {
         return false;
     }
     if (rec.locked) {
@@ -799,7 +881,7 @@ esp_err_t espix_auth_set_password(const char *user, const char *password)
      * fixes that rather than patching the fallback.
      */
     record_t rec;
-    if (!find_record(user, &rec)) {
+    if (!find_record(user, &rec, false)) {
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -821,7 +903,7 @@ esp_err_t espix_auth_lock(const char *user)
     }
 
     record_t rec;
-    if (!find_record(user, &rec)) {
+    if (!find_record(user, &rec, true)) {
         return ESP_ERR_NOT_FOUND;
     }
     if (rec.locked) {
@@ -848,7 +930,7 @@ esp_err_t espix_auth_lock(const char *user)
 esp_err_t espix_auth_lookup(const char *user, espix_user_t *out)
 {
     record_t rec;
-    if (out == NULL || !find_record(user, &rec)) {
+    if (out == NULL || !find_record(user, &rec, false)) {
         return ESP_ERR_NOT_FOUND;
     }
     strlcpy(out->name, rec.name, sizeof(out->name));
@@ -866,7 +948,7 @@ bool espix_auth_is_default(void)
 bool espix_auth_is_locked(const char *user)
 {
     record_t rec;
-    return find_record(user, &rec) && rec.locked;
+    return find_record(user, &rec, true) && rec.locked;
 }
 
 /*
@@ -888,7 +970,7 @@ static void accounts_refresh(void)
         return;
     }
 
-    const size_t count = load_all(recs, MAX_ACCOUNTS);
+    const size_t count = load_all(recs, MAX_ACCOUNTS, false);
 
     s_account_count = 0;
     for (size_t i = 0; i < count; i++) {
@@ -965,10 +1047,9 @@ static bool owner_rule(const char *abs_path, uint16_t *uid, uint16_t *gid)
 /* ------------------------------------------------------------------ */
 
 /*
- * name:gid:member,member
+ * name:x:gid:member,member
  *
- * Linux's format without the vestigial password field, the same trimming
- * /etc/passwd already does here. Members are kept as the raw comma-separated
+ * Linux's format. Members are kept as the raw comma-separated
  * text rather than split on load: the list is short, it is written back
  * verbatim, and testing membership is a walk either way.
  *
@@ -985,28 +1066,25 @@ typedef struct {
 
 static bool parse_group_line(char *line, group_t *out)
 {
+    char *fld[4];
+    const int n = split_fields(line, fld, 4);
+
     memset(out, 0, sizeof(*out));
-
-    char *name    = strtok(line, ":");
-    char *gid     = strtok(NULL, ":\r\n");
-    char *members = strtok(NULL, ":\r\n");
-
-    if (name == NULL || !parse_id(gid, &out->gid)) {
+    /* name:gid:members, as espix wrote it before, is read too. */
+    if (n < 2 || fld[0][0] == '\0' || !parse_id(fld[(n == 4) ? 2 : 1], &out->gid)) {
         return false;
     }
 
-    strlcpy(out->name, name, sizeof(out->name));
-    if (members != NULL) {
-        strlcpy(out->members, members, sizeof(out->members));
+    strlcpy(out->name, fld[0], sizeof(out->name));
+    if (n > 2) {
+        strlcpy(out->members, fld[n - 1], sizeof(out->members));
     }
     return true;
 }
 
 static size_t groups_load(group_t *out, size_t max)
 {
-    espix_fs_priv_begin();
-    FILE *f = fopen(GROUP_PATH, "r");
-    espix_fs_priv_end();
+    FILE *f = open_as_root(GROUP_PATH);
 
     if (f == NULL) {
         return 0;
@@ -1039,7 +1117,7 @@ static esp_err_t groups_store(const group_t *g, size_t count)
     }
 
     for (size_t i = 0; i < count; i++) {
-        fprintf(f, "%s:%u:%s\n", g[i].name, (unsigned)g[i].gid, g[i].members);
+        fprintf(f, "%s:x:%u:%s\n", g[i].name, (unsigned)g[i].gid, g[i].members);
     }
 
     const esp_err_t err = espix_fs_replace_close(f, tmp, GROUP_PATH);
@@ -1217,7 +1295,7 @@ static bool next_free_id(uint16_t from, uint16_t to, uint16_t *out)
         return false;
     }
 
-    const size_t nrec = load_all(recs, MAX_ACCOUNTS);
+    const size_t nrec = load_all(recs, MAX_ACCOUNTS, false);
     const size_t ngrp = groups_load(grps, MAX_GROUPS);
     bool         ok   = false;
 
@@ -1496,7 +1574,7 @@ esp_err_t espix_auth_user_add(const char *name, bool system, bool make_home)
     }
 
     record_t existing;
-    if (find_record(name, &existing)) {
+    if (find_record(name, &existing, false)) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -1572,7 +1650,7 @@ esp_err_t espix_auth_user_del(const char *name, bool remove_home)
     }
 
     record_t rec;
-    if (!find_record(name, &rec)) {
+    if (!find_record(name, &rec, false)) {
         return ESP_ERR_NOT_FOUND;
     }
     if (rec.uid == ESPIX_UID_ROOT) {
@@ -1584,7 +1662,7 @@ esp_err_t espix_auth_user_del(const char *name, bool remove_home)
         return ESP_ERR_NO_MEM;
     }
 
-    const size_t count = load_all(recs, MAX_ACCOUNTS);
+    const size_t count = load_all(recs, MAX_ACCOUNTS, true);
     size_t       out   = 0;
 
     for (size_t i = 0; i < count; i++) {
@@ -1721,12 +1799,17 @@ static void ensure_sudoers(void)
  */
 static void ensure_groups(void)
 {
-    espix_fs_priv_begin();
-    FILE *probe = fopen(GROUP_PATH, "r");
-    espix_fs_priv_end();
-
+    FILE *probe = open_as_root(GROUP_PATH);
     if (probe != NULL) {
+        /* name:gid:members, from before: rewritten in Linux's format. */
+        char line[LINE_MAX_LEN], *fld[4];
+        const bool old = fgets(line, sizeof(line), probe) != NULL && split_fields(line, fld, 4) == 3;
         fclose(probe);
+        group_t *const all = old ? calloc(MAX_GROUPS, sizeof(*all)) : NULL;
+        if (all != NULL && keep_old(GROUP_PATH) == ESP_OK) {
+            (void)groups_store(all, groups_load(all, MAX_GROUPS));
+        }
+        free(all);
         return;
     }
 
@@ -1753,8 +1836,8 @@ static void ensure_groups(void)
     free(g);
 
     /*
-     * Readable by everyone, unlike /etc/passwd. It holds no secrets, and `ls -l`
-     * resolving a gid to a name should not need privilege for it.
+     * Readable by everyone, as /etc/passwd is: `ls -l` resolving a gid to a
+     * name should not need privilege for it.
      */
     (void)espix_fs_chmod(GROUP_PATH, 0644);
 }
@@ -1770,7 +1853,10 @@ esp_err_t espix_auth_init(void)
     /* Nothing is written to a root that cannot take it; boot goes on without. */
     const bool writable = espix_fs_root_state() == ESPIX_FS_ROOT_RW;
 
-    if (find_record(DEFAULT_USER, &rec)) {
+    if (writable) {
+        split_shadow();
+    }
+    if (find_record(DEFAULT_USER, &rec, false)) {
         /* Detect the shipped password so we can nag, without storing a marker:
          * verifying it is cheap and cannot be wrong. */
         s_is_default = espix_auth_verify(DEFAULT_USER, DEFAULT_PASS);
@@ -1808,7 +1894,7 @@ esp_err_t espix_auth_init(void)
      * console never authenticated in the first place. `passwd root` from the
      * console would unlock it, which is a deliberate act and reads like one.
      */
-    if (writable && !find_record(ROOT_USER, &rec)) {
+    if (writable && !find_record(ROOT_USER, &rec, false)) {
         const esp_err_t err = write_record(ROOT_USER, NULL, ESPIX_UID_ROOT,
                                            ESPIX_UID_ROOT, ROOT_HOME);
         if (err != ESP_OK) {
@@ -1823,22 +1909,6 @@ esp_err_t espix_auth_init(void)
     if (writable) {
         ensure_groups();
         ensure_sudoers();
-    }
-
-    /*
-     * Nobody but root reads this file directly.
-     *
-     * The hashes are in it -- espix has no /etc/shadow -- so leaving it
-     * world-readable would put every account's PBKDF2 material in reach of any
-     * shell user, which is the exact problem the shadow split was invented for.
-     * espix does not need the split because nothing outside this component
-     * opens the file: lookups, logins and `passwd` all come through here and
-     * raise privilege for the open.
-     */
-    const esp_err_t mode_err = writable ? espix_fs_chmod(PASSWD_PATH, 0600) : ESP_OK;
-    if (mode_err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "cannot restrict %s: %s",
-                   PASSWD_PATH, esp_err_to_name(mode_err));
     }
 
     /*

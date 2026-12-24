@@ -30,7 +30,7 @@ assert_eq "scp with no remote path lands in the home" "no-path-marker" \
     "$(dev_run "cat /home/$ESPIX_USER/$NOPATH")"
 
 # sftp is checked against the same rules as the shell.
-printf 'get /etc/passwd %s/stolen\nquit\n' "$TMP" > "$TMP/batch"
+printf 'get /etc/shadow %s/stolen\nquit\n' "$TMP" > "$TMP/batch"
 sftp_out=$(dev_sftp "$TMP/batch")
 assert_contains "sftp refuses a root-only file" "Permission denied" "$sftp_out"
 if [ -f "$TMP/stolen" ]; then

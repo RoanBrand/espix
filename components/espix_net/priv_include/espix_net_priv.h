@@ -77,6 +77,9 @@ void espix_net_abi_register(void);
 /* Rewrite /etc/wifi.conf. Reading it back is espix_fs_conf_get(). */
 esp_err_t espix_net_conf_write_wifi(const char *ssid, const char *psk);
 
+/* The nameservers changed, or may have: /etc/resolv.conf follows (resolv.c). */
+void espix_net_resolv_update(void);
+
 #ifdef __cplusplus
 }
 #endif

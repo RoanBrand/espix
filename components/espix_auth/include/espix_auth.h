@@ -5,17 +5,9 @@
  * for a `passwd` command to change that, and to answer "who is uid 1000" for
  * `ls -l`. No PAM, no shells other than the one espix has.
  *
- * Groups exist only as a number. Every account's gid equals its uid and there
- * is no /etc/group, but the gid is stored and the group mode bits are checked,
- * so the on-disk format and the permission check are already the right shape
- * when real groups arrive.
- *
- * Accounts live in /etc/passwd with the hash inline rather than in a separate
- * /etc/shadow. That used to be justified by espix having no file permissions,
- * which is no longer true. What replaces it: /etc/passwd is 0600 root:root, and
- * espix's own commands read it as the kernel rather than as a process, so a
- * loaded app cannot reach the hashes at all. That closes most of what a split
- * would buy; see docs/ROADMAP.md for what is left of the case for one.
+ * Accounts live in /etc/passwd and groups in /etc/group, which anyone may read, and
+ * the hashes in /etc/shadow, 0600 root:root: all three in Linux's formats. espix's own
+ * commands read /etc/shadow as the kernel rather than as a process, so no app can.
  */
 #pragma once
 

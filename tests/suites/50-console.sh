@@ -121,7 +121,7 @@ assert_contains "the console reports uid 0" "uid=0(root)" "$(dev_console_run 'id
 # implementation with two transports, and that is the claim being checked.
 assert_contains "uname works on the console" "espix" "$(dev_console_run 'uname -a')"
 assert_contains "the console can read a root-only file" "root:" \
-    "$(dev_console_run 'cat /etc/passwd')"
+    "$(dev_console_run 'cat /etc/shadow')"
 
 # The sigil is the other half of the prompt change: root gets '#'.
 

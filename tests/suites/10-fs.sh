@@ -55,8 +55,8 @@ dev_run "rm $T/private.txt" >/dev/null
 
 # Permissions are enforced, not decorative -- this is what the prompt sigil
 # now depends on being true.
-assert_contains "an ordinary account cannot read /etc/passwd" "denied" \
-    "$(dev_run 'cat /etc/passwd')"
+assert_contains "an ordinary account cannot read /etc/shadow" "denied" \
+    "$(dev_run 'cat /etc/shadow')"
 assert_contains "an ordinary account cannot read the wifi PSK" "denied" \
     "$(dev_run 'cat /etc/wifi.conf')"
 assert_contains "an ordinary account cannot read the SSH host key" "denied" \

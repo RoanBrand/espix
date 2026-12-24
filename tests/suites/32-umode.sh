@@ -58,8 +58,8 @@ assert_contains "two U-mode apps run side by side (second)" "fp ok" "$(cat "$UM_
 assert_contains "every file syscall, through one file's life" "uapp: files ok" \
     "$(dev_run "$UAPP files /home/$ESPIX_USER")"
 assert_contains "a U-mode app is refused a root-only file" "Permission denied" \
-    "$(dev_run "$UAPP read /etc/passwd")"
-assert_contains "and reads it under sudo" "uapp: esp:" "$(dev_run "sudo $UAPP read /etc/passwd")"
+    "$(dev_run "$UAPP read /etc/shadow")"
+assert_contains "and reads it under sudo" "uapp: esp:" "$(dev_run "sudo $UAPP read /etc/shadow")"
 assert_contains "chdir and getcwd" "uapp: cwd /tmp" "$(dev_run "$UAPP cwd /tmp")"
 assert_contains "the app knows who it is" "euid=1000" "$(dev_run "$UAPP ids")"
 sleep_out=$(dev_run "$UAPP sleep 200")

@@ -13,11 +13,17 @@ assert_contains "groups lists a group" "$ESPIX_USER" "$(dev_run 'groups')"
 # sudo is gated by /etc/sudoers, which ships seeded with %sudo the way Debian
 # does it.
 assert_contains "sudo reaches root"  "uid=0" "$(dev_run 'sudo id')"
-assert_contains "sudo can read a root-only file" "root:" "$(dev_run 'sudo cat /etc/passwd')"
+assert_contains "sudo can read a root-only file" "root:" "$(dev_run 'sudo cat /etc/shadow')"
 
 # root is a real account, and it is locked: reachable through sudo, never by
 # logging in.
-assert_contains "root is locked in /etc/passwd" "root:!:" "$(dev_run 'sudo cat /etc/passwd')"
+assert_contains "root is locked in /etc/shadow" "root:!:" "$(dev_run 'sudo cat /etc/shadow')"
+
+# The accounts are anyone's to read, in Linux's format; the hashes are not among them.
+passwd_out=$(dev_run 'cat /etc/passwd')
+assert_contains "anyone reads /etc/passwd" "root:x:0:0::/:/bin/sh" "$passwd_out"
+assert_not_contains "which holds no hash" 'pbkdf2' "$passwd_out"
+assert_contains "/etc/group is Linux's too" "root:x:0:" "$(dev_run 'cat /etc/group')"
 
 # Changing another account's password is root's alone.
 assert_contains "passwd refuses another account without root" "only root" \
@@ -64,8 +70,8 @@ if dev_testapp_present; then
           sort -n | tr '\n' ' ')
     assert_eq "getgroups() lists the groups id does" "$want" "$got"
 
-    # setuid and friends, by Linux's rules: a user may only name what they hold. /etc/passwd is root's alone.
-    SETID="/home/$ESPIX_USER/testapp setid /etc/passwd"
+    # setuid and friends, by Linux's rules: a user may only name what they hold. /etc/shadow is root's alone.
+    SETID="/home/$ESPIX_USER/testapp setid /etc/shadow"
     uid=$(dev_run 'id -u')
     gid=$(dev_run 'id -g')
     out=$(dev_run "$SETID")

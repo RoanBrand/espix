@@ -182,6 +182,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
             espix_klog(ESPIX_KLOG_INFO, TAG, "eth0: nameserver %s",
                        espix_net_ip4str(dns[i], d, sizeof(d)));
         }
+        espix_net_resolv_update();
 
         /* Normally done on link already; this is the fallback. */
         (void)espix_net_ip6_linklocal(ev->esp_netif);

@@ -58,8 +58,8 @@ assert_contains "and read it back" "[hello-from-app]" \
 
 # Permissions apply to apps exactly as to builtins -- checking in the shell
 # alone would be a boundary you step around by running a program.
-assert_contains "an app is refused /etc/passwd too" "EACCES" \
-    "$(dev_run "$APP probe /etc/passwd")"
+assert_contains "an app is refused /etc/shadow too" "EACCES" \
+    "$(dev_run "$APP probe /etc/shadow")"
 assert_contains "an app can read a world-readable file" "ok" \
     "$(dev_run "$APP probe /etc/hostname")"
 
