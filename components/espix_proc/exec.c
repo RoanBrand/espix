@@ -355,6 +355,16 @@ static FILE *tty_stream(espix_tty_t *t, int fd)
     return f;
 }
 
+static FILE *redirected_stream(FILE *from)
+{
+    const int fd = espix_fs_dup_fd(fileno(from));
+    FILE *const f = (fd >= 0) ? fdopen(fd, "r") : NULL;
+    if (f == NULL && fd >= 0) {
+        close(fd);
+    }
+    return f;
+}
+
 /* fd's stream for a process that left its session: its terminal's, or /dev/null. */
 static FILE *detached_stream(espix_proc_slot_t *slot, int fd)
 {
@@ -666,10 +676,12 @@ static void proc_task(void *arg)
             slot->std[2] = slot->own_std[2] = err;
         }
 
-        FILE *const in = session->open_stream(session, ESPIX_STREAM_IN);
+        /* `prog < file`: the file the shell opened, by a descriptor of the process's own, and no terminal. */
+        FILE *const from = (slot->foreground && session->redirect_in != NULL) ? redirected_stream(session->redirect_in) : NULL;
+        FILE *const in = (from != NULL) ? from : session->open_stream(session, ESPIX_STREAM_IN);
         if (in != NULL) {
             slot->std[0]   = slot->own_std[0] = in;
-            slot->std_tty  = session->tty;
+            slot->std_tty  = (from != NULL) ? NULL : session->tty;
         }
     }
 

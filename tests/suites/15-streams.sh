@@ -168,6 +168,14 @@ if dev_testapp_present; then
     assert_contains "empty stdin reads as end of input" "cat: 0 bytes" \
         "$(_ssh "$APP cat" < /dev/null)"
 
+    # And the shell's own `<`, which is the file and not the terminal.
+    dev_run "echo from-a-file > /tmp/in-$ESPIX_WORKER.txt" >/dev/null
+    got=$(dev_run "$APP cat < /tmp/in-$ESPIX_WORKER.txt")
+    assert_contains "a program reads the file its input is redirected from" "from-a-file" "$got"
+    assert_contains "to its end" "cat: 12 bytes" "$got"
+    assert_contains "and it is not a terminal" "isatty 0" "$(dev_run "$APP tty < /tmp/in-$ESPIX_WORKER.txt" 2>&1)"
+    dev_run "rm /tmp/in-$ESPIX_WORKER.txt" >/dev/null
+
     rm -rf "$(dirname "$stdin_src")"
 
     # ---------------------------------------------------------------------
