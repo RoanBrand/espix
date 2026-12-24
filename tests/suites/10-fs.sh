@@ -171,6 +171,12 @@ assert_contains     "and still prints its count"            "entries" "$ls_ok"
 assert_not_contains "the synthetic /dev listing is quiet too" "stopped after" \
     "$(dev_run 'ls -l /dev')"
 
+# What the kernel keeps of a name (names.c) follows every change to it.
+if dev_testapp_present; then
+    assert_contains "stat() follows every change on the rootfs" "every one followed" \
+        "$(dev_run "$DEV_TESTAPP names /tmp 150 $RANDOM")"
+fi
+
 # ------------------------------------------------------- a stick's volume ---
 #
 # Both truncates, which nothing else in the suite calls (cp reaches truncation by
@@ -201,6 +207,10 @@ else
         assert_contains "the volume reports what they left" "1000" "$(dev_run "ls -l $vol_file")"
         assert_eq "a file overwritten with less keeps nothing of the old one on $vol_type" "short" \
             "$(dev_run "echo a-long-line-to-overwrite > $vol_file; echo short > $vol_file; cat $vol_file")"
+        dev_run "sudo mkdir $vol_mnt/espix-names; sudo chown $ESPIX_USER $vol_mnt/espix-names" >/dev/null 2>&1
+        assert_contains "stat() follows every change on $vol_type" "every one followed" \
+            "$(dev_run "$DEV_TESTAPP names $vol_mnt/espix-names 150 $RANDOM")"
+        dev_run "sudo rmdir $vol_mnt/espix-names" >/dev/null 2>&1
         dev_run "sudo rm $vol_file" >/dev/null 2>&1
         assert_status "and the file is gone again" 1 dev_status "ls $vol_file"
         dev_run "sudo umount $vol_mnt" >/dev/null 2>&1

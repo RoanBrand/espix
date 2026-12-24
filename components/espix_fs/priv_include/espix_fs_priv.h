@@ -64,6 +64,14 @@ int espix_fs_admin_check(const char *abs_path, bool changing_owner);
  */
 void espix_fs_claim(const char *abs_path, mode_t mode);
 
+/* What stat() last said of a path (names.c). A miss gives the count to hand back with the answer. */
+void espix_names_init(void);
+bool espix_names_get(const char *path, struct stat *st, int *err, uint32_t *gen);
+void espix_names_put(const char *path, const struct stat *st, int err, uint32_t gen);
+/* After a change: to a file itself; and to a name, which is its directory's as well. */
+void espix_names_forget_file(const char *path);
+void espix_names_forget(const char *path);
+
 /* A path's mode and owner from one lookup: stat and the permission check want both, and a
  * lookup can cost the rule's open of the file. `st` as for espix_fs_mode(). Negative errno
  * when the mode cannot be decided, out of memory say. */

@@ -234,8 +234,8 @@ Defects the code allows, with nothing yet observed.
   kernel lock held when it faulted inside a kernel call. A blown M-mode stack,
   and on Xtensa `__builtin_trap()`, still reboot.
 - **`ps` keeps the last eight exits** (`ESPIX_PROC_DONE_MAX`).
-- **App start-up costs about 300 ms** for a 25 KB app: the command lookup, the
-  spawn and reading the image take about 80 ms each.
+- **Starting a small program takes 30-40 ms**, and BusyBox's shell 120, once its
+  name has been looked up: reading the image is most of it, at 4 MB/s from flash.
 - **An SSH key exchange starves apps** for its ~200 ms of CPU: connections run at
   priority 4, apps at 3.
 - **Descriptors are a system-wide budget.** IDF's table holds 128: 40 kept for

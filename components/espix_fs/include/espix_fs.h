@@ -107,6 +107,9 @@ bool espix_fs_is_mounted(void);
  * the number it saw last knows nothing it could look for has changed. */
 uint32_t espix_fs_changes(void);
 
+/* Everything stat() is kept for is looked up again: a mount came or went, or whose files are whose changed. */
+void espix_fs_forget_names(void);
+
 /*
  * Mount table shape: the root plus three, from components/espix_fs/vfs.c. A
  * caller keeping its own per-mount records sizes them with this, so the two

@@ -1129,6 +1129,131 @@ static int cmd_sig(const char *mode)
     return 2;
 }
 
+/*
+ * Random changes to a few names under dir, stat() compared with what they should have left after each,
+ * and a thread asking all the while: whatever the kernel keeps of a name has to follow it.
+ */
+#define NM_NAMES 6
+static struct {
+    char path[2][NM_NAMES][96];     /* in dir a and dir b */
+    int  size[2][NM_NAMES];         /* -1: not there */
+    int  mode[2][NM_NAMES];
+} s_nm;
+static volatile bool s_nm_stop;
+
+static void *nm_ask(void *arg)
+{
+    struct stat st;
+    (void)arg;
+    for (unsigned i = 0; !s_nm_stop; i++) {
+        (void)stat(s_nm.path[i & 1][(i >> 1) % NM_NAMES], &st);
+    }
+    return NULL;
+}
+
+static bool nm_check(const char *after, int seed)
+{
+    for (int d = 0; d < 2; d++) {
+        for (int i = 0; i < NM_NAMES; i++) {
+            struct stat st;
+            const int r = stat(s_nm.path[d][i], &st), size = s_nm.size[d][i];
+            if ((r == 0) != (size >= 0) || (r == 0 && (st.st_size != size ||
+                                                       (s_nm.mode[d][i] >= 0 && (int)(st.st_mode & 0777) != s_nm.mode[d][i])))) {
+                printf("names: after %s, seed %d: %s is %d, %ld bytes, mode %o; it should be %d, mode %o\n", after, seed,
+                       s_nm.path[d][i], r, r == 0 ? (long)st.st_size : -1L, r == 0 ? (unsigned)st.st_mode & 0777 : 0, size,
+                       (unsigned)s_nm.mode[d][i]);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static int cmd_names(const char *top, int rounds, int seed)
+{
+    static const char *const op[] = { "a create", "a write", "a truncate", "a chmod", "an unlink", "a rename", "a directory's rename" };
+    char dir[3][64];
+    pthread_t t;
+    int bad = 0;
+
+    snprintf(dir[0], sizeof(dir[0]), "%s/nm-a", top);
+    snprintf(dir[1], sizeof(dir[1]), "%s/nm-b", top);
+    snprintf(dir[2], sizeof(dir[2]), "%s/nm-c", top);
+    for (int d = 0; d < 2; d++) {
+        mkdir(dir[d], 0755);
+        for (int i = 0; i < NM_NAMES; i++) {
+            snprintf(s_nm.path[d][i], sizeof(s_nm.path[d][i]), "%s/%d", dir[d], i);
+            unlink(s_nm.path[d][i]);
+            s_nm.size[d][i] = s_nm.mode[d][i] = -1;
+        }
+    }
+    /* FAT keeps no modes. */
+    struct stat probe;
+    close(open(s_nm.path[0][0], O_WRONLY | O_CREAT, 0644));
+    (void)chmod(s_nm.path[0][0], 0600);
+    const bool modes = stat(s_nm.path[0][0], &probe) == 0 && (probe.st_mode & 0777) == 0600;
+    unlink(s_nm.path[0][0]);
+    srand((unsigned)seed);
+    const bool asking = pthread_create(&t, NULL, nm_ask, NULL) == 0;
+    int k = 0;
+    for (; k < rounds && bad == 0; k++) {
+        const int what = rand() % 7, d = rand() & 1, i = rand() % NM_NAMES, n = rand() % 3000;
+        const char *const p = s_nm.path[d][i];
+        int *const size = &s_nm.size[d][i], *const mode = &s_nm.mode[d][i];
+        static char junk[3000];
+        if (what == 0 || (what == 1 && *size >= 0)) {
+            const bool fresh = *size < 0;
+            const int fd = open(p, O_WRONLY | O_CREAT | (what == 0 ? O_TRUNC : O_APPEND), 0644);
+            *size = (what == 0 ? 0 : *size) + (int)write(fd, junk, (size_t)n);
+            if (fresh) {
+                *mode = modes ? 0644 : -1;
+            }
+            bad = !nm_check("a write to an open file", seed);
+            close(fd);
+        } else if (what == 2 && *size >= 0) {
+            truncate(p, n);
+            *size = n;
+        } else if (what == 3 && *size >= 0 && modes) {
+            *mode = (rand() & 1) ? 0600 : 0640;
+            chmod(p, (mode_t)*mode);
+        } else if (what == 4 && *size >= 0) {
+            unlink(p);
+            *size = *mode = -1;
+        } else if (what == 5 && *size >= 0) {
+            const int j = rand() % NM_NAMES;
+            if (rename(p, s_nm.path[d ^ 1][j]) == 0) {
+                s_nm.size[d ^ 1][j] = *size;
+                s_nm.mode[d ^ 1][j] = *mode;
+                *size = *mode = -1;
+            }
+        } else if (what == 6 && rand() % 4 == 0) {
+            rename(dir[0], dir[2]);
+            rename(dir[1], dir[0]);
+            rename(dir[2], dir[1]);
+            for (int m = 0; m < NM_NAMES; m++) {
+                const int sz = s_nm.size[0][m], md = s_nm.mode[0][m];
+                s_nm.size[0][m] = s_nm.size[1][m];
+                s_nm.mode[0][m] = s_nm.mode[1][m];
+                s_nm.size[1][m] = sz;
+                s_nm.mode[1][m] = md;
+            }
+        }
+        bad |= !nm_check(op[what], seed);
+    }
+    s_nm_stop = true;
+    if (asking) {
+        pthread_join(t, NULL);
+    }
+    for (int d = 0; d < 2; d++) {
+        for (int i = 0; i < NM_NAMES; i++) {
+            unlink(s_nm.path[d][i]);
+        }
+        rmdir(dir[d]);
+    }
+    printf("names: %d changes, %s\n", k, bad ? "one not followed" : "every one followed");
+    return bad;
+}
+
 /* Several buffers in one call, over a pipe and a datagram; a filesystem's size; strsep's empty last field. */
 static int cmd_iov(void)
 {
@@ -3129,6 +3254,7 @@ static void usage(void)
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
+           "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
            "  iov                 readv, writev, sendmsg, recvmsg, statvfs and strsep\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
            "  exec <dir>          exec in place: what stays and what goes\n"
@@ -3183,6 +3309,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "fault") == 0 && argc > 2) {
         return fault(argv[2]);
+    }
+    if (strcmp(cmd, "names") == 0 && argc > 2) {
+        return cmd_names(argv[2], (argc > 3) ? atoi(argv[3]) : 200, (argc > 4) ? atoi(argv[4]) : 1);
     }
     if (strcmp(cmd, "iov") == 0) {
         return cmd_iov();

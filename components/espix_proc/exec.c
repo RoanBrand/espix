@@ -1222,13 +1222,13 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
      */
     struct stat elf_st;
     if (stat(g->abs, &elf_st) == 0) {
-        const mode_t m = espix_fs_mode(g->abs, &elf_st);
+        const mode_t m = elf_st.st_mode;
 
         if (m & S_ISUID) {
-            espix_fs_owner(g->abs, &elf_st, &slot->info.uid, NULL);
+            slot->info.uid = (uint16_t)elf_st.st_uid;
         }
         if (m & S_ISGID) {
-            espix_fs_owner(g->abs, &elf_st, NULL, &slot->info.gid);
+            slot->info.gid = (uint16_t)elf_st.st_gid;
 
             /* Into the set as well as the primary: the check matches against
              * the set, so a gid that only landed in `gid` would be claimed and
@@ -1626,12 +1626,12 @@ int espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const
     uint16_t uid = slot->info.uid, gid = slot->info.gid;
     struct stat st;
     if (stat(g->abs, &st) == 0) {
-        const mode_t m = espix_fs_mode(g->abs, &st);
+        const mode_t m = st.st_mode;
         if (m & S_ISUID) {
-            espix_fs_owner(g->abs, &st, &uid, NULL);
+            uid = (uint16_t)st.st_uid;
         }
         if (m & S_ISGID) {
-            espix_fs_owner(g->abs, &st, NULL, &gid);
+            gid = (uint16_t)st.st_gid;
         }
     }
 

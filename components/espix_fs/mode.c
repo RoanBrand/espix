@@ -135,6 +135,7 @@ static espix_fs_owner_rule_t s_owner_rule;
 void espix_fs_set_owner_rule(espix_fs_owner_rule_t rule)
 {
     s_owner_rule = rule;
+    espix_fs_forget_names();
 }
 
 /*
@@ -260,8 +261,8 @@ static bool attr_effective(const char *abs_path, const struct stat *st,
  * a file whose mode is back to the rule's answer but whose owner is not still
  * needs its record.
  */
-static esp_err_t attr_store(const char *abs_path, const struct stat *st,
-                            const espix_fs_posix_attr_t *attr)
+static esp_err_t attr_put(const char *abs_path, const struct stat *st,
+                          const espix_fs_posix_attr_t *attr)
 {
     if (espix_fs_is_kernel(st)) {
         errno = EROFS;
@@ -315,6 +316,16 @@ static esp_err_t attr_store(const char *abs_path, const struct stat *st,
     /* Stored even when the rule agrees: stat() then reads it rather than opening the file. */
     return LITTLEFS(esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, abs_path,
                                 ESPIX_FS_ATTR_POSIX, attr, sizeof(*attr)));
+}
+
+static esp_err_t attr_store(const char *abs_path, const struct stat *st,
+                            const espix_fs_posix_attr_t *attr)
+{
+    const esp_err_t err = attr_put(abs_path, st, attr);
+    const int why = errno;
+    espix_names_forget_file(abs_path);
+    errno = why;
+    return err;
 }
 
 /* ------------------------------------------------------------------ */
@@ -425,7 +436,7 @@ bool espix_fs_is_executable(const char *abs_path)
     if (abs_path == NULL || stat(abs_path, &st) != 0 || !S_ISREG(st.st_mode)) {
         return false;
     }
-    return (espix_fs_mode(abs_path, &st) & S_IXUSR) != 0;
+    return (st.st_mode & S_IXUSR) != 0;
 }
 
 esp_err_t espix_fs_chmod(const char *abs_path, mode_t mode)

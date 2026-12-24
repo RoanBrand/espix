@@ -21,9 +21,8 @@ The shell differs by chip:
   runs a subshell by re-running itself through `/proc/self/exe`.
 
 `FEATURE_SH_STANDALONE` runs an applet inside the shell, or in a fork of it,
-without loading a program, which matters on a board where starting one costs
-about 300 ms. An applet that needs a fresh process is run through
-`/proc/self/exe` too.
+without loading a program, which matters where starting one costs 30 ms or more.
+An applet that needs a fresh process is run through `/proc/self/exe` too.
 
 Installed as `/bin/sh`, one file does: BusyBox takes the applet from its name,
 and the shell finds the rest itself. Everything it needs from espix is

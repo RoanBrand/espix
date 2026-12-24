@@ -220,8 +220,6 @@ the screen and sound. picolibc stays the kernel's libc.
     Linux's buffer cache is: LRU in PSRAM, read-ahead on sequential access,
     contiguous dirty blocks merged into one large USB write, written back on a
     timer and at sync and unmount, with a flush a journal can ask for.
-  - A name and attribute cache in espix's VFS, so a lookup or `stat()` stops
-    reaching the filesystem every time.
 
   PSRAM only, sized from the free pool and given back under pressure (the
   reclaimable-cache registry in [Memory](#memory)). The audio read-ahead in
@@ -277,8 +275,8 @@ the screen and sound. picolibc stays the kernel's libc.
 - **A terminfo database, then ncurses as a system library** (`-lncurses`), so
   htop stops building its own.
 - **A password prompt**, then `sudo` re-asking and `su`.
-- **Faster app start-up** (about 300 ms): measure the permission and account
-  lookups first.
+- **Faster app start-up**: a program's image kept in PSRAM between runs, given
+  back under pressure. Reading it is most of a start (120 ms for BusyBox's shell).
 
 ## SSH
 

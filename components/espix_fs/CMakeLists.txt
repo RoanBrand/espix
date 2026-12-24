@@ -15,6 +15,7 @@ set(espix_fs_srcs
     "mode.c"
     "vfs.c"
     "node.c"
+    "names.c"
     "access.c"
     "synth.c"
     "bin.c"

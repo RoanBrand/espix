@@ -161,6 +161,7 @@ static void cache_invalidate(void)
     s_name_cache_valid  = false;
     s_group_cache_valid = false;
     cache_unlock();
+    espix_fs_forget_names();
 }
 
 /* ------------------------------------------------------------------ */

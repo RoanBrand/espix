@@ -230,6 +230,18 @@ static void parent_of(const char *abs_path, char *out, size_t len)
     *slash = '\0';
 }
 
+/* What stat() already found out, but for a kernel's own, whose owner is root whoever stat() names. */
+static void mode_owner(const char *abs_path, const struct stat *st, mode_t *mode, uint16_t *uid, uint16_t *gid)
+{
+    if (espix_fs_is_kernel(st)) {
+        espix_fs_mode_owner(abs_path, st, mode, uid, gid);
+        return;
+    }
+    *mode = st->st_mode & ESPIX_MODE_BITS;
+    *uid  = (uint16_t)st->st_uid;
+    *gid  = (uint16_t)st->st_gid;
+}
+
 /* Does `uid` hold `want` on `abs_path`? */
 static bool may(const char *abs_path, const subject_t *who, mode_t want)
 {
@@ -246,7 +258,7 @@ static bool may(const char *abs_path, const subject_t *who, mode_t want)
     mode_t   f_mode = 0;
     uint16_t f_uid  = 0;
     uint16_t f_gid  = 0;
-    espix_fs_mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
+    mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
 
     return permitted(f_mode, f_uid, f_gid, who, want);
 }
@@ -270,7 +282,7 @@ static bool sticky_permits(const char *parent, const char *abs_path,
     mode_t   d_mode = 0;
     uint16_t d_uid  = 0;
     uint16_t d_gid  = 0;
-    espix_fs_mode_owner(parent, &pst, &d_mode, &d_uid, &d_gid);
+    mode_owner(parent, &pst, &d_mode, &d_uid, &d_gid);
     if ((d_mode & S_ISVTX) == 0) {
         return true;            /* not sticky; the directory check was enough */
     }
@@ -283,8 +295,9 @@ static bool sticky_permits(const char *parent, const char *abs_path,
         return true;            /* nothing there; let it fail on its own terms */
     }
 
-    uint16_t f_uid = 0;
-    espix_fs_owner(abs_path, &st, &f_uid, NULL);
+    mode_t   f_mode = 0;
+    uint16_t f_uid = 0, f_gid = 0;
+    mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
 
     return uid == f_uid;
 }
@@ -363,7 +376,7 @@ void espix_fs_claim(const char *abs_path, mode_t mode)
         mode_t   cur_mode = 0;
         uint16_t cur_uid  = 0;
         uint16_t cur_gid  = 0;
-        espix_fs_mode_owner(abs_path, &st, &cur_mode, &cur_uid, &cur_gid);
+        mode_owner(abs_path, &st, &cur_mode, &cur_uid, &cur_gid);
         if (cur_uid == who.uid && cur_gid == who.gid && want == cur_mode) {
             return;
         }

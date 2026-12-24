@@ -265,6 +265,7 @@ esp_err_t espix_fs_mount_dead(const char *path)
         if (s_mounts[i].used && strcmp(s_mounts[i].prefix, path) == 0) {
             s_mounts[i].dead = true;
             portEXIT_CRITICAL(&s_mount_lock);
+            espix_fs_forget_names();
             espix_klog(ESPIX_KLOG_WARN, TAG,
                        "%s: the device was removed; it answers no more", path);
             return ESP_OK;
@@ -645,6 +646,11 @@ static const synth_node_t *bin_showing(const lower_t *l, const char *p)
     if (n == NULL) {
         return NULL;
     }
+    int why;
+    uint32_t gen;
+    if (espix_names_get(p, &st, &why, &gen)) {
+        return (why != 0 || espix_fs_is_kernel(&st)) ? n : NULL;
+    }
     return (l->dir->stat_p != NULL && LOWER(l->dir->stat_p(l->ctx, p, &st)) == 0) ? NULL : n;
 }
 
@@ -750,6 +756,14 @@ static void changed(void)
 {
     __atomic_add_fetch(&s_changes, 1, __ATOMIC_RELAXED);
 }
+
+/* As an operation on a name ends, whichever way it leaves. */
+static void name_changed(const char *const *path)
+{
+    changed();
+    espix_names_forget(*path);
+}
+#define CHANGES(path) const char *const changes__ __attribute__((cleanup(name_changed), unused)) = (path)
 
 uint32_t espix_fs_changes(void)
 {
@@ -929,6 +943,12 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
         f->node = espix_node_open(l, p, flags, mode, &created);
         espix_mount_leave(l);
     }
+    if (flags & (O_CREAT | O_TRUNC)) {
+        const int why = errno;
+        changed();
+        espix_names_forget(p);
+        errno = why;
+    }
     if (f->node == NULL) {
         const int why = errno;
         (void)file_put(f);
@@ -938,9 +958,6 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
 
     if (created) {
         espix_fs_claim(p, (mode_t)mode);
-    }
-    if (flags & (O_CREAT | O_TRUNC)) {
-        changed();
     }
     return ESPIX_FS_FD_BASE + (int)(f - s_files);
 }
@@ -1203,6 +1220,38 @@ bool espix_fs_fd_path(int fd, char *out, size_t len)
  * espix does not do. Gating it would be stricter than Unix rather than closer
  * to it, and `ls -l` would start failing on directories you can list.
  */
+static int stat_below(const lower_t *l, const char *p, struct stat *st)
+{
+    if (NO_LOWER(l->dir->stat_p)) {
+        return espix_vfs_nolower(l);
+    }
+
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    const int rc = l->dir->stat_p(l->ctx, p, st);
+    if (rc == 0) {
+        const node_t *const n = espix_node_find(l, p);
+        if (n != NULL) {
+            st->st_size = n->size;      /* with what is written and not yet synced */
+        }
+    }
+    espix_mount_leave(l);
+    if (rc != 0) {
+        const synth_node_t *const prog = (errno == ENOENT) ? espix_bin_lookup(p) : NULL;
+        if (prog == NULL) {
+            return -1;
+        }
+        espix_bin_stat(prog, st);
+        return 0;
+    }
+    if (mode_fill(p, st) != 0) {
+        return -1;
+    }
+    stat_fill(st);
+    return 0;
+}
+
 /*
  * ...and this is where stat() starts telling the truth about a mode.
  *
@@ -1247,40 +1296,26 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
 
     const lower_t *l = mount_by_path(p);
 
-    if (NO_LOWER(l->dir->stat_p)) {
-        return espix_vfs_nolower(l);
-    }
-
-    if (!espix_mount_enter(l)) {
-        return -1;
-    }
-    const int rc = l->dir->stat_p(l->ctx, p, st);
-    if (rc == 0) {
-        const node_t *const n = espix_node_find(l, p);
-        if (n != NULL) {
-            st->st_size = n->size;      /* with what is written and not yet synced */
+    int why;
+    uint32_t gen;
+    if (!espix_names_get(p, st, &why, &gen)) {
+        why = (stat_below(l, p, st) == 0) ? 0 : errno;
+        /* Not on FAT, where one file answers to many spellings, nor a file with another name to change it by. */
+        if (!espix_names_fold(l) && ((why == 0) ? S_ISDIR(st->st_mode) || st->st_nlink <= 1 : why == ENOENT)) {
+            espix_names_put(p, st, why, gen);
         }
     }
-    espix_mount_leave(l);
-    if (rc != 0) {
-        const synth_node_t *const prog = (errno == ENOENT) ? espix_bin_lookup(p) : NULL;
-        if (prog == NULL) {
-            return -1;
-        }
-        espix_bin_stat(prog, st);
-        return 0;
-    }
-    if (mode_fill(p, st) != 0) {
+    if (why != 0) {
+        errno = why;
         return -1;
     }
-    stat_fill(st);
     return 0;
 }
 
 static int vfs_unlink(void *ctx, const char *path)
 {
     RESOLVE_OR_FAIL(path, -1);
-    changed();
+    CHANGES(p);
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         /* Nothing in /dev is a name espix will edit. */
@@ -1311,7 +1346,6 @@ static int vfs_unlink(void *ctx, const char *path)
 
 static int vfs_rename(void *ctx, const char *src, const char *dst)
 {
-    changed();
     char abs_src[ESPIX_PATH_MAX];
     char abs_dst[ESPIX_PATH_MAX];
 
@@ -1361,6 +1395,11 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     }
     const int r = espix_node_rename(l, abs_src, abs_dst);
     espix_mount_leave(l);
+    /* A directory takes the names under it along. */
+    const int why = errno;
+    espix_fs_forget_names();
+    changed();
+    errno = why;
     return bin_kept(abs_src, r);
 }
 
@@ -1509,7 +1548,7 @@ static int vfs_closedir(void *ctx, DIR *pdir)
 static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 {
     RESOLVE_OR_FAIL(name, -1);
-    changed();
+    CHANGES(p);
 
     /*
      * A synthetic tree's mount point (/dev, /proc) is a real littlefs
@@ -1550,7 +1589,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 static int vfs_rmdir(void *ctx, const char *name)
 {
     RESOLVE_OR_FAIL(name, -1);
-    changed();
+    CHANGES(p);
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         /* The mount point stays, and nothing inside it is a real directory. */
@@ -1573,7 +1612,7 @@ static int vfs_rmdir(void *ctx, const char *name)
 static int vfs_truncate(void *ctx, const char *path, off_t length)
 {
     RESOLVE_OR_FAIL(path, -1);
-    changed();
+    CHANGES(p);
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         errno = EROFS;
@@ -1643,7 +1682,7 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
 {
     RESOLVE_OR_FAIL(path, -1);
-    changed();
+    CHANGES(p);
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         errno = EROFS;
@@ -1738,6 +1777,7 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
         s_mounts[i].turn = xSemaphoreCreateMutexStatic(&s_mounts[i].turn_mem);
         s_mounts[i].lock = xSemaphoreCreateMutexStatic(&s_mounts[i].lock_mem);
     }
+    espix_names_init();
     lower_t *root = &s_mounts[0];
     portENTER_CRITICAL(&s_mount_lock);
     root->ops      = lower_ops;
@@ -1851,6 +1891,7 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
 
     portEXIT_CRITICAL(&s_mount_lock);
     espix_node_clear_unlinked(slot);
+    espix_fs_forget_names();
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "mounted %s", prefix);
     return ESP_OK;
@@ -1909,6 +1950,7 @@ esp_err_t espix_vfs_del_mount(const char *prefix)
 
     portEXIT_CRITICAL(&s_mount_lock);
     espix_mount_leave(slot);
+    espix_fs_forget_names();
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "unmounted %s", prefix);
     return ESP_OK;

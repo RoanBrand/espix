@@ -327,6 +327,11 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   and FatFs give two opens of their own a view each, and the last to close wins.
   A file is closed below for the moment its name changes, and a removed one
   waits in `.unlinked` at the top of its mount for its last close.
+- What `stat()` said of a path is kept (`names.c`: 256 paths in PSRAM, one that is
+  not there included), since LittleFS walks from the root for each lookup, 4-10 ms
+  a time. Whoever changes a file calls `espix_names_forget()` once the change is
+  made; a new way to change one has to. FAT is left out, where one file answers to
+  many spellings. `testapp names` checks it against random changes.
 - The descriptor table is `FD_SETSIZE` wide (128, set in `CMakeLists.txt`), at 3
   bytes an entry. lwIP keeps the top `CONFIG_LWIP_MAX_SOCKETS` of it, so raising
   the socket count leaves fewer for files and pipes.

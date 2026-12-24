@@ -83,7 +83,7 @@ void espix_mount_leave(const lower_t *l)
 }
 
 /* FAT's names differ by more than case; it is the one that keeps neither attributes nor inodes. */
-static bool names_fold(const lower_t *l)
+bool espix_names_fold(const lower_t *l)
 {
     return l->metadata == ESPIX_FS_META_LOWER && l->meta == NULL;
 }
@@ -91,7 +91,7 @@ static bool names_fold(const lower_t *l)
 /* Whether path is top, or lies under it. */
 static bool path_within(const lower_t *l, const char *path, const char *top, size_t len)
 {
-    return (names_fold(l) ? strncasecmp(path, top, len) : strncmp(path, top, len)) == 0 &&
+    return (espix_names_fold(l) ? strncasecmp(path, top, len) : strncmp(path, top, len)) == 0 &&
            (path[len] == '\0' || path[len] == '/');
 }
 
@@ -174,7 +174,11 @@ static int node_shut(const lower_t *l, node_t *n)
         errno = EIO;
         return -1;
     }
-    return l->ops->close_p(l->ctx, fd);
+    const int r = l->ops->close_p(l->ctx, fd);
+    if (n->writable) {
+        espix_names_forget_file(n->path);
+    }
+    return r;
 }
 
 static bool node_seek(const lower_t *l, node_t *n, off_t to)
@@ -214,6 +218,7 @@ static ssize_t node_put_at(const lower_t *l, node_t *n, const void *src, size_t 
         if (n->pos > n->size) {
             n->size = n->pos;
         }
+        espix_names_forget_file(n->path);
         return put;
     }
     /* What became of the file is the layer below's to say. */
@@ -223,6 +228,7 @@ static ssize_t node_put_at(const lower_t *l, node_t *n, const void *src, size_t 
     if (n->pos >= 0) {
         n->size = n->pos;
     }
+    espix_names_forget_file(n->path);
     errno = why;
     return -1;
 }
@@ -274,6 +280,7 @@ bool espix_node_truncate(const lower_t *l, node_t *n, off_t len)
     n->size  = len;
     n->pos   = -1;
     n->dirty = true;
+    espix_names_forget_file(n->path);
     return true;
 }
 
@@ -286,6 +293,7 @@ int espix_node_sync(const lower_t *l, node_t *n)
     if (r == 0) {
         n->dirty = false;
     }
+    espix_names_forget_file(n->path);
     return r;
 }
 
