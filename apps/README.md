@@ -13,6 +13,7 @@ worked example for building an app that way.
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
 | [lvgl-demo](lvgl-demo/) | LVGL in an app, linked in or from `/lib/liblvgl.so.9`: LVGL's widgets demo and benchmark; the template for an LVGL app |
 | [c3mini](c3mini/) | a third-party LVGL UI from source: fbiego's esp32-c3-mini watch (MIT, a SquareLine export), unchanged over espix's board layer; built only when named |
+| [musl](musl/) | another libc: official musl for static programs on the S31, and its tests for either libc; built only when named |
 | [htop](htop/) | a full-screen terminal program from upstream: htop over ncurses, both autotools projects, built by the app's own `build.sh` |
 | [neopixel](neopixel/) | an Arduino sketch and a real Arduino library, as an ESP-IDF project |
 

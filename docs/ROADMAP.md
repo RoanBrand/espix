@@ -171,10 +171,12 @@ the screen and sound. picolibc stays the kernel's libc.
   ([USER-MODE.md](USER-MODE.md#what-the-s31-demands)) goes unused.
 - **A vDSO on the S31**: `clock_gettime` without a trap, from a page the kernel
   keeps current. A syscall costs 2.9 µs.
-- **musl as the S31's libc for apps**, in place of picolibc and most of
-  `libespix`: a trial with static programs, measured against picolibc. Dynamic
-  ones would bring its own `ld.so`, which needs the page cache below to share
-  library text, and C++ a libstdc++ built for it.
+- **picolibc towards a whole Linux libc**, on every chip: what an app or musl's
+  tests ([apps/musl](../apps/musl/README.md)) show is missing, wrong answers
+  before missing functions. First: numbers parsed and printed exactly, UTF-8,
+  `sigsetjmp`, `open_memstream`, `sem_open` and `shm_open`.
+- **Dynamic programs on musl (S31).** Its `ld.so` needs the page cache below to
+  share library text, and C++ a libstdc++ built for it.
 - **An app SDK**: `espix-cc`, its headers and libraries as one archive, so an app
   builds without espix's source.
 - **Random bases (ASLR)**, which needs library text shared by content rather
