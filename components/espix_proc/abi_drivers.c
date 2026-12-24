@@ -53,6 +53,8 @@
 #include <sys/poll.h>
 #include <sys/select.h>
 
+#include "lwip/sockets.h"
+
 #include "esp_elf.h"
 
 #include "esp_vfs.h"
@@ -124,6 +126,33 @@ extern int       __unorddf2(double, double);
 extern unsigned int       __bswapsi2(unsigned int);
 extern unsigned long long __bswapdi2(unsigned long long);
 
+#define TICK_US (1000000 / configTICK_RATE_HZ)
+/* A wait this much short of its time has had it: the tick that ended it came a little before the last. */
+#define EARLY_US 100
+
+/* lwIP's sockets are the last descriptors there are. */
+static bool has_socket(int nfds, const fd_set *rd, const fd_set *wr, const fd_set *er)
+{
+    for (int fd = LWIP_SOCKET_OFFSET; fd < nfds; fd++) {
+        if ((rd != NULL && FD_ISSET(fd, rd)) || (wr != NULL && FD_ISSET(fd, wr)) || (er != NULL && FD_ISSET(fd, er))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * What to ask of esp_vfs_select() to wait `us`, above 0. It adds a tick for the one already begun, whose
+ * age is known here: asked for one less than the ticks to come, it returns on the first at or after the
+ * time. With a socket it is lwIP that waits, and no time at all is a look rather than a tick.
+ */
+static struct timeval select_wait(int64_t us, bool socket)
+{
+    const int64_t ticks = MAX((us + espix_tick_age_us() + TICK_US - 1) / TICK_US, 1);
+    const int64_t ask = (ticks == 1 && socket) ? us : (ticks - 1) * TICK_US;
+    return (struct timeval){ .tv_sec = ask / 1000000, .tv_usec = ask % 1000000 };
+}
+
 /*
  * select() with the process's wake eventfd folded in.
  *
@@ -179,8 +208,14 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
 
         struct timeval left, *tvp = NULL;
         if (end >= 0) {
-            const int64_t us = MAX(end - esp_timer_get_time(), 0);
-            left = (struct timeval){ .tv_sec = us / 1000000, .tv_usec = us % 1000000 };
+            const int64_t us = end - esp_timer_get_time();
+            if (us > 0) {
+                left = select_wait(us, has_socket(nfds, readfds, writefds, errorfds));
+            } else {
+                /* No time at all is a tick to esp_vfs_select() when nothing is ready: the wake fd is. */
+                left = (struct timeval){ 0 };
+                (void)espix_fs_wake_notify(wake);
+            }
             tvp = &left;
         }
 
@@ -198,7 +233,7 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
         /* Cleared before delivery: a handler may call select() again. */
         espix_proc_select_end();
 
-        if (!woken) {
+        if (!woken && (rc != 0 || end < 0 || esp_timer_get_time() + EARLY_US >= end)) {
             errno = err;
             return rc;
         }
@@ -207,7 +242,7 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
          * the process now instead of waiting for a delivery point that a
          * program blocked in select() would never reach.
          */
-        if (espix_sigcheck_mask() != 0) {
+        if (woken && espix_sigcheck_mask() != 0) {
             errno = EINTR;
             return -1;
         }

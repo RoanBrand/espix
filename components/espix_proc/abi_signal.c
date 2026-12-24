@@ -286,7 +286,7 @@ int espix_abi_nanosleep(const struct timespec *req, struct timespec *rem)
         return usleep((useconds_t)us);
     }
 
-    const TickType_t deadline = xTaskGetTickCount() + ticks_from_us(us);
+    const TickType_t deadline = xTaskGetTickCount() + ticks_from_us((uint64_t)((int64_t)us + espix_tick_age_us()));
 
     for (;;) {
         if (espix_sigcheck_mask() != 0) {

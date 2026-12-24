@@ -797,6 +797,9 @@ void espix_app_fault_init(void);
 /* An M-mode app's handler for a fault's signal, run where the fault left it; false when there is none. */
 bool espix_proc_fault_handler(espix_proc_slot_t *slot, int sig, uintptr_t addr);
 
+/* How long ago the tick began that the caller's waits are counted from, so one can end on the first after its time (cpu_acct.c). */
+int32_t espix_tick_age_us(void);
+
 /* Pipes (pipe.c): two kernel descriptors, fds[0] read and fds[1] written; O_NONBLOCK in flags. */
 esp_err_t espix_pipe_init(void);
 int       espix_pipe(int fds[2], int flags);

@@ -355,3 +355,10 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
 idf_component_get_property(espix_coredump_lib espcoredump COMPONENT_LIB)
 target_compile_definitions(${espix_coredump_lib} PRIVATE
     LOG_LOCAL_LEVEL=${CONFIG_LOG_DEFAULT_LEVEL})
+
+# And vfs's select(), which is under every poll(): it checks the level some 25 times a
+# call to trace nothing.
+idf_component_get_property(espix_vfs_lib vfs COMPONENT_LIB)
+idf_component_get_property(espix_vfs_dir vfs COMPONENT_DIR)
+set_source_files_properties("${espix_vfs_dir}/vfs_calls.c" TARGET_DIRECTORY ${espix_vfs_lib}
+    PROPERTIES COMPILE_DEFINITIONS LOG_LOCAL_LEVEL=${CONFIG_LOG_DEFAULT_LEVEL})

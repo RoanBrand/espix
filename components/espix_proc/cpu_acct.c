@@ -12,22 +12,63 @@
  * This is deliberately a tick-time sample, not a per-syscall timestamp: there
  * is no allocation, no process-table walk and no extra timer.  The counters are
  * two uint64_t per core, and /proc/stat reads them under one short spinlock.
+ *
+ * On both chips the tick also leaves the time it came at (espix_tick_age_us()).
  */
 #include "sdkconfig.h"
 
-#include "esp_err.h"
-#include "espix_proc.h"
+#include <sys/param.h>
 
-#if CONFIG_IDF_TARGET_ARCH_RISCV
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "esp_attr.h"
 #include "esp_cpu.h"
+#include "esp_err.h"
 #include "esp_freertos_hooks.h"
+#include "esp_timer.h"
+
+#include "espix_proc.h"
+#include "espix_proc_priv.h"
+
+#define TICK_US (1000000 / configTICK_RATE_HZ)
+
+static volatile uint32_t s_tick_at[CONFIG_FREERTOS_NUMBER_OF_CORES];    /* esp_timer's low word */
+
+static IRAM_ATTR void tick_stamp(void)
+{
+    s_tick_at[esp_cpu_get_core_id()] = (uint32_t)esp_timer_get_time();
+}
+
+/*
+ * Core 0 counts the ticks and readies what they end. A task pinned to the other core is then switched in
+ * by that core's own tick, which on the S3 comes some 2 ms later: that much is taken off, below 0 even.
+ */
+int32_t espix_tick_age_us(void)
+{
+    int32_t age = MIN((int32_t)((uint32_t)esp_timer_get_time() - s_tick_at[0]), TICK_US - 1);
+    const BaseType_t core = xTaskGetCoreID(NULL);
+    if (core > 0 && core < CONFIG_FREERTOS_NUMBER_OF_CORES) {
+        const int32_t after = (int32_t)(s_tick_at[core] - s_tick_at[0]) % TICK_US;
+        age -= (after < 0) ? after + TICK_US : after;
+    }
+    return age;
+}
+
+static esp_err_t tick_stamp_init(void)
+{
+    esp_err_t err = ESP_OK;
+    for (int c = 0; c < CONFIG_FREERTOS_NUMBER_OF_CORES && err == ESP_OK; c++) {
+        err = esp_register_freertos_tick_hook_for_cpu(tick_stamp, c);
+    }
+    return err;
+}
+
+#if CONFIG_IDF_TARGET_ARCH_RISCV
+
 #include "esp_log.h"
 
-#include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
-#include "freertos/task.h"
 
 #include "riscv/csr.h"
 #include "riscv/encoding.h"
@@ -35,7 +76,6 @@
 #define TAG "cpuacct"
 
 #define CPU_ACCT_CORES  CONFIG_FREERTOS_NUMBER_OF_CORES
-#define CPU_ACCT_TICK_US (1000000 / configTICK_RATE_HZ)
 
 /* FreeRTOS's per-core current TCB, global in this kernel.  Reading it is an
  * IRAM-safe load, unlike xTaskGetCurrentTaskHandle() (which lives in flash). */
@@ -68,7 +108,7 @@ static IRAM_ATTR void cpu_acct_tick(void)
     }
 
     portENTER_CRITICAL_ISR(&s_lock);
-    s_system_us[core] += CPU_ACCT_TICK_US;
+    s_system_us[core] += TICK_US;
     portEXIT_CRITICAL_ISR(&s_lock);
 }
 
@@ -95,7 +135,7 @@ esp_err_t espix_cpu_acct_init(void)
     }
 
     s_started = true;
-    return ESP_OK;
+    return tick_stamp_init();
 }
 
 uint64_t espix_cpu_system_us(int core)
@@ -115,7 +155,7 @@ uint64_t espix_cpu_system_us(int core)
 
 esp_err_t espix_cpu_acct_init(void)
 {
-    return ESP_OK;
+    return tick_stamp_init();
 }
 
 uint64_t espix_cpu_system_us(int core)

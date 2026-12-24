@@ -273,6 +273,18 @@ to `settimeofday()`. The sync reports success and `date` still reads 1970.
 `components/espix_time/time.c`).
 **Upstream:** fixed on `release/v6.1` after v6.1.1 (`52fa7b19b1`).
 
+### `select()` with no time to wait waits a tick
+
+`esp_vfs_select()` (`vfs_calls.c`) turns a timeout into ticks and adds one, for a
+timeout of zero as well, so a `select()` or `poll()` that only asks sleeps until
+the next tick when nothing is ready. With a socket in the set lwIP returns at
+once. The added tick also makes every other timeout up to a tick late, since how
+much of the current tick has gone is not looked at.
+
+**espix:** makes a descriptor ready before asking with no time, and asks for
+the ticks left to the deadline (`espix_abi_select()`).
+**Upstream:** skip the wait for a zero timeout.
+
 ## ESP-IDF: FatFs
 
 ### FatFs cannot be mounted without registering a path
