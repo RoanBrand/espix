@@ -82,6 +82,26 @@ static bool s_reported_fallback;
  */
 static SemaphoreHandle_t s_region_lock;
 
+/* Every process shares it, so a kill waits until the one it ends is out. */
+static void region_lock(void)
+{
+    espix_proc_nokill_enter();
+    xSemaphoreTake(s_region_lock, portMAX_DELAY);
+}
+
+static void region_unlock(void)
+{
+    xSemaphoreGive(s_region_lock);
+    espix_proc_nokill_leave();
+}
+
+void espix_proc_alloc_fault(void)
+{
+    if (s_region_lock != NULL && xSemaphoreGetMutexHolder(s_region_lock) == xTaskGetCurrentTaskHandle()) {
+        region_unlock();
+    }
+}
+
 static void *alloc_psram(size_t n)
 {
     void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -449,7 +469,7 @@ void *espix_abi_alloc(size_t n)
         return alloc_psram(n);
     }
 
-    xSemaphoreTake(s_region_lock, portMAX_DELAY);
+    region_lock();
     void *const p = region_alloc(slot, n);
 
     /*
@@ -478,7 +498,7 @@ void *espix_abi_alloc(size_t n)
                            (int)slot->info.pid, (unsigned)(n / 1024),
                            (unsigned)slot->nescaped,
                            (unsigned)ESPIX_PROC_MAX_ESCAPED);
-                xSemaphoreGive(s_region_lock);
+                region_unlock();
                 return e;
             }
         } else {
@@ -490,7 +510,7 @@ void *espix_abi_alloc(size_t n)
         }
     }
 
-    xSemaphoreGive(s_region_lock);
+    region_unlock();
 
     /*
      * NULL is a region refused at the floor -- a deliberate budget, so the app
@@ -530,11 +550,11 @@ void *espix_abi_realloc(void *p, size_t n)
     espix_app_region_t *r = NULL;
 
     if (s_region_lock != NULL) {
-        xSemaphoreTake(s_region_lock, portMAX_DELAY);
+        region_lock();
         r = region_locate(p, &slot);
         if (r != NULL) {
             void *const q = region_realloc(slot, r, p, n);
-            xSemaphoreGive(s_region_lock);
+            region_unlock();
             return q;
         }
 
@@ -551,11 +571,11 @@ void *espix_abi_realloc(void *p, size_t n)
                     owner->escaped[i]      = q;
                     owner->escaped_size[i] = n;
                 }
-                xSemaphoreGive(s_region_lock);
+                region_unlock();
                 return q;
             }
         }
-        xSemaphoreGive(s_region_lock);
+        region_unlock();
     }
 
     /* A pointer from before the arena -- the loader's, or one a library made
@@ -574,14 +594,14 @@ void espix_abi_free(void *p)
     espix_proc_slot_t *slot = NULL;
 
     if (s_region_lock != NULL) {
-        xSemaphoreTake(s_region_lock, portMAX_DELAY);
+        region_lock();
         espix_app_region_t *const r = region_locate(p, &slot);
         if (r != NULL) {
             multi_heap_free(r->heap, p);
-            xSemaphoreGive(s_region_lock);
+            region_unlock();
             return;
         }
-        xSemaphoreGive(s_region_lock);
+        region_unlock();
     }
 
     /* An escaped block is this process's as much as a region is: drop the record
@@ -590,17 +610,17 @@ void espix_abi_free(void *p)
     espix_proc_slot_t *const owner = espix_proc_mm_self();
 
     if (owner != NULL && s_region_lock != NULL) {
-        xSemaphoreTake(s_region_lock, portMAX_DELAY);
+        region_lock();
         for (int i = 0; i < owner->nescaped; i++) {
             if (owner->escaped[i] == p) {
                 owner->escaped[i] = owner->escaped[--owner->nescaped];
                 owner->escaped_size[owner->nescaped] = 0;
-                xSemaphoreGive(s_region_lock);
+                region_unlock();
                 free(p);
                 return;
             }
         }
-        xSemaphoreGive(s_region_lock);
+        region_unlock();
     }
 
     /* Not from any arena: memory from before the regions existed, or memory
@@ -641,7 +661,7 @@ void espix_proc_regions_release(espix_proc_slot_t *slot)
     }
 
     if (s_region_lock != NULL) {
-        xSemaphoreTake(s_region_lock, portMAX_DELAY);
+        region_lock();
     }
 
     size_t released = 0;
@@ -680,7 +700,7 @@ void espix_proc_regions_release(espix_proc_slot_t *slot)
     slot->foreign_frees = 0;
 
     if (s_region_lock != NULL) {
-        xSemaphoreGive(s_region_lock);
+        region_unlock();
     }
 
     espix_klog(ESPIX_KLOG_DEBUG, TAG,
@@ -697,7 +717,7 @@ size_t espix_proc_heap_used(espix_pid_t pid)
 
     size_t total = 0;
 
-    xSemaphoreTake(s_region_lock, portMAX_DELAY);
+    region_lock();
     for (int i = 0; i < ESPIX_PROC_MAX; i++) {
         const espix_proc_slot_t *const s = &g_espix_proc_table.slots[i];
         if (s->info.pid != pid) {
@@ -710,7 +730,7 @@ size_t espix_proc_heap_used(espix_pid_t pid)
             total += info.total_allocated_bytes;
         }
     }
-    xSemaphoreGive(s_region_lock);
+    region_unlock();
 
     return total;
 }
@@ -742,13 +762,13 @@ size_t espix_abi_heap_free(size_t caps)
         return total;
     }
 
-    xSemaphoreTake(s_region_lock, portMAX_DELAY);
+    region_lock();
     for (int i = 0; i < slot->nregions; i++) {
         multi_heap_info_t info;
         multi_heap_get_info(slot->regions[i].heap, &info);
         total += info.total_free_bytes;
     }
-    xSemaphoreGive(s_region_lock);
+    region_unlock();
 
     return total;
 }
@@ -762,7 +782,7 @@ size_t espix_abi_heap_largest(size_t caps)
         return best;
     }
 
-    xSemaphoreTake(s_region_lock, portMAX_DELAY);
+    region_lock();
     for (int i = 0; i < slot->nregions; i++) {
         multi_heap_info_t info;
         multi_heap_get_info(slot->regions[i].heap, &info);
@@ -770,7 +790,7 @@ size_t espix_abi_heap_largest(size_t caps)
             best = info.largest_free_block;
         }
     }
-    xSemaphoreGive(s_region_lock);
+    region_unlock();
 
     return best;
 }

@@ -239,7 +239,7 @@ typedef struct {
      * false.
      */
     volatile bool stop_requested;
-    int           fs_depth;     /* tasks of it inside a filesystem call; a kill waits for 0 */
+    int           nokill;       /* tasks of it holding what a kill must not strand; a kill waits for 0 */
     int           stop_sig;     /* the signal that asked a kernel process to stop; its status is 128 + it */
     uint8_t       term_sig;     /* the signal that ended it, for wait()'s status; 0 for an exit */
     bool          stop_reported;    /* this stop has been reported to a waitpid(WUNTRACED) */
@@ -538,6 +538,9 @@ size_t espix_pthread_list_locked(const espix_proc_slot_t *slot,
  * espix_proc_self() because the force-kill path runs on the killer's task.
  * See abi_alloc.c. */
 void espix_proc_regions_release(espix_proc_slot_t *slot);
+
+/* A task that faulted inside the allocator gives its lock back. */
+void espix_proc_alloc_fault(void);
 
 /* Copy the slot into the completed log, release it, and wake anyone in
  * espix_proc_wait(). Must be the last thing that touches `slot`: it is zeroed

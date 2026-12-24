@@ -338,6 +338,11 @@ static ssize_t term_tty_out(void *ctx, const void *buf, size_t len)
     return (ssize_t)len;
 }
 
+static bool term_gone(const espix_session_t *s)
+{
+    return ((const espix_term_t *)s->transport)->quit;
+}
+
 espix_session_t *espix_term_session(espix_term_t *t)
 {
     espix_session_t *s = &t->session;
@@ -347,6 +352,7 @@ espix_session_t *espix_term_session(espix_term_t *t)
         .read_line      = term_read_line,
         .write          = term_write,
         .open_stream    = term_open_stream,
+        .gone           = term_gone,
         .tty            = t->tty,
         .transport      = t,
         .term_size      = term_term_size,

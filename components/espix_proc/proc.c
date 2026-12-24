@@ -1611,19 +1611,19 @@ bool espix_proc_stopping(void)
  */
 #define KILL_UNWIND_MS 250
 
-void espix_proc_fs_enter(void)
+void espix_proc_nokill_enter(void)
 {
     espix_proc_slot_t *slot = pvTaskGetThreadLocalStoragePointer(NULL, ESPIX_TLS_PROC_IDX);
     if (slot != NULL) {
-        __atomic_add_fetch(&slot->fs_depth, 1, __ATOMIC_SEQ_CST);
+        __atomic_add_fetch(&slot->nokill, 1, __ATOMIC_SEQ_CST);
     }
 }
 
-void espix_proc_fs_leave(void)
+void espix_proc_nokill_leave(void)
 {
     espix_proc_slot_t *slot = pvTaskGetThreadLocalStoragePointer(NULL, ESPIX_TLS_PROC_IDX);
     if (slot != NULL) {
-        __atomic_sub_fetch(&slot->fs_depth, 1, __ATOMIC_SEQ_CST);
+        __atomic_sub_fetch(&slot->nokill, 1, __ATOMIC_SEQ_CST);
     }
 }
 
@@ -1752,7 +1752,7 @@ static esp_err_t proc_force_kill(espix_pid_t pid)
 
     kill_unwind(pid, pre_task);
 
-    int fs_waits = 0;
+    int waits = 0;
 again:
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
 
@@ -1842,12 +1842,12 @@ again:
     if (task != NULL) {
         vTaskSuspend(task);
 
-        /* Inside a filesystem call: let it finish, then check everything again. */
-        if (__atomic_load_n(&slot->fs_depth, __ATOMIC_SEQ_CST) > 0) {
+        /* Inside a filesystem call or the allocator: let it finish, then check everything again. */
+        if (__atomic_load_n(&slot->nokill, __ATOMIC_SEQ_CST) > 0) {
             vTaskResume(task);
             xSemaphoreGive(g_espix_proc_lock);
-            if (++fs_waits == 500) {
-                espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: still in a filesystem call; "
+            if (++waits == 500) {
+                espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: still in a filesystem call or the allocator; "
                            "the kill waits for it", (int)pid);
             }
             vTaskDelay(1);

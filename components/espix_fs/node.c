@@ -54,7 +54,7 @@ static void unlinked_dir(const lower_t *l, char dir[ESPIX_PATH_MAX])
 void espix_mount_lock(const lower_t *l)
 {
     int *const waiting = (int *)&l->waiting;
-    espix_proc_fs_enter();
+    espix_proc_nokill_enter();
     if (__atomic_load_n(waiting, __ATOMIC_SEQ_CST) == 0 && xSemaphoreTake(l->lock, 0)) {
         return;
     }
@@ -79,7 +79,7 @@ bool espix_mount_enter(const lower_t *l)
 void espix_mount_leave(const lower_t *l)
 {
     xSemaphoreGive(l->lock);
-    espix_proc_fs_leave();
+    espix_proc_nokill_leave();
 }
 
 /* FAT's names differ by more than case; it is the one that keeps neither attributes nor inodes. */

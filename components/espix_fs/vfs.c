@@ -634,8 +634,8 @@ static espix_bin_dir_t *dir_map_bin(DIR *pdir)
 }
 
 /* A call into the filesystem below: a kill waits for it to return. */
-#define LOWER(call) ({ espix_proc_fs_enter(); __typeof__(call) r__ = (call); \
-                       espix_proc_fs_leave(); r__; })
+#define LOWER(call) ({ espix_proc_nokill_enter(); __typeof__(call) r__ = (call); \
+                       espix_proc_nokill_leave(); r__; })
 
 /* The kernel's program at p while no file has the name, or NULL. */
 static const synth_node_t *bin_showing(const lower_t *l, const char *p)
@@ -823,10 +823,10 @@ typedef struct {
 /* `no` is the access mode the call cannot use: O_WRONLY for a read, O_RDONLY for a write, -1 for either. */
 static bool use_begin(int key, int no, use_t *u)
 {
-    espix_proc_fs_enter();
+    espix_proc_nokill_enter();
     u->f = file_of(key);
     if (!file_ref(u->f)) {
-        espix_proc_fs_leave();
+        espix_proc_nokill_leave();
         return false;
     }
     u->n = u->f->node;
@@ -844,7 +844,7 @@ static bool use_begin(int key, int no, use_t *u)
     const int why = errno;
     (void)file_put(u->f);
     errno = why;
-    espix_proc_fs_leave();
+    espix_proc_nokill_leave();
     return false;
 }
 
@@ -854,7 +854,7 @@ static void use_end(const use_t *u)
     const int why = errno;
     (void)file_put(u->f);
     errno = why;
-    espix_proc_fs_leave();
+    espix_proc_nokill_leave();
 }
 
 static int vfs_open(void *ctx, const char *path, int flags, int mode)
@@ -1485,9 +1485,9 @@ static void vfs_seekdir(void *ctx, DIR *pdir, long offset)
     }
     const lower_t *l = mount_by_dir(pdir);
     if (l != NULL && !NO_LOWER(l->dir->seekdir_p)) {
-        espix_proc_fs_enter();
+        espix_proc_nokill_enter();
         l->dir->seekdir_p(l->ctx, pdir, offset);
-        espix_proc_fs_leave();
+        espix_proc_nokill_leave();
     }
 }
 

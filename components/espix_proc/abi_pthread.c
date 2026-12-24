@@ -176,10 +176,17 @@ int espix_pthread_reap(espix_proc_slot_t *slot, bool quiet)
          * way out takes this lock to unregister, and one deleted holding it
          * would wedge every process. */
         xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-        const bool got = espix_threads_take(&s_threads, slot, &victim);
+        const bool got = espix_threads_of(&s_threads, slot, &victim, 1) > 0;
         if (got && victim.task != NULL) {
             vTaskSuspend((TaskHandle_t)victim.task);
+            if (__atomic_load_n(&slot->nokill, __ATOMIC_SEQ_CST) > 0) {
+                vTaskResume((TaskHandle_t)victim.task);
+                xSemaphoreGive(g_espix_proc_lock);
+                vTaskDelay(1);
+                continue;
+            }
         }
+        (void)espix_threads_take(&s_threads, slot, NULL);
         xSemaphoreGive(g_espix_proc_lock);
 
         if (!got) {

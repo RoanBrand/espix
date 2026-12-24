@@ -3039,6 +3039,7 @@ static void usage(void)
            "  linuxabi <dir>      raw calls, compared with Linux's literal values\n"
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
+           "  hog                 malloc and free forever, with no other call\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
            "  exec <dir>          exec in place: what stays and what goes\n"
            "  execn <n>           exec itself n more times\n"
@@ -3092,6 +3093,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "fault") == 0 && argc > 2) {
         return fault(argv[2]);
+    }
+    if (strcmp(cmd, "hog") == 0) {
+        for (void *volatile p;;) {
+            p = malloc(64);
+            free(p);
+        }
     }
     if (strcmp(cmd, "abort") == 0) {
         printf("calling abort()\n");

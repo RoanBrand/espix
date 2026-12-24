@@ -119,6 +119,7 @@ int espix_proc_wait_fg(espix_session_t *s, espix_pid_t pid, espix_proc_fg_t *fg)
     int       exit_code  = -1;
     esp_err_t err        = ESP_ERR_TIMEOUT;
     bool      killed     = false;
+    bool      hung_up    = false;
     int64_t   term_at    = 0;
 
     for (;;) {
@@ -149,6 +150,12 @@ int espix_proc_wait_fg(espix_session_t *s, espix_pid_t pid, espix_proc_fg_t *fg)
         err = espix_proc_wait(pid, &exit_code, 0);
         if (err != ESP_ERR_TIMEOUT) {
             break;
+        }
+        /* Nobody is left to wait for: it ends here, or a program that never looks up would keep the session. */
+        if (shell && !hung_up && s->gone != NULL && s->gone(s)) {
+            hung_up = true;
+            (void)espix_proc_hangup(s);
+            continue;
         }
         /* Stopped, by ^Z or a signal from elsewhere: a background job now, as in any shell. */
         if (shell && kind == ESPIX_PROC_APP && espix_proc_state_of(pid) == ESPIX_PROC_STOPPED) {

@@ -51,8 +51,8 @@
 #include "espix_proc.h"
 
 /* A call into littlefs, which takes its lock: a kill waits for it to return. */
-#define LITTLEFS(call) ({ espix_proc_fs_enter(); esp_err_t r__ = (call); \
-                          espix_proc_fs_leave(); r__; })
+#define LITTLEFS(call) ({ espix_proc_nokill_enter(); esp_err_t r__ = (call); \
+                          espix_proc_nokill_leave(); r__; })
 
 #define TAG "fs"
 

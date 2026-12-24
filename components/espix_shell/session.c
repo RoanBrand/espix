@@ -1426,7 +1426,7 @@ int espix_shell_exec(espix_session_t *s, const char *line)
             }
         }
 
-        if (op == '\0') {
+        if (op == '\0' || (s != NULL && s->gone != NULL && s->gone(s))) {
             break;
         }
         p += (op == ';') ? 1 : 2;

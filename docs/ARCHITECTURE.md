@@ -106,6 +106,10 @@ Two Unix mechanisms are reshaped by having no scheduler you can stop:
   because the only console may be the one you are typing into, and an app that
   ignores SIGTERM there would otherwise be unstoppable. Any signal but SIGSTOP
   lifts a stop.
+- **A session's programs end with it.** When its client leaves or its window
+  closes, they get SIGHUP, the same grace, then SIGKILL.
+- **A kill waits while its target holds what others need**: a filesystem call,
+  or the lock of the allocator (`espix_proc_nokill_enter()`).
 
 Not every process is an app. espix's own code runs as one too
 (`espix_proc_spawn_fn()`): a unit's daemon, a command, a session. A pid is

@@ -252,6 +252,16 @@ else
     esac
 fi
 
+# A program killed in the middle of malloc must not keep the allocator's lock, which every process
+# shares: ps reads each process's memory under it, and would never finish.
+for i in 1 2 3 4; do
+    hog_pid=$(dev_run "$APP hog &" | sed -n 's/^\[\([0-9][0-9]*\)\].*/\1/p')
+    dev_run "sleep 1; kill -9 $hog_pid" >/dev/null 2>&1
+done
+hog_out=$(ps_running)
+assert_contains "ps still answers after kill -9 on a program in malloc" "sshd" "$hog_out"
+assert_not_contains "and the program is gone" " $hog_pid testapp" "$hog_out"
+
 # alarm() is the only source of SIGALRM, and its done-when is that it interrupts
 # sleep(). Run in the foreground, so the output is inside the frame. R-P6.5.
 alarm_out=$(dev_run "$APP sig alarm")
@@ -453,6 +463,16 @@ for i in 1 2 3 4 5 6; do
     [ "$left" = 0 ] && break
 done
 assert_eq "an exec session's background app ends with it" "0" "$left"
+# And the one it waits for, when the client leaves first: one that makes no call never looks for a signal.
+ESPIX_SSH_TIMEOUT=4 dev_once "$HUP hog" >/dev/null 2>&1
+left=""
+for i in 1 2 3 4 5 6; do
+    sleep 1
+    left=$(dev_run 'ps' | sed -n '1,/^finished:/p' |
+           awk -v n="exechup-$ESPIX_WORKER" '$2 == n' | grep -c . || true)
+    [ "$left" = 0 ] && break
+done
+assert_eq "and so does its foreground app when the client leaves" "0" "$left"
 dev_run "rm $HUP" >/dev/null 2>&1
 
 # An ignored signal does not cut a sleep short; only a caught one does. SIGCONT

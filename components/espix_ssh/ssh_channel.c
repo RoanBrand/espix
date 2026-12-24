@@ -225,6 +225,11 @@ static void chan_closed(ssh_chan_t *ch)
     window_grew(ch);
 }
 
+static bool chan_session_gone(const espix_session_t *s)
+{
+    return ((const ssh_chan_t *)s->transport)->closed;
+}
+
 /*
  * A process on this session has been force-deleted; write off what it held.
  *
@@ -1645,6 +1650,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
             .write_err = chan_write_err,
                     .term_size      = chan_term_size,
             .task_gone      = chan_task_gone,
+            .gone           = chan_session_gone,
             .transport = ch,
             /* Overwritten by apply_account(); nobody rather than 0 so that a
              * path which forgets to set it fails closed instead of open. */
@@ -1762,6 +1768,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
         .write_err = chan_write_err,
         .term_size      = chan_term_size,
         .task_gone      = chan_task_gone,
+        .gone           = chan_session_gone,
         .transport = ch,
         /* Overwritten by apply_account(); nobody rather than 0 so that a
          * path which forgets to set it fails closed instead of open. */

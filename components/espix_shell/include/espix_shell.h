@@ -218,6 +218,9 @@ struct espix_session {
      */
     void (*task_gone)(espix_session_t *s, void *task);
 
+    /* The client has left or the window has closed: what runs is hung up. NULL for a console, which stays. */
+    bool (*gone)(const espix_session_t *s);
+
     /*
      * The terminal understands escape sequences. Set by the transport: the
      * console learns it from esp_linenoise_probe(), an SSH session always has a

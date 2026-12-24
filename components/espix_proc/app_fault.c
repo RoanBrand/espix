@@ -65,6 +65,8 @@ void espix_app_fault(uint32_t sig, uint32_t addr, uint32_t pc, uint32_t ra)
 {
     espix_proc_slot_t *const slot = espix_proc_self();
     const bool own = !kernel_code(pc);
+    /* A block it wrote past faults inside the allocator, whose lock is every process's. */
+    espix_proc_alloc_fault();
     espix_klog(ESPIX_KLOG_WARN, TAG, "pid %d: %s at pc 0x%08x, called from 0x%08x, address 0x%08x, %s",
                (int)slot->info.pid, what((int)sig), (unsigned)pc, (unsigned)ra, (unsigned)addr,
                own ? "in the app" : "in the kernel for it; a lock it held stays held");
@@ -78,7 +80,9 @@ void espix_app_fault(uint32_t sig, uint32_t addr, uint32_t pc, uint32_t ra)
     if (slot->info.task != xTaskGetCurrentTaskHandle() &&
         xTaskCreate(kill_task, "fault:kill", KILL_STACK, (void *)(uintptr_t)slot->info.pid,
                     CONFIG_ESPIX_PROC_PRIORITY, NULL) == pdPASS) {
-        vTaskSuspend(NULL);     /* deleted with the rest of the process */
+        for (;;) {
+            vTaskSuspend(NULL);     /* deleted with the rest of the process */
+        }
     }
     espix_proc_exit(128 + (int)sig);
 }
