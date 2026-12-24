@@ -1,5 +1,6 @@
 /* Clocks and sleeping. */
 #include <sys/time.h>
+#include <sys/resource.h>
 #include <sys/times.h>
 #include <time.h>
 #include <unistd.h>
@@ -76,4 +77,22 @@ int usleep(useconds_t us)
 clock_t times(struct tms *t)
 {
     return (clock_t)espix_sys1(ESPIX_SYS_TIMES, t);
+}
+
+/* The processor time, which times() counts in hundredths of a second. */
+int getrusage(int who, struct rusage *ru)
+{
+    struct tms t;
+    if (who != RUSAGE_SELF && who != RUSAGE_CHILDREN) {
+        errno = EINVAL;
+        return -1;
+    }
+    (void)times(&t);
+    const clock_t user = (who == RUSAGE_SELF) ? t.tms_utime : t.tms_cutime;
+    const clock_t sys  = (who == RUSAGE_SELF) ? t.tms_stime : t.tms_cstime;
+    *ru = (struct rusage){
+        .ru_utime = { user / ESPIX_USER_HZ, (user % ESPIX_USER_HZ) * (1000000 / ESPIX_USER_HZ) },
+        .ru_stime = { sys / ESPIX_USER_HZ, (sys % ESPIX_USER_HZ) * (1000000 / ESPIX_USER_HZ) },
+    };
+    return 0;
 }

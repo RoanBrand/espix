@@ -771,6 +771,7 @@ getpwuid
 getpwuid_r
 getrandom
 getrlimit
+getrusage
 gets
 getsid
 getsockname

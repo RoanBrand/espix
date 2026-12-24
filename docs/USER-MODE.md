@@ -138,7 +138,8 @@ guard page between mappings.
   mapping's own, so the app may close its own. Past the file's end a page is zero.
 - **A private page keeps its writes**; a shared writable one is written back by
   `msync`, `munmap` and the process's end. Two processes mapping one file each
-  see their own pages until then.
+  see their own pages until then, so nothing can be shared through one but by
+  `fork()`.
 - **`mprotect`** changes a range's permissions; `PROT_NONE` keeps the frame for
   when the range is opened again (a PTE software bit with V clear).
 - **`MAP_FIXED`** replaces what is there and `MAP_FIXED_NOREPLACE` refuses to, in

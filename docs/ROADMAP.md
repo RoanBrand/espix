@@ -77,10 +77,9 @@ unordered.
   needs it.
 - **Ports as compatibility tests.** Each port notes in `apps/README.md` what it
   needed from espix (calls, filesystem, sockets, signals, memory), so the ABI
-  grows from real programs. Candidates: SQLite (file locks, `fsync`, random
-  access), iperf3, curl, dnsmasq, lighttpd, an mDNS client, vsftpd. A small web
-  UI over an espix management API comes before any attempt at OpenWrt's LuCI,
-  which needs rpcd, ubus, uci and ucode.
+  grows from real programs. Candidates: iperf3, curl, dnsmasq, lighttpd, an mDNS
+  client, vsftpd. A small web UI over an espix management API comes before any
+  attempt at OpenWrt's LuCI, which needs rpcd, ubus, uci and ucode.
 - **raylib, and TinyGL or PortableGL, on SDL2** ([SDL.md](SDL.md)): ports of
   libraries, not kernel work.
 - **Showcase apps.** A system monitor over `/proc` and `/sys` (CPU per core,
@@ -140,6 +139,10 @@ unordered.
   has PIE, yet today's apps contain no PIE instruction. Find what the old
   migration fault was, run the suite unpinned, and build apps without
   `xespv`/`xesploop`.
+- **One page for a file two processes map shared (S31).** Each has a copy of its
+  own until it is written back, so SQLite's write-ahead log, whose index is such a
+  mapping, loses updates and is left out of the app. A fault would look for the
+  frame by file and offset before it reads one in; `shm_open` comes with it.
 - **Process-shared mutexes, condition variables and semaphores** across
   `fork()`: a shared futex keyed by the frame rather than the address.
 - **espix's own commands and daemons as U-mode processes (S31)**, linked into
