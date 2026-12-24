@@ -514,7 +514,10 @@ static void thread_main(void *arg)
         t->start = NULL;
         enter_at(t, &st->frame, st);
     }
+    /* Under the lock a tkill holds while it uses t. */
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, NULL);
+    xSemaphoreGive(g_espix_proc_lock);
 
     xSemaphoreTake(p->lock, portMAX_DELAY);
     p->threads--;
@@ -1364,7 +1367,8 @@ typedef struct espix_um_fork {
     RvExcFrame       frame;
     uint32_t         fpu[33];
     espix_um_proc_t *proc;
-    uint32_t         sig_blocked;
+    espix_sigmask_t  sig_blocked;
+    struct espix_sigstack altstack;
     bool             vfork;
     bool             fpu_used;
 } um_fork_t;
@@ -1419,6 +1423,7 @@ int32_t espix_um_fork(espix_um_thread_t *t, const RvExcFrame *f, uint32_t stack,
     ctx->frame.a0    = 0;
     ctx->frame.sp    = (stack != 0) ? stack : f->sp;
     ctx->sig_blocked = t->sig_blocked;
+    ctx->altstack    = t->altstack;
     ctx->vfork       = vfork;
     ctx->proc        = cp;
     cp->lock    = lock;
@@ -1457,10 +1462,6 @@ int32_t espix_um_fork(espix_um_thread_t *t, const RvExcFrame *f, uint32_t stack,
         xSemaphoreGive(s_texts_lock);
         espix_um_dl_fork(p, cp);
     }
-    xSemaphoreTake(p->lock, portMAX_DELAY);
-    memcpy(cp->act, p->act, sizeof(cp->act));
-    xSemaphoreGive(p->lock);
-
     espix_pid_t pid = 0;
     if (r == 0) {
         if (vfork) {
@@ -1520,6 +1521,7 @@ const char *espix_um_fork_run(espix_proc_slot_t *slot)
     t->task        = xTaskGetCurrentTaskHandle();
     t->satp        = espix_um_as_satp(p->as);
     t->sig_blocked = ctx->sig_blocked;
+    t->altstack    = ctx->altstack;
     slot->app->um   = t;
     slot->app->fork = NULL;
     if (!ctx->vfork) {
@@ -1575,7 +1577,8 @@ void espix_um_exec_reset(espix_proc_slot_t *slot)
     }
     image_release(p, &slot->um_pages);
     espix_um_fds_cloexec(p);
-    espix_um_sig_exec(p);
+    espix_proc_sig_exec(slot);
+    t->altstack    = (struct espix_sigstack){ 0 };
     p->exiting     = false;
     p->exec        = false;
     p->exit_status = 0;

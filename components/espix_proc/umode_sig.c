@@ -42,32 +42,21 @@ static bool does_nothing(void (*handler)(int), int sig)
     return handler == SIG_IGN || (handler == SIG_DFL && espix_sig_default_ignores(sig));
 }
 
-/* Signals whose action is nothing, and those whose action is the end of the process. Read unlocked: words. */
-static uint32_t ignored(const espix_um_proc_t *p)
+/* Signals whose action is nothing. Read unlocked: words. */
+static espix_sigmask_t ignored(const espix_proc_slot_t *slot)
 {
-    uint32_t m = 0;
+    espix_sigmask_t m = 0;
     for (int sig = 1; sig < NSIG; sig++) {
-        if (does_nothing(p->act[sig].handler, sig)) {
+        if (does_nothing(espix_sig_act(slot, sig).handler, sig)) {
             m |= espix_sigbit(sig);
         }
     }
     return m;
 }
 
-static uint32_t terminating(const espix_um_proc_t *p)
+static int lowest(espix_sigmask_t m)
 {
-    uint32_t m = 0;
-    for (int sig = 1; sig < NSIG; sig++) {
-        if (p->act[sig].handler == SIG_DFL && !espix_sig_default_ignores(sig) && !espix_sig_default_stops(sig)) {
-            m |= espix_sigbit(sig);
-        }
-    }
-    return m;
-}
-
-static int lowest(uint32_t m)
-{
-    return (m != 0) ? __builtin_ctz(m) : 0;
+    return __builtin_ffsll((long long)m);
 }
 
 /*
@@ -75,87 +64,73 @@ static int lowest(uint32_t m)
  * unblocked, or a blocked call's, which claims it here so that only its wait
  * ends with EINTR. Signals that do nothing are left for the return to U.
  */
-uint32_t espix_um_sig_claim(espix_proc_slot_t *slot)
+espix_sigmask_t espix_um_sig_claim(espix_proc_slot_t *slot)
 {
     espix_um_thread_t *const t = self_of(slot);
-    if (t == NULL) {
+    if (t == NULL || ((t->sig_pending | slot->sig_pending) & ~t->sig_blocked) == 0) {
         return 0;
     }
-    const uint32_t want = ~t->sig_blocked & ~ignored(t->proc);
-    uint32_t got = t->sig_pending & want;
-    if (got == 0 && (slot->sig_pending & want) != 0) {
-        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    const espix_sigmask_t want = ~t->sig_blocked & ~ignored(slot);
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    espix_sigmask_t got = t->sig_pending & want;
+    if (got == 0) {
         got = espix_sigbit(lowest(slot->sig_pending & want));
         slot->sig_pending &= ~got;
-        xSemaphoreGive(g_espix_proc_lock);
         t->sig_pending |= got;
     }
+    xSemaphoreGive(g_espix_proc_lock);
     return got;
 }
 
 int espix_um_termsig(const espix_proc_slot_t *slot)
 {
     const espix_um_thread_t *const t = self_of(slot);
-    const espix_um_proc_t *const p = ((const espix_um_thread_t *)slot->app->um)->proc;
-    const uint32_t pending = slot->sig_pending | ((t != NULL) ? t->sig_pending : 0);
-    const uint32_t blocked = (t != NULL) ? t->sig_blocked : 0;
-    return lowest(pending & ~blocked & terminating(p));
+    const espix_sigmask_t pending = slot->sig_pending | ((t != NULL) ? t->sig_pending : 0);
+    const espix_sigmask_t blocked = (t != NULL) ? t->sig_blocked : 0;
+    return ((pending & ~blocked) != 0) ? lowest(pending & ~blocked & espix_sig_terminating(slot)) : 0;
 }
 
-bool espix_um_sig_refused(const espix_proc_slot_t *slot, int sig)
+bool espix_um_sig_blocks(const espix_proc_slot_t *slot, int sig)
 {
     const espix_um_thread_t *const t = self_of(slot);
-    const espix_um_proc_t *const p = ((const espix_um_thread_t *)slot->app->um)->proc;
-    return (t != NULL && (t->sig_blocked & espix_sigbit(sig))) || p->act[sig].handler == SIG_IGN;
-}
-
-void espix_um_sig_exec(espix_um_proc_t *p)
-{
-    xSemaphoreTake(p->lock, portMAX_DELAY);
-    for (int sig = 1; sig < NSIG; sig++) {
-        if (p->act[sig].handler != SIG_IGN) {
-            p->act[sig] = (espix_sigact_t){ .handler = SIG_DFL };
-        }
-    }
-    xSemaphoreGive(p->lock);
-}
-
-bool espix_um_ignores_children(const espix_proc_slot_t *slot)
-{
-    const espix_um_proc_t *const p = ((const espix_um_thread_t *)slot->app->um)->proc;
-    return p->act[SIGCHLD].handler == SIG_IGN || (p->act[SIGCHLD].flags & SA_NOCLDWAIT);
+    return t != NULL && (t->sig_blocked & espix_sigbit(sig)) != 0;
 }
 
 /* The thread's own first, then the process's. */
 static int take(espix_um_thread_t *t)
 {
-    const uint32_t mine = t->sig_pending & ~t->sig_blocked;
-    if (mine != 0) {
-        const int sig = lowest(mine);
-        t->sig_pending &= ~espix_sigbit(sig);
-        return sig;
-    }
     espix_proc_slot_t *const slot = t->slot;
-    if ((slot->sig_pending & ~t->sig_blocked) == 0) {
+    if (((t->sig_pending | slot->sig_pending) & ~t->sig_blocked) == 0) {
         return 0;
     }
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    const int sig = lowest(slot->sig_pending & ~t->sig_blocked);
-    slot->sig_pending &= ~espix_sigbit(sig);
+    int sig = lowest(t->sig_pending & ~t->sig_blocked);
+    if (sig != 0) {
+        t->sig_pending &= ~espix_sigbit(sig);
+    } else {
+        sig = lowest(slot->sig_pending & ~t->sig_blocked);
+        slot->sig_pending &= ~espix_sigbit(sig);
+    }
     xSemaphoreGive(g_espix_proc_lock);
     return sig;
 }
 
 /* sig's action, reset to SIG_DFL first if it asked to be. */
-static espix_sigact_t action_of(espix_um_proc_t *p, int sig)
+static espix_sigact_t action_of(espix_proc_slot_t *slot, int sig)
 {
-    xSemaphoreTake(p->lock, portMAX_DELAY);
-    const espix_sigact_t act = p->act[sig];
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    const espix_sigact_t act = espix_sig_act(slot, sig);
     if (act.flags & SA_RESETHAND) {
-        p->act[sig].handler = SIG_DFL;
+        slot->sig_actions[sig].handler = SIG_DFL;
     }
-    xSemaphoreGive(p->lock);
+    xSemaphoreGive(g_espix_proc_lock);
     return act;
+}
+
+/* sp is on the thread's alternate stack. */
+static bool on_altstack(const espix_um_thread_t *t, uint32_t sp)
+{
+    return sp > t->altstack.sp && sp - t->altstack.sp <= t->altstack.size;
 }
 
 /* The frame onto the thread's stack and u into the handler; false when the stack cannot take it. */
@@ -163,10 +138,15 @@ static bool push(espix_um_thread_t *t, RvExcFrame *u, int sig, const espix_sigac
                  const struct espix_siginfo *info)
 {
     struct espix_sigframe f = { .info = *info };
-    f.uc.mask = lx_sigset_out(t->suspended ? t->sig_saved : t->sig_blocked);
+    f.uc.mask  = t->suspended ? t->sig_saved : t->sig_blocked;
+    f.uc.stack = (struct espix_sigstack){ .sp = t->altstack.sp, .size = t->altstack.size,
+                                          .flags = (t->altstack.size == 0) ? ESPIX_SS_DISABLE
+                                                 : on_altstack(t, u->sp) ? ESPIX_SS_ONSTACK : 0 };
     memcpy(f.uc.regs, u, sizeof(f.uc.regs));
     memcpy(f.uc.fregs, t->fpu, sizeof(f.uc.fregs));     /* the trap took it out of the FPU */
-    const uint32_t sp = (u->sp - sizeof(f)) & ~15u;
+    const bool alt = (act->flags & SA_ONSTACK) && t->altstack.size != 0 && !on_altstack(t, u->sp);
+    const uint32_t top = alt ? t->altstack.sp + t->altstack.size : u->sp;
+    const uint32_t sp = (top - sizeof(f)) & ~15u;
     if (espix_um_copyout(t->proc->as, sp, &f, sizeof(f)) != 0) {
         return false;
     }
@@ -214,7 +194,7 @@ void espix_um_sig_deliver(espix_um_thread_t *t, RvExcFrame *u)
         if (sig == 0) {
             break;
         }
-        const espix_sigact_t act = action_of(p, sig);
+        const espix_sigact_t act = action_of(slot, sig);
         if (does_nothing(act.handler, sig)) {
             continue;
         }
@@ -249,7 +229,7 @@ void espix_um_sig_return(espix_um_thread_t *t, RvExcFrame *u)
     }
     memcpy(u, f.uc.regs, sizeof(f.uc.regs));
     memcpy(t->fpu, f.uc.fregs, sizeof(t->fpu));     /* the return to U loads it */
-    t->sig_blocked = lx_sigset_in(f.uc.mask) & ~ESPIX_SIG_UNCATCHABLE;
+    t->sig_blocked = f.uc.mask & ~ESPIX_SIG_UNCATCHABLE;
 }
 
 bool espix_um_sig_fault(espix_um_thread_t *t, RvExcFrame *u, int sig)
@@ -257,7 +237,7 @@ bool espix_um_sig_fault(espix_um_thread_t *t, RvExcFrame *u, int sig)
     if (t->sig_blocked & espix_sigbit(sig)) {
         return false;
     }
-    const espix_sigact_t act = action_of(t->proc, sig);
+    const espix_sigact_t act = action_of(t->slot, sig);
     if (act.handler == SIG_DFL || act.handler == SIG_IGN) {
         return false;
     }
@@ -269,32 +249,19 @@ bool espix_um_sig_fault(espix_um_thread_t *t, RvExcFrame *u, int sig)
 /* Syscalls                                                            */
 /* ------------------------------------------------------------------ */
 
-int32_t espix_um_sigaction(espix_um_thread_t *t, int sig, const espix_sigact_t *act, espix_sigact_t *old)
+/* A signal set to do nothing is discarded if pending, as POSIX asks. */
+void espix_um_sig_discard(espix_um_thread_t *t, int sig)
 {
-    espix_um_proc_t *const p = t->proc;
-    const uint32_t bit = espix_sigbit(sig);
-    if (bit == 0 || (act != NULL && (bit & ESPIX_SIG_UNCATCHABLE))) {
-        return -EINVAL;
-    }
-    xSemaphoreTake(p->lock, portMAX_DELAY);
-    *old = p->act[sig];
-    if (act != NULL) {
-        p->act[sig] = *act;
-        p->act[sig].mask &= ~ESPIX_SIG_UNCATCHABLE;
-    }
-    xSemaphoreGive(p->lock);
-    /* A signal set to do nothing is discarded if pending, as POSIX asks. */
-    if (act != NULL && does_nothing(act->handler, sig)) {
+    if (does_nothing(espix_sig_act(t->slot, sig).handler, sig)) {
         xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-        t->slot->sig_pending &= ~bit;
+        t->slot->sig_pending &= ~espix_sigbit(sig);
+        t->sig_pending &= ~espix_sigbit(sig);
         xSemaphoreGive(g_espix_proc_lock);
-        t->sig_pending &= ~bit;
     }
-    return 0;
 }
 
 /* The mask comes back once a handler has run under it (push()), or on the return to U without one. */
-int32_t espix_um_sigsuspend(espix_um_thread_t *t, uint32_t mask)
+int32_t espix_um_sigsuspend(espix_um_thread_t *t, espix_sigmask_t mask)
 {
     t->sig_saved   = t->sig_blocked;
     t->suspended   = true;
@@ -316,7 +283,69 @@ int32_t espix_um_raise(espix_um_thread_t *t, int sig)
     if (sig == SIGSTOP) {
         return (espix_proc_signal(t->slot->info.pid, SIGSTOP) == ESP_OK) ? 0 : -ESRCH;
     }
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     t->sig_pending |= espix_sigbit(sig);
+    xSemaphoreGive(g_espix_proc_lock);
+    return 0;
+}
+
+int32_t espix_um_tkill(espix_um_thread_t *t, espix_pid_t tid, int sig)
+{
+    if (tid == t->tid) {
+        return (sig == 0) ? 0 : espix_um_raise(t, sig);
+    }
+    if (sig != 0 && espix_sigbit(sig) == 0) {
+        return -EINVAL;
+    }
+    espix_proc_slot_t *const slot = t->slot;
+    espix_um_thread_t *to = NULL;
+    int32_t r = -ESRCH;
+    for (;;) {
+        /* Under the lock a thread that is listed has not ended. */
+        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+        TaskHandle_t task = slot->info.task;
+        const bool found = tid == slot->info.pid || espix_pthread_find_locked(slot, tid, &task);
+        to = (found && task != NULL) ? pvTaskGetThreadLocalStoragePointer(task, ESPIX_TLS_UM_IDX) : NULL;
+        if (!found || to != NULL) {
+            break;
+        }
+        xSemaphoreGive(g_espix_proc_lock);
+        vTaskDelay(1);      /* made, and not running yet */
+    }
+    if (to != NULL && !to->gone) {
+        r = 0;
+        if (sig != 0 && (espix_sigbit(sig) & ESPIX_SIG_UNCATCHABLE) == 0) {
+            to->sig_pending |= espix_sigbit(sig);
+            espix_proc_wake_locked(slot);
+        }
+    }
+    xSemaphoreGive(g_espix_proc_lock);
+    /* SIGKILL and SIGSTOP are the whole process's whichever thread they name. */
+    return (r == 0 && (espix_sigbit(sig) & ESPIX_SIG_UNCATCHABLE)) ? espix_um_raise(t, sig) : r;
+}
+
+int32_t espix_um_sigaltstack(espix_um_thread_t *t, uint32_t sp, const struct espix_sigstack *set, struct espix_sigstack *old)
+{
+    const bool on = t->altstack.size != 0 && on_altstack(t, sp);
+    *old = t->altstack;
+    old->flags = (t->altstack.size == 0) ? ESPIX_SS_DISABLE : on ? ESPIX_SS_ONSTACK : 0;
+    if (set == NULL) {
+        return 0;
+    }
+    if (on) {
+        return -EPERM;
+    }
+    if (set->flags & ~(ESPIX_SS_ONSTACK | ESPIX_SS_DISABLE)) {
+        return -EINVAL;
+    }
+    if (set->flags & ESPIX_SS_DISABLE) {
+        t->altstack = (struct espix_sigstack){ 0 };
+        return 0;
+    }
+    if (set->size < ESPIX_SS_MIN) {
+        return -ENOMEM;
+    }
+    t->altstack = *set;
     return 0;
 }
 

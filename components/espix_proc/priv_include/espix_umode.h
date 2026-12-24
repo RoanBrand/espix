@@ -67,15 +67,19 @@ void espix_um_sig_return(espix_um_thread_t *t, RvExcFrame *u);
 /* A fault's signal to its handler; false when it is blocked or not caught, and ends the process. */
 bool espix_um_sig_fault(espix_um_thread_t *t, RvExcFrame *u, int sig);
 /* For proc.c's blocking calls: what ends the caller's wait, claimed from the process's pending set. */
-uint32_t espix_um_sig_claim(espix_proc_slot_t *slot);
+espix_sigmask_t espix_um_sig_claim(espix_proc_slot_t *slot);
 int      espix_um_termsig(const espix_proc_slot_t *slot);
-/* Whether the calling thread blocks sig or its process ignores it. */
-bool     espix_um_sig_refused(const espix_proc_slot_t *slot, int sig);
-/* SIGCHLD ignored or SA_NOCLDWAIT: no zombies. Under the table lock. */
-bool     espix_um_ignores_children(const espix_proc_slot_t *slot);
-int32_t  espix_um_sigaction(espix_um_thread_t *t, int sig, const espix_sigact_t *act, espix_sigact_t *old);
-int32_t  espix_um_sigsuspend(espix_um_thread_t *t, uint32_t mask);
+/* Whether the calling thread blocks sig. */
+bool     espix_um_sig_blocks(const espix_proc_slot_t *slot, int sig);
+/* sig, which now does nothing, is no longer pending; under the table lock. */
+void     espix_um_sig_discard(espix_um_thread_t *t, int sig);
+int32_t  espix_um_sigsuspend(espix_um_thread_t *t, espix_sigmask_t mask);
 int32_t  espix_um_raise(espix_um_thread_t *t, int sig);
+/* sig to thread tid of t's process; -ESRCH when there is none. */
+int32_t  espix_um_tkill(espix_um_thread_t *t, espix_pid_t tid, int sig);
+/* sp is the caller's: its stack is not changed while it runs on it. */
+int32_t  espix_um_sigaltstack(espix_um_thread_t *t, uint32_t sp, const struct espix_sigstack *set,
+                              struct espix_sigstack *old);
 
 /* The FPU's registers and fcsr, 33 words. */
 void espix_um_fpu_save(void *area);
@@ -83,8 +87,6 @@ void espix_um_fpu_restore(const void *area);
 
 /* Syscalls (umode_sys.c): the result for a0. */
 int32_t espix_um_syscall(espix_um_thread_t *t, RvExcFrame *f);
-/* exec's signal state: caught signals back to their default. */
-void    espix_um_sig_exec(espix_um_proc_t *p);
 
 /* Where a signal handler returns: an address never mapped, whose fault does rt_sigreturn, as Linux's vdso does it by a call. */
 #define ESPIX_UM_SIGRET_PC 0x00000ff8u

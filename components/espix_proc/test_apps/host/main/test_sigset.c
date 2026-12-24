@@ -4,26 +4,22 @@
 
 static void test_sigbit_range(void)
 {
-    TEST_ASSERT_EQUAL_HEX32(0, espix_sigbit(0));
-    TEST_ASSERT_EQUAL_HEX32(0, espix_sigbit(-1));
-    TEST_ASSERT_EQUAL_HEX32(0, espix_sigbit(NSIG));
-    TEST_ASSERT_EQUAL_HEX32(1u << 1, espix_sigbit(SIGHUP));
-    /* SIGUSR2 is the top bit, where a signed `1 << sig` goes wrong. */
-    TEST_ASSERT_EQUAL_HEX32(0x80000000u, espix_sigbit(31));
+    TEST_ASSERT_EQUAL_HEX64(0, espix_sigbit(0));
+    TEST_ASSERT_EQUAL_HEX64(0, espix_sigbit(-1));
+    TEST_ASSERT_EQUAL_HEX64(0, espix_sigbit(NSIG));
+    TEST_ASSERT_EQUAL_HEX64(1, espix_sigbit(SIGHUP));
+    TEST_ASSERT_EQUAL_HEX64(0x40000000u, espix_sigbit(31));
 }
 
-static void test_stopping_bit_is_no_signal(void)
+static void test_stopping_is_never_caught(void)
 {
-    for (int sig = 1; sig < NSIG; sig++) {
-        TEST_ASSERT_EQUAL_HEX32(0, espix_sigbit(sig) & ESPIX_SIG_STOPPING);
-    }
+    TEST_ASSERT_EQUAL_HEX64(ESPIX_SIG_STOPPING, ESPIX_SIG_STOPPING & ESPIX_SIG_UNCATCHABLE);
 }
 
 static void test_uncatchable(void)
 {
-    TEST_ASSERT_NOT_EQUAL(0, ESPIX_SIG_UNCATCHABLE & espix_sigbit(SIGKILL));
-    TEST_ASSERT_NOT_EQUAL(0, ESPIX_SIG_UNCATCHABLE & espix_sigbit(SIGSTOP));
-    TEST_ASSERT_EQUAL_HEX32(0, ESPIX_SIG_UNCATCHABLE & espix_sigbit(SIGTERM));
+    TEST_ASSERT_EQUAL_HEX64(espix_sigbit(SIGKILL) | espix_sigbit(SIGSTOP), ESPIX_SIG_UNCATCHABLE);
+    TEST_ASSERT_EQUAL_HEX64(0, ESPIX_SIG_UNCATCHABLE & espix_sigbit(SIGTERM));
 }
 
 static void test_ticks_saturate_below_forever(void)
@@ -38,7 +34,7 @@ static void test_ticks_saturate_below_forever(void)
 void run_sigset_tests(void)
 {
     RUN_TEST(test_sigbit_range);
-    RUN_TEST(test_stopping_bit_is_no_signal);
+    RUN_TEST(test_stopping_is_never_caught);
     RUN_TEST(test_uncatchable);
     RUN_TEST(test_ticks_saturate_below_forever);
 }

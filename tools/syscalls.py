@@ -34,7 +34,7 @@ RV32 = {
     "sched_setparam": 118, "sched_setscheduler": 119, "sched_getscheduler": 120, "sched_getparam": 121,
     "sched_yield": 124, "sched_get_priority_max": 125, "sched_get_priority_min": 126, "kill": 129,
     "tkill": 130, "tgkill": 131, "rt_sigsuspend": 133, "rt_sigaction": 134, "rt_sigprocmask": 135,
-    "rt_sigpending": 136, "rt_sigreturn": 139, "setgid": 144, "setuid": 146, "setpgid": 154, "getpgid": 155,
+    "rt_sigpending": 136, "rt_sigreturn": 139, "sigaltstack": 132, "times": 153, "setgid": 144, "setuid": 146, "setpgid": 154, "getpgid": 155,
     "getsid": 156, "setsid": 157, "getgroups": 158, "setgroups": 159, "uname": 160, "umask": 166,
     "getcpu": 168, "getpid": 172, "getppid": 173, "getuid": 174, "geteuid": 175, "getgid": 176,
     "getegid": 177, "gettid": 178, "sysinfo": 179, "socket": 198, "bind": 200, "listen": 201, "connect": 203,

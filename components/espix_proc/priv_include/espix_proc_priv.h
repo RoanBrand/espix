@@ -210,9 +210,9 @@ typedef struct {
 
 /* A process's action for one signal: sigaction()'s handler, SA_* flags and mask, whose bits are espix_sigbit()'s. */
 typedef struct {
-    void   (*handler)(int);
-    uint32_t mask;
-    uint32_t flags;
+    void          (*handler)(int);
+    uint32_t        flags;
+    espix_sigmask_t mask;
 } espix_sigact_t;
 
 typedef struct {
@@ -272,19 +272,17 @@ typedef struct {
      * espix_proc_snapshot() bulk-copies, and a caller's array of them would
      * carry the lot for nothing.
      *
-     * Bit N is signal N, matching libc's sigset_t convention exactly, so the
-     * two interchange without a shuffle. uint32_t and not uint8_t: SIGTERM is
-     * bit 15 and SIGUSR2 is bit 31, and a narrower field would silently drop
-     * every signal above SIGBUS -- `|=` on a uint8_t does not warn.
+     * Set under the table lock. Read without it, a word at a time: a reader
+     * asks whether anything is due, and one of the two words says so.
      */
-    volatile uint32_t sig_pending;
-    volatile uint32_t sig_blocked;
+    volatile espix_sigmask_t sig_pending;
+    volatile espix_sigmask_t sig_blocked;
 
     /*
      * [NSIG] of them, allocated on the first signal()/sigaction() call and
-     * freed with the rest of the slot's resources. NULL means every signal is
-     * still at its default, which is the common case and costs one pointer.
-     * SIG_DFL is 0 and SIG_IGN is 1, so a zeroed table already reads correctly.
+     * freed with the rest of the slot's resources; written under the table lock.
+     * NULL means every signal is still at its default, which is the common case
+     * and costs one pointer. SIG_DFL is 0, so a zeroed table reads correctly.
      */
     espix_sigact_t *sig_actions;
 
@@ -413,10 +411,19 @@ typedef struct {
  * and a handler that merely sets a flag would otherwise never get the chance to
  * act -- the sleep would resume and the flag go unread until it expired.
  */
-uint32_t espix_sigcheck_mask(void);
+espix_sigmask_t espix_sigcheck_mask(void);
 
 /* A pending signal that would terminate the process now, or 0. */
 int espix_proc_termsig(const espix_proc_slot_t *slot);
+
+/* sig's action in slot's process; changed, 0 or -ENOMEM; and the signals whose action is to end it. */
+static inline espix_sigact_t espix_sig_act(const espix_proc_slot_t *slot, int sig)
+{
+    const espix_sigact_t dfl = { SIG_DFL, 0, 0 };
+    return (slot->sig_actions != NULL) ? slot->sig_actions[sig] : dfl;
+}
+int espix_sig_act_set(espix_proc_slot_t *slot, int sig, const espix_sigact_t *act);
+espix_sigmask_t espix_sig_terminating(const espix_proc_slot_t *slot);
 
 /* SIG_DFL does nothing for sig, or stops the process. */
 bool espix_sig_default_ignores(int sig);
@@ -526,6 +533,14 @@ void espix_pthread_exit_self(void);
 /* Notify every thread of `slot` on ESPIX_NOTIFY_SIG_IDX. Caller must hold the
  * lock, which is what keeps each registered thread alive while it is notified. */
 void espix_pthread_wake_locked(espix_proc_slot_t *slot);
+
+/* The CPU time slot's process has had, its threads' included. */
+uint64_t espix_proc_cpu_us(espix_proc_slot_t *slot);
+
+/* Slot's thread tid, if it has it, and its task, NULL until it runs. Under the lock. */
+bool espix_pthread_find_locked(const espix_proc_slot_t *slot, espix_pid_t tid, TaskHandle_t *task);
+/* Every wait of slot's process that a signal ends, ended. Under the lock. */
+void espix_proc_wake_locked(espix_proc_slot_t *slot);
 
 /* Copy out `slot`'s threads as tid and task, at most `max`. Caller must hold the
  * lock. */

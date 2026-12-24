@@ -64,6 +64,7 @@
     X(KILL,                   kill,                     129)  /* (pid, sig) */ \
     X(TKILL,                  tkill,                    130)  /* (tid, sig): the calling thread, or a process by its pid */ \
     X(TGKILL,                 tgkill,                   131)  /* (pid, tid, sig): as tkill */ \
+    X(SIGALTSTACK,            sigaltstack,              132)  /* (const struct espix_sigstack *set, *old): the calling thread's */ \
     X(RT_SIGSUSPEND,          rt_sigsuspend,            133)  /* (const uint64_t *mask, 8): -EINTR once a handler is due */ \
     X(RT_SIGACTION,           rt_sigaction,             134)  /* (sig, const struct espix_sigaction *, old, 8) */ \
     X(RT_SIGPROCMASK,         rt_sigprocmask,           135)  /* (how, const uint64_t *set, uint64_t *old, 8): the thread's */ \
@@ -71,6 +72,7 @@
     X(RT_SIGRETURN,           rt_sigreturn,             139)  /* (): what a handler's return does; its frame is at sp */ \
     X(SETGID,                 setgid,                   144)  /* (gid): root's to change; anyone may name their own */ \
     X(SETUID,                 setuid,                   146)  /* (uid): root's to change, for good; anyone may name their own */ \
+    X(TIMES,                  times,                    153)  /* (uint32_t tms[4] or 0): ticks of 1/100 s since boot */ \
     X(SETPGID,                setpgid,                  154)  /* (pid, pgid) */ \
     X(GETPGID,                getpgid,                  155)  /* (pid) */ \
     X(GETSID,                 getsid,                   156)  /* (pid) */ \
@@ -332,10 +334,18 @@ struct espix_siginfo {
     };
 };
 
+/* stack_t: where a thread's SA_ONSTACK handlers run. */
+struct espix_sigstack {
+    uint32_t sp, flags, size;
+};
+#define ESPIX_SS_ONSTACK 1u
+#define ESPIX_SS_DISABLE 2u
+#define ESPIX_SS_MIN     2048u
+
 /* What a handler finds at sp, and its return puts back: struct rt_sigframe. */
 struct espix_ucontext {
     uint32_t flags, link;
-    uint32_t stack_sp, stack_flags, stack_size;
+    struct espix_sigstack stack;
     uint64_t mask __attribute__((packed, aligned(4)));  /* the thread's before the handler */
     uint8_t  pad[120];
     uint32_t regs[32] __attribute__((aligned(16)));     /* pc, then x1-x31 */

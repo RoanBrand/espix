@@ -157,7 +157,7 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
     }
 
     for (;;) {
-        uint32_t got;
+        uint64_t got;
         const int wake = espix_proc_select_begin(&got);
         if (got != 0) {
             espix_proc_select_end();

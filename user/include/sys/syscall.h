@@ -51,6 +51,7 @@
 #define SYS_kill 129
 #define SYS_tkill 130
 #define SYS_tgkill 131
+#define SYS_sigaltstack 132
 #define SYS_rt_sigsuspend 133
 #define SYS_rt_sigaction 134
 #define SYS_rt_sigprocmask 135
@@ -58,6 +59,7 @@
 #define SYS_rt_sigreturn 139
 #define SYS_setgid 144
 #define SYS_setuid 146
+#define SYS_times 153
 #define SYS_setpgid 154
 #define SYS_getpgid 155
 #define SYS_getsid 156

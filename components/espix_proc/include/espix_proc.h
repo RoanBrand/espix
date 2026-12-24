@@ -534,7 +534,7 @@ void espix_proc_user_mem(uint32_t *pages, uint32_t *shared);
  * before the block, and *got (if not NULL) is what espix_sigcheck_mask() said
  * of them. select_end() disarms it.
  */
-int  espix_proc_select_begin(uint32_t *got);
+int  espix_proc_select_begin(uint64_t *got);
 void espix_proc_select_end(void);
 
 /* espix_net's interface list, for a U-mode app's getifaddrs(): how many entries it wrote. */

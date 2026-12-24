@@ -405,7 +405,7 @@ espix_proc_slot_t *espix_proc_alloc_slot(void)
  * a live slot's tasks cannot finish without taking it. Only waits on
  * ESPIX_NOTIFY_SIG_IDX end; a lock or a join the target is waiting on does not.
  */
-static void sig_wake_locked(espix_proc_slot_t *slot)
+void espix_proc_wake_locked(espix_proc_slot_t *slot)
 {
     const TaskHandle_t task = slot->info.task;
 
@@ -586,7 +586,7 @@ static void parent_wake_locked(espix_proc_slot_t *slot)
         if (p != slot && p->info.state != ESPIX_PROC_FREE &&
             p->info.pid == slot->info.ppid) {
             p->sig_pending |= espix_sigbit(SIGCHLD);
-            sig_wake_locked(p);
+            espix_proc_wake_locked(p);
             return;
         }
     }
@@ -898,13 +898,8 @@ esp_err_t espix_proc_wait(espix_pid_t pid, int *out_exit_code, TickType_t timeou
 /* SIGCHLD ignored, or SA_NOCLDWAIT: its children are reaped as they end. Under the lock. */
 static bool ignores_children(const espix_proc_slot_t *p)
 {
-#if CONFIG_ESPIX_UMODE
-    if (p->app != NULL && p->app->um != NULL) {
-        return espix_um_ignores_children(p);
-    }
-#endif
-    return p->sig_actions != NULL && (p->sig_actions[SIGCHLD].handler == SIG_IGN ||
-                                      (p->sig_actions[SIGCHLD].flags & SA_NOCLDWAIT));
+    const espix_sigact_t act = espix_sig_act(p, SIGCHLD);
+    return act.handler == SIG_IGN || (act.flags & SA_NOCLDWAIT);
 }
 
 void espix_proc_sig_exec(espix_proc_slot_t *slot)
@@ -930,7 +925,7 @@ static bool wait_match(const espix_proc_slot_t *self, espix_pid_t ppid, espix_pi
 static bool ends_in_user_mode(const espix_proc_slot_t *slot);
 
 /* Whether every handler that just ran asked for its call to go on. A U-mode app's run on the way back to U. */
-static bool wait_restarts(const espix_proc_slot_t *self, uint32_t ran)
+static bool wait_restarts(const espix_proc_slot_t *self, espix_sigmask_t ran)
 {
     if (self->info.kind != ESPIX_PROC_APP || ends_in_user_mode(self) || (ran & ESPIX_SIG_STOPPING) != 0 ||
         self->sig_actions == NULL) {
@@ -999,7 +994,7 @@ int espix_proc_waitpid(pid_t want, int *status, int options)
             return 0;
         }
         /* A child's end or stop wakes its parent's tasks, as a signal does. */
-        const uint32_t ran = espix_sigcheck_mask();
+        const espix_sigmask_t ran = espix_sigcheck_mask();
         if (ran == 0) {
             (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, pdMS_TO_TICKS(1000));
         } else if (!wait_restarts(self, ran)) {
@@ -1294,14 +1289,12 @@ static void set_state(espix_proc_slot_t *slot, espix_proc_state_t st)
  * in an app that blocks and no worse than the alternative in one that does not.
  */
 /* The signals whose action now would be to terminate the process. */
-static uint32_t sig_terminating(const espix_proc_slot_t *slot)
+espix_sigmask_t espix_sig_terminating(const espix_proc_slot_t *slot)
 {
-    uint32_t mask = 0;
+    espix_sigmask_t mask = 0;
 
     for (int sig = 1; sig < NSIG; sig++) {
-        const bool dfl = slot->sig_actions == NULL ||
-                         slot->sig_actions[sig].handler == SIG_DFL;
-        if (dfl && !espix_sig_default_ignores(sig) && !espix_sig_default_stops(sig)) {
+        if (espix_sig_act(slot, sig).handler == SIG_DFL && !espix_sig_default_ignores(sig) && !espix_sig_default_stops(sig)) {
             mask |= espix_sigbit(sig);
         }
     }
@@ -1332,7 +1325,7 @@ static void run_handler_at(espix_proc_slot_t *slot, int sig, const espix_sigact_
     if (act->flags & SA_RESETHAND) {
         slot->sig_actions[sig].handler = SIG_DFL;
     }
-    const uint32_t saved = slot->sig_blocked;
+    const espix_sigmask_t saved = slot->sig_blocked;
     slot->sig_blocked = (saved | act->mask | ((act->flags & SA_NODEFER) ? 0 : espix_sigbit(sig))) &
                         ~ESPIX_SIG_UNCATCHABLE;
     if (act->flags & SA_SIGINFO) {
@@ -1365,27 +1358,22 @@ bool espix_proc_fault_handler(espix_proc_slot_t *slot, int sig, uintptr_t addr)
 /* sig is at SIG_DFL in slot's process. */
 static bool action_is_default(const espix_proc_slot_t *slot, int sig)
 {
-#if CONFIG_ESPIX_UMODE
-    if (ends_in_user_mode(slot)) {
-        return ((const espix_um_thread_t *)slot->app->um)->proc->act[sig].handler == 0;
-    }
-#endif
-    return slot->sig_actions == NULL || slot->sig_actions[sig].handler == SIG_DFL;
+    return espix_sig_act(slot, sig).handler == SIG_DFL;
 }
 
 /* Blocked by the caller, or ignored by its process. */
 static bool sig_refused(const espix_proc_slot_t *slot, int sig)
 {
+    bool blocked = (slot->sig_blocked & espix_sigbit(sig)) != 0;
 #if CONFIG_ESPIX_UMODE
     if (ends_in_user_mode(slot)) {
-        return espix_um_sig_refused(slot, sig);
+        blocked = espix_um_sig_blocks(slot, sig);
     }
 #endif
-    return (slot->sig_blocked & espix_sigbit(sig)) ||
-           (slot->sig_actions != NULL && slot->sig_actions[sig].handler == SIG_IGN);
+    return blocked || espix_sig_act(slot, sig).handler == SIG_IGN;
 }
 
-static uint32_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
+static espix_sigmask_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
 {
     /*
      * Terminating is the process's own task's to do, and only where it holds
@@ -1405,9 +1393,9 @@ static uint32_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
         return espix_um_sig_claim(slot);    /* its handlers run in U, on the way back */
     }
 #endif
-    uint32_t mine = ~slot->sig_blocked;
+    espix_sigmask_t mine = ~slot->sig_blocked;
     if (!may_terminate || slot->info.task != xTaskGetCurrentTaskHandle()) {
-        mine &= ~sig_terminating(slot);
+        mine &= ~espix_sig_terminating(slot);
     }
 
     /*
@@ -1421,11 +1409,11 @@ static uint32_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
     }
 
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    const uint32_t deliver = slot->sig_pending & mine;
+    const espix_sigmask_t deliver = slot->sig_pending & mine;
     slot->sig_pending &= ~deliver;
     xSemaphoreGive(g_espix_proc_lock);
 
-    uint32_t caught = 0;
+    espix_sigmask_t caught = 0;
 
     for (int sig = 1; sig < NSIG; sig++) {
         if ((deliver & espix_sigbit(sig)) == 0) {
@@ -1437,9 +1425,7 @@ static uint32_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
          * reading it here needs no lock. Another task can free it -- but only
          * after the task is gone, which is to say never while we are here.
          */
-        const espix_sigact_t act = (slot->sig_actions != NULL)
-                                       ? slot->sig_actions[sig]
-                                       : (espix_sigact_t){ .handler = SIG_DFL };
+        const espix_sigact_t act = espix_sig_act(slot, sig);
 
         if (act.handler == SIG_IGN) {
             continue;
@@ -1531,7 +1517,7 @@ static void sig_park(espix_proc_slot_t *slot, bool may_terminate)
     }
 }
 
-uint32_t espix_sigcheck_mask(void)
+espix_sigmask_t espix_sigcheck_mask(void)
 {
     espix_proc_slot_t *slot = espix_proc_self();
 
@@ -1539,7 +1525,7 @@ uint32_t espix_sigcheck_mask(void)
         return 0;           /* not a process; nobody is signalling it */
     }
 
-    uint32_t got = sig_dispatch(slot, true);
+    espix_sigmask_t got = sig_dispatch(slot, true);
 
     sig_park(slot, true);
 
@@ -1563,7 +1549,7 @@ bool espix_sigcheck_io(void)
         return false;
     }
 
-    const uint32_t got = sig_dispatch(slot, false);
+    const espix_sigmask_t got = sig_dispatch(slot, false);
     sig_park(slot, false);
 
     /* A U-mode thread's caught signal ends the read too: its handler runs in U, after it. */
@@ -1578,8 +1564,8 @@ int espix_proc_termsig(const espix_proc_slot_t *slot)
         return espix_um_termsig(slot);
     }
 #endif
-    const uint32_t due = slot->sig_pending & ~slot->sig_blocked &
-                         sig_terminating(slot);
+    const espix_sigmask_t due = slot->sig_pending & ~slot->sig_blocked &
+                                espix_sig_terminating(slot);
 
     for (int sig = 1; sig < NSIG; sig++) {
         if (due & espix_sigbit(sig)) {
@@ -1661,7 +1647,7 @@ static void kill_unwind(espix_pid_t pid, TaskHandle_t task)
     SemaphoreHandle_t cont = NULL;
     if (slot != NULL) {
         slot->stop_requested = true;
-        sig_wake_locked(slot);
+        espix_proc_wake_locked(slot);
         /* A stopped process wakes to leave, as SIGKILL wakes one on Linux. */
         if (slot->sig_stop_req) {
             slot->sig_stop_req = false;
@@ -1705,7 +1691,7 @@ static esp_err_t sig_kernel_locked(espix_proc_slot_t *slot, int sig)
         slot->stop_sig = sig;
     }
     slot->stop_requested = true;
-    sig_wake_locked(slot);
+    espix_proc_wake_locked(slot);
     return ESP_OK;
 }
 
@@ -1713,7 +1699,7 @@ void espix_proc_stop_tasks(espix_proc_slot_t *slot)
 {
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     slot->stop_requested = true;
-    sig_wake_locked(slot);
+    espix_proc_wake_locked(slot);
     xSemaphoreGive(g_espix_proc_lock);
 }
 
@@ -1738,7 +1724,7 @@ static esp_err_t proc_force_kill(espix_pid_t pid)
     if (pre != NULL && pre == espix_proc_self()) {
         pre->stop_requested = true;
         pre->term_sig       = SIGKILL;
-        sig_wake_locked(pre);
+        espix_proc_wake_locked(pre);
         const bool main_task = !ends_in_user_mode(pre) && pre->info.task == xTaskGetCurrentTaskHandle();
         xSemaphoreGive(g_espix_proc_lock);
         if (main_task) {
@@ -1790,7 +1776,7 @@ again:
         if (slot->term_sig == 0) {
             slot->term_sig = SIGKILL;
         }
-        sig_wake_locked(slot);
+        espix_proc_wake_locked(slot);
         xSemaphoreGive(g_espix_proc_lock);
         return ESP_OK;
     }
@@ -1988,7 +1974,7 @@ esp_err_t espix_proc_signal(espix_pid_t pid, int sig)
      * xTaskAbortDelay() used to break. Signalling yourself skips your own task
      * -- you are not waiting -- and raise() calls espix_sigcheck() directly.
      */
-    sig_wake_locked(slot);
+    espix_proc_wake_locked(slot);
 
     xSemaphoreGive(g_espix_proc_lock);
 
@@ -1999,7 +1985,7 @@ esp_err_t espix_proc_signal(espix_pid_t pid, int sig)
     return ESP_OK;
 }
 
-int espix_proc_select_begin(uint32_t *got)
+int espix_proc_select_begin(uint64_t *got)
 {
     espix_proc_slot_t *slot = espix_proc_self();
     if (got != NULL) {
@@ -2025,7 +2011,7 @@ int espix_proc_select_begin(uint32_t *got)
      * this line finds in_select set and writes the fd, so there is no window in
      * which a signal is set but nobody is coming to write it.
      */
-    const uint32_t r = espix_sigcheck_mask();
+    const espix_sigmask_t r = espix_sigcheck_mask();
     if (got != NULL) {
         *got = r;
     }

@@ -1006,11 +1006,11 @@ int32_t um_sys_ppoll(um_call_t *c)
     if (r != 0) {
         return r;
     }
-    const uint32_t mask = lx_sigset_in(set) & ~ESPIX_SIG_UNCATCHABLE;
+    const espix_sigmask_t mask = set & ~ESPIX_SIG_UNCATCHABLE;
     if (um_nommu(c)) {
         /* Without an MMU a handler runs inside the wait, so the mask goes straight back. */
         espix_proc_slot_t *const s = c->t->slot;
-        const uint32_t saved = s->sig_blocked;
+        const espix_sigmask_t saved = s->sig_blocked;
         s->sig_blocked = mask;
         const int32_t n = poll_fds(c, ms);
         s->sig_blocked = saved;

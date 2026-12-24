@@ -72,17 +72,6 @@ uint32_t lx_open_out(int flags);
 /* The kernel's clock for a Linux one; false for one it does not keep. */
 bool lx_clock(uint32_t clock, clockid_t *k);
 
-/* A mask's bit is the signal less one on Linux, and the signal in the kernel. */
-static inline uint32_t lx_sigset_in(uint64_t set)
-{
-    return (uint32_t)set << 1;
-}
-
-static inline uint64_t lx_sigset_out(uint32_t set)
-{
-    return set >> 1;
-}
-
 uint8_t lx_dirent_type(uint8_t type);
 
 #define LX_POLL_ERRS 0x38       /* POLLERR, POLLHUP, POLLNVAL: reported unasked */

@@ -35,6 +35,11 @@
 #define SIGPWR    30
 #define SIGSYS    31
 
+#undef NSIG
+#undef _NSIG
+#define _NSIG 65          /* 1-31, and the real-time 32-64 */
+#define NSIG  _NSIG
+
 #undef SA_NOCLDSTOP
 #undef SA_NOCLDWAIT
 #undef SA_SIGINFO

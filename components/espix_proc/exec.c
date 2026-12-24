@@ -1446,7 +1446,7 @@ static espix_proc_app_t *child_app(const espix_proc_app_t *pa)
 }
 
 /* A slot for parent's child, as fork and vfork make one: its identity and place in the tree. Under the lock. */
-static espix_proc_slot_t *child_slot_locked(espix_proc_slot_t *parent, espix_proc_app_t *app)
+static espix_proc_slot_t *child_slot_locked(espix_proc_slot_t *parent, espix_proc_app_t *app, espix_sigact_t *acts)
 {
     espix_proc_slot_t *const slot = espix_proc_alloc_slot();
     if (slot == NULL) {
@@ -1470,7 +1470,19 @@ static espix_proc_slot_t *child_slot_locked(espix_proc_slot_t *parent, espix_pro
     slot->umask      = parent->umask;
     slot->wake_fd    = -1;
     slot->detached   = parent->detached;
+    if (acts != NULL) {
+        memcpy(acts, parent->sig_actions, NSIG * sizeof(*acts));
+        slot->sig_actions = acts;
+    }
     return slot;
+}
+
+/* Room for a child's copy of parent's signal actions, if it has any; false when there is none. */
+static bool child_acts(const espix_proc_slot_t *parent, espix_sigact_t **acts)
+{
+    *acts = (parent->sig_actions != NULL)
+                ? heap_caps_malloc(NSIG * sizeof(**acts), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    return parent->sig_actions == NULL || *acts != NULL;
 }
 
 static void child_app_free(espix_proc_app_t *app)
@@ -1487,17 +1499,23 @@ int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_p
         return -EAGAIN;
     }
     espix_proc_app_t *const app = child_app(parent->app);
+    espix_sigact_t *acts;
     if (app == NULL) {
+        return -ENOMEM;
+    }
+    if (!child_acts(parent, &acts)) {
+        child_app_free(app);
         return -ENOMEM;
     }
     app->fork = um_fork;
 
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    espix_proc_slot_t *const slot = child_slot_locked(parent, app);
+    espix_proc_slot_t *const slot = child_slot_locked(parent, app, acts);
     if (slot == NULL) {
         xSemaphoreGive(g_espix_proc_lock);
         app->fork = NULL;
         child_app_free(app);
+        free(acts);
         return -EAGAIN;
     }
     slot->loading = true;
@@ -1514,6 +1532,7 @@ int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_p
         app->fork = NULL;           /* the caller still owns it */
         spawn_abandon(slot);
         xSemaphoreGive(g_espix_proc_lock);
+        free(acts);
         return -EAGAIN;
     }
     slot->info.state = ESPIX_PROC_RUNNING;
@@ -1534,23 +1553,20 @@ int espix_proc_vfork_child(espix_proc_slot_t *parent, void *posix, void *jb, esp
         return -EAGAIN;
     }
     espix_proc_app_t *const app = child_app(parent->app);
-    espix_sigact_t *const acts = (parent->sig_actions != NULL) ? malloc(NSIG * sizeof(*acts)) : NULL;
-    if (app == NULL || (parent->sig_actions != NULL && acts == NULL)) {
-        if (app != NULL) {
-            child_app_free(app);
-        }
-        free(acts);
+    espix_sigact_t *acts;
+    if (app == NULL) {
         return -ENOMEM;
     }
-    if (acts != NULL) {
-        memcpy(acts, parent->sig_actions, NSIG * sizeof(*acts));
+    if (!child_acts(parent, &acts)) {
+        child_app_free(app);
+        return -ENOMEM;
     }
     app->posix      = posix;
     app->vfork_jb   = jb;
     app->vfork_from = parent;
 
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    espix_proc_slot_t *const slot = child_slot_locked(parent, app);
+    espix_proc_slot_t *const slot = child_slot_locked(parent, app, acts);
     if (slot == NULL) {
         xSemaphoreGive(g_espix_proc_lock);
         child_app_free(app);
@@ -1560,7 +1576,6 @@ int espix_proc_vfork_child(espix_proc_slot_t *parent, void *posix, void *jb, esp
     /* On the parent's task, with its streams and terminal borrowed until an exec gives it its own. */
     slot->info.task   = xTaskGetCurrentTaskHandle();
     slot->info.state  = ESPIX_PROC_RUNNING;
-    slot->sig_actions = acts;
     slot->sig_blocked = parent->sig_blocked;
     slot->std_tty     = parent->std_tty;
     for (int fd = 0; fd < 3; fd++) {

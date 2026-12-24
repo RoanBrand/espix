@@ -11,22 +11,24 @@
 extern "C" {
 #endif
 
-/* Bit for `sig`, or 0 if it is not a signal. Not sigaddset(): that macro is
- * `1 << sig` on a signed int, and SIGUSR2 is 31. */
-static inline uint32_t espix_sigbit(int sig)
+/* A set of signals, laid out as Linux's: signal n is bit n - 1. */
+typedef uint64_t espix_sigmask_t;
+
+/* Bit for `sig`, or 0 if it is not a signal. */
+static inline espix_sigmask_t espix_sigbit(int sig)
 {
-    return (sig > 0 && sig < NSIG) ? ((uint32_t)1u << sig) : 0u;
+    return (sig > 0 && sig < NSIG) ? (espix_sigmask_t)1 << (sig - 1) : 0;
 }
 
 /* Signals that cannot be caught, blocked or ignored, as POSIX requires. */
 #define ESPIX_SIG_UNCATCHABLE (espix_sigbit(SIGKILL) | espix_sigbit(SIGSTOP))
 
 /*
- * Not a signal: bit 0, which no signal uses because they start at 1. Set in the
- * mask espix_sigcheck_mask() returns to mean "this process has been asked to
- * terminate", so one call answers both questions a blocking call needs to ask.
+ * In the mask espix_sigcheck_mask() returns: this process has been asked to
+ * terminate, so one call answers both questions a blocking call needs to ask.
+ * The signals beside it are caught ones, which SIGKILL never is.
  */
-#define ESPIX_SIG_STOPPING ((uint32_t)1u << 0)
+#define ESPIX_SIG_STOPPING espix_sigbit(SIGKILL)
 
 /*
  * Ticks for a duration, saturating one short of `forever` rather than wrapping:

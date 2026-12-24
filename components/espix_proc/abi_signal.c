@@ -20,6 +20,7 @@
 #include "freertos/task.h"
 
 #include "esp_elf.h"
+#include "esp_heap_caps.h"
 #include "private/elf_symbol.h"
 
 #include "esp_timer.h"
@@ -54,28 +55,26 @@ static void sig_wait(TickType_t ticks)
 
 /* ------------------------------------------------------------------ handlers */
 
-/*
- * The handler table is allocated on first use and lives on the process slot.
- * Only the process itself ever writes it, from its own task, so no lock is
- * needed here; the table is freed with the slot's other resources, which
- * happens only after the task is gone.
- *
- * SIG_DFL is 0 and SIG_IGN is 1, so a calloc'd table already reads as "every
- * signal at its default".
- */
-static espix_sigact_t *action_table(espix_proc_slot_t *slot)
+/* The table is made on first use, zeroed: every signal at its default. */
+int espix_sig_act_set(espix_proc_slot_t *slot, int sig, const espix_sigact_t *act)
 {
+    espix_sigact_t *fresh = NULL;
     if (slot->sig_actions == NULL) {
-        slot->sig_actions = calloc(NSIG, sizeof(*slot->sig_actions));
+        fresh = heap_caps_calloc(NSIG, sizeof(*fresh), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (fresh == NULL) {
+            return -ENOMEM;
+        }
     }
-    return slot->sig_actions;
-}
-
-static bool catchable(int sig)
-{
-    const uint32_t bit = espix_sigbit(sig);
-
-    return bit != 0 && (bit & ESPIX_SIG_UNCATCHABLE) == 0;
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    if (slot->sig_actions == NULL) {
+        slot->sig_actions = fresh;
+        fresh = NULL;
+    }
+    slot->sig_actions[sig] = *act;
+    slot->sig_actions[sig].mask &= ~ESPIX_SIG_UNCATCHABLE;
+    xSemaphoreGive(g_espix_proc_lock);
+    free(fresh);
+    return 0;
 }
 
 static bool in_user_mode(const espix_um_thread_t *t)
@@ -90,24 +89,21 @@ static bool in_user_mode(const espix_um_thread_t *t)
  */
 int32_t espix_sig_action(espix_um_thread_t *t, int sig, const espix_sigact_t *act, espix_sigact_t *old)
 {
-#if CONFIG_ESPIX_UMODE
-    if (in_user_mode(t)) {
-        return espix_um_sigaction(t, sig, act, old);
-    }
-#endif
-    if (espix_sigbit(sig) == 0 || (act != NULL && !catchable(sig))) {
+    const espix_sigmask_t bit = espix_sigbit(sig);
+    if (bit == 0 || (act != NULL && (bit & ESPIX_SIG_UNCATCHABLE))) {
         return -EINVAL;
     }
-    espix_sigact_t *const tab = action_table(t->slot);
-    if (tab == NULL) {
-        return -ENOMEM;
+    *old = espix_sig_act(t->slot, sig);
+    if (act == NULL) {
+        return 0;
     }
-    *old = tab[sig];
-    if (act != NULL) {
-        tab[sig] = *act;
-        tab[sig].mask &= ~ESPIX_SIG_UNCATCHABLE;
+    const int r = espix_sig_act_set(t->slot, sig, act);
+#if CONFIG_ESPIX_UMODE
+    if (r == 0 && in_user_mode(t)) {
+        espix_um_sig_discard(t, sig);
     }
-    return 0;
+#endif
+    return r;
 }
 
 /* A fault's code is 1 for every signal one raises: SEGV_MAPERR, BUS_ADRALN, ILL_ILLOPC, FPE_INTDIV, TRAP_BRKPT. */
@@ -229,16 +225,16 @@ pid_t espix_abi_getpid(void)
 /* --------------------------------------------------------------------- masks */
 
 /* The mask a thread's calls change: its own in U-mode; without an MMU the process's, which its threads share. */
-static volatile uint32_t *mask_of(espix_um_thread_t *t)
+static volatile espix_sigmask_t *mask_of(espix_um_thread_t *t)
 {
     return in_user_mode(t) ? &t->sig_blocked : &t->slot->sig_blocked;
 }
 
 /* SIGKILL and SIGSTOP cannot be blocked, and POSIX says to ignore the attempt rather than fail it. */
-int32_t espix_sig_procmask(espix_um_thread_t *t, int how, const uint32_t *set, uint32_t *old)
+int32_t espix_sig_procmask(espix_um_thread_t *t, int how, const espix_sigmask_t *set, espix_sigmask_t *old)
 {
-    volatile uint32_t *const m = mask_of(t);
-    const uint32_t v = (set != NULL) ? *set & ~ESPIX_SIG_UNCATCHABLE : 0;
+    volatile espix_sigmask_t *const m = mask_of(t);
+    const espix_sigmask_t v = (set != NULL) ? *set & ~ESPIX_SIG_UNCATCHABLE : 0;
     *old = *m;
     if (set == NULL) {
         return 0;
@@ -252,7 +248,7 @@ int32_t espix_sig_procmask(espix_um_thread_t *t, int how, const uint32_t *set, u
     return 0;
 }
 
-uint32_t espix_sig_pending(espix_um_thread_t *t)
+espix_sigmask_t espix_sig_pending(espix_um_thread_t *t)
 {
     return (t->sig_pending | t->slot->sig_pending) & *mask_of(t);
 }
@@ -319,7 +315,7 @@ int espix_abi_nanosleep(const struct timespec *req, struct timespec *rem)
 }
 
 /* Wait under mask until a handler has run, then put the mask back. */
-int32_t espix_sig_suspend(espix_um_thread_t *t, uint32_t mask)
+int32_t espix_sig_suspend(espix_um_thread_t *t, espix_sigmask_t mask)
 {
 #if CONFIG_ESPIX_UMODE
     if (in_user_mode(t)) {
@@ -327,7 +323,7 @@ int32_t espix_sig_suspend(espix_um_thread_t *t, uint32_t mask)
     }
 #endif
     espix_proc_slot_t *const slot = t->slot;
-    const uint32_t saved = slot->sig_blocked;
+    const espix_sigmask_t saved = slot->sig_blocked;
     slot->sig_blocked = mask & ~ESPIX_SIG_UNCATCHABLE;
     while (espix_sigcheck_mask() == 0) {
         sig_wait(portMAX_DELAY);

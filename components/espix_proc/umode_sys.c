@@ -27,6 +27,7 @@
 #include "esp_attr.h"
 #include "esp_cpu.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 
 #include "espix_auth.h"
 #include "espix_fs.h"
@@ -1525,6 +1526,14 @@ static int32_t um_sys_futex(um_call_t *c)
 }
 #endif
 
+/* The CPU time of the process so far, all of it as user time; nothing is kept of its ended children's. */
+static int32_t um_sys_times(um_call_t *c)
+{
+    const uint32_t tms[4] = { (uint32_t)(espix_proc_cpu_us(c->t->slot) / 10000) };
+    const int32_t r = (c->a[0] != 0) ? espix_um_copyout(c->p->as, c->a[0], tms, sizeof(tms)) : 0;
+    return (r != 0) ? r : (int32_t)((esp_timer_get_time() / 10000) & INT32_MAX);
+}
+
 static int32_t um_sys_getpid(um_call_t *c)  { (void)c; return espix_abi_getpid(); }
 static int32_t um_sys_getppid(um_call_t *c) { (void)c; return espix_abi_getppid(); }
 static int32_t um_sys_getuid(um_call_t *c)  { (void)c; return (int32_t)getuid(); }
@@ -1908,18 +1917,14 @@ static int32_t um_sys_execve(um_call_t *c)
 
 #define SIGSET_LEN 8u        /* the sigsetsize every caller names */
 
-static int32_t set_in(um_call_t *c, uint32_t uva, uint32_t *set)
+static int32_t set_in(um_call_t *c, uint32_t uva, espix_sigmask_t *set)
 {
-    uint64_t v;
-    const int32_t r = espix_um_copyin(c->p->as, &v, uva, sizeof(v));
-    *set = (r == 0) ? lx_sigset_in(v) : 0;
-    return r;
+    return espix_um_copyin(c->p->as, set, uva, sizeof(*set));
 }
 
-static int32_t set_out(um_call_t *c, uint32_t uva, uint32_t set)
+static int32_t set_out(um_call_t *c, uint32_t uva, espix_sigmask_t set)
 {
-    const uint64_t v = lx_sigset_out(set);
-    return espix_um_copyout(c->p->as, uva, &v, sizeof(v));
+    return espix_um_copyout(c->p->as, uva, &set, sizeof(set));
 }
 
 static int32_t um_sys_rt_sigaction(um_call_t *c)
@@ -1935,20 +1940,20 @@ static int32_t um_sys_rt_sigaction(um_call_t *c)
     }
     if (c->a[1] != 0) {
         act = (espix_sigact_t){ .handler = (void (*)(int))(uintptr_t)u.handler, .flags = u.flags,
-                                .mask = lx_sigset_in(u.mask) };
+                                .mask = u.mask };
     }
     r = espix_sig_action(c->t, (int)c->a[0], c->a[1] ? &act : NULL, &old);
     if (r != 0 || c->a[2] == 0) {
         return r;
     }
     u = (struct espix_sigaction){ .handler = (uint32_t)(uintptr_t)old.handler, .flags = old.flags,
-                                  .mask = lx_sigset_out(old.mask) };
+                                  .mask = old.mask };
     return espix_um_copyout(c->p->as, c->a[2], &u, sizeof(u));
 }
 
 static int32_t um_sys_rt_sigprocmask(um_call_t *c)
 {
-    uint32_t set = 0, old;
+    espix_sigmask_t set = 0, old;
     int32_t r = (c->a[3] != SIGSET_LEN) ? -EINVAL : (c->a[1] != 0) ? set_in(c, c->a[1], &set) : 0;
     if (r == 0) {
         r = espix_sig_procmask(c->t, (int)c->a[0], c->a[1] ? &set : NULL, &old);
@@ -1963,25 +1968,38 @@ static int32_t um_sys_rt_sigpending(um_call_t *c)
 
 static int32_t um_sys_rt_sigsuspend(um_call_t *c)
 {
-    uint32_t mask;
+    espix_sigmask_t mask;
     const int32_t r = (c->a[1] != SIGSET_LEN) ? -EINVAL : set_in(c, c->a[0], &mask);
     return (r != 0) ? r : espix_sig_suspend(c->t, mask);
 }
 
-/* To the calling thread, or a whole process by its pid; another thread of this one cannot be named. */
+#if CONFIG_ESPIX_UMODE
+static int32_t um_sys_sigaltstack(um_call_t *c)
+{
+    struct espix_sigstack set, old;
+    int32_t r = (c->a[0] != 0) ? espix_um_copyin(c->p->as, &set, c->a[0], sizeof(set)) : 0;
+    if (r == 0) {
+        r = espix_um_sigaltstack(c->t, ((const RvExcFrame *)c->f)->sp, c->a[0] ? &set : NULL, &old);
+    }
+    return (r != 0 || c->a[1] == 0) ? r : espix_um_copyout(c->p->as, c->a[1], &old, sizeof(old));
+}
+#endif
+
+/* To a thread of the calling process, or a whole process by its pid. Without an MMU, only the calling thread. */
 static int32_t thread_kill(um_call_t *c, uint32_t tid, int sig)
 {
+#if CONFIG_ESPIX_UMODE
+    if (!um_nommu(c)) {
+        const int32_t r = espix_um_tkill(c->t, (espix_pid_t)tid, sig);
+        return (r != -ESRCH) ? r : um_kret(espix_abi_kill((pid_t)tid, sig));
+    }
+#endif
     if (tid != (uint32_t)c->t->tid) {
         return um_kret(espix_abi_kill((pid_t)tid, sig));
     }
     if (sig == 0) {
         return 0;
     }
-#if CONFIG_ESPIX_UMODE
-    if (!um_nommu(c)) {
-        return espix_um_raise(c->t, sig);
-    }
-#endif
     return um_kret(espix_abi_kill(c->t->slot->info.pid, sig));
 }
 
@@ -2216,7 +2234,7 @@ static int32_t um_sys_sysinfo(um_call_t *c)
 
 /* What needs an address space, or is the kernel's own API for an app without one: its threads, screen and sound. */
 #define UM_MMU_ONLY(X) \
-    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) X(FUTEX, futex) X(BRK, brk) \
+    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) X(FUTEX, futex) X(BRK, brk) X(SIGALTSTACK, sigaltstack) \
     X(SCHED_SETPARAM, sched_setparam) X(SCHED_SETSCHEDULER, sched_setscheduler) \
     X(SCHED_GETPARAM, sched_getparam) X(SCHED_GETSCHEDULER, sched_getscheduler) \
     X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) \
