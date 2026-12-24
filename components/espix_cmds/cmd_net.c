@@ -534,6 +534,7 @@ typedef struct {
     EventGroupHandle_t done;
     SemaphoreHandle_t  lock;
     bool               detached;
+    uint32_t           replies;
 } ping_ctx_t;
 
 static void ping_ctx_free(ping_ctx_t *c)
@@ -619,6 +620,7 @@ static void ping_end(esp_ping_handle_t hdl, void *args)
     esp_ping_get_profile(hdl, ESP_PING_PROF_REPLY, &rx, sizeof(rx));
     esp_ping_get_profile(hdl, ESP_PING_PROF_DURATION, &total, sizeof(total));
 
+    c->replies = rx;
     const unsigned loss = (tx > 0) ? (unsigned)(100 * (tx - rx) / tx) : 100;
 
     espix_printf(c->s, "\n--- %s ping statistics ---\n", c->host);
@@ -752,6 +754,8 @@ static int ping_run(espix_session_t *s, int argc, char **argv, int fam)
     cfg.count       = count;
     cfg.target_addr = target;
     cfg.interface   = ifindex;
+    /* Its thread prints the replies, through whatever the process has as descriptor 1. */
+    cfg.task_stack_size = 4096;
 
     const esp_ping_callbacks_t cbs = {
         .cb_args         = ctx,
@@ -803,12 +807,13 @@ static int ping_run(espix_session_t *s, int argc, char **argv, int fam)
 
     xSemaphoreTake(ctx->lock, portMAX_DELAY);
     const bool ended = (xEventGroupGetBits(ctx->done) & PING_DONE_BIT) != 0;
+    const bool heard = ctx->replies > 0;
     ctx->detached = !ended;
     xSemaphoreGive(ctx->lock);
     if (ended) {
         ping_ctx_free(ctx);
     }
-    return 0;
+    return (ended && heard) ? 0 : 1;
 }
 
 static int cmd_ping(espix_session_t *s, int argc, char **argv)
