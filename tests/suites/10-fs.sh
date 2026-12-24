@@ -199,6 +199,8 @@ else
         assert_eq "open files behave as Linux's do on $vol_type" "openfile ok" \
             "$(dev_run "$DEV_TESTAPP openfile $vol_mnt 2>&1")"
         assert_contains "the volume reports what they left" "1000" "$(dev_run "ls -l $vol_file")"
+        assert_eq "a file overwritten with less keeps nothing of the old one on $vol_type" "short" \
+            "$(dev_run "echo a-long-line-to-overwrite > $vol_file; echo short > $vol_file; cat $vol_file")"
         dev_run "sudo rm $vol_file" >/dev/null 2>&1
         assert_status "and the file is gone again" 1 dev_status "ls $vol_file"
         dev_run "sudo umount $vol_mnt" >/dev/null 2>&1

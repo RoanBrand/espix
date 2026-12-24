@@ -371,9 +371,7 @@ node_t *espix_node_open(const lower_t *l, const char *path, int flags, int mode,
     if (n->path != NULL) {
         strcpy(n->path, path);
     }
-    /* With inode numbers the file may be open by another name, so it is emptied once that is known. */
-    const bool inodes = l->meta != NULL;
-    if (n->path == NULL || !node_reopen(l, n, (absent ? O_CREAT : 0) | ((wr && !inodes) ? flags & O_TRUNC : 0), mode)) {
+    if (n->path == NULL || !node_reopen(l, n, absent ? O_CREAT : 0, mode)) {
         const int why = errno;
         node_free(n);
         errno = why;
@@ -385,7 +383,8 @@ node_t *espix_node_open(const lower_t *l, const char *path, int flags, int mode,
         node_free(n);
         return node_join(l, other, flags);
     }
-    if (inodes && wr && (flags & O_TRUNC) && n->size > 0 && !espix_node_truncate(l, n, 0)) {
+    /* Emptied here: by now it is known not to be open by another name, and FAT's open ignores O_TRUNC. */
+    if (wr && (flags & O_TRUNC) && n->size > 0 && !espix_node_truncate(l, n, 0)) {
         const int why = errno;
         (void)node_shut(l, n);
         node_free(n);

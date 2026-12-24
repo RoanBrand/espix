@@ -281,6 +281,16 @@ component, so no registry version can override it. The declarations go in
 would make fatfs depend on `vfs` publicly. That is a choice for upstream to make.
 See [USB-HOST.md](USB-HOST.md#mounting).
 
+### `open()` ignores `O_TRUNC` without `O_CREAT`
+
+`fat_mode_conv()` (`fatfs/vfs/vfs_fat.c`) maps the pair to `FA_CREATE_ALWAYS` and
+has no case for `O_TRUNC` alone, so a file opened to be overwritten keeps what is
+past the new end.
+
+**espix:** truncates the open file itself, on every filesystem
+(`espix_node_open()`).
+**Upstream:** `f_truncate()` after such an open.
+
 ### `FF_USE_LABEL` is a bare symbol, and exFAT is what compiles the line using it
 
 `ffconf.h` has `#define FF_USE_LABEL CONFIG_FATFS_USE_LABEL`, and `sdkconfig.h`
