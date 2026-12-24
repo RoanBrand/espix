@@ -66,7 +66,8 @@ espix_um_enter:
  * An exception from U-mode, jumped to by the patched vector: a0 is the user's saved registers, at the
  * kernel stack top, a1 the cause, interrupts off. Nothing here may be preempted: this core locks up
  * when an exception is taken while an earlier one is unretired, even another task's. So the exception
- * is left at once, into espix_um_kentry(a0, a1, thread) as task code, its stack below the registers.
+ * is left at once, into espix_um_kentry(a0, a1, thread) as task code, its stack below the registers,
+ * interrupts still off: a switch before it has saved the FPU would lose the thread's registers.
  */
     .global espix_um_trap
     .type   espix_um_trap, @function
@@ -79,8 +80,8 @@ espix_um_trap:
     lw      a2, 0(t1)
     la      t0, espix_um_kentry
     csrw    mepc, t0
-    /* CLIC mcause: MPP=M, MPIE=1, interrupt level 0. */
-    li      t0, (3 << 28) | (1 << 27)
+    /* CLIC mcause: MPP=M, MPIE=0, interrupt level 0. */
+    li      t0, (3 << 28)
     csrw    mcause, t0
     li      ra, 0
     mret

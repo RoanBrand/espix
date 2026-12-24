@@ -1370,20 +1370,25 @@ static void *exec_thread(void *arg)
 }
 
 /* Single-precision work, checked against the same work done alone: double is soft-float here. */
-static float fpu_work(int seed)
+static float fpu_loop(int seed, int n, int yield_mask)
 {
     float x = 0.5f + (float)seed;
 
-    for (int i = 0; i < 200000; i++) {
+    for (int i = 0; i < n; i++) {
         x = x * 1.0000001f + 0.0000001f;
         if (x > 1000.0f) {
             x = 0.5f;
         }
-        if ((i & 0x1fff) == 0) {
+        if ((i & yield_mask) == 0) {
             sched_yield();
         }
     }
     return x;
+}
+
+static float fpu_work(int seed)
+{
+    return fpu_loop(seed, 200000, 0x1fff);
 }
 
 /* Values held in FP registers and fcsr across ~0.3 s of integer work with no syscall: the ticks must keep them. */
@@ -1432,6 +1437,13 @@ static void *fpu_run(void *arg)
     return NULL;
 }
 
+static unsigned float_bits(float f)
+{
+    unsigned u;
+    memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
 static int cmd_fpu(void)
 {
     const float ref1 = fpu_work(1);
@@ -1449,8 +1461,42 @@ static int cmd_fpu(void)
     pthread_join(tb, NULL);
 
     const int ok = held && a.held && b.held && a.got == ref1 && b.got == ref2;
-    printf("uapp: fpu %s\n", ok ? "ok" : "FAIL");
+    printf("uapp: fpu %s: %08x of %08x, %08x of %08x\n", ok ? "ok" : "FAIL", float_bits(a.got), float_bits(ref1),
+           float_bits(b.got), float_bits(ref2));
     return ok ? 0 : 1;
+}
+
+/* Float work in the main thread while others start and do their own: each keeps its registers. */
+static void *fpu_short(void *arg)
+{
+    fpu_job_t *j = arg;
+    j->got = fpu_loop(j->seed, 20000, 0x3ff);
+    return NULL;
+}
+
+static int cmd_fpustart(int secs)
+{
+    const float ref = fpu_loop(1, 20000, 0x3ff);
+    const time_t end = time(NULL) + secs;
+    int rounds = 0, wrong = 0;
+    for (; time(NULL) < end; rounds++) {
+        pthread_t t[4];
+        fpu_job_t j[4];
+        for (int i = 0; i < 4; i++) {
+            j[i] = (fpu_job_t){ .seed = 1 };
+            if (pthread_create(&t[i], NULL, fpu_short, &j[i]) != 0) {
+                printf("uapp: fpustart: no thread\n");
+                return 1;
+            }
+        }
+        wrong += fpu_loop(1, 20000, 0x3ff) != ref;
+        for (int i = 0; i < 4; i++) {
+            pthread_join(t[i], NULL);
+            wrong += j[i].got != ref;
+        }
+    }
+    printf("uapp: fpustart %s: %d of %d wrong\n", wrong ? "FAIL" : "ok", wrong, rounds * 5);
+    return wrong != 0;
 }
 
 /* exec from a thread that is not the main one: the main thread goes too, and the process becomes the program. */
@@ -1469,6 +1515,9 @@ int main(int argc, char **argv)
 {
     const char *mode = (argc > 1) ? argv[1] : "hello";
 
+    if (strcmp(mode, "fpustart") == 0 && argc > 2) {
+        return cmd_fpustart(atoi(argv[2]));
+    }
     if (strcmp(mode, "fpu") == 0) {
         return cmd_fpu();
     }

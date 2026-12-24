@@ -632,7 +632,7 @@ static bool amo_emulate(espix_um_thread_t *t, RvExcFrame *u);
 #endif
 
 /*
- * An exception from U-mode, as task code with interrupts on: it may block, sleep, take the FPU or end the process.
+ * An exception from U-mode, as task code: with interrupts on, once the FPU is saved, it may block, sleep or end the process.
  * espix_um_trap (umode_entry.S) left the exception at once, with the user's registers at u and the stack below them.
  */
 IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t *t)
@@ -640,7 +640,7 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
     const uint32_t code = cause & 0xfff;
     const uint32_t need = (code == 12) ? PTE_X : (code == 13) ? PTE_R : (code == 15) ? PTE_W : 0;
 
-    /* The thread's FP state out of the FPU before any kernel code runs. */
+    /* The thread's FP state out of the FPU before any other task can run: interrupts are off until then. */
     const uint32_t fs = fs_get();
     if (fs != 0) {
         if (fs == FS_MASK) {
@@ -648,6 +648,7 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
         }
         fs_set(0);
     }
+    RV_SET_CSR(mstatus, MSTATUS_MIE);
 
     sp_mon(esp_cpu_get_core_id(), true);
     if (code == 12 && u->mepc == UM_KICK_PC && t->diverted) {

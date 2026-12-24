@@ -46,6 +46,7 @@ assert_contains "the board is still up after the faults" "up " "$(dev_run uptime
 assert_contains "floating point survives preemption" "fp ok" "$(dev_run "$UAPP spin 1")"
 # FP registers held across ticks, and float work in two threads and the main one at once.
 assert_contains "two threads using the FPU keep their own state" "uapp: fpu ok" "$(dev_run "$UAPP fpu")"
+assert_contains "and so does one that computes while others start" "uapp: fpustart ok" "$(dev_run "$UAPP fpustart 10")"
 # Their own connections: dev_run's session is one shell, and two commands in it interleave.
 dev_once "$UAPP spin 1" > "$UM_DIR/a" 2>&1 & um_a=$!
 dev_once "$UAPP spin 1" > "$UM_DIR/b" 2>&1 & um_b=$!
