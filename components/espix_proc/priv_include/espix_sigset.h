@@ -41,13 +41,6 @@ static inline uint32_t espix_ticks_from_us(uint64_t us, uint32_t hz,
     return (t >= (uint64_t)forever) ? (forever - 1) : (uint32_t)t;
 }
 
-/* What an interrupted sleep() reports: whole seconds, rounded up, because 0
- * would read as a sleep that ran to completion. */
-static inline unsigned espix_sleep_secs_left(uint32_t ms_left)
-{
-    return (unsigned)(((uint64_t)ms_left + 999u) / 1000u);
-}
-
 #ifdef __cplusplus
 }
 #endif

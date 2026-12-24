@@ -1,22 +1,19 @@
 /*
- * Force-included into every M-mode app (cmake/espix-app.cmake): names the
- * kernel publishes that IDF's and lwIP's headers do not declare. A U-mode app
- * finds the same in user/include.
+ * Force-included into every IDF-project app (cmake/espix-app.cmake): where IDF's headers have IDF's
+ * values and the kernel takes Linux's, espix's own in their place, and names IDF's do not declare.
+ * Sockets stay lwIP's, whose names libespix answers (user/libespix/lwip.c).
  */
 #pragma once
 
+/* IDF's sys/poll.h and sys/termios.h are then empty: poll's names are here (and need no libc header, which would
+ * be too early for offt64.h), and termios' in <termios.h>. */
+#define _ESP_PLATFORM_SYS_POLL_H_
+#define __ESP_SYS_TERMIOS_H__
+#include <poll.h>
+
 const char *gai_strerror(int err);
 
-/* espix's own, after lwIP's 200-204 (components/espix_proc/include/espix_gai.h). */
-#ifndef EAI_AGAIN
-#define EAI_AGAIN    205
-#define EAI_BADFLAGS 206
-#define EAI_SOCKTYPE 207
-#define EAI_OVERFLOW 208
-#define EAI_SYSTEM   209
-#endif
-
-/* A terminal's requests on fds 0-2, Linux's numbers, which espix's tty answers; IDF's sys/ioctl.h has none. */
+/* A terminal's requests on fds 0-2, which espix's tty answers; IDF's sys/ioctl.h has none. */
 #ifndef TIOCGWINSZ
 #define TIOCGPGRP  0x540F
 #define TIOCSPGRP  0x5410

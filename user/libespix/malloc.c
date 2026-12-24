@@ -29,7 +29,7 @@ size_t __real_malloc_usable_size(void *p);
 /* Mappings live above the brk heap's limit (docs/USER-MODE.md). */
 static int mapped(const void *p)
 {
-    return (uintptr_t)p >= 0x60000000u && (uintptr_t)p < 0x70000000u;
+    return (uintptr_t)p >= 0x60000000u;
 }
 
 static void *big(size_t n)

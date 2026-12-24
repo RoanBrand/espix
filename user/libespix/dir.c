@@ -1,4 +1,4 @@
-/* Directories over getdents, and the working directory. */
+/* Directories over getdents64, and the working directory. */
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -14,7 +14,7 @@ typedef struct {
     int           fd;
     int           pos, len;
     struct dirent ent;
-    char          buf[512] __attribute__((aligned(4)));
+    char          buf[1024] __attribute__((aligned(8)));
 } espix_dir_t;
 
 int dirfd(DIR *dir)
@@ -65,7 +65,7 @@ struct dirent *readdir(DIR *dir)
 {
     espix_dir_t *d = (espix_dir_t *)dir;
     if (d->pos >= d->len) {
-        const long n = espix_sys3(ESPIX_SYS_GETDENTS, d->fd, d->buf, sizeof(d->buf));
+        const long n = espix_sys3(ESPIX_SYS_GETDENTS64, d->fd, d->buf, sizeof(d->buf));
         if (n <= 0) {
             if (n < 0) {
                 errno = (int)-n;
@@ -77,7 +77,7 @@ struct dirent *readdir(DIR *dir)
     }
     const struct espix_dirent *e = (const struct espix_dirent *)(d->buf + d->pos);
     d->pos += e->reclen;
-    d->ent.d_ino  = e->ino;
+    d->ent.d_ino  = (ino_t)e->ino;
     d->ent.d_type = e->type;
     strlcpy(d->ent.d_name, e->name, sizeof(d->ent.d_name));
     return &d->ent;
@@ -134,9 +134,16 @@ char *getcwd(char *buf, size_t size)
     return buf != NULL ? buf : own;
 }
 
+/* flags is AT_SYMLINK_NOFOLLOW's, and nothing is a link. */
+int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
+{
+    (void)flags;
+    return espix_ret(espix_sys3(ESPIX_SYS_FCHMODAT, dirfd, path, mode));
+}
+
 int chmod(const char *path, mode_t mode)
 {
-    return espix_ret(espix_sys2(ESPIX_SYS_CHMOD, path, mode));
+    return fchmodat(AT_FDCWD, path, mode, 0);
 }
 
 /* realpath(): espix has no symlinks, so the path joined to the cwd and normalised is the real one, if it exists. */

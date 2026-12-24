@@ -85,9 +85,8 @@ same virtual addresses, as a static executable is on Linux:
 |---|---|
 | `0x00010000` up | the image: text, rodata, data, bss |
 | above the image | the heap, grown by `brk` up to `0x60000000` |
-| below `0x6C000000` | `mmap`, and kernel memory lent to the app (a gfx surface), growing down |
-| `0x6C000000`-`0x70000000` | shared libraries, each at one base in every process |
-| `0x70000000`-`0x7f800000` | 31 thread stacks of 8 MB, an unmapped page at each end |
+| below `0x7B000000` | `mmap`, thread stacks among it, and kernel memory lent to the app (a gfx surface), growing down |
+| `0x7B000000`-`0x7F000000` | shared libraries, each at one base in every process |
 | below `0x80000000` | the main thread's stack, 8 MB |
 
 - **Frames are 4 KiB of PSRAM, carved from 256 KiB chunks of the heap.** A 4 KiB
@@ -132,7 +131,7 @@ someone. Data is each instance's own.
 ### Mappings
 
 **`mmap` takes anonymous and file memory, private or shared**, with Linux's flags
-and values (`user/include/sys/mman.h`), placed top-down below `0x6C000000` with a
+and values (`user/include/sys/mman.h`), placed top-down below `0x7B000000` with a
 guard page between mappings.
 
 - **A file's pages are read in as touched**, through a descriptor of the
@@ -145,7 +144,7 @@ guard page between mappings.
 - **`MAP_FIXED`** replaces what is there and `MAP_FIXED_NOREPLACE` refuses to, in
   the mapping range only. **`MADV_DONTNEED`** drops the pages, refilled when next
   touched. `MAP_POPULATE` maps them at once, and `mincore` says which are.
-- **The brk heap and the thread stacks** are not the app's to unmap or protect.
+- **The brk heap** is not the app's to unmap or protect.
 
 **A `malloc` of 128 KiB or more is a mapping of its own**, as glibc's is: it costs
 the pages touched, and `free` gives all of them back. `espix-cc` links
@@ -207,11 +206,13 @@ app's address space. The kernel stack's high-water across the suites is 3.8 KB;
 a U-mode app's task gets 8 KB (`CONFIG_ESPIX_UM_KSTACK`), chosen at spawn from
 the ELF's header.
 
-**Thread creation** (`THREAD_CREATE`) enters U at the start routine with the TLS
-block the app passes in `tp`, as Linux's `clone` with `CLONE_SETTLS`. The thread
-writes its tid into a word the app names, and the kernel zeroes it and wakes it
+**A thread is made by `clone`**, with the flags glibc and musl pass: it returns 0
+from the call on the stack it is given, with its TLS in `tp`. Its tid is in the
+word the app names before it runs, and the kernel zeroes that word and wakes it
 when the thread ends (`CLONE_CHILD_CLEARTID`); `pthread_join` waits on it.
 Threads are unpinned and spread over both cores; `sched_getcpu()` says which.
+FreeRTOS runs them by priority, equals in turn, so their policy is `SCHED_RR`,
+with priorities 1 to 10 and those above the process's own for root.
 
 **`exit()` from any thread ends the process.** Every thread is stopped as a kill
 stops it, and the main thread tears the process down once the others have left.
@@ -219,7 +220,9 @@ The main thread's `pthread_exit` leaves the process to its threads, ending with 
 after the last, as on Linux.
 
 **User stacks grow** into an 8 MB reservation (Linux's `ulimit -s`), with an
-unmapped guard page below; a fault in the guard is SIGSEGV.
+unmapped guard page below; a fault in the guard is SIGSEGV. A thread's is an
+anonymous mapping `libespix` makes, unmapped when it is joined, or by the thread
+itself as it ends when nobody will.
 
 **Futexes** (`FUTEX`, wait and wake) are private to the process: its own list of
 waiters, under its lock. A waker notifies while holding that lock, so the waiter
@@ -251,12 +254,13 @@ an interrupt.
 | running in U on the other core | at once, by a cross-core yield: 42 µs from `kill` to the handler (`uapp sigasync`) |
 | inside a syscall | on the way back to U; a blocking call a caught signal ends returns `EINTR`, or restarts under `SA_RESTART` |
 
-- **A handler** gets a frame pushed onto the stack it was running on
-  (`struct espix_sigframe`): the `siginfo_t`, the mask to go back to, pc, x1-x31,
-  f0-f31 and `fcsr`. It is entered with the signal in `a0`, the `siginfo_t` in
-  `a1`, the frame in `a2` and `ra` at libespix's restorer, whose `SIGRETURN` puts
-  everything back. `SA_SIGINFO`, `SA_RESTART`, `SA_RESETHAND` and `SA_NODEFER`
-  work; reads and writes restart, sleeps and futex waits return `EINTR`.
+- **A handler** gets Linux's `struct rt_sigframe` pushed onto the stack it was
+  running on: the `siginfo_t`, then a `ucontext_t` with the mask to go back to,
+  pc, x1-x31, f0-f31 and `fcsr`. It is entered with the signal in `a0`, the
+  `siginfo_t` in `a1`, the `ucontext_t` in `a2`, and in `ra` a pc that is never
+  mapped, whose fault puts everything back: Linux returns to its vDSO there.
+  `SA_SIGINFO`, `SA_RESTART`, `SA_RESETHAND` and `SA_NODEFER` work; reads and
+  writes restart, sleeps and futex waits return `EINTR`.
 - **Actions are the process's, masks each thread's.** A process's signal goes to
   one thread that does not block it: the first back to U, or the first blocking
   call to claim it. `raise()` and a fault go to the calling thread.
@@ -353,15 +357,17 @@ umode: frame_alloc(fill): no frame: chunks 42, free frames 0, psram 259/70 KiB, 
 ### Syscalls
 
 **A number in `a7`, arguments in `a0`-`a5`, the result in `a0`**, negative errno
-on failure, like Linux. A call Linux has with the same arguments and meaning
-takes Linux's rv32 number (`read` 63, `mmap2` 222, `futex_time64` 422); the rest
-are espix's own, from 2048: calls rv32 Linux has only under other arguments
-(`open`, `stat`, the signal calls) and espix's own (the screen, sound).
+on failure: Linux's rv32 calls, by its numbers, with its arguments, values and
+structures (`read` 63, `statx` 291, `futex_time64` 422). From 2048 are espix's
+own, for what Linux has no call for (the screen, sound) or does in libc (name
+lookup, the user database).
 
-- **Structs are espix's and fixed-width**; flag and errno values are picolibc's.
-  Socket options, flags and sockaddrs are lwIP's, and poll's IDF's: the kernel
-  passes them to lwIP unchanged, `user/include` mirrors them, and `umode_net.c`
-  asserts each at build time.
+- **The kernel keeps its own values, and converts.** errno, open flags and clocks
+  are the toolchain libc's in the kernel, poll's bits and `termios` IDF's, and
+  sockets lwIP's; `linux_abi.c` has the tables. errno is converted once, as a call
+  returns, and the rest where each call reads or writes it. Signals need no
+  table: the kernel numbers them as Linux does (`espix_kernel/include/signal.h`).
+- **`testapp linuxabi` checks it**, with raw calls and Linux's literal numbers.
 - **The list is `include/espix_syscall.h`**, two X-macros (Linux's numbers,
   espix's own) that the kernel's dispatch and `libespix`'s numbers come from.
   `tools/syscalls.py` checks each Linux number on every build and keeps the table
@@ -398,7 +404,7 @@ reference, so a handle one thread frees goes when another's call on it returns,
 and what a process holds when it ends or execs is freed then.
 
 - **A surface's pixels are lent to the app.** The kernel allocates them
-  page-aligned in PSRAM, zeroed, and maps them whole below `0x6C000000` with
+  page-aligned in PSRAM, zeroed, and maps them whole below `0x7B000000` with
   their PTEs marked lent (a software bit), so the table never frees them. The app
   draws where the PPA reads, and a present is one syscall. Freed, the surface is
   unmapped at once and released when no kernel call or window holds it.
@@ -465,12 +471,14 @@ own syscalls. The kernel's libc cannot be shared: its state (stdio, `errno`,
   `ecall` wrappers; stdin, stdout and stderr on fds 0-2; TLS through `tp`, `errno`
   in it;
 - POSIX threads, on the kernel's threads and futexes;
-- signals: `sigaction`, masks, `alarm`, `setitimer`, and the restorer;
+- signals: `sigaction`, masks, `alarm` and `setitimer`;
 - sockets, `poll` and `select` (over `poll`), name lookup, `getifaddrs`, the user
   and group database, `getrandom`, and `syslog` into the kernel log;
 - processes: `fork` (with `pthread_atfork` and libc's lock held across it),
   `vfork`, the `exec` family with a `PATH` search, `wait`, pipes, sessions and
   groups, `umask`, and weak `posix_spawn`, `system`, `popen` and `daemon`;
+- Linux's values in picolibc's headers (`tools/picolibc-linux-abi.patch`: errno,
+  `fcntl.h`, `signal.h`, clocks), and glibc's words for each error;
 - headers picolibc lacks (`sys/socket.h`, `netinet/in.h`, `netdb.h`,
   `semaphore.h`...), and in `user/include/common` the ones M-mode apps get too
   (`syslog.h`, `ifaddrs.h`, `dlfcn.h`, `poll.h`).
@@ -629,12 +637,13 @@ on a task of its own, its `_exit` ends it, and either way the parent resumes at
 the `setjmp` with the child's pid. `mosquitto -d` fails with "Error in fork:
 Function not implemented", as on a Linux without an MMU.
 
-**Threads and signals are an M-mode app's**: IDF's pthreads behind the ABI, and
-handlers run when the app calls in, which every syscall's return is. A syscall
-runs on the calling thread's own stack, so a thread gets 16 KB in PSRAM unless
-the app asks for a size, and a size it asks for gets 8 KB more. A kill the app
-does not answer ends it at its next syscall, as SIGKILL would, rather than by
-deleting its task.
+**Threads are IDF's pthreads** behind the ABI, with their errors and clocks made
+Linux's. **Signals are the same calls as in U-mode**, but a handler runs when the
+app calls in, which every syscall's return is, in place on the calling thread's
+stack, and with no `ucontext_t`. A syscall runs on the calling thread's own stack
+too, so a thread gets 16 KB in PSRAM unless the app asks for a size, and a size it
+asks for gets 8 KB more. A kill the app does not answer ends it at its next
+syscall, as SIGKILL would, rather than by deleting its task.
 
 **The main stack is one block, sized when the app is linked**, as FDPIC's loader
 sizes it from `PT_GNU_STACK`. `-Wl,-z,stack-size=N` asks for N bytes; less, or
@@ -645,6 +654,7 @@ profile reports with the block's owner (`crash heap` shows one), and a process
 that exits with less than 512 bytes of its stack unused is named in `dmesg`.
 
 **An IDF-built app** (`project_elf`, neopixel) links the same libc through
-`cmake/espix-app.cmake`, on the S3 only. IDF's socket headers inline `socket()`
-and the rest to lwIP's names, which libespix answers with the process's own
-sockets.
+`cmake/espix-app.cmake`, on the S3 only, and compiles with that libc's headers.
+IDF's socket headers inline `socket()` and the rest to lwIP's names, with lwIP's
+values; libespix answers those names with the process's own sockets, and
+converts.

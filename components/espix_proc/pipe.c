@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
+#include <sys/poll.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 
@@ -411,6 +412,21 @@ static bool ready_locked(const pipe_t *p, int local)
 {
     return (local & 1) ? (PIPE_SIZE - used_locked(p) >= PIPE_ATOMIC || p->ends[0] == 0)
                        : (used_locked(p) > 0 || p->ends[1] == 0);
+}
+
+short espix_pipe_events(int fd)
+{
+    const int local = local_of(fd);
+    pipe_t *const p = by_local(local);
+    if (p == NULL) {
+        return POLLNVAL;
+    }
+    xSemaphoreTake(p->lock, portMAX_DELAY);
+    const bool gone = p->ends[!(local & 1)] == 0;
+    const short ev = (local & 1) ? (ready_locked(p, local) ? POLLOUT : 0) | (gone ? POLLERR : 0)
+                                 : ((used_locked(p) > 0) ? POLLIN | POLLRDNORM : 0) | (gone ? POLLHUP : 0);
+    xSemaphoreGive(p->lock);
+    return ev;
 }
 
 static esp_err_t vfs_start_select(int nfds, fd_set *rd, fd_set *wr, fd_set *er, esp_vfs_select_sem_t sem,

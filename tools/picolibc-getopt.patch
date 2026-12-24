@@ -1,0 +1,88 @@
+diff --git a/newlib/libc/stdlib/getopt.c b/newlib/libc/stdlib/getopt.c
+index fcde770..a257948 100644
+--- a/newlib/libc/stdlib/getopt.c
++++ b/newlib/libc/stdlib/getopt.c
+@@ -151,8 +151,9 @@ permute (char *const argv[], int len1, int len2)
+ static int
+ is_option (char *argv_element, int only)
+ {
++  /* A lone "-" is an operand, POSIX's name for stdin, not an option. */
+   return ((argv_element == 0)
+-	  || (argv_element[0] == '-') || (only && argv_element[0] == '+'));
++	  || (argv_element[0] == '-' && argv_element[1] != '\0') || (only && argv_element[0] == '+'));
+ }
+ 
+ /* read_globals: read the values from the globals into a getopt_data 
+@@ -352,21 +353,22 @@ getopt_internal (int argc, char *const argv[], const char *shortopts,
+       cp = strchr (shortopts, argv[data->optind][data->optwhere]);
+       if (cp == 0)
+ 	{
+-	  /* couldn't find option in shortopts */
+-	  if (data->opterr)
++	  /* couldn't find option in shortopts; a leading colon asks for silence */
++	  if (data->opterr && !initial_colon)
+ 	    {
+ 	      fputs (argv[0], stderr);
+-	      fputs (": invalid option -- `-", stderr);
++	      fputs (": invalid option -- '", stderr);
+ 	      fputc (argv[data->optind][data->optwhere], stderr);
+ 	      fputs ("'\n", stderr);
+ 	    }
++	  data->optopt = argv[data->optind][data->optwhere];
+ 	  data->optwhere++;
+ 	  if (argv[data->optind][data->optwhere] == '\0')
+ 	    {
+ 	      data->optind++;
+ 	      data->optwhere = 1;
+ 	    }
+-	  return (data->optopt = '?');
++	  return '?';
+ 	}
+       has_arg = ((cp[1] == ':')
+ 		 ? ((cp[2] == ':') ? OPTIONAL_ARG : REQUIRED_ARG) : NO_ARG);
+@@ -379,13 +381,13 @@ getopt_internal (int argc, char *const argv[], const char *shortopts,
+   switch (has_arg)
+     {
+     case OPTIONAL_ARG:
+-      if (*possible_arg == '=')
++      if (longopt_match >= 0 && *possible_arg == '=')
+ 	possible_arg++;
+       data->optarg = (*possible_arg != '\0') ? possible_arg : 0;
+       data->optwhere = 1;
+       break;
+     case REQUIRED_ARG:
+-      if (*possible_arg == '=')
++      if (longopt_match >= 0 && *possible_arg == '=')
+ 	possible_arg++;
+       if (*possible_arg != '\0')
+ 	{
+@@ -394,23 +396,23 @@ getopt_internal (int argc, char *const argv[], const char *shortopts,
+ 	}
+       else if (data->optind + 1 >= argc)
+ 	{
+-	  if (data->opterr)
++	  if (data->opterr && !initial_colon)
+ 	    {
+ 	      fputs (argv[0], stderr);
+-	      fputs (": argument required for option `-", stderr);
+ 	      if (longopt_match >= 0)
+ 		{
+-		  fputc ('-', stderr);
++		  fputs (": option '--", stderr);
+ 		  fputs (longopts[longopt_match].name, stderr);
+-		  data->optopt = initial_colon ? ':' : '\?';
++		  fputs ("' requires an argument\n", stderr);
+ 		}
+ 	      else
+ 		{
++		  fputs (": option requires an argument -- '", stderr);
+ 		  fputc (*cp, stderr);
+-		  data->optopt = *cp;
++		  fputs ("'\n", stderr);
+ 		}
+-	      fputs ("'\n", stderr);
+ 	    }
++	  data->optopt = (longopt_match >= 0) ? 0 : *cp;
+ 	  data->optind++;
+ 	  return initial_colon ? ':' : '\?';
+ 	}

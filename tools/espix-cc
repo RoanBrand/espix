@@ -83,8 +83,8 @@ else
             -fno-builtin-memcpy -fno-builtin-memset -fno-builtin-bzero
             -DESPIX_NOMMU_APP=1 "${posix[@]}" "${incs[@]}")
     lib="$root/user/build-$target"
-    # The kernel's: the allocator, threads, signals, the screen and audio; and the S31's start record.
-    skip=(start.c malloc.c pthread.c signal.c gfx.c audio.c tls.c dl.c)
+    # The kernel's: the allocator, threads, the screen and audio; and the S31's start record.
+    skip=(start.c malloc.c pthread.c gfx.c audio.c tls.c dl.c)
 fi
 
 # libespix.a (and crt0.o for the S31), rebuilt when a source is newer; built aside and moved in, so parallel callers never see half.

@@ -1,43 +1,10 @@
 /*
- * POSIX signals for loadable apps.
+ * Signals and sleeps for an app without an MMU, behind the system calls (umode_sys.c); a U-mode
+ * app's are umode_sig.c's, and sending, sleeping and the interval timer are the same for both.
  *
- * Two jobs. The first is the signal API itself -- signal(), sigaction(),
- * kill(), raise(), getpid(), pause(), sigprocmask(), sigpending(). None of that
- * exists on this platform: ESP-IDF ships the signal *vocabulary* and no
- * machinery at all. <signal.h> declares the lot, the toolchain defines almost
- * none of it (libc's signal.o holds a single unused variable), kill() resolves
- * to a stub returning ENOSYS, and raise() resolves to one that calls abort().
- * IDF's pthread has no pthread_kill, and its pthread_sigmask is a no-op that
- * returns success while doing nothing. FreeRTOS-Plus-POSIX, vendored as
- * components/rt, is the message-queue slice only; upstream never implemented
- * signals either. So this is written from scratch, and because that namespace
- * is unclaimed it can be written under the real names rather than as an
- * espix_signal_* dialect: an app registers a handler the ordinary Unix way.
- *
- * The second job is the delivery points. A handler here runs in the app's own
- * task, synchronously, at a point where the app has called into espix -- and
- * then returns, and execution carries on where it was. That last part is what
- * makes it feel like Unix. What it is not is asynchronous: a real kernel
- * interrupts the thread at an arbitrary instruction and builds a signal frame
- * on its stack, and doing that here would mean rewriting a FreeRTOS task's
- * saved program counter on windowed-register Xtensa.
- *
- * The honest limit of that trade: a pure compute loop which never calls into
- * espix has no delivery point and never sees a signal. espix_sigcheck() is
- * exported for exactly that app, and SIGKILL is the answer when it is somebody
- * else's binary.
- *
- * Why a resolver and not just another symbol table: sleep() and usleep() are
- * also published as plain libc, and the resolver is searched before every
- * table, so the interruptible versions here are the ones an app gets.
- *
- * Note that every function here is prefixed and mapped to its POSIX name by
- * that resolver, rather than being *named* signal() and kill(). The names
- * espix could safely define are not the same set as the names apps need:
- * sleep() and usleep() are real functions in the firmware already, and getpid()
- * and raise() are force-linked by esp_libc with -u, so defining any of those
- * would be a duplicate symbol. Prefixing all of them keeps one rule instead of
- * four exceptions.
+ * IDF has the signal vocabulary and no machinery, so this is from scratch. A handler here runs in
+ * the app's own task, in place, at a delivery point: where the app has called into the kernel. It is
+ * not asynchronous: a loop that never makes a call never sees a signal, and SIGKILL is the answer.
  */
 
 #include <errno.h>
@@ -58,7 +25,11 @@
 #include "esp_timer.h"
 
 #include "espix_kernel.h"
-#include "espix_proc_priv.h"
+#include "espix_posix.h"
+#include "linux_abi.h"
+#if CONFIG_ESPIX_UMODE
+#include "espix_umode.h"
+#endif
 
 #define TAG "abi"
 
@@ -107,61 +78,46 @@ static bool catchable(int sig)
     return bit != 0 && (bit & ESPIX_SIG_UNCATCHABLE) == 0;
 }
 
-static void (*espix_abi_signal(int sig, void (*handler)(int)))(int)
+static bool in_user_mode(const espix_um_thread_t *t)
 {
-    espix_proc_slot_t *slot = espix_proc_self();
-
-    if (slot == NULL || !catchable(sig)) {
-        errno = EINVAL;
-        return SIG_ERR;
-    }
-
-    espix_sigact_t *tab = action_table(slot);
-    if (tab == NULL) {
-        errno = ENOMEM;
-        return SIG_ERR;
-    }
-
-    void (*prev)(int) = tab[sig].handler;
-    tab[sig] = (espix_sigact_t){ .handler = handler, .flags = SA_RESTART };    /* as glibc's signal() */
-    return prev;
+    return t->proc->as != NULL;
 }
 
 /*
  * sa_mask, SA_NODEFER, SA_RESETHAND and SA_SIGINFO are honoured around the
- * handler (run_handler() in proc.c), and SA_RESTART by waitpid(): the other
- * calls a signal ends here are sleeps and select(), which POSIX never restarts.
+ * handler (run_handler() in proc.c), and SA_RESTART by a wait for a child: the other
+ * calls a signal ends here are sleeps and polls, which POSIX never restarts.
  */
-static int espix_abi_sigaction(int sig, const struct sigaction *act,
-                               struct sigaction *old)
+int32_t espix_sig_action(espix_um_thread_t *t, int sig, const espix_sigact_t *act, espix_sigact_t *old)
 {
-    espix_proc_slot_t *slot = espix_proc_self();
-
-    if (slot == NULL || !catchable(sig)) {
-        errno = EINVAL;
-        return -1;
+#if CONFIG_ESPIX_UMODE
+    if (in_user_mode(t)) {
+        return espix_um_sigaction(t, sig, act, old);
     }
-
-    espix_sigact_t *tab = action_table(slot);
+#endif
+    if (espix_sigbit(sig) == 0 || (act != NULL && !catchable(sig))) {
+        return -EINVAL;
+    }
+    espix_sigact_t *const tab = action_table(t->slot);
     if (tab == NULL) {
-        errno = ENOMEM;
-        return -1;
+        return -ENOMEM;
     }
-
-    /* Read first: act and old may be one variable. */
-    const struct sigaction want = (act != NULL) ? *act : (struct sigaction){ 0 };
-    if (old != NULL) {
-        memset(old, 0, sizeof(*old));
-        old->sa_handler = tab[sig].handler;
-        old->sa_mask    = (sigset_t)tab[sig].mask;
-        old->sa_flags   = tab[sig].flags;
-    }
+    *old = tab[sig];
     if (act != NULL) {
-        tab[sig] = (espix_sigact_t){ .handler = want.sa_handler,
-                                     .mask    = (uint32_t)want.sa_mask & ~ESPIX_SIG_UNCATCHABLE,
-                                     .flags   = want.sa_flags };
+        tab[sig] = *act;
+        tab[sig].mask &= ~ESPIX_SIG_UNCATCHABLE;
     }
     return 0;
+}
+
+/* A fault's code is 1 for every signal one raises: SEGV_MAPERR, BUS_ADRALN, ILL_ILLOPC, FPE_INTDIV, TRAP_BRKPT. */
+struct espix_siginfo espix_siginfo_of(int sig, bool fault, uint32_t addr)
+{
+    struct espix_siginfo in = { .signo = sig, .code = fault ? 1 : LX_SI_USER };
+    if (fault) {
+        in.addr = addr;
+    }
+    return in;
 }
 
 /* -------------------------------------------------------------------- sending */
@@ -240,22 +196,12 @@ int espix_abi_kill(pid_t pid, int sig)
     return 0;
 }
 
-static int espix_abi_killpg(pid_t pgrp, int sig)
-{
-    return (pgrp <= 0) ? (errno = EINVAL, -1) : kill_group((espix_pid_t)pgrp, sig);
-}
-
 /* Its shell, or 0 when espix started it itself. */
 pid_t espix_abi_getppid(void)
 {
     const espix_proc_slot_t *const slot = espix_proc_self();
     return (slot != NULL && slot->info.ppid != ESPIX_PID_NONE)
                ? (pid_t)slot->info.ppid : 0;
-}
-
-pid_t espix_abi_getpgrp(void)
-{
-    return (pid_t)self_pgid();
 }
 
 pid_t espix_abi_getsid(pid_t pid)
@@ -280,137 +226,49 @@ pid_t espix_abi_getpid(void)
     return (slot != NULL) ? (pid_t)slot->info.pid : 0;
 }
 
-static int espix_abi_raise(int sig)
-{
-    espix_proc_slot_t *slot = espix_proc_self();
-
-    if (slot == NULL) {
-        errno = EPERM;
-        return -1;
-    }
-
-    const int rc = espix_abi_kill((pid_t)slot->info.pid, sig);
-
-    /* POSIX requires the signal be delivered before raise() returns. Nothing
-     * else would: signalling yourself cannot wake you, since you are running. */
-    if (rc == 0) {
-        (void)espix_sigcheck_mask();
-    }
-    return rc;
-}
-
 /* --------------------------------------------------------------------- masks */
 
-static int espix_abi_sigprocmask(int how, const sigset_t *set, sigset_t *old)
+/* The mask a thread's calls change: its own in U-mode; without an MMU the process's, which its threads share. */
+static volatile uint32_t *mask_of(espix_um_thread_t *t)
 {
-    espix_proc_slot_t *slot = espix_proc_self();
+    return in_user_mode(t) ? &t->sig_blocked : &t->slot->sig_blocked;
+}
 
-    if (slot == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-
-    /* SIGKILL and SIGSTOP cannot be blocked, and POSIX says to ignore the
-     * attempt rather than fail it. Read first: set and old may be one variable. */
-    const uint32_t v = (set != NULL) ? (uint32_t)*set & ~ESPIX_SIG_UNCATCHABLE : 0;
-
-    if (old != NULL) {
-        *old = (sigset_t)slot->sig_blocked;
-    }
+/* SIGKILL and SIGSTOP cannot be blocked, and POSIX says to ignore the attempt rather than fail it. */
+int32_t espix_sig_procmask(espix_um_thread_t *t, int how, const uint32_t *set, uint32_t *old)
+{
+    volatile uint32_t *const m = mask_of(t);
+    const uint32_t v = (set != NULL) ? *set & ~ESPIX_SIG_UNCATCHABLE : 0;
+    *old = *m;
     if (set == NULL) {
         return 0;
     }
-
     switch (how) {
-    case SIG_BLOCK:   slot->sig_blocked |= v;  break;
-    case SIG_UNBLOCK: slot->sig_blocked &= ~v; break;
-    case SIG_SETMASK: slot->sig_blocked  = v;  break;
-    default:
-        errno = EINVAL;
-        return -1;
+    case SIG_BLOCK:   *m |= v;  break;
+    case SIG_UNBLOCK: *m &= ~v; break;
+    case SIG_SETMASK: *m  = v;  break;
+    default:          return -EINVAL;
     }
     return 0;
 }
 
-/* The process's mask: an M-mode app's threads share one. */
-static int espix_abi_pthread_sigmask(int how, const sigset_t *set, sigset_t *old)
+uint32_t espix_sig_pending(espix_um_thread_t *t)
 {
-    return (espix_abi_sigprocmask(how, set, old) == 0) ? 0 : errno;
-}
-
-static int espix_abi_sigpending(sigset_t *set)
-{
-    espix_proc_slot_t *slot = espix_proc_self();
-
-    if (slot == NULL || set == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-    *set = (sigset_t)slot->sig_pending;
-    return 0;
+    return (t->sig_pending | t->slot->sig_pending) & *mask_of(t);
 }
 
 /* ------------------------------------------------------- interruptible sleeps */
 
 /*
- * The point of interposing these.
- *
- * espix_proc_signal() notifies the target on ESPIX_NOTIFY_SIG_IDX, and these
- * wait on it. Without that a process sitting in sleep(60) would not reach a
+ * espix_proc_signal() notifies the target on ESPIX_NOTIFY_SIG_IDX, and this
+ * waits on it. Without that a process sitting in sleep(60) would not reach a
  * delivery point for a minute -- long past the grace period, so it would be
  * deleted mid-sleep with its handler never run and its cleanup never done.
  *
- * The return values follow POSIX: sleep() reports the seconds it did not sleep,
- * nanosleep() fails with EINTR and fills in the remainder. An app whose handler
- * only sets a flag depends on that -- if the sleep silently resumed, the flag
- * would go unread until it expired.
+ * It fails with EINTR and fills in the remainder. An app whose handler only sets
+ * a flag depends on that -- if the sleep silently resumed, the flag would go
+ * unread until it expired.
  */
-static unsigned espix_abi_sleep(unsigned seconds)
-{
-    const TickType_t deadline =
-        xTaskGetTickCount() + ticks_from_us((uint64_t)seconds * 1000000ULL);
-
-    for (;;) {
-        if (espix_sigcheck_mask() != 0) {
-            const int32_t left = (int32_t)(deadline - xTaskGetTickCount());
-
-            if (left <= 0) {
-                return 0;
-            }
-            return espix_sleep_secs_left(pdTICKS_TO_MS((TickType_t)left));
-        }
-
-        const int32_t left = (int32_t)(deadline - xTaskGetTickCount());
-        if (left <= 0) {
-            return 0;
-        }
-        sig_wait((TickType_t)left);
-    }
-}
-
-static int espix_abi_usleep(useconds_t usec)
-{
-    if (usec < SHORT_SLEEP_US) {
-        (void)espix_sigcheck_mask();
-        return usleep(usec);            /* the firmware's own, sub-tick aware */
-    }
-
-    const TickType_t deadline = xTaskGetTickCount() + ticks_from_us(usec);
-
-    for (;;) {
-        if (espix_sigcheck_mask() != 0) {
-            errno = EINTR;
-            return -1;
-        }
-
-        const int32_t left = (int32_t)(deadline - xTaskGetTickCount());
-        if (left <= 0) {
-            return 0;
-        }
-        sig_wait((TickType_t)left);
-    }
-}
-
 int espix_abi_nanosleep(const struct timespec *req, struct timespec *rem)
 {
     if (req == NULL || req->tv_nsec < 0 || req->tv_nsec >= 1000000000L ||
@@ -422,13 +280,7 @@ int espix_abi_nanosleep(const struct timespec *req, struct timespec *rem)
     const uint64_t us = (uint64_t)req->tv_sec * 1000000ULL +
                         (uint64_t)req->tv_nsec / 1000ULL;
 
-    /*
-     * Short enough not to be worth interrupting -- and delegated to usleep()
-     * rather than to nanosleep(), because ESP-IDF does not implement
-     * nanosleep() either. It is declared in <time.h> and defined nowhere, so
-     * calling it here is a link error and an app calling it would have failed
-     * to load. Publishing this is therefore how apps get nanosleep() at all.
-     */
+    /* Short enough not to be worth interrupting. */
     if (us < SHORT_SLEEP_US) {
         (void)espix_sigcheck_mask();
         if (rem != NULL) {
@@ -467,34 +319,21 @@ int espix_abi_nanosleep(const struct timespec *req, struct timespec *rem)
 }
 
 /* Wait under mask until a handler has run, then put the mask back. */
-static int espix_abi_sigsuspend(const sigset_t *mask)
+int32_t espix_sig_suspend(espix_um_thread_t *t, uint32_t mask)
 {
-    espix_proc_slot_t *slot = espix_proc_self();
-
-    if (slot == NULL || mask == NULL) {
-        errno = EINVAL;
-        return -1;
+#if CONFIG_ESPIX_UMODE
+    if (in_user_mode(t)) {
+        return espix_um_sigsuspend(t, mask);
     }
+#endif
+    espix_proc_slot_t *const slot = t->slot;
     const uint32_t saved = slot->sig_blocked;
-    slot->sig_blocked = (uint32_t)*mask & ~ESPIX_SIG_UNCATCHABLE;
+    slot->sig_blocked = mask & ~ESPIX_SIG_UNCATCHABLE;
     while (espix_sigcheck_mask() == 0) {
         sig_wait(portMAX_DELAY);
     }
     slot->sig_blocked = saved;
-    errno = EINTR;
-    return -1;
-}
-
-static int espix_abi_pause(void)
-{
-    for (;;) {
-        if (espix_sigcheck_mask() != 0) {
-            errno = EINTR;
-            return -1;         /* pause() has no success case */
-        }
-
-        sig_wait(portMAX_DELAY);
-    }
+    return -EINTR;
 }
 
 /*
@@ -593,26 +432,6 @@ static int64_t alarm_left_us(const espix_proc_slot_t *slot)
     return (left > 0) ? left : 0;
 }
 
-unsigned espix_abi_alarm(unsigned seconds)
-{
-    espix_proc_slot_t *slot = espix_proc_self();
-    if (slot == NULL) {
-        errno = EINVAL;                 /* not an espix process */
-        return 0;
-    }
-
-    /* POSIX: the seconds remaining on the previous alarm, rounded up. */
-    const int64_t left = alarm_left_us(slot);
-    const unsigned remaining =
-        (left > 0) ? (unsigned)((left + 999999) / 1000000) : 0;
-
-    if (!alarm_arm(slot, (int64_t)seconds * 1000000, 0)) {
-        errno = ENOMEM;
-        return 0;
-    }
-    return remaining;
-}
-
 int espix_abi_setitimer(int which, const struct itimerval *newv,
                         struct itimerval *oldv)
 {
@@ -655,47 +474,11 @@ int espix_abi_setitimer(int which, const struct itimerval *newv,
     return 0;
 }
 
+/* The rest of the signal API is libespix's, over the system calls. */
 static const abi_sym_t s_signal_syms[] = {
-    /* Dispositions. */
-    ABI_SYM("signal",      espix_abi_signal),
-    ABI_SYM("sigaction",   espix_abi_sigaction),
-
-    /* Sending. getpid() and raise() are here because an app cannot reach the
-     * firmware's own -- those resolve to ENOSYS and abort() respectively. */
-    ABI_SYM("kill",        espix_abi_kill),
-    ABI_SYM("raise",       espix_abi_raise),
-    ABI_SYM("getpid",      espix_abi_getpid),
-    ABI_SYM("getppid",     espix_abi_getppid),
-    ABI_SYM("getpgrp",     espix_abi_getpgrp),
-    ABI_SYM("getsid",      espix_abi_getsid),
-    ABI_SYM("killpg",      espix_abi_killpg),
-
-    /* The timer signal. There is no other source of SIGALRM, so without these
-     * an app cannot interrupt its own sleep() on a deadline. */
-    ABI_SYM("alarm",       espix_abi_alarm),
-    ABI_SYM("setitimer",   espix_abi_setitimer),
-
-    /* Masks. sigemptyset and friends are macros in <signal.h>, so an app gets
-     * them at compile time and there is nothing to publish. */
-    ABI_SYM("sigprocmask", espix_abi_sigprocmask),
-    ABI_SYM("pthread_sigmask", espix_abi_pthread_sigmask),
-    ABI_SYM("sigpending",  espix_abi_sigpending),
-    ABI_SYM("sigsuspend",  espix_abi_sigsuspend),
-
-    /*
-     * The delivery points. These shadow the loader's own libc entries, which is
-     * the entire reason this is a resolver: an app's sleep() has to be one that
-     * a signal can cut short.
-     */
-    ABI_SYM("sleep",       espix_abi_sleep),
-    ABI_SYM("usleep",      espix_abi_usleep),
-    ABI_SYM("nanosleep",   espix_abi_nanosleep),
-    ABI_SYM("pause",       espix_abi_pause),
     ABI_SYM("vTaskDelay",  espix_abi_vTaskDelay),
 
-    /* For an app that blocks on nothing and would otherwise never be reachable.
-     * espix_app_stopping() is published by abi_cxx.cpp and is the older, simpler
-     * form of the same question. */
+    /* A delivery point for an app that blocks on nothing and would otherwise never be reachable. */
     ABI_SYM("espix_sigcheck", espix_sigcheck),
 };
 
@@ -704,5 +487,5 @@ void espix_proc_abi_signal_register(void)
     espix_abi_resolver_add(s_signal_syms,
                            sizeof(s_signal_syms) / sizeof(s_signal_syms[0]));
 
-    espix_klog(ESPIX_KLOG_DEBUG, TAG, "signal syscalls published to apps");
+    espix_klog(ESPIX_KLOG_DEBUG, TAG, "delivery points published to apps");
 }

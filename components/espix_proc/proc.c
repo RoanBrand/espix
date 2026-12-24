@@ -1202,24 +1202,19 @@ size_t espix_proc_stop_all(int64_t deadline_us)
 /* What a hangup waits, past the grace, for a process it may only ask to stop. */
 #define HANGUP_STOP_MS 10000
 
-/*
- * Names without the "SIG", indexed by signal number, for `kill -l` and the
- * name form of `kill -TERM`. Indexed by the <signal.h> macro rather than a
- * literal, so this stays correct if the numbering ever moves under us -- which
- * is not hypothetical, since these are the BSD numbers and not Linux's.
- */
+/* Names without the "SIG", by number, for `kill -l` and the name form of `kill -TERM`. */
 static const char *const s_signames[NSIG] = {
     [SIGHUP] = "HUP",   [SIGINT] = "INT",    [SIGQUIT] = "QUIT",
     [SIGILL] = "ILL",   [SIGTRAP] = "TRAP",  [SIGABRT] = "ABRT",
-    [SIGEMT] = "EMT",   [SIGFPE] = "FPE",    [SIGKILL] = "KILL",
-    [SIGBUS] = "BUS",   [SIGSEGV] = "SEGV",  [SIGSYS] = "SYS",
+    [SIGBUS] = "BUS",   [SIGFPE] = "FPE",    [SIGKILL] = "KILL",
+    [SIGUSR1] = "USR1", [SIGSEGV] = "SEGV",  [SIGUSR2] = "USR2",
     [SIGPIPE] = "PIPE", [SIGALRM] = "ALRM",  [SIGTERM] = "TERM",
-    [SIGURG] = "URG",   [SIGSTOP] = "STOP",  [SIGTSTP] = "TSTP",
-    [SIGCONT] = "CONT", [SIGCHLD] = "CHLD",  [SIGTTIN] = "TTIN",
-    [SIGTTOU] = "TTOU", [SIGIO] = "IO",      [SIGXCPU] = "XCPU",
+    [SIGSTKFLT] = "STKFLT", [SIGCHLD] = "CHLD", [SIGCONT] = "CONT",
+    [SIGSTOP] = "STOP", [SIGTSTP] = "TSTP",  [SIGTTIN] = "TTIN",
+    [SIGTTOU] = "TTOU", [SIGURG] = "URG",    [SIGXCPU] = "XCPU",
     [SIGXFSZ] = "XFSZ", [SIGVTALRM] = "VTALRM", [SIGPROF] = "PROF",
-    [SIGWINCH] = "WINCH", [SIGLOST] = "LOST", [SIGUSR1] = "USR1",
-    [SIGUSR2] = "USR2",
+    [SIGWINCH] = "WINCH", [SIGIO] = "IO",    [SIGPWR] = "PWR",
+    [SIGSYS] = "SYS",
 };
 
 const char *espix_signal_name(int sig)
@@ -1341,8 +1336,8 @@ static void run_handler_at(espix_proc_slot_t *slot, int sig, const espix_sigact_
     slot->sig_blocked = (saved | act->mask | ((act->flags & SA_NODEFER) ? 0 : espix_sigbit(sig))) &
                         ~ESPIX_SIG_UNCATCHABLE;
     if (act->flags & SA_SIGINFO) {
-        siginfo_t info = { .si_signo = sig, .si_code = addr ? 0 : SI_USER, .si_addr = addr };
-        ((void (*)(int, siginfo_t *, void *))(void *)act->handler)(sig, &info, NULL);
+        struct espix_siginfo info = espix_siginfo_of(sig, addr != NULL, (uint32_t)(uintptr_t)addr);
+        ((void (*)(int, struct espix_siginfo *, void *))(void *)act->handler)(sig, &info, NULL);
     } else {
         act->handler(sig);      /* app code; no lock held, by design */
     }

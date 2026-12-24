@@ -16,10 +16,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "espix_gai.h"
 #include "sys.h"
 
-_Static_assert(sizeof(struct sockaddr_storage) == sizeof(((struct espix_addrinfo *)0)->addr), "a whole sockaddr");
+_Static_assert(sizeof(struct sockaddr_in6) == sizeof(((struct espix_addrinfo *)0)->addr), "a whole sockaddr");
 
 int socket(int domain, int type, int protocol)
 {
@@ -111,7 +110,8 @@ int ioctl(int fd, unsigned long req, ...)
 
 int poll(struct pollfd *fds, nfds_t nfds, int timeout)
 {
-    return (int)espix_ret(espix_sys3(ESPIX_SYS_POLL, fds, nfds, timeout));
+    const struct espix_timespec ts = { .sec = timeout / 1000, .nsec = timeout % 1000 * 1000000 };
+    return (int)espix_ret(espix_sys5(ESPIX_SYS_PPOLL, fds, nfds, (timeout >= 0) ? &ts : NULL, NULL, 0));
 }
 
 /* Over poll. exceptfds is left empty: nothing here raises an exceptional condition. */
@@ -179,7 +179,15 @@ const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 
 int gethostname(char *name, size_t len)
 {
-    return (int)espix_ret(espix_sys2(ESPIX_SYS_GETHOSTNAME, name, len));
+    struct espix_utsname u;
+    if (espix_ret(espix_sys1(ESPIX_SYS_UNAME, &u)) < 0) {
+        return -1;
+    }
+    if (strlcpy(name, u.nodename, len) >= len) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    return 0;
 }
 
 ssize_t getrandom(void *buf, size_t len, unsigned int flags)
@@ -227,8 +235,8 @@ int getaddrinfo(const char *node, const char *service, const struct addrinfo *hi
     }
     const long n = espix_sys5(ESPIX_SYS_GETADDRINFO, node, service, hints ? &h : NULL, out, 8);
     if (n < 0) {
-        if (-n >= EAI_NONAME && -n <= TRY_AGAIN) {
-            return (int)-n;
+        if (n <= -ESPIX_EAI(0)) {
+            return (int)n + ESPIX_EAI(0);       /* EAI_*, negative as Linux's libcs have them */
         }
         errno = (int)-n;
         return EAI_SYSTEM;
@@ -271,7 +279,20 @@ void freeaddrinfo(struct addrinfo *res)
 
 const char *gai_strerror(int err)
 {
-    return espix_gai_strerror(err);
+    switch (err) {
+    case 0:            return "Success";
+    case EAI_BADFLAGS: return "Bad value for ai_flags";
+    case EAI_NONAME:   return "Name or service not known";
+    case EAI_AGAIN:    return "Temporary failure in name resolution";
+    case EAI_FAIL:     return "Non-recoverable failure in name resolution";
+    case EAI_FAMILY:   return "ai_family not supported";
+    case EAI_SOCKTYPE: return "ai_socktype not supported";
+    case EAI_SERVICE:  return "Servname not supported for ai_socktype";
+    case EAI_MEMORY:   return "Memory allocation failure";
+    case EAI_SYSTEM:   return "System error";
+    case EAI_OVERFLOW: return "Argument buffer overflow";
+    default:           return "Unknown error";
+    }
 }
 
 const char *hstrerror(int err)
@@ -596,6 +617,5 @@ int ppoll(struct pollfd *fds, nfds_t nfds, const struct timespec *tmo, const sig
     if (tmo != NULL) {
         ts = (struct espix_timespec){ .sec = tmo->tv_sec, .nsec = (int32_t)tmo->tv_nsec };
     }
-    const uint32_t m = (mask != NULL) ? (uint32_t)*mask : 0;
-    return (int)espix_ret(espix_sys4(ESPIX_SYS_PPOLL, fds, nfds, tmo ? &ts : NULL, mask ? &m : NULL));
+    return (int)espix_ret(espix_sys5(ESPIX_SYS_PPOLL, fds, nfds, tmo ? &ts : NULL, mask, sizeof(*mask)));
 }

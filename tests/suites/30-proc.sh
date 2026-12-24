@@ -387,6 +387,11 @@ if [ "$ESPIX_TARGET" = esp32s31 ]; then
     assert_contains "fork copies a device's descriptor" "fork holding /dev/null rc=0 errno=0" "$out"
 fi
 
+# The ABI itself: raw calls, with Linux's literal numbers for every flag, signal, errno and structure.
+out=$(dev_run "$APP linuxabi /tmp")
+assert_contains "the system calls take and give Linux's values" "as on Linux, 0 not" "$out"
+assert_not_contains "each of them" "linuxabi: FAIL" "$out"
+
 # mmap, munmap, mprotect, msync, madvise: by pages on the S31, by heap blocks without an MMU.
 assert_contains "the mapping calls keep their contract" "mmap ok" "$(dev_run "$APP mmap /tmp")"
 assert_contains "exec keeps the process, its plain descriptors and ignored signals" \

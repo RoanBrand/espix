@@ -51,14 +51,10 @@ typedef struct {
     uint64_t off;       /* R_FILE: the file offset at start */
 } region_t;
 
-/* Lent memory and mmap live between the heap's limit and the libraries' window, under the thread stacks. */
+/* Lent memory and mmap live between the heap's limit and the libraries' window, under the main stack. */
 #define MAP_LOW  ESPIX_UM_BRK_MAX
-
-#define TSTACK_SPAN ESPIX_UM_STACK_MAX
-#define TSTACK_HIGH (ESPIX_UM_STACK_TOP - ESPIX_UM_STACK_MAX)
-#define TSTACK_LOW  (TSTACK_HIGH - ESPIX_UM_TSTACKS * TSTACK_SPAN)
-#define MAP_HIGH    ESPIX_UM_LIB_LOW
-_Static_assert(ESPIX_UM_LIB_HIGH <= TSTACK_LOW, "the libraries' window overlaps the thread stacks");
+#define MAP_HIGH ESPIX_UM_LIB_LOW
+_Static_assert(ESPIX_UM_LIB_HIGH <= ESPIX_UM_STACK_TOP - ESPIX_UM_STACK_MAX - 4096, "the libraries' window meets the main stack");
 
 /* A frame unmapped while a kernel call still held a pointer into it; lent memory goes back by release. */
 typedef struct dead {
@@ -75,7 +71,6 @@ struct espix_um_as {
     region_t         *maps;             /* every other region, by start, disjoint */
     int               nmaps, capmaps;
     uint32_t          brk_base, brk;
-    uint32_t          tstacks;          /* thread stack spans in use, one bit each */
     uint32_t          pins;             /* kernel calls holding a pointer into a frame; atomic */
     dead_t           *dead;             /* freed when the last pin goes */
     uint32_t         *pages;            /* resident, the zero frame and lent memory aside; the slot's */
@@ -655,14 +650,6 @@ static bool reserved(const espix_um_as_t *as, uint32_t va, region_t *out)
         *out = as->maps[i];
         return out->kind != R_LENT;
     }
-    if (va >= TSTACK_LOW && va < TSTACK_HIGH) {
-        const uint32_t k   = (TSTACK_HIGH - 1 - va) / TSTACK_SPAN;
-        const uint32_t top = TSTACK_HIGH - k * TSTACK_SPAN - PG;
-        if ((as->tstacks & (1u << k)) && va < top && va >= top - TSTACK_SPAN + 2 * PG) {
-            *out = (region_t){ .flags = PTE_R | PTE_W, .kind = R_ANON, .kfd = -1 };
-            return true;
-        }
-    }
     return false;
 }
 
@@ -740,32 +727,6 @@ uint32_t espix_um_brk(espix_um_as_t *as, uint32_t want)
     const uint32_t brk = as->brk;
     xSemaphoreGive(as->lock);
     return brk;
-}
-
-uint32_t espix_um_tstack_take(espix_um_as_t *as)
-{
-    uint32_t top = 0;
-    xSemaphoreTake(as->lock, portMAX_DELAY);
-    for (uint32_t k = 0; k < ESPIX_UM_TSTACKS; k++) {
-        if (!(as->tstacks & (1u << k))) {
-            as->tstacks |= 1u << k;
-            top = TSTACK_HIGH - k * TSTACK_SPAN - PG;
-            break;
-        }
-    }
-    xSemaphoreGive(as->lock);
-    return top;
-}
-
-void espix_um_tstack_give(espix_um_as_t *as, uint32_t top)
-{
-    const uint32_t k = (TSTACK_HIGH - PG - top) / TSTACK_SPAN;
-    dead_t *dead = NULL;
-    xSemaphoreTake(as->lock, portMAX_DELAY);
-    as->tstacks &= ~(1u << k);
-    unmap_range(as, top - TSTACK_SPAN + 2 * PG, top, &dead);
-    unmapped(as, dead);
-    xSemaphoreGive(as->lock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -947,13 +908,10 @@ static uint8_t *page_of(espix_um_as_t *as, uint32_t va, uint32_t need)
     return (uint8_t *)pte_frame(*pte) + (va & (PG - 1));
 }
 
-/* Lent memory, the heap and the thread stacks are not the app's to unmap or change. */
+/* Lent memory and the heap are not the app's to unmap or change. */
 static bool map_ours(const espix_um_as_t *as, uint32_t start, uint32_t end)
 {
     if (start < as->heap.end && end > as->heap.start) {
-        return false;
-    }
-    if (start < TSTACK_HIGH && end > TSTACK_LOW) {
         return false;
     }
     for (int i = map_lower(as, start); i < as->nmaps && as->maps[i].start < end; i++) {
@@ -1191,7 +1149,6 @@ espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid)
     as->heap     = src->heap;
     as->brk_base = src->brk_base;
     as->brk      = src->brk;
-    as->tstacks  = src->tstacks;
     for (int i = 0; ok && i < src->nmaps; i++) {
         const region_t *m = &src->maps[i];
         if (m->kind == R_LENT) {

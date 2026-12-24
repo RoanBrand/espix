@@ -35,19 +35,10 @@ static void test_ticks_saturate_below_forever(void)
                                                  UINT32_MAX));
 }
 
-static void test_interrupted_sleep_never_reports_zero(void)
-{
-    TEST_ASSERT_EQUAL_UINT(1, espix_sleep_secs_left(1));
-    TEST_ASSERT_EQUAL_UINT(1, espix_sleep_secs_left(1000));
-    TEST_ASSERT_EQUAL_UINT(2, espix_sleep_secs_left(1001));
-    TEST_ASSERT_EQUAL_UINT(0, espix_sleep_secs_left(0));
-}
-
 void run_sigset_tests(void)
 {
     RUN_TEST(test_sigbit_range);
     RUN_TEST(test_stopping_bit_is_no_signal);
     RUN_TEST(test_uncatchable);
     RUN_TEST(test_ticks_saturate_below_forever);
-    RUN_TEST(test_interrupted_sleep_never_reports_zero);
 }

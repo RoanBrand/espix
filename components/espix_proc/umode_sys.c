@@ -1,7 +1,8 @@
 /*
  * The syscalls (docs/USER-MODE.md): each checks the app's pointers and descriptors,
- * then calls the function an M-mode app reaches for the same call. A U-mode app
- * makes them by ecall; an app without an address space calls espix_posix_syscall().
+ * then calls the kernel's function for it. A U-mode app makes them by ecall; an app
+ * without an address space calls espix_posix_syscall(). What crosses has Linux's
+ * values (linux_abi.h); the handlers return the kernel's errno, converted on the way out.
  */
 #include "sdkconfig.h"
 
@@ -18,6 +19,7 @@
 #include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <utime.h>
@@ -34,6 +36,7 @@
 #include "espix_syscall.h"
 #include "espix_tty.h"
 #include "espix_posix.h"
+#include "linux_abi.h"
 #include "umode_sys.h"
 
 #if CONFIG_ESPIX_UMODE
@@ -542,23 +545,19 @@ static int32_t file_at(um_call_t *c, bool out)
 static int32_t um_sys_pread(um_call_t *c)  { return file_at(c, false); }
 static int32_t um_sys_pwrite(um_call_t *c) { return file_at(c, true); }
 
-/* The absolute path the user path at uva names: from the cwd (AT_FDCWD), or a directory descriptor's. */
-static int32_t at_path(um_call_t *c, int dirfd, uint32_t uva, char *abs)
+/* The absolute path that path names: from the cwd (AT_FDCWD), or a directory descriptor's. */
+static int32_t at_resolve(um_call_t *c, int dirfd, const char *path, char *abs)
 {
-    char path[ESPIX_PATH_MAX];
-    int32_t r = path_in(c, uva, path);
-    if (r < 0) {
-        return r;
-    }
     if (path[0] == '\0') {
         return -ENOENT;
     }
     const char *from = espix_proc_cwd();
     char base[ESPIX_PATH_MAX];
-    if (path[0] != '/' && dirfd != AT_FDCWD) {
+    if (path[0] != '/' && dirfd != LX_AT_FDCWD) {
         xSemaphoreTake(c->p->lock, portMAX_DELAY);
         const espix_um_fd_t *const e = um_fd_get(c->p, (uint32_t)dirfd);
-        r = (e == NULL) ? -EBADF : (e->kind != ESPIX_UM_FD_DIR || e->dir_path == NULL) ? -ENOTDIR : 0;
+        const int32_t r = (e == NULL) ? -EBADF
+                        : (e->kind != ESPIX_UM_FD_DIR || e->dir_path == NULL) ? -ENOTDIR : 0;
         if (r == 0) {
             strlcpy(base, e->dir_path, sizeof(base));
         }
@@ -569,6 +568,13 @@ static int32_t at_path(um_call_t *c, int dirfd, uint32_t uva, char *abs)
         from = base;
     }
     return (espix_fs_resolve(from, path, abs, ESPIX_PATH_MAX) == ESP_OK) ? 0 : -ENAMETOOLONG;
+}
+
+static int32_t at_path(um_call_t *c, int dirfd, uint32_t uva, char *abs)
+{
+    char path[ESPIX_PATH_MAX];
+    const int32_t r = path_in(c, uva, path);
+    return (r < 0) ? r : at_resolve(c, dirfd, path, abs);
 }
 
 /* The descriptor /dev/stdin, /dev/stdout, /dev/stderr, /dev/fd/N or /proc/self/fd/N names, or -1 for any other path. */
@@ -591,10 +597,12 @@ static int self_fd_of(const char *path)
     return (*end == '\0' && v < ESPIX_UM_FDS) ? (int)v : -1;
 }
 
-static int32_t open_at(um_call_t *c, int dirfd, uint32_t uva, int flags, int mode)
+static int32_t um_sys_openat(um_call_t *c)
 {
+    const uint32_t flags = c->a[2];
+    const bool cloexec = (flags & LX_O_CLOEXEC) != 0;
     char path[ESPIX_PATH_MAX];
-    int32_t r = at_path(c, dirfd, uva, path);
+    int32_t r = at_path(c, (int)c->a[0], c->a[1], path);
     if (r < 0) {
         return r;
     }
@@ -602,22 +610,24 @@ static int32_t open_at(um_call_t *c, int dirfd, uint32_t uva, int flags, int mod
     const int self = self_fd_of(path);
     if (self >= 0) {
         const espix_um_fd_t *const s = um_fd_get(c->p, (uint32_t)self);
-        return (s == NULL) ? -ENOENT : fd_dup_from(c->p, s, 0, (flags & O_CLOEXEC) != 0);
+        return (s == NULL) ? -ENOENT : fd_dup_from(c->p, s, 0, cloexec);
     }
-    espix_um_fd_t e = { .cloexec = (flags & O_CLOEXEC) != 0 };
-    if (flags & O_DIRECTORY) {
+    espix_um_fd_t e = { .cloexec = cloexec };
+    if (flags & LX_O_DIRECTORY) {
         e.kind = ESPIX_UM_FD_DIR;
         e.dir  = opendir(path);
         if (e.dir == NULL) {
-            return -errno;
+            const int err = errno;
+            struct stat st;
+            return (stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) ? -ENOTDIR : -err;
         }
         e.dir_path = strdup(path);
     } else {
-        const int kfd = open(path, flags & ~(O_CLOEXEC | O_DIRECTORY), mode);
+        const int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
         if (kfd < 0) {
             return -errno;
         }
-        const int32_t r = file_entry(kfd, (flags & O_CLOEXEC) != 0, &e);
+        r = file_entry(kfd, cloexec, &e);
         if (r < 0) {
             return r;
         }
@@ -629,10 +639,6 @@ static int32_t open_at(um_call_t *c, int dirfd, uint32_t uva, int flags, int mod
     return fd;
 }
 
-static int32_t um_sys_open(um_call_t *c)   { return open_at(c, AT_FDCWD, c->a[0], (int)c->a[1], (int)c->a[2]); }
-static int32_t um_sys_openat(um_call_t *c) { return open_at(c, (int)c->a[0], c->a[1], (int)c->a[2], (int)c->a[3]); }
-
-/* readlinkat(): espix has no symlinks; the one link it has is /proc's exe, to the program a process runs. */
 /* The process /proc/self/exe or /proc/<pid>/exe names, or ESPIX_PID_NONE for any other path. */
 static espix_pid_t proc_exe_pid(const char *path)
 {
@@ -649,6 +655,7 @@ static espix_pid_t proc_exe_pid(const char *path)
     return ESPIX_PID_NONE;
 }
 
+/* readlinkat(): espix has no symlinks; the one link it has is /proc's exe, to the program a process runs. */
 static int32_t um_sys_readlinkat(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];
@@ -695,11 +702,11 @@ static int32_t um_sys_close(um_call_t *c)
     return um_fd_release(&e);
 }
 
-static int32_t um_sys_lseek(um_call_t *c)
+static int32_t um_sys_llseek(um_call_t *c)
 {
     espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
-    const int64_t off = (int64_t)(((uint64_t)c->a[2] << 32) | c->a[1]);
-    const int whence = (int)c->a[3];
+    const int64_t off = (int64_t)(((uint64_t)c->a[1] << 32) | c->a[2]);
+    const int whence = (int)c->a[4];
     if (e == NULL) {
         return -EBADF;
     }
@@ -716,51 +723,58 @@ static int32_t um_sys_lseek(um_call_t *c)
     } else {
         return (e->kind == ESPIX_UM_FD_DIR) ? -EINVAL : -ESPIPE;
     }
-    return espix_um_copyout(c->p->as, c->a[4], &pos, sizeof(pos));
+    return espix_um_copyout(c->p->as, c->a[3], &pos, sizeof(pos));
 }
 
-static int32_t stat_out(um_call_t *c, uint32_t uva, const struct stat *st)
+static int32_t fd_stat(um_call_t *c, uint32_t fd, struct stat *st)
 {
-    const struct espix_stat e = {
-        .size = (uint64_t)st->st_size, .atime = st->st_atime, .mtime = st->st_mtime, .ctime = st->st_ctime,
-        .dev = (uint32_t)st->st_dev, .ino = (uint32_t)st->st_ino, .mode = st->st_mode,
-        .nlink = st->st_nlink, .uid = st->st_uid, .gid = st->st_gid, .rdev = (uint32_t)st->st_rdev,
-        .blksize = (uint32_t)st->st_blksize, .blocks = (uint32_t)st->st_blocks,
-    };
-    return espix_um_copyout(c->p->as, uva, &e, sizeof(e));
-}
-
-static int32_t um_sys_fstat(um_call_t *c)
-{
-    espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
-    struct stat st = { 0 };
+    const espix_um_fd_t *const e = um_fd_get(c->p, fd);
     if (e == NULL) {
         return -EBADF;
     }
     if (e->kind == ESPIX_UM_FD_FILE) {
-        if (fstat(e->kfd, &st) != 0) {
-            return -errno;
-        }
-    } else {
-        st.st_mode = (e->kind == ESPIX_UM_FD_DIR)  ? (S_IFDIR | 0755)
-                   : (e->kind == ESPIX_UM_FD_SOCK) ? (S_IFSOCK | 0777) : (S_IFCHR | 0620);
-        st.st_nlink = 1;
+        return um_kret(fstat(e->kfd, st));
     }
-    return stat_out(c, c->a[1], &st);
+    st->st_mode = (e->kind == ESPIX_UM_FD_DIR)  ? (S_IFDIR | 0755)
+                : (e->kind == ESPIX_UM_FD_SOCK) ? (S_IFSOCK | 0777) : (S_IFCHR | 0620);
+    st->st_nlink = 1;
+    return 0;
 }
 
-static int32_t um_sys_stat(um_call_t *c)
+#define LX_STATX_BASIC 0x7ffu
+
+/* Linux's split of a device number, which user/include/sys/sysmacros.h puts back. */
+static uint32_t dev_major(uint32_t dev) { return (dev >> 8) & 0xfffu; }
+static uint32_t dev_minor(uint32_t dev) { return (dev & 0xffu) | ((dev >> 12) & 0xfff00u); }
+
+/* Every stat: a path's, or with AT_EMPTY_PATH and an empty path a descriptor's. */
+static int32_t um_sys_statx(um_call_t *c)
 {
-    char path[ESPIX_PATH_MAX];
-    struct stat st;
-    const int32_t r = path_in(c, c->a[0], path);
-    if (r < 0) {
+    const int dirfd = (int)c->a[0];
+    char path[ESPIX_PATH_MAX], abs[ESPIX_PATH_MAX];
+    struct stat st = { 0 };
+    int32_t r = path_in(c, c->a[1], path);
+    if (r == 0 && path[0] == '\0' && (c->a[2] & LX_AT_EMPTY_PATH)) {
+        r = (dirfd == LX_AT_FDCWD) ? um_kret(stat(espix_proc_cwd(), &st)) : fd_stat(c, (uint32_t)dirfd, &st);
+    } else if (r == 0) {
+        r = at_resolve(c, dirfd, path, abs);
+        r = (r == 0) ? um_kret(stat(abs, &st)) : r;
+    }
+    if (r != 0) {
         return r;
     }
-    return (stat(path, &st) != 0) ? -errno : stat_out(c, c->a[1], &st);
+    const struct espix_statx x = {
+        .mask = LX_STATX_BASIC, .blksize = (uint32_t)st.st_blksize, .nlink = st.st_nlink, .uid = st.st_uid,
+        .gid = st.st_gid, .mode = (uint16_t)st.st_mode, .ino = (uint64_t)st.st_ino, .size = (uint64_t)st.st_size,
+        .blocks = (uint64_t)st.st_blocks, .atime.sec = st.st_atime, .ctime.sec = st.st_ctime,
+        .mtime.sec = st.st_mtime, .rdev_major = dev_major((uint32_t)st.st_rdev),
+        .rdev_minor = dev_minor((uint32_t)st.st_rdev), .dev_major = dev_major((uint32_t)st.st_dev),
+        .dev_minor = dev_minor((uint32_t)st.st_dev),
+    };
+    return espix_um_copyout(c->p->as, c->a[4], &x, sizeof(x));
 }
 
-/* A call that takes one path and an int. */
+/* A call that takes one path and an int; the path from the cwd, or from a directory descriptor in a0. */
 #define PATH_CALL(name, expr)                       \
     static int32_t um_sys_##name(um_call_t *c)         \
     {                                               \
@@ -768,20 +782,20 @@ static int32_t um_sys_stat(um_call_t *c)
         const int32_t r = path_in(c, c->a[0], path); \
         return (r < 0) ? r : um_kret(expr);            \
     }
+#define AT_CALL(name, expr)                         \
+    static int32_t um_sys_##name(um_call_t *c)         \
+    {                                               \
+        char path[ESPIX_PATH_MAX];                  \
+        const int32_t r = at_path(c, (int)c->a[0], c->a[1], path); \
+        return (r < 0) ? r : um_kret(expr);            \
+    }
 
-PATH_CALL(unlink, unlink(path))
-PATH_CALL(mkdir,  mkdir(path, (mode_t)c->a[1]))
-PATH_CALL(rmdir,  rmdir(path))
+AT_CALL(unlinkat, (c->a[2] & LX_AT_REMOVEDIR) ? rmdir(path) : unlink(path))
+AT_CALL(mkdirat,  mkdir(path, (mode_t)c->a[2]))
+AT_CALL(fchmodat, espix_abi_chmod(path, (mode_t)c->a[2]))
+AT_CALL(fchownat, espix_abi_chown(path, c->a[2], c->a[3]))
 PATH_CALL(chdir,  espix_abi_chdir(path))
-PATH_CALL(chmod,  espix_abi_chmod(path, (mode_t)c->a[1]))
 PATH_CALL(truncate, truncate(path, (off_t)(((uint64_t)c->a[2] << 32) | c->a[1])))
-
-static int32_t um_sys_fchownat(um_call_t *c)
-{
-    char path[ESPIX_PATH_MAX];
-    const int32_t r = at_path(c, (int)c->a[0], c->a[1], path);
-    return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[2], c->a[3]));
-}
 
 /* The name of what descriptor fd is open on; EINVAL for what has none, a pipe or a socket. */
 static int32_t fd_path(um_call_t *c, uint32_t fd, char path[ESPIX_PATH_MAX])
@@ -824,12 +838,13 @@ static int32_t um_sys_sync(um_call_t *c)
     return 0;
 }
 
-static int32_t um_sys_rename(um_call_t *c)
+/* renameat2(): none of its flags. */
+static int32_t um_sys_renameat2(um_call_t *c)
 {
     char from[ESPIX_PATH_MAX], to[ESPIX_PATH_MAX];
-    int32_t r = path_in(c, c->a[0], from);
+    int32_t r = (c->a[4] != 0) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], from);
     if (r == 0) {
-        r = path_in(c, c->a[1], to);
+        r = at_path(c, (int)c->a[2], c->a[3], to);
     }
     return (r < 0) ? r : um_kret(rename(from, to));
 }
@@ -853,22 +868,6 @@ static int32_t um_sys_fsync(um_call_t *c)
         return -EINVAL;
     }
     return (e->kind == ESPIX_UM_FD_FILE) ? um_kret(fsync(e->kfd)) : 0;
-}
-
-static int32_t um_sys_utime(um_call_t *c)
-{
-    char path[ESPIX_PATH_MAX];
-    int32_t r = path_in(c, c->a[0], path);
-    if (r < 0) {
-        return r;
-    }
-    if (c->a[1] == 0) {
-        return um_kret(utime(path, NULL));
-    }
-    struct espix_utimbuf u;
-    r = espix_um_copyin(c->p->as, &u, c->a[1], sizeof(u));
-    const struct utimbuf k = { .actime = (time_t)u.actime, .modtime = (time_t)u.modtime };
-    return (r < 0) ? r : um_kret(utime(path, &k));
 }
 
 /* The filesystems keep whole seconds. */
@@ -924,21 +923,22 @@ static int32_t um_sys_dup(um_call_t *c)
     return fd_dup_from(c->p, e, 0, false);
 }
 
-static int32_t um_sys_dup2(um_call_t *c)
+static int32_t um_sys_dup3(um_call_t *c)
 {
     espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
     const uint32_t n = c->a[1];
+    if (n == c->a[0] || (c->a[2] & ~LX_O_CLOEXEC)) {
+        return -EINVAL;
+    }
     if (e == NULL || n >= ESPIX_UM_FDS) {
         return -EBADF;
-    }
-    if (n == c->a[0]) {
-        return (int32_t)n;
     }
     espix_um_fd_t d;
     const int32_t r = fd_dup(e, &d);
     if (r < 0) {
         return r;
     }
+    d.cloexec = c->a[2] != 0;
     xSemaphoreTake(c->p->lock, portMAX_DELAY);
     espix_um_fd_t old = c->p->fds[n];
     c->p->fds[n] = d;
@@ -957,9 +957,8 @@ static int32_t um_sys_fcntl(um_call_t *c)
     }
     switch (cmd) {
     case F_DUPFD:
-    case F_DUPFD_CLOEXEC: {
-        return (arg >= ESPIX_UM_FDS) ? -EINVAL : fd_dup_from(c->p, e, arg, cmd == F_DUPFD_CLOEXEC);
-    }
+    case LX_F_DUPFD_CLOEXEC:
+        return (arg >= ESPIX_UM_FDS) ? -EINVAL : fd_dup_from(c->p, e, arg, cmd == LX_F_DUPFD_CLOEXEC);
     case F_GETFD:
         return e->cloexec ? FD_CLOEXEC : 0;
     case F_SETFD:
@@ -971,10 +970,11 @@ static int32_t um_sys_fcntl(um_call_t *c)
             return um_sock_fcntl(c, c->a[0], cmd, arg);
         }
         if (cmd == F_SETFL) {
-            return (e->kind == ESPIX_UM_FD_FILE) ? um_kret(fcntl(e->kfd, F_SETFL, (int)arg)) : 0;
+            return (e->kind == ESPIX_UM_FD_FILE) ? um_kret(fcntl(e->kfd, F_SETFL, lx_open_in(arg))) : 0;
         }
         if (e->kind == ESPIX_UM_FD_FILE) {
-            return um_kret(fcntl(e->kfd, F_GETFL));
+            const int fl = fcntl(e->kfd, F_GETFL);
+            return (fl < 0) ? -errno : (int32_t)lx_open_out(fl);
         }
         return (e->kind == ESPIX_UM_FD_STD && e->std != 0) ? O_WRONLY : O_RDONLY;
     default:
@@ -982,7 +982,7 @@ static int32_t um_sys_fcntl(um_call_t *c)
     }
 }
 
-static int32_t um_sys_getdents(um_call_t *c)
+static int32_t um_sys_getdents64(um_call_t *c)
 {
     espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
     const uint32_t uva = c->a[1], len = c->a[2];
@@ -1004,7 +1004,7 @@ static int32_t um_sys_getdents(um_call_t *c)
             break;
         }
         const size_t name = strlen(de->d_name) + 1;
-        const uint32_t reclen = (uint32_t)((sizeof(struct espix_dirent) + name + 3) & ~3u);
+        const uint32_t reclen = (uint32_t)((offsetof(struct espix_dirent, name) + name + 7) & ~7u);
         if (done + reclen > len) {
             seekdir(e->dir, at);
             if (done == 0) {
@@ -1012,11 +1012,12 @@ static int32_t um_sys_getdents(um_call_t *c)
             }
             break;
         }
-        uint32_t rec[(sizeof(struct espix_dirent) + sizeof(de->d_name) + 3) / 4] = { 0 };
+        uint64_t rec[(offsetof(struct espix_dirent, name) + sizeof(de->d_name) + 7) / 8] = { 0 };
         struct espix_dirent *d = (struct espix_dirent *)rec;
-        d->ino    = (uint32_t)de->d_ino;
+        d->ino    = (uint64_t)de->d_ino;
+        d->off    = telldir(e->dir);
         d->reclen = (uint16_t)reclen;
-        d->type   = de->d_type;
+        d->type   = lx_dirent_type(de->d_type);
         memcpy(d->name, de->d_name, name);
         const int r = espix_um_copyout(c->p->as, uva + done, rec, reclen);
         if (r < 0) {
@@ -1027,28 +1028,18 @@ static int32_t um_sys_getdents(um_call_t *c)
     return (int32_t)done;
 }
 
-static int32_t um_sys_isatty(um_call_t *c)
-{
-    espix_um_fd_t *e = um_fd_get(c->p, c->a[0]);
-    if (e == NULL) {
-        return -EBADF;
-    }
-    /* fds 0-2 are a terminal when the session's tty is one; an exec's pipe is not. */
-    if (e->kind == ESPIX_UM_FD_STD) {
-        const espix_tty_t *const t = c->t->slot->std_tty;
-        return t != NULL && !espix_tty_is_pipe(t);
-    }
-    return e->kind == ESPIX_UM_FD_FILE && isatty(e->kfd);
-}
-
 /* ------------------------------------------------------------------ */
 /* Time                                                                */
 /* ------------------------------------------------------------------ */
 
 static int32_t um_sys_clock_gettime(um_call_t *c)
 {
+    clockid_t clk;
     struct timespec ts;
-    if (clock_gettime((clockid_t)c->a[0], &ts) != 0) {
+    if (!lx_clock(c->a[0], &clk)) {
+        return -EINVAL;
+    }
+    if (clock_gettime(clk, &ts) != 0) {
         return -errno;
     }
     const struct espix_timespec e = { .sec = ts.tv_sec, .nsec = (int32_t)ts.tv_nsec };
@@ -1058,7 +1049,7 @@ static int32_t um_sys_clock_gettime(um_call_t *c)
 /* Root's, as CAP_SYS_TIME is; only the wall clock can be set. */
 static int32_t um_sys_clock_settime(um_call_t *c)
 {
-    if (c->a[0] != CLOCK_REALTIME) {
+    if (c->a[0] != 0) {
         return -EINVAL;
     }
     struct espix_timespec u;
@@ -1075,19 +1066,38 @@ static int32_t um_sys_clock_settime(um_call_t *c)
     return (espix_time_set((time_t)u.sec) == ESP_OK) ? 0 : -EINVAL;
 }
 
-static int32_t um_sys_nanosleep(um_call_t *c)
+static int32_t um_sys_clock_nanosleep(um_call_t *c)
 {
+    clockid_t clk;
     struct espix_timespec u;
-    int32_t r = espix_um_copyin(c->p->as, &u, c->a[0], sizeof(u));
+    int32_t r = espix_um_copyin(c->p->as, &u, c->a[2], sizeof(u));
     if (r < 0) {
         return r;
     }
-    const struct timespec req = { .tv_sec = (time_t)u.sec, .tv_nsec = u.nsec };
-    struct timespec rem = { 0 };
+    if (!lx_clock(c->a[0], &clk)) {
+        return -EINVAL;
+    }
+    struct timespec req = { .tv_sec = (time_t)u.sec, .tv_nsec = u.nsec }, rem = { 0 };
+    const bool abs = (c->a[1] & LX_TIMER_ABSTIME) != 0;
+    if (abs) {
+        struct timespec now;
+        if (u.nsec < 0 || u.nsec >= 1000000000 || clock_gettime(clk, &now) != 0) {
+            return -EINVAL;
+        }
+        req.tv_sec  -= now.tv_sec;
+        req.tv_nsec -= now.tv_nsec;
+        if (req.tv_nsec < 0) {
+            req.tv_nsec += 1000000000;
+            req.tv_sec--;
+        }
+        if (req.tv_sec < 0) {
+            return 0;
+        }
+    }
     r = um_kret(espix_abi_nanosleep(&req, &rem));
-    if (r == -EINTR && c->a[1] != 0) {
+    if (r == -EINTR && !abs && c->a[3] != 0) {
         const struct espix_timespec left = { .sec = rem.tv_sec, .nsec = (int32_t)rem.tv_nsec };
-        espix_um_copyout(c->p->as, c->a[1], &left, sizeof(left));
+        espix_um_copyout(c->p->as, c->a[3], &left, sizeof(left));
     }
     return r;
 }
@@ -1096,7 +1106,7 @@ static int32_t um_sys_nanosleep(um_call_t *c)
 /* Processes                                                           */
 /* ------------------------------------------------------------------ */
 
-static int32_t um_sys_exit(um_call_t *c)
+static int32_t um_sys_exit_group(um_call_t *c)
 {
 #if CONFIG_ESPIX_UMODE
     if (c->p->as != NULL) {
@@ -1106,33 +1116,102 @@ static int32_t um_sys_exit(um_call_t *c)
     espix_proc_exit((int)c->a[0]);
 }
 
+/* A thread's end. Without an MMU an app's threads end in pthread_exit(), and this is the process's. */
+static int32_t um_sys_exit(um_call_t *c)
+{
+#if CONFIG_ESPIX_UMODE
+    if (c->p->as != NULL) {
+        espix_um_thread_exit(c->t, (int)c->a[0]);
+    }
+#endif
+    return um_sys_exit_group(c);
+}
+
 /* ------------------------------------------------------------------ */
 /* Threads                                                             */
 /* ------------------------------------------------------------------ */
 
 #if CONFIG_ESPIX_UMODE
-static int32_t um_sys_thread_create(um_call_t *c)
+#define CLONE_THREAD_SET (ESPIX_CLONE_VM | ESPIX_CLONE_FS | ESPIX_CLONE_FILES | ESPIX_CLONE_SIGHAND | ESPIX_CLONE_THREAD)
+#define CLONE_TID_SET    (ESPIX_CLONE_SETTLS | ESPIX_CLONE_PARENT_SETTID | ESPIX_CLONE_CHILD_SETTID | \
+                          ESPIX_CLONE_CHILD_CLEARTID | ESPIX_CLONE_SYSVSEM | ESPIX_CLONE_DETACHED)
+
+/* What fork(), vfork() and pthread_create() ask for; no other sharing. */
+static int32_t um_sys_clone(um_call_t *c)
 {
-    return espix_um_thread_create(c->t, c->a[0], c->a[1], c->a[2], c->a[3], c->a[4]);
+    const uint32_t flags = c->a[0] & ~0xffu, stack = c->a[1];
+    if ((flags & CLONE_THREAD_SET) == CLONE_THREAD_SET) {
+        if (flags & ~(CLONE_THREAD_SET | CLONE_TID_SET)) {
+            return -EINVAL;
+        }
+        return espix_um_thread_create(c->t, (const RvExcFrame *)c->f, stack,
+                                      (flags & ESPIX_CLONE_SETTLS) ? &c->a[3] : NULL,
+                                      (flags & ESPIX_CLONE_PARENT_SETTID) ? c->a[2] : 0,
+                                      (flags & ESPIX_CLONE_CHILD_SETTID) ? c->a[4] : 0,
+                                      (flags & ESPIX_CLONE_CHILD_CLEARTID) ? c->a[4] : 0);
+    }
+    const bool vfork = flags == (ESPIX_CLONE_VM | ESPIX_CLONE_VFORK);
+    if ((flags != 0 && !vfork) || (c->a[0] & 0xff) != SIGCHLD) {
+        return -EINVAL;
+    }
+    return espix_um_fork(c->t, (const RvExcFrame *)c->f, stack, vfork);
 }
 
-/* The scheduling priority of a thread of this process: pthread_setschedparam's syscall. */
-static int32_t um_sys_thread_setprio(um_call_t *c)
+static int32_t um_sys_set_tid_address(um_call_t *c)
 {
-    return espix_proc_thread_setprio(c->t->slot, (espix_pid_t)c->a[0], (int)c->a[1]);
+    c->t->clear_tid = c->a[0];
+    return (int32_t)c->t->tid;
 }
 
-static int32_t um_sys_thread_getprio(um_call_t *c)
+/* FreeRTOS runs every thread by its priority, equals in turn, which is SCHED_RR: SCHED_OTHER stands for the process's own. */
+static int32_t sched_set(um_call_t *c, uint32_t policy, uint32_t uprio)
 {
-    return espix_proc_thread_getprio(c->t->slot, (espix_pid_t)c->a[0]);
+    int prio;
+    const int32_t r = espix_um_copyin(c->p->as, &prio, uprio, sizeof(prio));
+    if (r != 0) {
+        return r;
+    }
+    if (policy == LX_SCHED_OTHER) {
+        if (prio != 0) {
+            return -EINVAL;
+        }
+        prio = CONFIG_ESPIX_PROC_PRIORITY;
+    } else if (policy != LX_SCHED_FIFO && policy != LX_SCHED_RR) {
+        return -EINVAL;
+    }
+    const espix_pid_t tid = (c->a[0] != 0) ? (espix_pid_t)c->a[0] : c->t->tid;
+    return espix_proc_thread_setprio(c->t->slot, tid, prio);
 }
 
-static int32_t um_sys_thread_exit(um_call_t *c)
+static int32_t um_sys_sched_setscheduler(um_call_t *c) { return sched_set(c, c->a[1], c->a[2]); }
+static int32_t um_sys_sched_setparam(um_call_t *c)     { return sched_set(c, LX_SCHED_RR, c->a[1]); }
+
+static int32_t sched_prio(um_call_t *c)
 {
-    espix_um_thread_exit(c->t);
+    return espix_proc_thread_getprio(c->t->slot, (c->a[0] != 0) ? (espix_pid_t)c->a[0] : c->t->tid);
+}
+
+static int32_t um_sys_sched_getscheduler(um_call_t *c)
+{
+    const int32_t r = sched_prio(c);
+    return (r < 0) ? r : LX_SCHED_RR;
+}
+
+static int32_t um_sys_sched_getparam(um_call_t *c)
+{
+    const int32_t prio = sched_prio(c);
+    return (prio < 0) ? prio : espix_um_copyout(c->p->as, c->a[1], &prio, sizeof(prio));
 }
 
 #endif
+
+static int32_t prio_limit(uint32_t policy, int limit)
+{
+    return (policy == LX_SCHED_OTHER) ? 0 : (policy == LX_SCHED_FIFO || policy == LX_SCHED_RR) ? limit : -EINVAL;
+}
+
+static int32_t um_sys_sched_get_priority_max(um_call_t *c) { return prio_limit(c->a[0], ESPIX_THREAD_PRIO_MAX); }
+static int32_t um_sys_sched_get_priority_min(um_call_t *c) { return prio_limit(c->a[0], ESPIX_THREAD_PRIO_MIN); }
 
 static int32_t um_sys_gettid(um_call_t *c)
 {
@@ -1148,14 +1227,18 @@ static int32_t um_sys_sched_yield(um_call_t *c)
 
 static int32_t um_sys_getcpu(um_call_t *c)
 {
-    (void)c;
-    return (int32_t)esp_cpu_get_core_id();
+    const uint32_t cpu = (uint32_t)esp_cpu_get_core_id(), node = 0;
+    int32_t r = (c->a[0] != 0) ? espix_um_copyout(c->p->as, c->a[0], &cpu, sizeof(cpu)) : 0;
+    if (r == 0 && c->a[1] != 0) {
+        r = espix_um_copyout(c->p->as, c->a[1], &node, sizeof(node));
+    }
+    return r;
 }
 
 #if CONFIG_ESPIX_UMODE
 static int32_t um_sys_futex(um_call_t *c)
 {
-    switch (c->a[1]) {
+    switch (c->a[1] & ~ESPIX_FUTEX_PRIVATE) {
     case ESPIX_FUTEX_WAIT: {
         int64_t us = -1;
         if (c->a[3] != 0) {
@@ -1185,7 +1268,6 @@ static int32_t um_sys_getuid(um_call_t *c)  { (void)c; return (int32_t)getuid();
 static int32_t um_sys_geteuid(um_call_t *c) { (void)c; return (int32_t)geteuid(); }
 static int32_t um_sys_getgid(um_call_t *c)  { (void)c; return (int32_t)getgid(); }
 static int32_t um_sys_getegid(um_call_t *c) { (void)c; return (int32_t)getegid(); }
-static int32_t um_sys_getpgrp(um_call_t *c) { (void)c; return espix_abi_getpgrp(); }
 
 /* The supplementary groups, as 32-bit ids: the count, or only that when size is 0. */
 static int32_t um_sys_getgroups(um_call_t *c)
@@ -1374,17 +1456,17 @@ static int32_t um_sys_kill(um_call_t *c)    { return um_kret(espix_abi_kill((pid
 static int32_t um_sys_pipe2(um_call_t *c)
 {
     const uint32_t flags = c->a[1];
-    if (flags & ~(uint32_t)(O_NONBLOCK | O_CLOEXEC)) {
+    if (flags & ~(LX_O_NONBLOCK | LX_O_CLOEXEC)) {
         return -EINVAL;
     }
     int k[2];
-    if (espix_pipe(k, (int)(flags & O_NONBLOCK)) != 0) {
+    if (espix_pipe(k, lx_open_in(flags & LX_O_NONBLOCK)) != 0) {
         return -errno;
     }
     int32_t n[2] = { -1, -1 };
     for (int i = 0; i < 2; i++) {
         espix_um_fd_t e;
-        n[i] = file_entry(k[i], (flags & O_CLOEXEC) != 0, &e);
+        n[i] = file_entry(k[i], (flags & LX_O_CLOEXEC) != 0, &e);
         if (n[i] == 0) {
             n[i] = um_fd_install(c->p, &e, 0);
             if (n[i] < 0) {
@@ -1404,38 +1486,42 @@ static int32_t um_sys_pipe2(um_call_t *c)
     return r;
 }
 
-static int32_t um_sys_wait4(um_call_t *c)
+/* A child's end, or with WSTOPPED its stop; never one still running, so WCONTINUED has nothing to add. */
+static int32_t um_sys_waitid(um_call_t *c)
 {
-    int st = 0;
-    const int32_t r = espix_proc_waitpid((pid_t)c->a[0], &st, (int)c->a[2]);
-    if (r > 0 && c->a[1] != 0) {
-        const int32_t w = espix_um_copyout(c->p->as, c->a[1], &st, sizeof(st));
-        if (w != 0) {
-            return w;
-        }
+    const uint32_t opt = c->a[3];
+    const int32_t id = (int32_t)c->a[1];
+    if (!(opt & LX_WEXITED) || (opt & ~(LX_WNOHANG | LX_WSTOPPED | LX_WEXITED | LX_WCONTINUED)) || c->a[4] != 0 ||
+        c->a[0] > LX_P_PGID || (c->a[0] == LX_P_PID && id <= 0) || (c->a[0] == LX_P_PGID && id < 0)) {
+        return -EINVAL;
     }
-    return r;
+    const pid_t want = (c->a[0] == LX_P_ALL) ? -1 : (c->a[0] == LX_P_PID) ? id : -id;
+    int st = 0;
+    const int32_t pid = espix_proc_waitpid(want, &st, ((opt & LX_WNOHANG) ? WNOHANG : 0) |
+                                                      ((opt & LX_WSTOPPED) ? WUNTRACED : 0));
+    if (pid < 0 || c->a[2] == 0) {
+        return MIN(pid, 0);
+    }
+    struct espix_siginfo in = { 0 };
+    if (pid > 0) {
+        in = (struct espix_siginfo){ .signo = SIGCHLD, .pid = pid, .uid = c->t->slot->info.uid };
+        in.code   = WIFSTOPPED(st) ? LX_CLD_STOPPED : WIFSIGNALED(st) ? LX_CLD_KILLED : LX_CLD_EXITED;
+        in.status = WIFSTOPPED(st) ? WSTOPSIG(st) : WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st);
+    }
+    return espix_um_copyout(c->p->as, c->a[2], &in, sizeof(in));
 }
 
 static int32_t um_sys_setsid(um_call_t *c)  { (void)c; return espix_proc_setsid(); }
 static int32_t um_sys_setpgid(um_call_t *c) { return espix_proc_setpgid((pid_t)c->a[0], (pid_t)c->a[1]); }
 static int32_t um_sys_getpgid(um_call_t *c) { return espix_proc_getpgid((pid_t)c->a[0]); }
 static int32_t um_sys_umask(um_call_t *c)   { return espix_proc_umask_set((int)c->a[0]); }
-#if CONFIG_ESPIX_UMODE
-static int32_t um_sys_fork(um_call_t *c)    { return espix_um_fork(c->t, (RvExcFrame *)c->f, false); }
-#endif
-
 /* Without an MMU, two calls around libespix's setjmp: the child's state with a resume point, then the child on this task. */
 static int32_t um_sys_vfork(um_call_t *c)
 {
-    if (um_nommu(c)) {
-        return (c->a[0] == 0) ? espix_posix_vfork_prepare(c->t) : espix_posix_vfork_enter(c->t, c->a[0]);
+    if (!um_nommu(c)) {
+        return -ENOSYS;
     }
-#if CONFIG_ESPIX_UMODE
-    return espix_um_fork(c->t, (RvExcFrame *)c->f, true);
-#else
-    return -ENOSYS;
-#endif
+    return (c->a[0] == 0) ? espix_posix_vfork_prepare(c->t) : espix_posix_vfork_enter(c->t, c->a[0]);
 }
 
 #define VEC_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
@@ -1554,71 +1640,127 @@ static int32_t um_sys_execve(um_call_t *c)
 }
 
 /* ------------------------------------------------------------------ */
-/* Signals (umode_sig.c)                                               */
+/* Signals (umode_sig.c, and abi_signal.c without an MMU)              */
 /* ------------------------------------------------------------------ */
 
+#define SIGSET_LEN 8u        /* the sigsetsize every caller names */
+
+static int32_t set_in(um_call_t *c, uint32_t uva, uint32_t *set)
+{
+    uint64_t v;
+    const int32_t r = espix_um_copyin(c->p->as, &v, uva, sizeof(v));
+    *set = (r == 0) ? lx_sigset_in(v) : 0;
+    return r;
+}
+
+static int32_t set_out(um_call_t *c, uint32_t uva, uint32_t set)
+{
+    const uint64_t v = lx_sigset_out(set);
+    return espix_um_copyout(c->p->as, uva, &v, sizeof(v));
+}
+
+static int32_t um_sys_rt_sigaction(um_call_t *c)
+{
+    struct espix_sigaction u;
+    espix_sigact_t act, old;
+    if (c->a[3] != SIGSET_LEN) {
+        return -EINVAL;
+    }
+    int32_t r = (c->a[1] != 0) ? espix_um_copyin(c->p->as, &u, c->a[1], sizeof(u)) : 0;
+    if (r != 0) {
+        return r;
+    }
+    if (c->a[1] != 0) {
+        act = (espix_sigact_t){ .handler = (void (*)(int))(uintptr_t)u.handler, .flags = u.flags,
+                                .mask = lx_sigset_in(u.mask) };
+    }
+    r = espix_sig_action(c->t, (int)c->a[0], c->a[1] ? &act : NULL, &old);
+    if (r != 0 || c->a[2] == 0) {
+        return r;
+    }
+    u = (struct espix_sigaction){ .handler = (uint32_t)(uintptr_t)old.handler, .flags = old.flags,
+                                  .mask = lx_sigset_out(old.mask) };
+    return espix_um_copyout(c->p->as, c->a[2], &u, sizeof(u));
+}
+
+static int32_t um_sys_rt_sigprocmask(um_call_t *c)
+{
+    uint32_t set = 0, old;
+    int32_t r = (c->a[3] != SIGSET_LEN) ? -EINVAL : (c->a[1] != 0) ? set_in(c, c->a[1], &set) : 0;
+    if (r == 0) {
+        r = espix_sig_procmask(c->t, (int)c->a[0], c->a[1] ? &set : NULL, &old);
+    }
+    return (r != 0 || c->a[2] == 0) ? r : set_out(c, c->a[2], old);
+}
+
+static int32_t um_sys_rt_sigpending(um_call_t *c)
+{
+    return (c->a[1] != SIGSET_LEN) ? -EINVAL : set_out(c, c->a[0], espix_sig_pending(c->t));
+}
+
+static int32_t um_sys_rt_sigsuspend(um_call_t *c)
+{
+    uint32_t mask;
+    const int32_t r = (c->a[1] != SIGSET_LEN) ? -EINVAL : set_in(c, c->a[0], &mask);
+    return (r != 0) ? r : espix_sig_suspend(c->t, mask);
+}
+
+/* To the calling thread, or a whole process by its pid; another thread of this one cannot be named. */
+static int32_t thread_kill(um_call_t *c, uint32_t tid, int sig)
+{
+    if (tid != (uint32_t)c->t->tid) {
+        return um_kret(espix_abi_kill((pid_t)tid, sig));
+    }
+    if (sig == 0) {
+        return 0;
+    }
 #if CONFIG_ESPIX_UMODE
-static int32_t um_sys_sigaction(um_call_t *c)   { return espix_um_sigaction(c->t, (int)c->a[0], c->a[1], c->a[2]); }
-static int32_t um_sys_sigprocmask(um_call_t *c) { return espix_um_sigprocmask(c->t, (int)c->a[0], c->a[1], c->a[2]); }
-static int32_t um_sys_sigpending(um_call_t *c)  { return espix_um_sigpending(c->t, c->a[0]); }
-static int32_t um_sys_sigsuspend(um_call_t *c)  { return espix_um_sigsuspend(c->t, c->a[0]); }
-static int32_t um_sys_raise(um_call_t *c)       { return espix_um_raise(c->t, (int)c->a[0]); }
+    if (!um_nommu(c)) {
+        return espix_um_raise(c->t, sig);
+    }
+#endif
+    return um_kret(espix_abi_kill(c->t->slot->info.pid, sig));
+}
+
+static int32_t um_sys_tkill(um_call_t *c)  { return thread_kill(c, c->a[0], (int)c->a[1]); }
+static int32_t um_sys_tgkill(um_call_t *c) { return thread_kill(c, c->a[1], (int)c->a[2]); }
 
 /* espix_um_kentry() takes it before the table: it returns into the frame, not with a result. */
-static int32_t um_sys_sigreturn(um_call_t *c)
+static int32_t um_sys_rt_sigreturn(um_call_t *c)
 {
     (void)c;
     return -ENOSYS;
 }
-#endif
 
-static int32_t tv_in(struct timeval *tv, const struct espix_timespec *e)
+static int32_t itimer(um_call_t *c, uint32_t unew, uint32_t uold)
 {
-    if (e->sec < 0 || e->nsec < 0 || e->nsec >= 1000000000) {
-        return -EINVAL;
-    }
-    *tv = (struct timeval){ .tv_sec = (time_t)e->sec, .tv_usec = e->nsec / 1000 };
-    return 0;
-}
-
-static struct espix_timespec tv_out(const struct timeval *tv)
-{
-    return (struct espix_timespec){ .sec = tv->tv_sec, .nsec = (int32_t)tv->tv_usec * 1000 };
-}
-
-static int32_t um_sys_setitimer(um_call_t *c)
-{
-    struct itimerval nv, ov;
-    if (c->a[1] != 0) {
-        struct espix_itimerval u;
-        int32_t r = espix_um_copyin(c->p->as, &u, c->a[1], sizeof(u));
-        if (r == 0) {
-            r = tv_in(&nv.it_interval, &u.interval);
-        }
-        if (r == 0) {
-            r = tv_in(&nv.it_value, &u.value);
-        }
-        if (r != 0) {
-            return r;
-        }
-    }
-    const int32_t r = um_kret(espix_abi_setitimer((int)c->a[0], c->a[1] ? &nv : NULL, &ov));
-    if (r < 0 || c->a[2] == 0) {
+    struct espix_itimerval u;
+    struct itimerval nv = { 0 }, ov;
+    int32_t r = (unew != 0) ? espix_um_copyin(c->p->as, &u, unew, sizeof(u)) : 0;
+    if (r != 0) {
         return r;
     }
-    const struct espix_itimerval o = { .interval = tv_out(&ov.it_interval), .value = tv_out(&ov.it_value) };
-    return espix_um_copyout(c->p->as, c->a[2], &o, sizeof(o));
+    if (unew != 0) {
+        if (u.interval.sec < 0 || u.interval.usec < 0 || u.interval.usec >= 1000000 ||
+            u.value.sec < 0 || u.value.usec < 0 || u.value.usec >= 1000000) {
+            return -EINVAL;
+        }
+        nv.it_interval = (struct timeval){ .tv_sec = u.interval.sec, .tv_usec = u.interval.usec };
+        nv.it_value    = (struct timeval){ .tv_sec = u.value.sec, .tv_usec = u.value.usec };
+    }
+    r = um_kret(espix_abi_setitimer((int)c->a[0], unew ? &nv : NULL, &ov));
+    if (r < 0 || uold == 0) {
+        return r;
+    }
+    u = (struct espix_itimerval){
+        .interval = { (int32_t)ov.it_interval.tv_sec, (int32_t)ov.it_interval.tv_usec },
+        .value    = { (int32_t)ov.it_value.tv_sec, (int32_t)ov.it_value.tv_usec },
+    };
+    return espix_um_copyout(c->p->as, uold, &u, sizeof(u));
 }
 
-static int32_t um_sys_term_size(um_call_t *c)
-{
-    int cols, rows;
-    if (espix_term_size(&cols, &rows) != 0) {
-        return -errno;
-    }
-    const int32_t r = espix_um_copyout(c->p->as, c->a[0], &cols, sizeof(cols));
-    return (r != 0) ? r : espix_um_copyout(c->p->as, c->a[1], &rows, sizeof(rows));
-}
+static int32_t um_sys_setitimer(um_call_t *c) { return itimer(c, c->a[1], c->a[2]); }
+static int32_t um_sys_getitimer(um_call_t *c) { return itimer(c, 0, c->a[1]); }
 
 /* ------------------------------------------------------------------ */
 /* Memory                                                              */
@@ -1791,31 +1933,32 @@ static int32_t um_sys_mincore(um_call_t *c)
 #endif
 }
 
-/* Frames come from PSRAM. */
-static int32_t um_sys_meminfo(um_call_t *c)
+/* Frames come from PSRAM, so that is the memory; there is no swap. */
+static int32_t um_sys_sysinfo(um_call_t *c)
 {
     uint32_t spare = 0;
 #if CONFIG_ESPIX_UMODE
     spare = espix_um_frames_spare();
 #endif
-    const struct espix_meminfo m = {
-        .page_size = PG,
-        .total     = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / PG,
-        .free      = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / PG + spare,
+    const struct espix_sysinfo si = {
+        .uptime   = (int32_t)(espix_uptime_us() / 1000000),
+        .totalram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
+        .freeram  = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) + spare * PG,
+        .mem_unit = 1,
     };
-    return espix_um_copyout(c->p->as, c->a[0], &m, sizeof(m));
+    return espix_um_copyout(c->p->as, c->a[0], &si, sizeof(si));
 }
 
 /* ------------------------------------------------------------------ */
 
-/* What needs an address space, or is the kernel's own API for an app without one (its threads and signals). */
+/* What needs an address space, or is the kernel's own API for an app without one: its threads, screen and sound. */
 #define UM_MMU_ONLY(X) \
-    X(THREAD_CREATE, thread_create) X(THREAD_EXIT, thread_exit) \
-    X(THREAD_SETPRIO, thread_setprio) X(THREAD_GETPRIO, thread_getprio) X(FUTEX, futex) X(SIGACTION, sigaction) \
-    X(SIGPROCMASK, sigprocmask) X(SIGPENDING, sigpending) X(SIGSUSPEND, sigsuspend) X(SIGRETURN, sigreturn) \
-    X(RAISE, raise) X(BRK, brk) X(FORK, fork) \
-    X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) X(GFX_FREE, gfx_free) \
-    X(GFX_PRESENT, gfx_present) X(GFX_ATTACH, gfx_attach) X(GFX_POLL, gfx_poll) X(GFX_WINDOW, gfx_window) X(GFX_HINTS, gfx_hints) X(AUDIO_OPEN, audio_open) X(AUDIO_WRITE, audio_write) \
+    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) X(FUTEX, futex) X(BRK, brk) \
+    X(SCHED_SETPARAM, sched_setparam) X(SCHED_SETSCHEDULER, sched_setscheduler) \
+    X(SCHED_GETPARAM, sched_getparam) X(SCHED_GETSCHEDULER, sched_getscheduler) \
+    X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) \
+    X(GFX_FREE, gfx_free) X(GFX_PRESENT, gfx_present) X(GFX_ATTACH, gfx_attach) X(GFX_POLL, gfx_poll) \
+    X(GFX_WINDOW, gfx_window) X(GFX_HINTS, gfx_hints) X(AUDIO_OPEN, audio_open) X(AUDIO_WRITE, audio_write) \
     X(AUDIO_CTL, audio_ctl) X(AUDIO_CLOSE, audio_close)
 
 #if !CONFIG_ESPIX_UMODE
@@ -1870,7 +2013,7 @@ IRAM_ATTR int32_t espix_um_syscall(espix_um_thread_t *t, RvExcFrame *f)
 {
     um_call_t c = { .t = t, .p = t->proc, .f = f, .a = (const uint32_t *)&f->a0 };
     const unsigned i = um_index(f->a7);
-    return (i != 0) ? s_sys[i](&c) : -ENOSYS;
+    return lx_result((i != 0) ? s_sys[i](&c) : -ENOSYS);
 }
 #endif
 
@@ -1879,13 +2022,13 @@ int32_t espix_posix_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, 
 {
     espix_um_thread_t *const t = espix_posix_self();
     if (t == NULL) {
-        return -ENOMEM;
+        return lx_result(-ENOMEM);
     }
     const uint32_t a[6] = { a0, a1, a2, a3, a4, a5 };
     um_call_t c = { .t = t, .p = t->proc, .f = NULL, .a = a };
     const unsigned i = um_index(nr);
     if (i == 0 || s_mmu_only[i]) {
-        return -ENOSYS;
+        return lx_result(-ENOSYS);
     }
     const int32_t r = s_sys[i](&c);
     /* The delivery point an M-mode app's calls in are: its handlers run here, on its own stack. */
@@ -1898,5 +2041,5 @@ int32_t espix_posix_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, 
         }
         espix_proc_exit(128 + now->term_sig);
     }
-    return r;
+    return lx_result(r);
 }

@@ -2,37 +2,33 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
 #include <sys/time.h>
 #include <unistd.h>
 
 #include "sys.h"
 
-_Static_assert(sizeof(sigset_t) == sizeof(uint32_t), "a mask is one word");
+_Static_assert(sizeof(sigset_t) == sizeof(uint64_t), "a mask is the kernel's");
 _Static_assert(sizeof(siginfo_t) == sizeof(struct espix_siginfo) &&
-               offsetof(siginfo_t, si_addr) == offsetof(struct espix_siginfo, addr),
+               offsetof(siginfo_t, si_addr) == offsetof(struct espix_siginfo, addr) &&
+               offsetof(siginfo_t, si_status) == offsetof(struct espix_siginfo, status),
                "siginfo_t is the kernel's");
-/* Where a handler returns, with sp still at the frame the kernel pushed. */
-__attribute__((naked)) static void restorer(void)
-{
-    __asm__ volatile ("li a7, %0\n\tecall" : : "i"(ESPIX_SYS_SIGRETURN));
-}
 
 int sigaction(int sig, const struct sigaction *act, struct sigaction *old)
 {
     struct espix_sigaction k, o;
     if (act != NULL) {
-        k = (struct espix_sigaction){ .handler  = (uint32_t)(uintptr_t)act->sa_handler,
-                                      .flags    = (uint32_t)act->sa_flags,
-                                      .mask     = (uint32_t)act->sa_mask,
-                                      .restorer = (uint32_t)(uintptr_t)restorer };
+        k = (struct espix_sigaction){ .handler = (uint32_t)(uintptr_t)act->sa_handler,
+                                      .flags   = (uint32_t)act->sa_flags,
+                                      .mask    = act->sa_mask };
     }
-    const long r = espix_sys3(ESPIX_SYS_SIGACTION, sig, act ? &k : NULL, old ? &o : NULL);
+    const long r = espix_sys4(ESPIX_SYS_RT_SIGACTION, sig, act ? &k : NULL, old ? &o : NULL, sizeof(k.mask));
     if (r < 0) {
         return (int)espix_ret(r);
     }
     if (old != NULL) {
         old->sa_handler = (void (*)(int))(uintptr_t)o.handler;
-        old->sa_mask    = (sigset_t)o.mask;
+        old->sa_mask    = o.mask;
         old->sa_flags   = (int)o.flags;
     }
     return 0;
@@ -47,7 +43,7 @@ void (*signal(int sig, void (*handler)(int)))(int)
 
 int raise(int sig)
 {
-    return (int)espix_ret(espix_sys1(ESPIX_SYS_RAISE, sig));
+    return (int)espix_ret(espix_sys2(ESPIX_SYS_TKILL, espix_sys0(ESPIX_SYS_GETTID), sig));
 }
 
 int killpg(pid_t pgrp, int sig)
@@ -57,23 +53,22 @@ int killpg(pid_t pgrp, int sig)
 
 int sigprocmask(int how, const sigset_t *set, sigset_t *old)
 {
-    return (int)espix_ret(espix_sys3(ESPIX_SYS_SIGPROCMASK, how, set, old));
+    return (int)espix_ret(espix_sys4(ESPIX_SYS_RT_SIGPROCMASK, how, set, old, sizeof(sigset_t)));
 }
 
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *old)
 {
-    const long r = espix_sys3(ESPIX_SYS_SIGPROCMASK, how, set, old);
-    return (r < 0) ? (int)-r : 0;
+    return (int)-espix_sys4(ESPIX_SYS_RT_SIGPROCMASK, how, set, old, sizeof(sigset_t));
 }
 
 int sigpending(sigset_t *set)
 {
-    return (int)espix_ret(espix_sys1(ESPIX_SYS_SIGPENDING, set));
+    return (int)espix_ret(espix_sys2(ESPIX_SYS_RT_SIGPENDING, set, sizeof(sigset_t)));
 }
 
 int sigsuspend(const sigset_t *mask)
 {
-    return (int)espix_ret(espix_sys1(ESPIX_SYS_SIGSUSPEND, mask));
+    return (int)espix_ret(espix_sys2(ESPIX_SYS_RT_SIGSUSPEND, mask, sizeof(sigset_t)));
 }
 
 int pause(void)
@@ -83,37 +78,42 @@ int pause(void)
     return sigsuspend(&now);
 }
 
-static struct espix_timespec ts_of(const struct timeval *tv)
+/* The kernel's are Linux's old 32-bit timevals. */
+static struct timeval tv_of(int32_t sec, int32_t usec)
 {
-    return (struct espix_timespec){ .sec = tv->tv_sec, .nsec = (int32_t)tv->tv_usec * 1000 };
+    return (struct timeval){ .tv_sec = sec, .tv_usec = usec };
 }
 
-static struct timeval tv_of(const struct espix_timespec *ts)
+static void itimer_out(const struct espix_itimerval *k, struct itimerval *v)
 {
-    return (struct timeval){ .tv_sec = (time_t)ts->sec, .tv_usec = ts->nsec / 1000 };
+    v->it_interval = tv_of(k->interval.sec, k->interval.usec);
+    v->it_value    = tv_of(k->value.sec, k->value.usec);
 }
 
 int setitimer(int which, const struct itimerval *nv, struct itimerval *ov)
 {
     struct espix_itimerval k, o;
     if (nv != NULL) {
-        k.interval = ts_of(&nv->it_interval);
-        k.value    = ts_of(&nv->it_value);
+        k = (struct espix_itimerval){
+            .interval = { (int32_t)nv->it_interval.tv_sec, (int32_t)nv->it_interval.tv_usec },
+            .value    = { (int32_t)nv->it_value.tv_sec, (int32_t)nv->it_value.tv_usec },
+        };
     }
     const long r = espix_sys3(ESPIX_SYS_SETITIMER, which, nv ? &k : NULL, ov ? &o : NULL);
-    if (r < 0) {
-        return (int)espix_ret(r);
+    if (r == 0 && ov != NULL) {
+        itimer_out(&o, ov);
     }
-    if (ov != NULL) {
-        ov->it_interval = tv_of(&o.interval);
-        ov->it_value    = tv_of(&o.value);
-    }
-    return 0;
+    return (int)espix_ret(r);
 }
 
 int getitimer(int which, struct itimerval *v)
 {
-    return setitimer(which, NULL, v);
+    struct espix_itimerval o;
+    const long r = espix_sys2(ESPIX_SYS_GETITIMER, which, &o);
+    if (r == 0) {
+        itimer_out(&o, v);
+    }
+    return (int)espix_ret(r);
 }
 
 unsigned alarm(unsigned secs)
@@ -125,13 +125,24 @@ unsigned alarm(unsigned secs)
     return (unsigned)ov.it_value.tv_sec + (ov.it_value.tv_usec != 0);
 }
 
-/* espix's own calls an M-mode app makes. A U-mode app's handlers run as signals arrive, so none waits here. */
+#if !ESPIX_NOMMU_APP
+/* A delivery point for a loop that makes no calls, which an app without an MMU needs: here a handler runs as its signal arrives. */
 int espix_sigcheck(void)
 {
     return 0;
 }
+#endif
 
+/* The terminal's size, from whichever standard stream is on it. */
 int espix_term_size(int *cols, int *rows)
 {
-    return (int)espix_ret(espix_sys2(ESPIX_SYS_TERM_SIZE, cols, rows));
+    struct winsize ws;
+    for (int fd = 0; fd < 3; fd++) {
+        if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
+            *cols = ws.ws_col;
+            *rows = ws.ws_row;
+            return 0;
+        }
+    }
+    return -1;
 }

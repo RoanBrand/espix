@@ -29,6 +29,7 @@ idf_component_register(
         "cpu_acct.c"
         "abi_posix.c"
         "abi_signal.c"
+        "linux_abi.c"
         "abi_gfx.c"
         "abi_audio.c"
         "umode.c"

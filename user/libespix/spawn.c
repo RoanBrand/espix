@@ -14,8 +14,6 @@
 
 #include "sys.h"
 
-_Static_assert(ESPIX_SYS_VFORK == 2093, "vfork.S names the number");
-
 extern char **environ;
 
 #if !ESPIX_NOMMU_APP
@@ -24,7 +22,7 @@ void __espix_fork_parent(void);
 void __espix_fork_child(void);
 #endif
 
-/* vfork.S's way out on an error: errno, and -1. */
+/* clone.S's way out on an error: errno, and -1. */
 long __espix_errno_ret(long r)
 {
     errno = (int)-r;
@@ -49,7 +47,7 @@ pid_t (vfork)(void)
 pid_t fork(void)
 {
     __espix_fork_prepare();
-    const long r = espix_sys0(ESPIX_SYS_FORK);
+    const long r = espix_sys2(ESPIX_SYS_CLONE, SIGCHLD, 0);
     if (r == 0) {
         __espix_fork_child();
     } else {
@@ -166,7 +164,23 @@ int execle(const char *path, const char *arg0, ...)
 
 pid_t waitpid(pid_t pid, int *status, int options)
 {
-    return (pid_t)espix_ret(espix_sys3(ESPIX_SYS_WAIT4, pid, status, options));
+    siginfo_t in;
+    const idtype_t type = (pid > 0) ? P_PID : (pid == -1) ? P_ALL : P_PGID;
+    const long r = espix_sys5(ESPIX_SYS_WAITID, type, (pid == -1) ? 0 : (pid < 0) ? -pid : pid, &in,
+                              options | WEXITED, 0);
+    if (r < 0) {
+        return (pid_t)espix_ret(r);
+    }
+    if (in.si_pid != 0 && status != NULL) {
+        *status = (in.si_code == CLD_EXITED)  ? (in.si_status & 0xff) << 8
+                : (in.si_code == CLD_STOPPED) ? (in.si_status << 8) | 0x7f : in.si_status;
+    }
+    return in.si_pid;
+}
+
+int waitid(idtype_t type, id_t id, siginfo_t *info, int options)
+{
+    return (int)espix_ret(espix_sys5(ESPIX_SYS_WAITID, type, id, info, options, 0));
 }
 
 pid_t wait(int *status)

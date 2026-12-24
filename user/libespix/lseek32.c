@@ -7,7 +7,7 @@
 off_t lseek(int fd, off_t off, int whence)
 {
     uint64_t pos = 0;
-    const long r = espix_sys5(ESPIX_SYS_LSEEK, fd, (uint32_t)off, (uint32_t)((int64_t)off >> 32), whence, &pos);
+    const long r = espix_sys5(ESPIX_SYS_LLSEEK, fd, (uint32_t)((int64_t)off >> 32), (uint32_t)off, &pos, whence);
     if (r < 0) {
         return espix_ret(r);
     }

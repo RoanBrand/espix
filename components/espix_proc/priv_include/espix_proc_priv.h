@@ -208,11 +208,11 @@ typedef struct {
 #endif
 } espix_proc_app_t;
 
-/* An M-mode app's action for one signal: sigaction()'s handler, mask and SA_* flags. */
+/* A process's action for one signal: sigaction()'s handler, SA_* flags and mask, whose bits are espix_sigbit()'s. */
 typedef struct {
     void   (*handler)(int);
     uint32_t mask;
-    int      flags;
+    uint32_t flags;
 } espix_sigact_t;
 
 typedef struct {
@@ -653,12 +653,12 @@ espix_proc_slot_t *espix_proc_mm_self(void);
 /* espix_kthread_start(), as espix_proc does it; registered at init. */
 extern const espix_kthread_ops_t g_espix_kthread_ops;
 
-/* Start k as a thread of `slot`; *tid, if asked for, is written before it runs. abi_pthread.c, which owns the table. */
+/* Start k as a thread of `slot`; before it runs, named(k->arg, its tid), if given. abi_pthread.c, which owns the table. */
 esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,
                                   const espix_kthread_t *k, TaskHandle_t *out,
-                                  espix_pid_t *tid);
+                                  void (*named)(void *arg, espix_pid_t tid));
 
-/* A thread's scheduling priority, by tid, when it is one of `slot`'s (THREAD_SETPRIO/GETPRIO): -EINVAL
+/* A thread's scheduling priority, by tid, when it is one of `slot`'s (SCHED_SETSCHEDULER, SCHED_GETPARAM): -EINVAL
  * outside espix_syscall.h's band, -EPERM above the process's own unless root, -ESRCH for no such thread. */
 int espix_proc_thread_setprio(const espix_proc_slot_t *slot, espix_pid_t tid, int prio);
 int espix_proc_thread_getprio(const espix_proc_slot_t *slot, espix_pid_t tid);
@@ -726,13 +726,11 @@ int   espix_abi_dup(int fd);
 int   espix_abi_kill(pid_t pid, int sig);
 pid_t espix_abi_getpid(void);
 pid_t espix_abi_getppid(void);
-pid_t espix_abi_getpgrp(void);
 pid_t espix_abi_getsid(pid_t pid);
 struct timespec;
 int   espix_abi_nanosleep(const struct timespec *req, struct timespec *rem);
 struct itimerval;
 int   espix_abi_setitimer(int which, const struct itimerval *newv, struct itimerval *oldv);
-int   espix_term_size(int *cols, int *rows);
 /* select() and poll() that a signal can end (abi_drivers.c), over kernel descriptors. */
 struct timeval;
 struct pollfd;
@@ -785,6 +783,8 @@ bool espix_proc_fault_handler(espix_proc_slot_t *slot, int sig, uintptr_t addr);
 esp_err_t espix_pipe_init(void);
 int       espix_pipe(int fds[2], int flags);
 bool      espix_pipe_is(int fd);
+/* What poll() reports of an end now: data left, room, and POLLHUP or POLLERR once the other end has gone. */
+short     espix_pipe_events(int fd);
 /* A second descriptor for the same end. */
 int       espix_pipe_dup(int fd);
 

@@ -70,11 +70,11 @@ __dtoa_engine
 __dtox_engine
 __eprintf
 __errno
+__espix_clone
 __espix_errno_ret
 __espix_fork_child
 __espix_fork_parent
 __espix_fork_prepare
-__espix_thread_start
 __expand_table
 __f_snprintf
 __f_sprintf
@@ -438,6 +438,7 @@ clearerr
 clearerr_unlocked
 clock
 clock_gettime
+clock_nanosleep
 clock_settime
 clog
 clog10
@@ -514,6 +515,7 @@ drem
 dremf
 dup
 dup2
+dup3
 duplocale
 ecvt
 ecvt_r
@@ -589,6 +591,7 @@ fabs
 fabsf
 fabsl
 fchmod
+fchmodat
 fchown
 fchownat
 fclose
@@ -696,6 +699,7 @@ fseek
 fseeko
 fsetpos
 fstat
+fstatat
 fstatfs
 fstatvfs
 fsync
@@ -995,6 +999,7 @@ memset_explicit
 memset_s
 mincore
 mkdir
+mkdirat
 mkdtemp
 mknod
 mkostemps
@@ -1224,6 +1229,7 @@ remquo
 remquof
 remquol
 rename
+renameat
 rewind
 rewinddir
 rindex
@@ -1413,9 +1419,11 @@ tanhf
 tanhl
 tanl
 tcdrain
+tcflow
 tcflush
 tcgetattr
 tcgetpgrp
+tcsendbreak
 tcsetattr
 tcsetpgrp
 tdelete
@@ -1458,6 +1466,7 @@ uname
 ungetc
 ungetwc
 unlink
+unlinkat
 unsetenv
 uselocale
 usleep
@@ -1487,6 +1496,7 @@ vsyslog
 vwprintf
 vwscanf
 wait
+waitid
 waitpid
 wcpcpy
 wcpncpy

@@ -92,8 +92,8 @@ scp build/neopixel.app.elf esp@<host>:/bin/neopixel
 Its own code, the IDF and Arduino components it links, its libc (libespix,
 libc's per-app part, and `/lib/libc.so`), and what the firmware publishes:
 `espix_proc/abi_drivers.c` for peripherals, FreeRTOS and IDF's heap and logging,
-`abi_cxx.cpp` for the C++ runtime, `abi_alloc.c`, `abi_pthread.c` and
-`abi_signal.c` for memory, threads and signals, and `abi_gfx.c` and `abi_audio.c`
+`abi_cxx.cpp` for the C++ runtime, `abi_alloc.c` and `abi_pthread.c` for memory
+and threads, and `abi_gfx.c` and `abi_audio.c`
 for the screen and sound. The firmware publishes no Arduino API: a sketch gets
 Arduino by linking the Arduino component, which is why `apps/neopixel` carries
 that dependency and the firmware does not.

@@ -17,7 +17,7 @@ uid_t getuid(void)  { return (uid_t)espix_sys0(ESPIX_SYS_GETUID); }
 uid_t geteuid(void) { return (uid_t)espix_sys0(ESPIX_SYS_GETEUID); }
 gid_t getgid(void)  { return (gid_t)espix_sys0(ESPIX_SYS_GETGID); }
 gid_t getegid(void) { return (gid_t)espix_sys0(ESPIX_SYS_GETEGID); }
-pid_t getpgrp(void) { return (pid_t)espix_sys0(ESPIX_SYS_GETPGRP); }
+pid_t getpgrp(void) { return (pid_t)espix_sys1(ESPIX_SYS_GETPGID, 0); }
 
 /* The supplementary groups: the kernel's 32-bit ids, in the app's gid_t. */
 int getgroups(int size, gid_t list[])
@@ -64,11 +64,11 @@ int kill(pid_t pid, int sig)
 
 static long mem_pages(int name)
 {
-    struct espix_meminfo m;
-    if (espix_ret(espix_sys1(ESPIX_SYS_MEMINFO, &m)) < 0) {
+    struct espix_sysinfo si;
+    if (espix_ret(espix_sys1(ESPIX_SYS_SYSINFO, &si)) < 0) {
         return -1;
     }
-    return (name == _SC_PHYS_PAGES) ? (long)m.total : (long)m.free;
+    return (long)(((name == _SC_PHYS_PAGES) ? si.totalram : si.freeram) / 4096 * si.mem_unit);
 }
 
 long sysconf(int name)
@@ -129,7 +129,7 @@ void *sbrk(ptrdiff_t incr)
 
 _Noreturn void _exit(int status)
 {
-    espix_sys1(ESPIX_SYS_EXIT, status);
+    espix_sys1(ESPIX_SYS_EXIT_GROUP, status);
     for (;;) {
     }
 }

@@ -64,6 +64,15 @@ endif()
 set(espix_split "${ESPIX_ROOT}/build-libc-esp32s3/split")
 set(ELF_LIBS "-Wl,--exclude-libs,ALL -Wl,--start-group ${espix_lib} ${espix_split}/libc-app.a -Wl,--end-group ${espix_split}/abi-note.o -Wl,-e,__espix_main -Wl,--undefined=app_main -Wl,--defsym=main=app_main")
 
+# The app's libc's own headers, ahead of the toolchain's: errno, open's flags, signals and clocks are
+# Linux's by number there, as the kernel has them (tools/picolibc-linux-abi.patch). -I, as the toolchain's
+# are its specs' -isystem.
+idf_build_set_property(COMPILE_OPTIONS "-I${ESPIX_ROOT}/build-libc-esp32s3/include" APPEND)
+# IDF's pthread defines this one too, which only a system header may do twice.
+idf_build_get_property(espix_defs COMPILE_DEFINITIONS)
+list(REMOVE_ITEM espix_defs "_POSIX_READER_WRITER_LOCKS")
+idf_build_set_property(COMPILE_DEFINITIONS "${espix_defs}")
+
 # The POSIX headers IDF lacks and espix answers in both builds (syslog, getifaddrs,
 # dlopen, poll.h), and the declarations IDF's own headers leave out. After IDF's
 # include directories, so nothing of IDF's is shadowed.

@@ -47,6 +47,7 @@
 #include "espix_display.h"
 #include "espix_kernel.h"
 #include "espix_proc_priv.h"
+#include "linux_abi.h"
 #include "proc_threads.h"
 
 #define TAG "abi"
@@ -401,7 +402,7 @@ int espix_proc_thread_getprio(const espix_proc_slot_t *slot, espix_pid_t tid)
 
 esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,
                                   const espix_kthread_t *k, TaskHandle_t *out,
-                                  espix_pid_t *tid)
+                                  void (*named)(void *arg, espix_pid_t tid))
 {
     kthread_start_t *const st = malloc(sizeof(*st));
     if (st == NULL) {
@@ -420,8 +421,8 @@ esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,
     }
 
     const espix_pid_t new_tid = st->tid;
-    if (tid != NULL) {
-        *tid = new_tid;
+    if (named != NULL) {
+        named(k->arg, new_tid);
     }
     BaseType_t        ok  = pdFAIL;
     if (!k->internal_stack) {
@@ -476,6 +477,51 @@ static void espix_pthread_exit(void *retval)
     pthread_exit(retval);
 }
 
+/*
+ * The calls that fail with an errno Linux numbers differently, or take a clock: an app has Linux's
+ * values, and IDF's pthread the toolchain's.
+ */
+static int app_join(pthread_t t, void **ret)       { return lx_errno(pthread_join(t, ret)); }
+static int app_mutex_lock(pthread_mutex_t *m)      { return lx_errno(pthread_mutex_lock(m)); }
+
+static int app_mutex_timedlock(pthread_mutex_t *m, const struct timespec *abs)
+{
+    return lx_errno(pthread_mutex_timedlock(m, abs));
+}
+
+static int app_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abs)
+{
+    return lx_errno(pthread_cond_timedwait(c, m, abs));
+}
+
+static int app_condattr_setclock(pthread_condattr_t *a, clockid_t clock)
+{
+    clockid_t k;
+    return lx_clock((uint32_t)clock, &k) ? lx_errno(pthread_condattr_setclock(a, k)) : EINVAL;
+}
+
+static int app_condattr_getclock(const pthread_condattr_t *a, clockid_t *clock)
+{
+    clockid_t k;
+    const int r = pthread_condattr_getclock(a, &k);
+    if (r == 0) {
+        *clock = (k == CLOCK_MONOTONIC) ? 1 : 0;
+    }
+    return lx_errno(r);
+}
+
+static int app_rwlock_rdlock(pthread_rwlock_t *l)  { return lx_errno(pthread_rwlock_rdlock(l)); }
+static int app_rwlock_wrlock(pthread_rwlock_t *l)  { return lx_errno(pthread_rwlock_wrlock(l)); }
+
+static int app_sem_timedwait(sem_t *s, const struct timespec *abs)
+{
+    const int r = sem_timedwait(s, abs);
+    if (r != 0) {
+        errno = lx_errno(errno);
+    }
+    return r;
+}
+
 static const abi_sym_t s_pthread_syms[] = {
     ABI_SYM("pthread_create", espix_pthread_create),
     ABI_SYM("pthread_exit",   espix_pthread_exit),
@@ -516,14 +562,14 @@ static const struct esp_elfsym s_pthread_syms_sync[] = {
     ESP_ELFSYM_EXPORT(pthread_attr_init),
     ESP_ELFSYM_EXPORT(pthread_attr_setstacksize),
     ESP_ELFSYM_EXPORT(pthread_detach),
-    ESP_ELFSYM_EXPORT(pthread_join),
+    { "pthread_join", (void *)app_join },
 
     /* Mutual exclusion. */
     ESP_ELFSYM_EXPORT(pthread_mutex_init),
     ESP_ELFSYM_EXPORT(pthread_mutex_destroy),
-    ESP_ELFSYM_EXPORT(pthread_mutex_lock),
+    { "pthread_mutex_lock", (void *)app_mutex_lock },
     ESP_ELFSYM_EXPORT(pthread_mutex_trylock),
-    ESP_ELFSYM_EXPORT(pthread_mutex_timedlock),
+    { "pthread_mutex_timedlock", (void *)app_mutex_timedlock },
     ESP_ELFSYM_EXPORT(pthread_mutex_unlock),
     ESP_ELFSYM_EXPORT(pthread_mutexattr_init),
     ESP_ELFSYM_EXPORT(pthread_mutexattr_destroy),
@@ -534,19 +580,19 @@ static const struct esp_elfsym s_pthread_syms_sync[] = {
     ESP_ELFSYM_EXPORT(pthread_cond_init),
     ESP_ELFSYM_EXPORT(pthread_cond_destroy),
     ESP_ELFSYM_EXPORT(pthread_cond_wait),
-    ESP_ELFSYM_EXPORT(pthread_cond_timedwait),
+    { "pthread_cond_timedwait", (void *)app_cond_timedwait },
     ESP_ELFSYM_EXPORT(pthread_cond_signal),
     ESP_ELFSYM_EXPORT(pthread_cond_broadcast),
     ESP_ELFSYM_EXPORT(pthread_condattr_init),
     ESP_ELFSYM_EXPORT(pthread_condattr_destroy),
-    ESP_ELFSYM_EXPORT(pthread_condattr_setclock),
-    ESP_ELFSYM_EXPORT(pthread_condattr_getclock),
+    { "pthread_condattr_setclock", (void *)app_condattr_setclock },
+    { "pthread_condattr_getclock", (void *)app_condattr_getclock },
 
     /* Read/write locks. */
     ESP_ELFSYM_EXPORT(pthread_rwlock_init),
     ESP_ELFSYM_EXPORT(pthread_rwlock_destroy),
-    ESP_ELFSYM_EXPORT(pthread_rwlock_rdlock),
-    ESP_ELFSYM_EXPORT(pthread_rwlock_wrlock),
+    { "pthread_rwlock_rdlock", (void *)app_rwlock_rdlock },
+    { "pthread_rwlock_wrlock", (void *)app_rwlock_wrlock },
     ESP_ELFSYM_EXPORT(pthread_rwlock_tryrdlock),
     ESP_ELFSYM_EXPORT(pthread_rwlock_trywrlock),
     ESP_ELFSYM_EXPORT(pthread_rwlock_unlock),
@@ -564,7 +610,7 @@ static const struct esp_elfsym s_pthread_syms_sync[] = {
     ESP_ELFSYM_EXPORT(sem_destroy),
     ESP_ELFSYM_EXPORT(sem_wait),
     ESP_ELFSYM_EXPORT(sem_trywait),
-    ESP_ELFSYM_EXPORT(sem_timedwait),
+    { "sem_timedwait", (void *)app_sem_timedwait },
     ESP_ELFSYM_EXPORT(sem_post),
     ESP_ELFSYM_EXPORT(sem_getvalue),
 

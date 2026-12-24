@@ -203,19 +203,22 @@ for name in "${names[@]}"; do
     fi
 
     echo "build-apps: building $name"
+    # No build system sees the compiler's own headers: a new espix-cc or libc means compiling everything again.
+    bu="$app/build-$target"
+    built="$bu/.espix-built"
+    if [ "$idf_app" = 0 ] && [ -d "$bu" ] && { [ ! -f "$built" ] ||
+           [ -n "$(find "$root/tools/espix-cc" "$root/cmake/espix-uapp.cmake" \
+                "$root/build-libc-$target/include/picolibc.h" -newer "$built" -print -quit 2>/dev/null)" ]; }; then
+        rm -rf "$bu"
+    fi
     if [ -x "$app/build.sh" ]; then
+        mkdir -p "$bu"
         "$app/build.sh" "$target" "$staged" > "$app/build.log" 2>&1 \
             || { echo "build-apps: $name: build failed; see $app/build.log" >&2; exit 1; }
+        touch "$built"
     elif [ "$idf_app" = 0 ]; then
-        bu="$app/build-$target"
         out="$bu/$name"
         rm -f "$out"            # relinked: CMake cannot see libespix or libc change under espix-cc
-        # Nor the compiler's own headers: a new espix-cc or libc means compiling everything again.
-        built="$bu/.espix-built"
-        if [ -f "$built" ] && [ -n "$(find "$root/tools/espix-cc" "$root/cmake/espix-uapp.cmake" \
-                "$root/build-libc-$target/include/picolibc.h" -newer "$built" -print -quit 2>/dev/null)" ]; then
-            rm -rf "$bu"
-        fi
         { cmake -S "$app" -B "$bu" -DCMAKE_TOOLCHAIN_FILE="$root/cmake/espix-uapp.cmake" \
               -DESPIX_TARGET="$target" > "$app/build.log" 2>&1 \
           && cmake --build "$bu" -j "$jobs" >> "$app/build.log" 2>&1; } \

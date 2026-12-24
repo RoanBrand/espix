@@ -209,6 +209,7 @@ assert_contains "and it stops on request, not by deletion" \
 sigs=$(dev_run 'kill -l')
 assert_contains "kill -l names SIGTERM" "TERM" "$sigs"
 assert_contains "kill -l names SIGKILL" "KILL" "$sigs"
+assert_contains "and numbers SIGUSR1 as Linux does" "10) SIGUSR1" "$sigs"
 
 assert_contains "kill rejects a pid that is not there" "no such process" \
     "$(dev_run 'kill 9999' 2>&1)"
@@ -416,7 +417,7 @@ assert_contains "kill(0) reaches the caller's own group, the caller included" \
 # Ctrl-Z: the foreground app stops and becomes a job; fg brings it back, and ^C ends it there.
 z_out=$(dev_run "<<<SUSP 2>>> $APP sleep 30; echo st=\$?")
 assert_contains "Ctrl-Z stops a foreground app" "Stopped" "$z_out"
-assert_contains "and the shell's status is 128 + SIGTSTP" "st=146" "$z_out"
+assert_contains "and the shell's status is 128 + SIGTSTP" "st=148" "$z_out"
 zpid=$(dev_run jobs | awk '$3 == "stop" && $4 == "testapp" { p = $2 } END { print p }')
 if [ -n "$zpid" ]; then
     espix_pass "and it is a stopped job ($zpid)"

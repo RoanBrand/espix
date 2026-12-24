@@ -1,5 +1,5 @@
 /*
- * POSIX threads for U-mode apps. A thread is the kernel's (THREAD_CREATE); the
+ * POSIX threads for U-mode apps. A thread is the kernel's, made by clone(); the
  * rest is built here on its futexes, as musl builds it on Linux's: joins,
  * mutexes, condition variables, rwlocks, barriers, spinlocks, the locks
  * picolibc's stdio and malloc take, and semaphores (docs/USER-MODE.md).
@@ -13,7 +13,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <signal.h>
 #include <sys/lock.h>
+#include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -55,6 +57,8 @@ struct thread {
     void           *arg;
     void           *ret;
     void           *keys[KEYS_MAX];
+    void           *map;    /* its stack's mapping, or NULL for one the app gave it */
+    size_t          maplen;
     struct thread  *next;   /* a detached thread that has ended, until the kernel lets go of it */
 };
 
@@ -251,12 +255,38 @@ static void reap_ended(void)
     }
 }
 
-void __espix_thread_entry(void);
-
-void __espix_thread_start(struct thread *t)
+/* The first of a new thread, on its own stack (clone.S); its tid is set by then. */
+static int thread_start(void *arg)
 {
+    struct thread *const t = arg;
     t_self = t;
     pthread_exit(t->fn(t->arg));
+}
+
+int __espix_clone(int (*fn)(void *), void *stack, int flags, void *arg, volatile int *ptid, void *tls,
+                  volatile int *ctid);
+
+#define CLONE_PTHREAD (ESPIX_CLONE_VM | ESPIX_CLONE_FS | ESPIX_CLONE_FILES | ESPIX_CLONE_SIGHAND | \
+                       ESPIX_CLONE_THREAD | ESPIX_CLONE_SYSVSEM | ESPIX_CLONE_SETTLS | \
+                       ESPIX_CLONE_PARENT_SETTID | ESPIX_CLONE_CHILD_CLEARTID)
+
+/* glibc's size, for address space alone: a page is mapped when it is touched. A smaller one asked for is this at least. */
+#define STACK_DEFAULT (8u * 1024 * 1024)
+#define STACK_FLOOR   (1024u * 1024)
+#define STACK_GUARD   4096u
+
+static bool stack_map(struct thread *t, size_t asked)
+{
+    size_t n = (asked == 0) ? STACK_DEFAULT : (asked < STACK_FLOOR) ? STACK_FLOOR : asked;
+    n = ((n + 4095) & ~(size_t)4095) + STACK_GUARD;
+    void *const m = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) {
+        return false;
+    }
+    (void)mprotect(m, STACK_GUARD, PROT_NONE);
+    t->map    = m;
+    t->maplen = n;
+    return true;
 }
 
 int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*fn)(void *), void *arg)
@@ -271,20 +301,41 @@ int pthread_create(pthread_t *out, const pthread_attr_t *attr, void *(*fn)(void 
     _init_tls(tls);
     t->fn    = fn;
     t->arg   = arg;
-    t->tid   = -1;      /* the thread writes its own before it runs */
     t->state = (attr != NULL && attr->detachstate == PTHREAD_CREATE_DETACHED) ? DETACHED : JOINABLE;
-    const uintptr_t stack = (attr != NULL && attr->stackaddr != NULL)
-                          ? (uintptr_t)attr->stackaddr + (size_t)attr->stacksize : 0;
+    uintptr_t top;
+    if (attr != NULL && attr->stackaddr != NULL) {
+        top = (uintptr_t)attr->stackaddr + (size_t)attr->stacksize;
+    } else if (stack_map(t, (attr != NULL) ? (size_t)attr->stacksize : 0)) {
+        top = (uintptr_t)t->map + t->maplen;
+    } else {
+        free(t);
+        return EAGAIN;
+    }
 
     (void)fetch_add(&s_live, 1);
-    const long r = espix_sys5(ESPIX_SYS_THREAD_CREATE, __espix_thread_entry, t, tls, stack, &t->tid);
+    const int r = __espix_clone(thread_start, (void *)(top & ~(uintptr_t)15), CLONE_PTHREAD, t, &t->tid, tls, &t->tid);
     if (r < 0) {
         (void)fetch_add(&s_live, -1);
+        if (t->map != NULL) {
+            munmap(t->map, t->maplen);
+        }
         free(t);
-        return (int)-r;
+        return -r;
     }
     *out = (pthread_t)(uintptr_t)t;
     return 0;
+}
+
+/* The end of a thread nobody joins: its stack goes first, so what follows runs on none, signals blocked. */
+static void __attribute__((noreturn)) unmap_and_exit(void *map, size_t len)
+{
+    const uint64_t all = ~0ull;
+    (void)espix_sys4(ESPIX_SYS_RT_SIGPROCMASK, SIG_SETMASK, &all, NULL, sizeof(all));
+    register long a0 __asm__("a0") = (long)map;
+    register long a1 __asm__("a1") = (long)len;
+    __asm__ volatile ("li a7, %2\n\tecall\n\tli a0, 0\n\tli a7, %3\n\tecall"
+                      : : "r"(a0), "r"(a1), "i"(ESPIX_SYS_MUNMAP), "i"(ESPIX_SYS_EXIT) : "a7", "memory");
+    __builtin_unreachable();
 }
 
 static void run_destructors(struct thread *t);
@@ -300,14 +351,28 @@ void pthread_exit(void *ret)
     }
     if (t != &s_main &&
         xchg(&t->state, EXITING) == DETACHED) {
+        void *const map = t->map;
+        const size_t len = t->maplen;
         t->next = __atomic_load_n(&s_ended, __ATOMIC_ACQUIRE);
         while (!__atomic_compare_exchange_n(&s_ended, &t->next, t, false,
                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         }
+        if (map != NULL) {
+            unmap_and_exit(map, len);
+        }
     }
-    espix_sys0(ESPIX_SYS_THREAD_EXIT);
+    espix_sys1(ESPIX_SYS_EXIT, 0);
     for (;;) {
     }
+}
+
+/* A thread that has ended, its stack and all. */
+static void thread_free(struct thread *t)
+{
+    if (t->map != NULL) {
+        munmap(t->map, t->maplen);
+    }
+    free(t);
 }
 
 static void join_wait(struct thread *t)
@@ -330,7 +395,7 @@ int pthread_join(pthread_t th, void **ret)
     if (ret != NULL) {
         *ret = t->ret;
     }
-    free(t);
+    thread_free(t);
     return 0;
 }
 
@@ -343,7 +408,7 @@ int pthread_detach(pthread_t th)
     /* Already on its way out as a joinable thread: join it here instead. */
     if (xchg(&t->state, DETACHED) == EXITING) {
         join_wait(t);
-        free(t);
+        thread_free(t);
     }
     return 0;
 }
@@ -353,41 +418,46 @@ int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
 int sched_yield(void)                      { return (int)espix_sys0(ESPIX_SYS_SCHED_YIELD); }
 void pthread_yield(void)                   { sched_yield(); }
 pid_t gettid(void)                         { return (pid_t)espix_sys0(ESPIX_SYS_GETTID); }
-int sched_getcpu(void)                     { return (int)espix_sys0(ESPIX_SYS_GETCPU); }
 
-/* A thread's priority over THREAD_SETPRIO/GETPRIO; SCHED_OTHER is the only policy, so policy is ignored. */
+int sched_getcpu(void)
+{
+    unsigned cpu = 0;
+    return (espix_ret(espix_sys2(ESPIX_SYS_GETCPU, &cpu, NULL)) < 0) ? -1 : (int)cpu;
+}
+
+static pid_t tid_of(const struct thread *t)
+{
+    return (t == &s_main) ? getpid() : t->tid;
+}
+
 int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *p)
 {
     const struct thread *const th = (const struct thread *)(uintptr_t)t;
-
-    (void)policy;
     if (th == NULL || p == NULL) {
         return EINVAL;
     }
-    const long r = espix_sys2(ESPIX_SYS_THREAD_SETPRIO, (th == &s_main) ? gettid() : th->tid, p->sched_priority);
-    return (r < 0) ? (int)-r : 0;
+    return (int)-espix_sys3(ESPIX_SYS_SCHED_SETSCHEDULER, tid_of(th), policy, &p->sched_priority);
 }
 
 int pthread_getschedparam(pthread_t t, int *policy, struct sched_param *p)
 {
     const struct thread *const th = (const struct thread *)(uintptr_t)t;
-
     if (th == NULL || p == NULL) {
         return EINVAL;
     }
-    const long r = espix_sys1(ESPIX_SYS_THREAD_GETPRIO, (th == &s_main) ? gettid() : th->tid);
+    const long how = espix_sys1(ESPIX_SYS_SCHED_GETSCHEDULER, tid_of(th));
+    const long r = (how < 0) ? how : espix_sys2(ESPIX_SYS_SCHED_GETPARAM, tid_of(th), &p->sched_priority);
     if (r < 0) {
         return (int)-r;
     }
     if (policy != NULL) {
-        *policy = 0;        /* SCHED_OTHER */
+        *policy = (int)how;
     }
-    p->sched_priority = (int)r;
     return 0;
 }
 
-int sched_get_priority_min(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MIN; }
-int sched_get_priority_max(int policy)      { (void)policy; return ESPIX_THREAD_PRIO_MAX; }
+int sched_get_priority_min(int policy)      { return (int)espix_ret(espix_sys1(ESPIX_SYS_SCHED_GET_PRIORITY_MIN, policy)); }
+int sched_get_priority_max(int policy)      { return (int)espix_ret(espix_sys1(ESPIX_SYS_SCHED_GET_PRIORITY_MAX, policy)); }
 int pthread_setconcurrency(int level)      { (void)level; return 0; }
 int pthread_getconcurrency(void)           { return 0; }
 
@@ -477,7 +547,6 @@ int pthread_attr_setdetachstate(pthread_attr_t *a, int s)
 
 int pthread_attr_getdetachstate(const pthread_attr_t *a, int *s) { *s = a->detachstate; return 0; }
 
-/* A stack the kernel gives grows as touched up to 8 MB, so a size is only remembered. */
 int pthread_attr_setstacksize(pthread_attr_t *a, size_t n)
 {
     a->stacksize = (int)n;

@@ -23,10 +23,20 @@ int tcflush(int fd, int sel)
     return ioctl(fd, TCFLSH, (void *)(long)sel);
 }
 
-/* Output leaves as it is written. */
 int tcdrain(int fd)
 {
-    return isatty(fd) ? 0 : (errno = ENOTTY, -1);
+    return ioctl(fd, TCSBRK, (void *)1);
+}
+
+int tcflow(int fd, int action)
+{
+    return ioctl(fd, TCXONC, (void *)(long)action);
+}
+
+int tcsendbreak(int fd, int duration)
+{
+    (void)duration;
+    return ioctl(fd, TCSBRK, (void *)0);
 }
 
 pid_t tcgetpgrp(int fd)
@@ -52,7 +62,21 @@ void cfmakeraw(struct termios *p)
     p->c_cc[VTIME] = 0;
 }
 
-speed_t cfgetispeed(const struct termios *p) { return p->c_ispeed; }
-speed_t cfgetospeed(const struct termios *p) { return p->c_ospeed; }
-int     cfsetispeed(struct termios *p, speed_t sp) { p->c_ispeed = sp; return 0; }
-int     cfsetospeed(struct termios *p, speed_t sp) { p->c_ospeed = sp; return 0; }
+/* One speed, in c_cflag, for both ways. */
+speed_t cfgetospeed(const struct termios *p) { return p->c_cflag & CBAUD; }
+speed_t cfgetispeed(const struct termios *p) { return cfgetospeed(p); }
+
+int cfsetospeed(struct termios *p, speed_t sp)
+{
+    if (sp & ~(speed_t)CBAUD) {
+        errno = EINVAL;
+        return -1;
+    }
+    p->c_cflag = (p->c_cflag & ~(tcflag_t)CBAUD) | sp;
+    return 0;
+}
+
+int cfsetispeed(struct termios *p, speed_t sp)
+{
+    return (sp != 0) ? cfsetospeed(p, sp) : 0;
+}

@@ -171,9 +171,6 @@ the screen and sound. picolibc stays the kernel's libc.
   ([USER-MODE.md](USER-MODE.md#what-the-s31-demands)) goes unused.
 - **A vDSO on the S31**: `clock_gettime` without a trap, from a page the kernel
   keeps current. A syscall costs 2.9 µs.
-- **Linux's values and calls for apps.** The numbers of 68 calls are Linux's, but
-  errno, signals, open flags, socket constants and addresses are picolibc's and
-  lwIP's; 31 more calls are Linux's under numbers of espix's own.
 - **musl as the S31's libc for apps**, in place of picolibc and most of
   `libespix`: a trial with static programs, measured against picolibc. Dynamic
   ones would bring its own `ld.so`, which needs the page cache below to share

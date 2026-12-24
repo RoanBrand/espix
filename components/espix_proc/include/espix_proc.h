@@ -47,19 +47,8 @@ extern "C" {
 #define ESPIX_PROC_DONE_MAX 8
 
 /*
- * Signal numbers come from <signal.h> and espix defines none of its own.
- *
- * That is not just tidiness. The toolchain's numbering is the BSD set, so
- * SIGUSR1 is 30 and SIGUSR2 is 31 -- not the 10 and 12 a Linux habit expects,
- * which here are SIGBUS and SIGSYS. An app compiled against the real header and
- * a kernel carrying its own table would disagree silently, and the process
- * would receive a signal nobody sent.
- *
- * Signal sets are plain uint32_t: NSIG is 32, and libc's own sigset_t is a
- * 32-bit unsigned with bit N standing for signal N, so the two interchange
- * directly. espix uses its own set operations rather than the <signal.h>
- * macros, because sigaddset() expands to `1 << sig` on a signed int, which for
- * SIGUSR2 is `1 << 31` -- undefined behaviour, under -Werror.
+ * Signal numbers are Linux's, <signal.h>'s in the kernel (espix_kernel/include/signal.h) and in an app.
+ * The kernel's sets are uint32_t with bit N for signal N (espix_sigset.h).
  */
 
 typedef enum {

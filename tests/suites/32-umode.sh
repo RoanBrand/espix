@@ -245,7 +245,7 @@ fi
 # Ctrl-Z stops it the same way, as a job; fg runs it to its end. The key goes to whoever is in front when it
 # is typed, as on Linux -- the shell, if the app has not started yet -- so it comes well after the start.
 z_out=$(dev_run "<<<SUSP 2>>> $UAPP pauses 6 $PZ; echo st=\$?")
-assert_contains "Ctrl-Z stops a computing app, as a job" "st=146" "$z_out"
+assert_contains "Ctrl-Z stops a computing app, as a job" "st=148" "$z_out"
 sleep 2
 dev_run "fg" >/dev/null
 pause=$(dev_run "cat $PZ" | sed -n 's/.*longest pause \([0-9]*\) ms.*/\1/p')
@@ -273,7 +273,7 @@ assert_eq "SIGKILL ends a stopped app" "137" "$killed"
 assert_contains "TCP over loopback, across pages and past the stack's buffers" \
     "tcp 20000 bytes intact, then end of stream 0, peer 127.0.0.1" "$(dev_run "$UAPP tcp")"
 nb_out=$(dev_run "$UAPP nb")
-assert_contains "a non-blocking accept and recv would block (EAGAIN)" "accept -1/No more processes" "$nb_out"
+assert_contains "a non-blocking accept and recv would block (EAGAIN)" "accept -1/Resource temporarily unavailable" "$nb_out"
 assert_contains "a non-blocking connect is in progress, and poll sees it and the accept" \
     "poll 2 (out 1, in 1), so_error 0" "$nb_out"
 idle_ms=$(printf '%s' "$nb_out" | sed -n 's/.*idle poll 0 after \([0-9]*\) ms.*/\1/p')
@@ -323,7 +323,7 @@ assert_contains "and the address this suite reaches the board on" " $ESPIX_HOST"
 assert_contains "dlopen says why it cannot" "Dynamic loading not supported" "$posix_out"
 assert_contains "syslog lands in the kernel log" "uapp[" "$(dev_run "dmesg | grep 'syslog from U-mode 42'")"
 z_out=$(dev_run "<<<SUSP 1>>> $UAPP acceptwait; echo st=\$?")
-assert_contains "Ctrl-Z stops an app blocked in accept, as a job" "st=146" "$z_out"
+assert_contains "Ctrl-Z stops an app blocked in accept, as a job" "st=148" "$z_out"
 dev_run "kill %1" >/dev/null
 
 # Shared libraries, bound by name at exec (umode_dl.c), and the start Linux gives a process.
@@ -333,7 +333,7 @@ if dev_status "ls $TAPP"; then
     assert_contains "the auxv carries the page size" "dl: pagesz 4096" "$dl_out"
     assert_contains "and the object list starts with the executable" "dl: the executable at 0x00000000" "$dl_out"
     libc_line=$(printf '%s\n' "$dl_out" | grep "/lib/libc.so at")
-    assert_contains "libc.so is loaded by name, in the libraries' window" "/lib/libc.so at 0x6" "$libc_line"
+    assert_contains "libc.so is loaded by name, in the libraries' window" "/lib/libc.so at 0x7" "$libc_line"
     assert_contains "with its own TLS beside the app's" "TLS" "$libc_line"
     # A second app at once maps the one loaded copy, at the same base.
     dev_once "$TAPP sleep 3" > /dev/null 2>&1 & dl_sleeper=$!
@@ -344,7 +344,7 @@ if dev_status "ls $TAPP"; then
     if dev_status "ls $TAPP-pie"; then
         pie_out=$(dev_run "$TAPP-pie dl")
         assert_contains "a PIE runs, moved to the first user page" "dl: the executable at 0x00010000" "$pie_out"
-        assert_contains "and binds libc.so as any app does" "/lib/libc.so at 0x6" "$pie_out"
+        assert_contains "and binds libc.so as any app does" "/lib/libc.so at 0x7" "$pie_out"
     else
         espix_skip "a PIE runs: no testapp-pie (make test-app)"
     fi

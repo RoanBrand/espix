@@ -35,7 +35,7 @@ wants idle time -- so each case is judged on what it is actually waiting for.
 | ssh_server.c:607 | accept error backoff, not a poll |
 | tty_console.c:685 | editor error backoff, not a poll |
 | history.c:270 | deliberate pacing |
-| abi_signal.c sleep/usleep/nanosleep/pause | these *are* the delivery points; blocking is the point |
+| abi_signal.c nanosleep and sigsuspend | these *are* the delivery points; blocking is the point |
 | cmd_text.c:729 (sleep), cmd_sys.c:371 (ps -d), desktop.c:2164 (appdata panel) | the sleep is the requested behaviour |
 | espix_audio.c:563 | the 5 s idle yield kept by R-P4.2 for the SMP tick |
 | wifi.c:318 | uses a timer rather than blocking the event loop -- the right shape already |

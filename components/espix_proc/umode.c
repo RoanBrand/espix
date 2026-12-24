@@ -46,7 +46,7 @@
 #define USTACK_TOP  ESPIX_UM_STACK_TOP
 #define USTACK_MAX  ESPIX_UM_STACK_MAX
 #define ARGS_MAX    (64u * 1024u)
-#define UM_KICK_PC  0x00000ffcu                 /* below the image, never mapped */
+#define UM_KICK_PC  0x00000ffcu                 /* below the image, never mapped; ESPIX_UM_SIGRET_PC is too */
 
 /* Each core's current U-mode thread and its kernel tp; the patched vectors read them on entry from U. */
 espix_um_thread_t *espix_um_cur[portNUM_PROCESSORS];
@@ -106,6 +106,7 @@ void espix_um_enter(uint32_t pc, uint32_t usp, uint32_t a0, uint32_t a1, uint32_
 void espix_um_return(void *frame);
 void espix_um_return_to(RvExcFrame *frame, espix_um_thread_t *t);
 void espix_um_fpu_irq_save(void);
+void espix_um_resume(RvExcFrame *u, uint32_t ms, espix_um_thread_t *t) __attribute__((noreturn));
 
 extern StaticTask_t *port_uxCoprocOwner[portNUM_PROCESSORS][SOC_CPU_COPROC_NUM];
 RvCoprocSaveArea *pxPortUpdateCoprocOwner(int coreid, int coproc, StaticTask_t *owner);
@@ -431,7 +432,7 @@ static void exit_group(espix_um_thread_t *t, int status, int sig, bool exec)
 {
     stop_all(t, status, sig, exec);
     if (t->exit_jmp != NULL) {
-        espix_um_thread_exit(t);
+        espix_um_thread_exit(t, status);
     }
     /*
      * The main thread: the others leave at their next return to U, or when
@@ -452,7 +453,7 @@ static void exit_group(espix_um_thread_t *t, int status, int sig, bool exec)
     main_exit(t);
 }
 
-void espix_um_thread_exit(espix_um_thread_t *t)
+void espix_um_thread_exit(espix_um_thread_t *t, int status)
 {
     espix_um_as_t *const as = t->proc->as;
     if (t->clear_tid != 0) {
@@ -462,13 +463,10 @@ void espix_um_thread_exit(espix_um_thread_t *t)
         }
     }
     if (t->exit_jmp != NULL) {
-        if (t->stack != 0) {
-            espix_um_tstack_give(as, t->stack);
-        }
         kstack_note();
         longjmp(*t->exit_jmp, 1);
     }
-    /* The main thread: as on Linux, the process lives until its last thread ends, and then exits 0.
+    /* The main thread: as on Linux, the process lives until its last thread ends, and then exits with its status.
      * Its signals go to the threads left; one that ends the process stops this wait too. */
     espix_proc_slot_t *const slot = t->slot;
     t->gone = true;
@@ -478,13 +476,30 @@ void espix_um_thread_exit(espix_um_thread_t *t)
             espix_um_exit_sig(t, SIGKILL);
         }
         if (threads_left(t->proc) == 0) {
-            espix_um_exit_group(t, 0);
+            espix_um_exit_group(t, status);
         }
         (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, portMAX_DELAY);
     }
 }
 
-/* A thread's kernel side: the task enters U at its start routine, and ends here when it leaves. */
+/* Where a new thread enters U, from its creator's registers at the clone. */
+typedef struct espix_um_start {
+    RvExcFrame frame;
+    uint32_t   ptid, ctid;      /* words its tid is written to first, or 0 */
+    espix_pid_t *tid;           /* its creator's, which the thread may outrun */
+} um_start_t;
+
+/* Into U with f's registers: the frame at the kernel stack top for later traps, two scratch words above it. */
+static void __attribute__((noreturn, noinline)) enter_at(espix_um_thread_t *t, const RvExcFrame *f, void *start)
+{
+    uint32_t area[RV_STK_FRMSZ / 4 + 8] __attribute__((aligned(16)));
+    memcpy(area, f, sizeof(*f));
+    free(start);
+    asm volatile ("mv %0, tp" : "=r"(t->ktp));
+    espix_um_resume((RvExcFrame *)area, (uint32_t)area + RV_STK_FRMSZ, t);
+}
+
+/* A thread's kernel side: the task enters U where its creator's clone returns, and ends here when it leaves. */
 static void thread_main(void *arg)
 {
     espix_um_thread_t *const t = arg;
@@ -493,16 +508,11 @@ static void thread_main(void *arg)
 
     t->task     = xTaskGetCurrentTaskHandle();
     t->exit_jmp = &jb;
-    espix_pid_t pid;
-    (void)espix_proc_thread_of_task(t->task, &pid, &t->tid);
-    /* Before any user code runs, so a join never sees the word before the thread has set it. */
-    if (t->clear_tid != 0) {
-        (void)espix_um_copyout(p->as, t->clear_tid, &t->tid, sizeof(uint32_t));
-    }
-    asm volatile ("mv %0, tp" : "=r"(t->ktp));
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, t);
     if (setjmp(jb) == 0) {
-        espix_um_enter(t->entry, t->usp, t->arg, 0, 0, t->utp);
+        um_start_t *const st = t->start;
+        t->start = NULL;
+        enter_at(t, &st->frame, st);
     }
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, NULL);
 
@@ -516,24 +526,39 @@ static void thread_main(void *arg)
     free(t);
 }
 
-int32_t espix_um_thread_create(espix_um_thread_t *self, uint32_t entry, uint32_t arg, uint32_t utp,
-                               uint32_t ustack, uint32_t ctid)
+/* Its tid, before it runs: a join never sees the word before it is set, nor after the thread has zeroed it. */
+static void thread_named(void *arg, espix_pid_t tid)
+{
+    espix_um_thread_t *const t = arg;
+    const uint32_t v = (uint32_t)tid;
+    t->tid = *t->start->tid = tid;
+    if (t->start->ptid != 0) {
+        (void)espix_um_copyout(t->proc->as, t->start->ptid, &v, sizeof(v));
+    }
+    if (t->start->ctid != 0) {
+        (void)espix_um_copyout(t->proc->as, t->start->ctid, &v, sizeof(v));
+    }
+}
+
+int32_t espix_um_thread_create(espix_um_thread_t *self, const RvExcFrame *f, uint32_t stack, const uint32_t *tls,
+                               uint32_t ptid, uint32_t ctid, uint32_t clear)
 {
     espix_um_proc_t *const p = self->proc;
     espix_um_thread_t *const t = heap_caps_calloc(1, sizeof(*t), MALLOC_CAP_INTERNAL);
-    if (t == NULL) {
+    um_start_t *const st = malloc(sizeof(*st));
+    if (t == NULL || st == NULL) {
+        free(t);
+        free(st);
         return -ENOMEM;
     }
-    *t = (espix_um_thread_t){ .satp = self->satp, .proc = p, .slot = self->slot, .clear_tid = ctid,
-                              .entry = entry, .arg = arg, .utp = utp, .usp = ustack & ~15u,
-                              .sig_blocked = self->sig_blocked };
-    if (ustack == 0) {
-        t->stack = t->usp = espix_um_tstack_take(p->as);
-        if (t->stack == 0) {
-            free(t);
-            return -EAGAIN;
-        }
-    }
+    espix_pid_t tid = 0;
+    *st = (um_start_t){ .frame = *f, .ptid = ptid, .ctid = ctid, .tid = &tid };
+    st->frame.a0 = 0;
+    st->frame.sp = (stack != 0) ? stack : f->sp;
+    st->frame.tp = (tls != NULL) ? *tls : f->tp;
+    *t = (espix_um_thread_t){ .satp = self->satp, .proc = p, .slot = self->slot, .clear_tid = clear, .start = st,
+                              .sig_blocked = self->sig_blocked, .fpu_used = self->fpu_used };
+    memcpy(t->fpu, self->fpu, sizeof(t->fpu));
 
     xSemaphoreTake(p->lock, portMAX_DELAY);
     const bool exiting = p->exiting;
@@ -542,10 +567,8 @@ int32_t espix_um_thread_create(espix_um_thread_t *self, uint32_t entry, uint32_t
     }
     xSemaphoreGive(p->lock);
     if (exiting) {
-        if (t->stack != 0) {
-            espix_um_tstack_give(p->as, t->stack);
-        }
         free(t);
+        free(st);
         return -EAGAIN;
     }
 
@@ -553,15 +576,12 @@ int32_t espix_um_thread_create(espix_um_thread_t *self, uint32_t entry, uint32_t
         .name = self->slot->info.name, .fn = thread_main, .arg = t, .stack = CONFIG_ESPIX_UM_KSTACK,
         .priority = CONFIG_ESPIX_PROC_PRIORITY, .core = tskNO_AFFINITY,
     };
-    espix_pid_t tid;
-    if (espix_proc_thread_start(self->slot, &k, NULL, &tid) != ESP_OK) {
+    if (espix_proc_thread_start(self->slot, &k, NULL, thread_named) != ESP_OK) {
         xSemaphoreTake(p->lock, portMAX_DELAY);
         p->threads--;
         xSemaphoreGive(p->lock);
-        if (t->stack != 0) {
-            espix_um_tstack_give(p->as, t->stack);
-        }
         free(t);
+        free(st);
         return -EAGAIN;
     }
     return (int32_t)tid;
@@ -626,7 +646,6 @@ static void fault(espix_um_thread_t *t, RvExcFrame *f, uint32_t code, uint32_t n
     espix_um_exit_sig(t, oom ? SIGKILL : sig);
 }
 
-void espix_um_resume(RvExcFrame *u, uint32_t ms, espix_um_thread_t *t) __attribute__((noreturn));
 #if CONFIG_ESPIX_UM_AMO_TRAP
 static bool amo_emulate(espix_um_thread_t *t, RvExcFrame *u);
 #endif
@@ -655,7 +674,7 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
         t->diverted = false;
         u->mepc     = t->sig_pc;
         espix_um_sig_deliver(t, u);
-    } else if (code == 8 && u->a7 == ESPIX_SYS_SIGRETURN) {
+    } else if ((code == 12 && u->mepc == ESPIX_UM_SIGRET_PC) || (code == 8 && u->a7 == ESPIX_SYS_RT_SIGRETURN)) {
         espix_um_sig_return(t, u);
     } else if (code == 8) {
         t->sys_nr = u->a7;
@@ -1376,7 +1395,7 @@ void espix_um_release(espix_proc_slot_t *slot)
     slot->app->um = NULL;
 }
 
-int32_t espix_um_fork(espix_um_thread_t *t, RvExcFrame *f, bool vfork)
+int32_t espix_um_fork(espix_um_thread_t *t, const RvExcFrame *f, uint32_t stack, bool vfork)
 {
     espix_um_proc_t *const p = t->proc;
     um_fork_t *const ctx = calloc(1, sizeof(*ctx));
@@ -1398,6 +1417,7 @@ int32_t espix_um_fork(espix_um_thread_t *t, RvExcFrame *f, bool vfork)
     }
     ctx->frame       = *f;
     ctx->frame.a0    = 0;
+    ctx->frame.sp    = (stack != 0) ? stack : f->sp;
     ctx->sig_blocked = t->sig_blocked;
     ctx->vfork       = vfork;
     ctx->proc        = cp;
@@ -1510,18 +1530,13 @@ const char *espix_um_fork_run(espix_proc_slot_t *slot)
     memcpy(t->fpu, ctx->fpu, sizeof(t->fpu));
     t->fpu_used = ctx->fpu_used;
 
-    /* The frame at the kernel stack top for later traps, two scratch words above it. */
-    uint32_t area[RV_STK_FRMSZ / 4 + 8] __attribute__((aligned(16)));
-    memcpy(area, &ctx->frame, sizeof(ctx->frame));
-    free(ctx);
-
-    asm volatile ("mv %0, tp" : "=r"(t->ktp));
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, t);
     if (pvTaskGetThreadLocalStoragePointer(NULL, ESPIX_TLS_FSPRIV_IDX) != NULL) {
         vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, NULL);
+        free(ctx);
         return "refusing to enter U-mode with filesystem privilege held";
     }
-    espix_um_resume((RvExcFrame *)area, (uint32_t)area + RV_STK_FRMSZ, t);
+    enter_at(t, &ctx->frame, ctx);
 }
 
 int32_t espix_um_exec_prepare(espix_um_thread_t *t, const char *path, int argc, char **argv, char **envp)
@@ -1571,7 +1586,6 @@ void espix_um_exec_reset(espix_proc_slot_t *slot)
     t->suspended   = false;
     t->sys_intr    = false;
     t->clear_tid   = 0;
-    t->stack       = 0;
     t->exit_jmp    = NULL;
     t->fpu_used    = false;
     memset(t->fpu, 0, sizeof(t->fpu));

@@ -88,7 +88,7 @@ typedef struct {
     espix_um_waiter_t *futex_waiters;
     uint32_t          *amos;        /* each AMO the loader replaced: its pc and the instruction, by pc */
     uint32_t           amo_count;
-    struct espix_sigaction act[NSIG];   /* under lock */
+    espix_sigact_t     act[NSIG];   /* under lock */
     espix_um_obj_t     objs[ESPIX_UM_OBJS];     /* under lock */
     struct espix_um_text *text[ESPIX_UM_TEXTS];
     uint8_t            ntext;
@@ -115,11 +115,10 @@ typedef struct {
     uint32_t           sys_nr, sys_a0;  /* the last syscall, to restart it under SA_RESTART */
     espix_pid_t        tid;
     uint32_t           clear_tid;   /* holds the tid while the thread runs, zeroed and woken when it ends */
-    uint32_t           stack;       /* the top of the stack the kernel gave it, or 0 */
     uint32_t           fpu[33];     /* f0-f31 and fcsr, its own, saved on a trap */
     bool               fpu_used;    /* it has run FP code; the FPU state is not zero */
     jmp_buf           *exit_jmp;    /* a thread's way out; NULL for the main thread, which ends the process */
-    uint32_t           entry, arg, usp, utp;    /* where a new thread starts */
+    struct espix_um_start *start;   /* where a new thread enters U */
 } espix_um_thread_t;
 
 /* What a pointer is pinned for, as the PTE bits name it; RISC-V's own where they exist. */
@@ -182,6 +181,14 @@ int32_t espix_posix_vfork_enter(espix_um_thread_t *t, uint32_t jb);
 void    espix_posix_vfork_exit(espix_proc_slot_t *slot, int status) __attribute__((noreturn));
 /* A process's stdio back onto its descriptors 0-2, once proc_task() has made its session streams. */
 void    espix_posix_std_reroute(espix_proc_slot_t *slot);
+
+/* The rt_sig* calls, for either kind of process: masks and actions the kernel's (espix_sigbit()), 0 or -errno. */
+int32_t  espix_sig_action(espix_um_thread_t *t, int sig, const espix_sigact_t *act, espix_sigact_t *old);
+int32_t  espix_sig_procmask(espix_um_thread_t *t, int how, const uint32_t *set, uint32_t *old);
+uint32_t espix_sig_pending(espix_um_thread_t *t);
+int32_t  espix_sig_suspend(espix_um_thread_t *t, uint32_t mask);
+/* What Linux passes a SA_SIGINFO handler: a fault's address, or who sent it. */
+struct espix_siginfo espix_siginfo_of(int sig, bool fault, uint32_t addr);
 
 /* Descriptor fd's read (or with out, write) of len bytes, for stdio routed through the table; bytes or -errno. */
 int32_t espix_posix_rw(espix_um_thread_t *t, int fd, void *buf, size_t len, bool out);

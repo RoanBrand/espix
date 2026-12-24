@@ -1,4 +1,4 @@
-/* Name lookup for U-mode apps: lwIP's resolver, behind GETADDRINFO; its flags and EAI_* codes. */
+/* Name lookup, by the kernel's resolver (GETADDRINFO); flags and errors as musl and glibc number them. */
 #pragma once
 
 #include <netinet/in.h>
@@ -31,27 +31,26 @@ struct hostent {
 #define AI_PASSIVE     0x01
 #define AI_CANONNAME   0x02
 #define AI_NUMERICHOST 0x04
-#define AI_NUMERICSERV 0x08
-#define AI_V4MAPPED    0x10
-#define AI_ALL         0x20
-#define AI_ADDRCONFIG  0x40
+#define AI_V4MAPPED    0x08
+#define AI_ALL         0x10
+#define AI_ADDRCONFIG  0x20
+#define AI_NUMERICSERV 0x400
 
-#define EAI_NONAME   200
-#define EAI_SERVICE  201
-#define EAI_FAIL     202
-#define EAI_MEMORY   203
-#define EAI_FAMILY   204
-/* Not lwIP's: what libespix reports for the rest. */
-#define EAI_AGAIN    205
-#define EAI_BADFLAGS 206
-#define EAI_SOCKTYPE 207
-#define EAI_OVERFLOW 208
-#define EAI_SYSTEM   209
+#define EAI_BADFLAGS (-1)
+#define EAI_NONAME   (-2)
+#define EAI_AGAIN    (-3)
+#define EAI_FAIL     (-4)
+#define EAI_FAMILY   (-6)
+#define EAI_SOCKTYPE (-7)
+#define EAI_SERVICE  (-8)
+#define EAI_MEMORY   (-10)
+#define EAI_SYSTEM   (-11)
+#define EAI_OVERFLOW (-12)
 
-#define HOST_NOT_FOUND 210
-#define NO_DATA        211
-#define NO_RECOVERY    212
-#define TRY_AGAIN      213
+#define HOST_NOT_FOUND 1
+#define TRY_AGAIN      2
+#define NO_RECOVERY    3
+#define NO_DATA        4
 
 #define NI_MAXHOST     1025
 #define NI_MAXSERV     32

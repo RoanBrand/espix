@@ -3036,6 +3036,7 @@ static void usage(void)
            "  fill <path> [kb]    write until the filesystem refuses, then close;\n"
            "                      fsync every kb KB if given\n"
            "  create <path> <n>   O_CREAT|O_EXCL, write n bytes, close: each answer\n"
+           "  linuxabi <dir>      raw calls, compared with Linux's literal values\n"
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  mmap <dir>          the mapping calls, as a POSIX app\n"
@@ -3053,6 +3054,8 @@ static void usage(void)
            "  altscreen           the alternate screen, in colour, until a key\n"
            "  serve <port>        send back what each TCP client sends, until SIGTERM\n");
 }
+
+int cmd_linuxabi(const char *dir);      /* linuxabi.c */
 
 int main(int argc, char **argv)
 {
@@ -3257,6 +3260,9 @@ int main(int argc, char **argv)
 #endif
     if (strcmp(cmd, "truncate") == 0 && argc > 3) {
         return cmd_truncate(argv[2], argv[3]);
+    }
+    if (strcmp(cmd, "linuxabi") == 0 && argc > 2) {
+        return cmd_linuxabi(argv[2]);
     }
     if (strcmp(cmd, "rawsock") == 0) {
         const int fd = socket(AF_INET, SOCK_RAW, 1);

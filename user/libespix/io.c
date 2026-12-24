@@ -1,11 +1,14 @@
 /* POSIX file calls as espix syscalls. off_t is 64 bits here (cmake/offt64.h). */
+#define _GNU_SOURCE     /* AT_EMPTY_PATH */
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/random.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,18 +36,6 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t off)
     return espix_ret(espix_sys5(ESPIX_SYS_PWRITE, fd, buf, n, (uint32_t)off, (uint32_t)((uint64_t)off >> 32)));
 }
 
-int open(const char *path, int flags, ...)
-{
-    int mode = 0;
-    if (flags & O_CREAT) {
-        va_list ap;
-        va_start(ap, flags);
-        mode = va_arg(ap, int);
-        va_end(ap);
-    }
-    return espix_ret(espix_sys3(ESPIX_SYS_OPEN, path, flags, mode));
-}
-
 int openat(int dirfd, const char *path, int flags, ...)
 {
     int mode = 0;
@@ -54,7 +45,19 @@ int openat(int dirfd, const char *path, int flags, ...)
         mode = va_arg(ap, int);
         va_end(ap);
     }
-    return espix_ret(espix_sys5(ESPIX_SYS_OPENAT, dirfd, path, flags, mode, 0));
+    return espix_ret(espix_sys4(ESPIX_SYS_OPENAT, dirfd, path, flags, mode));
+}
+
+int open(const char *path, int flags, ...)
+{
+    int mode = 0;
+    if (flags & O_CREAT) {
+        va_list ap;
+        va_start(ap, flags);
+        mode = va_arg(ap, int);
+        va_end(ap);
+    }
+    return espix_ret(espix_sys4(ESPIX_SYS_OPENAT, AT_FDCWD, path, flags, mode));
 }
 
 int creat(const char *path, mode_t mode)
@@ -71,36 +74,37 @@ int close(int fd)
 off_t lseek(int fd, off_t off, int whence)
 {
     uint64_t pos = 0;
-    const long r = espix_sys5(ESPIX_SYS_LSEEK, fd, (uint32_t)off, (uint32_t)((uint64_t)off >> 32), whence, &pos);
+    const long r = espix_sys5(ESPIX_SYS_LLSEEK, fd, (uint32_t)((uint64_t)off >> 32), (uint32_t)off, &pos, whence);
     return (r < 0) ? espix_ret(r) : (off_t)pos;
 }
 
-static int to_stat(long r, const struct espix_stat *e, struct stat *st)
+int fstatat(int dirfd, const char *path, struct stat *st, int flags)
 {
+    struct espix_statx x;
+    const long r = espix_sys5(ESPIX_SYS_STATX, dirfd, path, flags, 0x7ff, &x);
     if (r < 0) {
         return espix_ret(r);
     }
     *st = (struct stat){
-        .st_dev = e->dev, .st_ino = e->ino, .st_mode = e->mode, .st_nlink = e->nlink,
-        .st_uid = e->uid, .st_gid = e->gid, .st_rdev = e->rdev, .st_size = (off_t)e->size,
-        .st_blksize = e->blksize, .st_blocks = e->blocks,
+        .st_dev = makedev(x.dev_major, x.dev_minor), .st_ino = (ino_t)x.ino, .st_mode = x.mode,
+        .st_nlink = (nlink_t)x.nlink, .st_uid = (uid_t)x.uid, .st_gid = (gid_t)x.gid,
+        .st_rdev = makedev(x.rdev_major, x.rdev_minor), .st_size = (off_t)x.size,
+        .st_blksize = (blksize_t)x.blksize, .st_blocks = (blkcnt_t)x.blocks,
     };
-    st->st_atime = (time_t)e->atime;
-    st->st_mtime = (time_t)e->mtime;
-    st->st_ctime = (time_t)e->ctime;
+    st->st_atime = (time_t)x.atime.sec;
+    st->st_mtime = (time_t)x.mtime.sec;
+    st->st_ctime = (time_t)x.ctime.sec;
     return 0;
 }
 
 int fstat(int fd, struct stat *st)
 {
-    struct espix_stat e;
-    return to_stat(espix_sys2(ESPIX_SYS_FSTAT, fd, &e), &e, st);
+    return fstatat(fd, "", st, AT_EMPTY_PATH);
 }
 
 int stat(const char *path, struct stat *st)
 {
-    struct espix_stat e;
-    return to_stat(espix_sys2(ESPIX_SYS_STAT, path, &e), &e, st);
+    return fstatat(AT_FDCWD, path, st, 0);
 }
 
 /* No symlinks in espix; lstat is stat, and readlinkat answers /proc's exe links. */
@@ -120,25 +124,25 @@ ssize_t readlink(const char *path, char *buf, size_t len)
     return readlinkat(AT_FDCWD, path, buf, len);
 }
 
-int unlink(const char *path)
+int unlinkat(int dirfd, const char *path, int flags)
 {
-    return espix_ret(espix_sys1(ESPIX_SYS_UNLINK, path));
+    return espix_ret(espix_sys3(ESPIX_SYS_UNLINKAT, dirfd, path, flags));
 }
 
-int rename(const char *from, const char *to)
+int renameat(int fromfd, const char *from, int tofd, const char *to)
 {
-    return espix_ret(espix_sys2(ESPIX_SYS_RENAME, from, to));
+    return espix_ret(espix_sys5(ESPIX_SYS_RENAMEAT2, fromfd, from, tofd, to, 0));
 }
 
-int mkdir(const char *path, mode_t mode)
+int mkdirat(int dirfd, const char *path, mode_t mode)
 {
-    return espix_ret(espix_sys2(ESPIX_SYS_MKDIR, path, mode));
+    return espix_ret(espix_sys3(ESPIX_SYS_MKDIRAT, dirfd, path, mode));
 }
 
-int rmdir(const char *path)
-{
-    return espix_ret(espix_sys1(ESPIX_SYS_RMDIR, path));
-}
+int unlink(const char *path)                  { return unlinkat(AT_FDCWD, path, 0); }
+int rmdir(const char *path)                   { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
+int rename(const char *from, const char *to)  { return renameat(AT_FDCWD, from, AT_FDCWD, to); }
+int mkdir(const char *path, mode_t mode)      { return mkdirat(AT_FDCWD, path, mode); }
 
 int truncate(const char *path, off_t len)
 {
@@ -155,24 +159,22 @@ int fsync(int fd)
     return espix_ret(espix_sys1(ESPIX_SYS_FSYNC, fd));
 }
 
-int utime(const char *path, const struct utimbuf *times)
-{
-    struct espix_utimbuf u;
-    if (times != NULL) {
-        u.actime  = times->actime;
-        u.modtime = times->modtime;
-    }
-    return espix_ret(espix_sys2(ESPIX_SYS_UTIME, path, times != NULL ? &u : NULL));
-}
-
 int dup(int fd)
 {
     return espix_ret(espix_sys1(ESPIX_SYS_DUP, fd));
 }
 
+int dup3(int fd, int newfd, int flags)
+{
+    return espix_ret(espix_sys3(ESPIX_SYS_DUP3, fd, newfd, flags));
+}
+
 int dup2(int fd, int newfd)
 {
-    return espix_ret(espix_sys2(ESPIX_SYS_DUP2, fd, newfd));
+    if (fd == newfd) {
+        return (fcntl(fd, F_GETFD) < 0) ? -1 : newfd;
+    }
+    return dup3(fd, newfd, 0);
 }
 
 int fcntl(int fd, int cmd, ...)
@@ -186,7 +188,8 @@ int fcntl(int fd, int cmd, ...)
 
 int isatty(int fd)
 {
-    return espix_ret(espix_sys1(ESPIX_SYS_ISATTY, fd)) == 1;
+    struct winsize ws;
+    return ioctl(fd, TIOCGWINSZ, &ws) == 0;
 }
 
 /* espix's filesystems have no access(); answered from stat() and the owner's bits. */
@@ -226,10 +229,19 @@ int futimens(int fd, const struct timespec ts[2])
     return set_times(fd, NULL, ts, 0);
 }
 
+int utime(const char *path, const struct utimbuf *times)
+{
+    if (times == NULL) {
+        return set_times(AT_FDCWD, path, NULL, 0);
+    }
+    const struct timespec ts[2] = { { .tv_sec = times->actime }, { .tv_sec = times->modtime } };
+    return set_times(AT_FDCWD, path, ts, 0);
+}
+
 int utimes(const char *path, const struct timeval tv[2])
 {
     if (tv == NULL) {
-        return utime(path, NULL);
+        return set_times(AT_FDCWD, path, NULL, 0);
     }
     const struct timespec ts[2] = { { tv[0].tv_sec, tv[0].tv_usec * 1000 }, { tv[1].tv_sec, tv[1].tv_usec * 1000 } };
     return set_times(AT_FDCWD, path, ts, 0);

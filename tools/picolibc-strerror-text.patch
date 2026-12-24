@@ -1,0 +1,356 @@
+diff --git a/newlib/libc/string/strerror.c b/newlib/libc/string/strerror.c
+index 5851c6e..4f64196 100644
+--- a/newlib/libc/string/strerror.c
++++ b/newlib/libc/string/strerror.c
+@@ -421,7 +421,7 @@ _strerror_r (
+ /* go32 defines EPERM as EACCES */
+ #if defined (EPERM) && (!defined (EACCES) || (EPERM != EACCES))
+     case EPERM:
+-      error = "Not owner";
++      error = "Operation not permitted";
+       break;
+ #endif
+ #ifdef ENOENT
+@@ -441,7 +441,7 @@ _strerror_r (
+ #endif
+ #ifdef EIO
+     case EIO:
+-      error = "I/O error";
++      error = "Input/output error";
+       break;
+ #endif
+ /* go32 defines ENXIO as ENODEV */
+@@ -452,7 +452,7 @@ _strerror_r (
+ #endif
+ #ifdef E2BIG
+     case E2BIG:
+-      error = "Arg list too long";
++      error = "Argument list too long";
+       break;
+ #endif
+ #ifdef ENOEXEC
+@@ -462,17 +462,17 @@ _strerror_r (
+ #endif
+ #ifdef EALREADY
+     case EALREADY:
+-      error = "Socket already connected";
++      error = "Operation already in progress";
+       break;
+ #endif
+ #ifdef EBADF
+     case EBADF:
+-      error = "Bad file number";
++      error = "Bad file descriptor";
+       break;
+ #endif
+ #ifdef ECHILD
+     case ECHILD:
+-      error = "No children";
++      error = "No child processes";
+       break;
+ #endif
+ #ifdef EDESTADDRREQ
+@@ -482,12 +482,12 @@ _strerror_r (
+ #endif
+ #ifdef EAGAIN
+     case EAGAIN:
+-      error = "No more processes";
++      error = "Resource temporarily unavailable";
+       break;
+ #endif
+ #ifdef ENOMEM
+     case ENOMEM:
+-      error = "Not enough space";
++      error = "Cannot allocate memory";
+       break;
+ #endif
+ #ifdef EACCES
+@@ -517,7 +517,7 @@ _strerror_r (
+ #endif
+ #ifdef EXDEV
+     case EXDEV:
+-      error = "Cross-device link";
++      error = "Invalid cross-device link";
+       break;
+ #endif
+ #ifdef ENODEV
+@@ -537,7 +537,7 @@ _strerror_r (
+ #endif
+ #ifdef EINPROGRESS
+     case EINPROGRESS:
+-      error = "Connection already in progress";
++      error = "Operation now in progress";
+       break;
+ #endif
+ #ifdef EISDIR
+@@ -552,12 +552,12 @@ _strerror_r (
+ #endif
+ #ifdef ENETDOWN
+     case ENETDOWN:
+-      error = "Network interface is not configured";
++      error = "Network is down";
+       break;
+ #endif
+ #ifdef ENETRESET
+     case ENETRESET:
+-      error = "Connection aborted by network";
++      error = "Network dropped connection on reset";
+       break;
+ #endif
+ #ifdef ENFILE
+@@ -567,12 +567,12 @@ _strerror_r (
+ #endif
+ #ifdef EMFILE
+     case EMFILE:
+-      error = "File descriptor value too large";
++      error = "Too many open files";
+       break;
+ #endif
+ #ifdef ENOTTY
+     case ENOTTY:
+-      error = "Not a character device";
++      error = "Inappropriate ioctl for device";
+       break;
+ #endif
+ #ifdef ETXTBSY
+@@ -587,7 +587,7 @@ _strerror_r (
+ #endif
+ #ifdef EHOSTUNREACH
+     case EHOSTUNREACH:
+-      error = "Host is unreachable";
++      error = "No route to host";
+       break;
+ #endif
+ #ifdef ENOSPC
+@@ -597,7 +597,7 @@ _strerror_r (
+ #endif
+ #ifdef ENOTSUP
+     case ENOTSUP:
+-      error = "Not supported";
++      error = "Operation not supported";
+       break;
+ #endif
+ #ifdef ESPIPE
+@@ -622,12 +622,12 @@ _strerror_r (
+ #endif
+ #ifdef EDOM
+     case EDOM:
+-      error = "Mathematics argument out of domain of function";
++      error = "Numerical argument out of domain";
+       break;
+ #endif
+ #ifdef ERANGE
+     case ERANGE:
+-      error = "Result too large";
++      error = "Numerical result out of range";
+       break;
+ #endif
+ #ifdef ENOMSG
+@@ -642,37 +642,57 @@ _strerror_r (
+ #endif
+ #ifdef EILSEQ
+     case EILSEQ:
+-      error = "Illegal byte sequence";
++      error = "Invalid or incomplete multibyte or wide character";
+       break;
+ #endif
+ #ifdef EDEADLK
+     case EDEADLK:
+-      error = "Deadlock";
++      error = "Resource deadlock avoided";
+       break;
+ #endif
+ #ifdef ENETUNREACH
+-    case  ENETUNREACH:
+-      error = "Network is unreachable";
+-      break;
++    case ENETUNREACH:
++        error = "Network is unreachable";
++        break;
++#endif
++#ifdef EPFNOSUPPORT
++    case EPFNOSUPPORT:
++        error = "Protocol family not supported";
++        break;
++#endif
++#ifdef ETOOMANYREFS
++    case ETOOMANYREFS:
++        error = "Too many references: cannot splice";
++        break;
++#endif
++#ifdef ESTALE
++    case ESTALE:
++        error = "Stale file handle";
++        break;
++#endif
++#ifdef EDQUOT
++    case EDQUOT:
++        error = "Disk quota exceeded";
++        break;
+ #endif
+ #ifdef ENOLCK
+     case ENOLCK:
+-      error = "No lock";
++      error = "No locks available";
+       break;
+ #endif
+ #ifdef ENOSTR
+     case ENOSTR:
+-      error = "Not a stream";
++      error = "Device not a stream";
+       break;
+ #endif
+ #ifdef ETIME
+     case ETIME:
+-      error = "Stream ioctl timeout";
++      error = "Timer expired";
+       break;
+ #endif
+ #ifdef ENOSR
+     case ENOSR:
+-      error = "No stream resources";
++      error = "Out of streams resources";
+       break;
+ #endif
+ #ifdef ENONET
+@@ -682,17 +702,17 @@ _strerror_r (
+ #endif
+ #ifdef ENOPKG
+     case ENOPKG:
+-      error = "No package";
++      error = "Package not installed";
+       break;
+ #endif
+ #ifdef EREMOTE
+     case EREMOTE:
+-      error = "Resource is remote";
++      error = "Object is remote";
+       break;
+ #endif
+ #ifdef ENOLINK
+     case ENOLINK:
+-      error = "Virtual circuit is gone";
++      error = "Link has been severed";
+       break;
+ #endif
+ #ifdef EADV
+@@ -707,7 +727,7 @@ _strerror_r (
+ #endif
+ #ifdef ECOMM
+     case ECOMM:
+-      error = "Communication error";
++      error = "Communication error on send";
+       break;
+ #endif
+ #ifdef EPROTO
+@@ -717,7 +737,7 @@ _strerror_r (
+ #endif
+ #ifdef EPROTONOSUPPORT
+     case EPROTONOSUPPORT:
+-      error = "Unknown protocol";
++      error = "Protocol not supported";
+       break;
+ #endif
+ #ifdef EMULTIHOP
+@@ -732,7 +752,7 @@ _strerror_r (
+ #endif
+ #ifdef ELIBACC
+     case ELIBACC:
+-      error = "Cannot access a needed shared library";
++      error = "Can not access a needed shared library";
+       break;
+ #endif
+ #ifdef ELIBBAD
+@@ -747,7 +767,7 @@ _strerror_r (
+ #endif
+ #ifdef ELIBMAX
+     case ELIBMAX:
+-      error = "Attempting to link in more shared libraries than system limit";
++      error = "Attempting to link in too many shared libraries";
+       break;
+ #endif
+ #ifdef ELIBEXEC
+@@ -772,12 +792,12 @@ _strerror_r (
+ #endif
+ #ifdef ENAMETOOLONG
+     case ENAMETOOLONG:
+-      error = "File or path name too long";
++      error = "File name too long";
+       break;
+ #endif
+ #ifdef ELOOP
+     case ELOOP:
+-      error = "Too many symbolic links";
++      error = "Too many levels of symbolic links";
+       break;
+ #endif
+ #ifdef ENOBUFS
+@@ -787,12 +807,12 @@ _strerror_r (
+ #endif
+ #ifdef ENODATA
+     case ENODATA:
+-      error = "No data";
++      error = "No data available";
+       break;
+ #endif
+ #ifdef EAFNOSUPPORT
+     case EAFNOSUPPORT:
+-      error = "Address family not supported by protocol family";
++      error = "Address family not supported by protocol";
+       break;
+ #endif
+ #ifdef EPROTOTYPE
+@@ -812,7 +832,7 @@ _strerror_r (
+ #endif
+ #ifdef ESHUTDOWN
+     case ESHUTDOWN:
+-      error = "Can't send after socket shutdown";
++      error = "Cannot send after transport endpoint shutdown";
+       break;
+ #endif
+ #ifdef ECONNREFUSED
+@@ -832,7 +852,7 @@ _strerror_r (
+ #endif
+ #ifdef EADDRNOTAVAIL
+     case EADDRNOTAVAIL:
+-      error = "Address not available";
++      error = "Cannot assign requested address";
+       break;
+ #endif
+ #ifdef ECONNABORTED
+@@ -847,7 +867,7 @@ _strerror_r (
+ #endif
+ #ifdef ENOTCONN
+     case ENOTCONN:
+-        error = "Socket is not connected";
++        error = "Transport endpoint is not connected";
+         break;
+ #endif
+ #ifdef ESOCKTNOSUPPORT
+@@ -857,7 +877,7 @@ _strerror_r (
+ #endif
+ #ifdef EISCONN
+     case EISCONN:
+-        error = "Socket is already connected";
++        error = "Transport endpoint is already connected";
+         break;
+ #endif
+ #ifdef ECANCELED
+@@ -872,7 +892,7 @@ _strerror_r (
+ #endif
+ #ifdef EOWNERDEAD
+     case EOWNERDEAD:
+-        error = "Previous owner died";
++        error = "Owner died";
+         break;
+ #endif
+ #ifdef ESTRPIPE
+@@ -882,7 +902,7 @@ _strerror_r (
+ #endif
+ #if defined(EOPNOTSUPP) && (!defined(ENOTSUP) || (ENOTSUP != EOPNOTSUPP))
+     case EOPNOTSUPP:
+-        error = "Operation not supported on socket";
++        error = "Operation not supported";
+         break;
+ #endif
+ #ifdef EOVERFLOW

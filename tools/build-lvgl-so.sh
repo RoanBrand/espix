@@ -118,9 +118,11 @@ if [[ $target == esp32s31 ]]; then
         exit 1
     fi
 else
-    # As the S3's libc.so: what it does not define, libc.so and the kernel answer when it loads.
+    # As the S3's libc.so: what it does not define, libc.so and the kernel answer when it loads. libespix's
+    # calls are not theirs, so a library carries the ones it makes, hidden, as an app does; they keep no state.
     if ! "$gcc" "${arch[@]}" -shared -nostdlib -Wl,-soname="liblvgl.so.$major" -Wl,--build-id=sha1 \
-            -Wl,--gc-sections -Wl,-Bsymbolic-functions "$obj"/*.o -o "$out/liblvgl.so.tmp" > "$out/link.log" 2>&1; then
+            -Wl,--gc-sections -Wl,-Bsymbolic-functions "$obj"/*.o "$(dirname "$espix_pic")/libespix.a" \
+            -Wl,--exclude-libs,ALL -o "$out/liblvgl.so.tmp" > "$out/link.log" 2>&1; then
         cat "$out/link.log" >&2
         exit 1
     fi

@@ -1,7 +1,8 @@
 /*
  * Sockets, poll and name lookup as syscalls (docs/USER-MODE.md): lwIP's calls behind the process's
- * descriptors, its option values and sockaddrs passed through unchanged. lwIP's socket is always
- * non-blocking; a call the app made blocking waits in espix_abi_select(), which a signal ends.
+ * descriptors. The app's options, flags and sockaddrs are Linux's, converted as they are read and
+ * written (linux_abi.h). lwIP's socket is always non-blocking; a call the app made blocking waits
+ * in espix_abi_select(), which a signal ends.
  */
 #include "sdkconfig.h"
 
@@ -27,41 +28,16 @@
 #include "espix_tty.h"
 #include "espix_posix.h"
 #include "espix_sigset.h"
+#include "linux_abi.h"
 #include "umode_sys.h"
 
-/* An app's struct termios is IDF's, as user/include/sys/termios.h declares it. */
-_Static_assert(sizeof(struct termios) == 28 && offsetof(struct termios, c_cc) == 8 && NCCS == 11 &&
-               offsetof(struct termios, c_ispeed) == 20, "user/include/sys/termios.h mirrors IDF's layout");
-
 #define PG 4096u
-
-/* socket()'s and accept()'s type flags: the open flags they stand for, as on Linux. */
-#define UM_SOCK_NONBLOCK O_NONBLOCK
-#define UM_SOCK_CLOEXEC  O_CLOEXEC
-
-/* user/include's socket, netinet, netdb and poll headers say the same: a change is an ABI change. */
-_Static_assert(SOCK_STREAM == 1 && SOCK_DGRAM == 2 && SOCK_RAW == 3 && AF_INET == 2 && AF_INET6 == 10 &&
-               UM_SOCK_NONBLOCK == 0x4000 && UM_SOCK_CLOEXEC == 0x40000, "socket types");
-_Static_assert(SOL_SOCKET == 0xfff && SO_REUSEADDR == 0x4 && SO_KEEPALIVE == 0x8 && SO_BROADCAST == 0x20 &&
-               SO_LINGER == 0x80 && SO_SNDBUF == 0x1001 && SO_RCVBUF == 0x1002 && SO_SNDTIMEO == 0x1005 &&
-               SO_RCVTIMEO == 0x1006 && SO_ERROR == 0x1007 && SO_TYPE == 0x1008 && SO_BINDTODEVICE == 0x100b,
-               "socket options");
-_Static_assert(MSG_PEEK == 0x1 && MSG_WAITALL == 0x2 && MSG_OOB == 0x4 && MSG_DONTWAIT == 0x8 && MSG_MORE == 0x10 &&
-               MSG_NOSIGNAL == 0x20, "send and receive flags");
-_Static_assert(IPPROTO_TCP == 6 && IPPROTO_UDP == 17 && IPPROTO_IPV6 == 41 && TCP_NODELAY == 1 && TCP_KEEPIDLE == 3 &&
-               TCP_KEEPINTVL == 4 && TCP_KEEPCNT == 5 && IPV6_V6ONLY == 27 && IP_TOS == 1 && IP_TTL == 2 &&
-               IP_ADD_MEMBERSHIP == 3 && IP_MULTICAST_TTL == 5, "protocol options");
-_Static_assert(sizeof(struct sockaddr) == 16 && sizeof(struct sockaddr_in) == 16 && sizeof(struct sockaddr_in6) == 28 &&
-               sizeof(struct sockaddr_storage) == 28 && offsetof(struct sockaddr_in, sin_port) == 2, "sockaddrs");
-_Static_assert(POLLIN == 0x1 && POLLRDNORM == 0x2 && POLLRDBAND == 0x4 && POLLOUT == 0x8 && POLLWRBAND == 0x10 &&
-               POLLERR == 0x20 && POLLHUP == 0x40 && POLLNVAL == 0x80 && sizeof(struct pollfd) == 8, "poll");
-_Static_assert(EAI_NONAME == 200 && EAI_SERVICE == 201 && EAI_FAIL == 202 && EAI_MEMORY == 203 && EAI_FAMILY == 204 &&
-               AI_PASSIVE == 0x1 && AI_CANONNAME == 0x2 && AI_NUMERICHOST == 0x4 && AI_NUMERICSERV == 0x8, "netdb");
-_Static_assert((uint32_t)FIONREAD == 0x4004667fu && (uint32_t)FIONBIO == 0x8004667eu, "ioctls");
 
 /* The largest datagram, and so the bounce buffer one passes through. */
 #define UM_DGRAM_MAX 65535u
 #define UM_OPT_MAX   64
+/* Linux's struct sockaddr_storage, the most an app names an address with. */
+#define LX_SOCKADDR_MAX 128u
 #define UM_POLL_MAX  64
 
 /* ------------------------------------------------------------------ */
@@ -147,17 +123,30 @@ static int32_t sock_wait(int kfd, bool out, int64_t deadline)
 /* Addresses                                                           */
 /* ------------------------------------------------------------------ */
 
-static int32_t addr_in(um_call_t *c, uint32_t uaddr, uint32_t len, struct sockaddr_storage *k)
+/* lwIP takes only its own length for a family; Linux any that holds the address, a whole sockaddr_storage too. */
+static int32_t addr_in(um_call_t *c, uint32_t uaddr, uint32_t len, struct sockaddr_storage *k, socklen_t *klen)
 {
-    if (len > sizeof(*k)) {
+    if (len < sizeof(uint16_t) || len > LX_SOCKADDR_MAX) {
         return -EINVAL;
     }
     memset(k, 0, sizeof(*k));
-    return espix_um_copyin(c->p->as, k, uaddr, len);
+    const int32_t r = espix_um_copyin(c->p->as, k, uaddr, MIN(len, sizeof(*k)));
+    if (r != 0) {
+        return r;
+    }
+    uint16_t family;
+    memcpy(&family, k, sizeof(family));
+    *klen = (family == AF_INET)  ? sizeof(struct sockaddr_in)
+          : (family == AF_INET6) ? sizeof(struct sockaddr_in6) : MIN(len, sizeof(*k));
+    if (len < *klen) {
+        return -EINVAL;
+    }
+    lx_sockaddr_in(k, *klen);
+    return 0;
 }
 
 /* A sockaddr out to the app: what its buffer holds, and the whole length at ulen. */
-static int32_t addr_out(um_call_t *c, uint32_t uaddr, uint32_t ulen, const void *k, socklen_t klen)
+static int32_t addr_out(um_call_t *c, uint32_t uaddr, uint32_t ulen, struct sockaddr_storage *k, socklen_t klen)
 {
     if (uaddr == 0 || ulen == 0) {
         return 0;
@@ -165,6 +154,7 @@ static int32_t addr_out(um_call_t *c, uint32_t uaddr, uint32_t ulen, const void 
     socklen_t have;
     int32_t r = espix_um_copyin(c->p->as, &have, ulen, sizeof(have));
     const socklen_t n = MIN(have, klen);
+    lx_sockaddr_out(k);
     if (r == 0 && n > 0) {
         r = espix_um_copyout(c->p->as, uaddr, k, n);
     }
@@ -356,10 +346,10 @@ int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg)
         return r;
     }
     if (cmd == F_SETFL) {
-        s->nonblock = (arg & O_NONBLOCK) != 0;
+        s->nonblock = (arg & LX_O_NONBLOCK) != 0;
         r = 0;
     } else {
-        r = O_RDWR | (s->nonblock ? O_NONBLOCK : 0);
+        r = O_RDWR | (s->nonblock ? LX_O_NONBLOCK : 0);
     }
     um_sock_close(s);
     return r;
@@ -371,7 +361,10 @@ int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg)
 
 int32_t um_sys_socket(um_call_t *c)
 {
-    const int type = (int)(c->a[1] & ~(UM_SOCK_NONBLOCK | UM_SOCK_CLOEXEC));
+    const int type = (int)(c->a[1] & ~(LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC));
+    if (c->a[0] != AF_INET && c->a[0] != AF_INET6) {
+        return -EAFNOSUPPORT;
+    }
     /* A raw socket sees and forges other programs' packets: root's, as CAP_NET_RAW is. */
     if (type == SOCK_RAW && c->t->slot->info.uid != 0) {
         return -EPERM;
@@ -385,8 +378,8 @@ int32_t um_sys_socket(um_call_t *c)
         lwip_close(kfd);
         return -ENOMEM;
     }
-    s->nonblock = (c->a[1] & UM_SOCK_NONBLOCK) != 0;
-    return sock_install(c, s, (c->a[1] & UM_SOCK_CLOEXEC) != 0);
+    s->nonblock = (c->a[1] & LX_SOCK_NONBLOCK) != 0;
+    return sock_install(c, s, (c->a[1] & LX_SOCK_CLOEXEC) != 0);
 }
 
 int32_t um_sys_bind(um_call_t *c)
@@ -397,9 +390,10 @@ int32_t um_sys_bind(um_call_t *c)
         return r;
     }
     struct sockaddr_storage a;
-    r = addr_in(c, c->a[1], c->a[2], &a);
+    socklen_t alen;
+    r = addr_in(c, c->a[1], c->a[2], &a, &alen);
     if (r == 0) {
-        r = um_kret(lwip_bind(s->kfd, (struct sockaddr *)&a, c->a[2]));
+        r = um_kret(lwip_bind(s->kfd, (struct sockaddr *)&a, alen));
     }
     um_sock_close(s);
     return r;
@@ -419,7 +413,7 @@ int32_t um_sys_listen(um_call_t *c)
 int32_t um_sys_accept(um_call_t *c)
 {
     const uint32_t flags = c->a[3];
-    if (flags & ~(UM_SOCK_NONBLOCK | UM_SOCK_CLOEXEC)) {
+    if (flags & ~(LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC)) {
         return -EINVAL;
     }
     int32_t r;
@@ -451,9 +445,15 @@ int32_t um_sys_accept(um_call_t *c)
         lwip_close(kfd);
         return r ? r : -ENOMEM;
     }
-    n->nonblock  = (flags & UM_SOCK_NONBLOCK) != 0;
+    n->nonblock  = (flags & LX_SOCK_NONBLOCK) != 0;
     n->connected = true;
-    return sock_install(c, n, (flags & UM_SOCK_CLOEXEC) != 0);
+    return sock_install(c, n, (flags & LX_SOCK_CLOEXEC) != 0);
+}
+
+/* lwIP says ECONNRESET of a connection that never was; Linux, that nothing listens there. */
+static int connect_error(int err)
+{
+    return (err == ECONNRESET) ? ECONNREFUSED : err;
 }
 
 int32_t um_sys_connect(um_call_t *c)
@@ -464,9 +464,10 @@ int32_t um_sys_connect(um_call_t *c)
         return r;
     }
     struct sockaddr_storage a;
-    r = addr_in(c, c->a[1], c->a[2], &a);
+    socklen_t alen;
+    r = addr_in(c, c->a[1], c->a[2], &a, &alen);
     if (r == 0) {
-        r = um_kret(lwip_connect(s->kfd, (struct sockaddr *)&a, c->a[2]));
+        r = um_kret(lwip_connect(s->kfd, (struct sockaddr *)&a, alen));
     }
     if (r == -EISCONN && s->connecting) {
         r = 0;
@@ -479,7 +480,7 @@ int32_t um_sys_connect(um_call_t *c)
             socklen_t len = sizeof(err);
             r = um_kret(lwip_getsockopt(s->kfd, SOL_SOCKET, SO_ERROR, &err, &len));
             if (r == 0 && err != 0) {
-                r = -err;
+                r = -connect_error(err);
             }
         } else if (r == -EAGAIN) {
             r = -EINPROGRESS;
@@ -503,10 +504,11 @@ int32_t um_sys_sendto(um_call_t *c)
         return r;
     }
     struct sockaddr_storage to;
-    r = (c->a[4] != 0) ? addr_in(c, c->a[4], c->a[5], &to) : 0;
+    socklen_t tolen = 0;
+    r = (c->a[4] != 0) ? addr_in(c, c->a[4], c->a[5], &to, &tolen) : 0;
     if (r == 0) {
-        r = sock_send(c, s, c->a[1], c->a[2], (int)c->a[3],
-                      c->a[4] ? (struct sockaddr *)&to : NULL, c->a[4] ? c->a[5] : 0);
+        r = sock_send(c, s, c->a[1], c->a[2], lx_msg_in((int)c->a[3]),
+                      c->a[4] ? (struct sockaddr *)&to : NULL, tolen);
     }
     um_sock_close(s);
     return r;
@@ -517,7 +519,7 @@ int32_t um_sys_recvfrom(um_call_t *c)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s != NULL) {
-        r = sock_recv(c, s, c->a[1], c->a[2], (int)c->a[3], c->a[4], c->a[5]);
+        r = sock_recv(c, s, c->a[1], c->a[2], lx_msg_in((int)c->a[3]), c->a[4], c->a[5]);
         um_sock_close(s);
     }
     return r;
@@ -539,10 +541,16 @@ static bool is_timeo(int level, int name)
     return level == SOL_SOCKET && (name == SO_RCVTIMEO || name == SO_SNDTIMEO);
 }
 
+/* A timeout's value: two 64-bit words, of which a 32-bit libc sets half the second. */
+typedef struct {
+    int64_t sec;
+    int32_t usec, pad;
+} timeo_t;
+
 int32_t um_sys_setsockopt(um_call_t *c)
 {
-    const int level = (int)c->a[1], name = (int)c->a[2];
-    const uint32_t len = c->a[4];
+    int level = (int)c->a[1], name = (int)c->a[2];
+    uint32_t len = c->a[4];
     if (len > UM_OPT_MAX) {
         return -EINVAL;
     }
@@ -551,22 +559,25 @@ int32_t um_sys_setsockopt(um_call_t *c)
     if (s == NULL) {
         return r;
     }
-    uint32_t v[UM_OPT_MAX / 4];
-    r = espix_um_copyin(c->p->as, v, c->a[3], len);
+    uint32_t v[UM_OPT_MAX / 4] = { 0 };
+    r = lx_sockopt(&level, &name) ? espix_um_copyin(c->p->as, v, c->a[3], len) : -ENOPROTOOPT;
     if (r == 0 && is_timeo(level, name)) {
         /* The timeouts are ours to keep: lwIP's never block. */
-        struct timeval tv;
+        timeo_t tv;
+        memcpy(&tv, v, sizeof(tv));
         if (len < sizeof(tv)) {
             r = -EINVAL;
+        } else if (tv.sec < 0 || tv.usec < 0 || tv.usec >= 1000000) {
+            r = -EDOM;
         } else {
-            memcpy(&tv, v, sizeof(tv));
-            if (tv.tv_sec < 0 || tv.tv_usec < 0 || tv.tv_usec >= 1000000) {
-                r = -EDOM;
-            } else {
-                *((name == SO_RCVTIMEO) ? &s->rcv_us : &s->snd_us) = (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
-            }
+            *((name == SO_RCVTIMEO) ? &s->rcv_us : &s->snd_us) = tv.sec * 1000000 + tv.usec;
         }
     } else if (r == 0) {
+        /* A name, which lwIP takes in a struct ifreq. */
+        if (level == SOL_SOCKET && name == SO_BINDTODEVICE) {
+            ((char *)v)[IFNAMSIZ - 1] = '\0';
+            len = sizeof(struct ifreq);
+        }
         r = um_kret(lwip_setsockopt(s->kfd, level, name, v, len));
     }
     um_sock_close(s);
@@ -575,7 +586,7 @@ int32_t um_sys_setsockopt(um_call_t *c)
 
 int32_t um_sys_getsockopt(um_call_t *c)
 {
-    const int level = (int)c->a[1], name = (int)c->a[2];
+    int level = (int)c->a[1], name = (int)c->a[2];
     socklen_t ulen;
     int32_t r = espix_um_copyin(c->p->as, &ulen, c->a[4], sizeof(ulen));
     if (r != 0) {
@@ -587,13 +598,19 @@ int32_t um_sys_getsockopt(um_call_t *c)
     }
     uint32_t v[UM_OPT_MAX / 4] = { 0 };
     socklen_t len = MIN(ulen, (socklen_t)UM_OPT_MAX);
-    if (is_timeo(level, name)) {
+    if (!lx_sockopt(&level, &name)) {
+        r = -ENOPROTOOPT;
+    } else if (is_timeo(level, name)) {
+        r = 0;
         const int64_t us = (name == SO_RCVTIMEO) ? s->rcv_us : s->snd_us;
-        const struct timeval tv = { .tv_sec = us / 1000000, .tv_usec = us % 1000000 };
+        const timeo_t tv = { .sec = us / 1000000, .usec = (int32_t)(us % 1000000) };
         len = MIN(len, (socklen_t)sizeof(tv));
         memcpy(v, &tv, len);
     } else {
         r = um_kret(lwip_getsockopt(s->kfd, level, name, v, &len));
+        if (r == 0 && level == SOL_SOCKET && name == SO_ERROR) {
+            v[0] = (uint32_t)lx_errno(s->connected ? (int)v[0] : connect_error((int)v[0]));
+        }
     }
     um_sock_close(s);
     if (r == 0) {
@@ -624,7 +641,7 @@ int32_t um_sys_getpeername(um_call_t *c) { return sock_name(c, lwip_getpeername)
 static int32_t tty_ioctl(um_call_t *c, espix_tty_t *t, uint32_t req, uint32_t arg)
 {
     espix_um_as_t *const as = c->p->as;
-    if (req == (uint32_t)FIONREAD) {
+    if (req == ESPIX_FIONREAD) {
         const int n = (int)espix_tty_readable(t);
         return espix_um_copyout(as, arg, &n, sizeof(n));
     }
@@ -632,20 +649,26 @@ static int32_t tty_ioctl(um_call_t *c, espix_tty_t *t, uint32_t req, uint32_t ar
         return -ENOTTY;
     }
     struct termios tio;
+    struct espix_termios u;
     struct winsize ws;
     int32_t r;
     switch (req) {
     case ESPIX_TCGETS:
         espix_tty_getattr(t, &tio);
-        return espix_um_copyout(as, arg, &tio, sizeof(tio));
+        lx_termios_out(&tio, &u);
+        return espix_um_copyout(as, arg, &u, sizeof(u));
     case ESPIX_TCSETS:
     case ESPIX_TCSETS + 1:
     case ESPIX_TCSETS + 2:
-        r = espix_um_copyin(as, &tio, arg, sizeof(tio));
+        r = espix_um_copyin(as, &u, arg, sizeof(u));
         if (r == 0) {
+            lx_termios_in(&u, &tio);
             espix_tty_setattr(t, (int)(req - ESPIX_TCSETS), &tio);
         }
         return r;
+    case ESPIX_TCSBRK:
+    case ESPIX_TCXONC:
+        return 0;
     case ESPIX_TCFLSH:
         espix_tty_getattr(t, &tio);
         espix_tty_setattr(t, TCSAFLUSH, &tio);
@@ -693,12 +716,12 @@ int32_t um_sys_ioctl(um_call_t *c)
         return (r == -ENOTSOCK) ? -ENOTTY : r;
     }
     int v = 0;
-    if (req == (uint32_t)FIONBIO) {
+    if (req == ESPIX_FIONBIO) {
         r = espix_um_copyin(c->p->as, &v, c->a[2], sizeof(v));
         if (r == 0) {
             s->nonblock = v != 0;
         }
-    } else if (req == (uint32_t)FIONREAD) {
+    } else if (req == ESPIX_FIONREAD) {
         r = um_kret(lwip_ioctl(s->kfd, FIONREAD, &v));
         if (r == 0) {
             r = espix_um_copyout(c->p->as, c->a[2], &v, sizeof(v));
@@ -720,7 +743,7 @@ int32_t um_sys_ioctl(um_call_t *c)
  * Sockets, devices and stdin's tty wait in espix_abi_poll(); a regular file or directory is always
  * ready, as POSIX has it, and so is stdout. stdin with no tty behind it (a redirect) is ready too.
  */
-int32_t um_sys_poll(um_call_t *c)
+static int32_t poll_fds(um_call_t *c, int ms)
 {
     const uint32_t nfds = c->a[1];
     if (nfds > UM_POLL_MAX) {
@@ -729,6 +752,7 @@ int32_t um_sys_poll(um_call_t *c)
     struct pollfd u[nfds ? nfds : 1], k[nfds ? nfds : 1];
     espix_um_sock_t *held[nfds ? nfds : 1];
     int files[nfds ? nfds : 1];
+    short asked[nfds ? nfds : 1];
     int32_t r = espix_um_copyin(c->p->as, u, c->a[0], nfds * sizeof(u[0]));
     if (r != 0) {
         return r;
@@ -736,8 +760,10 @@ int32_t um_sys_poll(um_call_t *c)
 
     xSemaphoreTake(c->p->lock, portMAX_DELAY);
     for (uint32_t i = 0; i < nfds; i++) {
-        k[i] = (struct pollfd){ .fd = -1, .events = u[i].events };
+        asked[i] = u[i].events;
+        u[i].events = lx_poll_in(u[i].events);
         u[i].revents = 0;
+        k[i] = (struct pollfd){ .fd = -1, .events = u[i].events };
         held[i] = NULL;
         files[i] = -1;
         if (u[i].fd < 0) {
@@ -778,7 +804,7 @@ int32_t um_sys_poll(um_call_t *c)
         ready += u[i].revents != 0;
     }
 
-    const int rc = espix_abi_poll(k, nfds, ready ? 0 : (int)c->a[2]);
+    const int rc = espix_abi_poll(k, nfds, ready ? 0 : ms);
     r = (rc < 0) ? -errno : 0;
     for (uint32_t i = 0; i < nfds; i++) {
         if (held[i] != NULL) {
@@ -792,20 +818,21 @@ int32_t um_sys_poll(um_call_t *c)
     ready = 0;
     for (uint32_t i = 0; i < nfds; i++) {
         if (k[i].fd >= 0) {
-            u[i].revents = k[i].revents;
+            u[i].revents = (files[i] >= 0 && espix_pipe_is(files[i])) ? espix_pipe_events(files[i]) : k[i].revents;
         }
-        ready += u[i].revents != 0;
+        /* Only revents is the call's to write. */
+        const short revents = lx_poll_out(u[i].revents) & (asked[i] | LX_POLL_ERRS);
+        ready += revents != 0;
+        r = (r == 0) ? espix_um_copyout(c->p->as, c->a[0] + i * sizeof(u[0]) + offsetof(struct pollfd, revents),
+                                        &revents, sizeof(revents)) : r;
     }
-    r = espix_um_copyout(c->p->as, c->a[0], u, nfds * sizeof(u[0]));
     return (r == 0) ? ready : r;
 }
 
 /* ppoll(): poll with the caller's signal mask swapped for the wait, as sigsuspend swaps it, so no signal slips in between. */
 int32_t um_sys_ppoll(um_call_t *c)
 {
-    uint32_t a[6] = { c->a[0], c->a[1], (uint32_t)-1, 0, 0, 0 };
-    um_call_t p = *c;
-    p.a = a;
+    int ms = -1;
     if (c->a[2] != 0) {
         struct espix_timespec ts;
         const int32_t r = espix_um_copyin(c->p->as, &ts, c->a[2], sizeof(ts));
@@ -815,24 +842,23 @@ int32_t um_sys_ppoll(um_call_t *c)
         if (ts.sec < 0 || ts.nsec < 0 || ts.nsec >= 1000000000) {
             return -EINVAL;
         }
-        const int64_t ms = ts.sec * 1000 + (ts.nsec + 999999) / 1000000;
-        a[2] = (uint32_t)MIN(ms, (int64_t)INT32_MAX);
+        ms = (ts.sec >= INT32_MAX / 1000) ? INT32_MAX : (int)(ts.sec * 1000 + (ts.nsec + 999999) / 1000000);
     }
     if (c->a[3] == 0) {
-        return um_sys_poll(&p);
+        return poll_fds(c, ms);
     }
-    uint32_t mask;
-    const int32_t r = espix_um_copyin(c->p->as, &mask, c->a[3], sizeof(mask));
+    uint64_t set;
+    const int32_t r = (c->a[4] != sizeof(set)) ? -EINVAL : espix_um_copyin(c->p->as, &set, c->a[3], sizeof(set));
     if (r != 0) {
         return r;
     }
-    mask &= ~ESPIX_SIG_UNCATCHABLE;
+    const uint32_t mask = lx_sigset_in(set) & ~ESPIX_SIG_UNCATCHABLE;
     if (um_nommu(c)) {
         /* Without an MMU a handler runs inside the wait, so the mask goes straight back. */
         espix_proc_slot_t *const s = c->t->slot;
         const uint32_t saved = s->sig_blocked;
         s->sig_blocked = mask;
-        const int32_t n = um_sys_poll(&p);
+        const int32_t n = poll_fds(c, ms);
         s->sig_blocked = saved;
         return n;
     }
@@ -840,7 +866,7 @@ int32_t um_sys_ppoll(um_call_t *c)
     c->t->sig_saved   = c->t->sig_blocked;
     c->t->suspended   = true;
     c->t->sig_blocked = mask;
-    const int32_t n = um_sys_poll(&p);
+    const int32_t n = poll_fds(c, ms);
     if (n != -EINTR) {
         c->t->sig_blocked = c->t->sig_saved;
         c->t->suspended   = false;
@@ -868,21 +894,22 @@ int32_t um_sys_getaddrinfo(um_call_t *c)
         if ((r = espix_um_copyin(c->p->as, &h, c->a[2], sizeof(h))) != 0) {
             return r;
         }
-        hints = (struct addrinfo){ .ai_flags = h.flags, .ai_family = h.family,
+        hints = (struct addrinfo){ .ai_flags = lx_ai_flags_in(h.flags), .ai_family = h.family,
                                    .ai_socktype = h.socktype, .ai_protocol = h.protocol };
     }
     struct addrinfo *res = NULL;
     const int eai = lwip_getaddrinfo(c->a[0] ? node : NULL, c->a[1] ? serv : NULL,
                                      c->a[2] ? &hints : NULL, &res);
     if (eai != 0) {
-        return -eai;
+        return lx_eai(eai);
     }
     int32_t n = 0;
     for (const struct addrinfo *ai = res; ai != NULL && (uint32_t)n < c->a[4]; ai = ai->ai_next, n++) {
-        struct espix_addrinfo o = { .flags = ai->ai_flags, .family = ai->ai_family,
+        struct espix_addrinfo o = { .family = ai->ai_family,
                                     .socktype = ai->ai_socktype, .protocol = ai->ai_protocol,
                                     .addrlen = MIN(ai->ai_addrlen, sizeof(o.addr)) };
         memcpy(o.addr, ai->ai_addr, o.addrlen);
+        lx_sockaddr_out(o.addr);
         if ((r = espix_um_copyout(c->p->as, c->a[3] + n * sizeof(o), &o, sizeof(o))) != 0) {
             n = r;
             break;
@@ -918,17 +945,11 @@ int32_t um_sys_getifaddrs(um_call_t *c)
         return -ENOMEM;
     }
     const size_t n = espix_proc_ifaddrs(e, max);
+    for (size_t i = 0; i < n; i++) {
+        lx_sockaddr_out(e[i].addr);
+        lx_sockaddr_out(e[i].netmask);
+    }
     const int32_t r = espix_um_copyout(c->p->as, c->a[0], e, n * sizeof(*e));
     free(e);
     return (r == 0) ? (int32_t)n : r;
-}
-
-int32_t um_sys_gethostname(um_call_t *c)
-{
-    char name[65];
-    if (gethostname(name, sizeof(name)) != 0 && errno != ENAMETOOLONG) {
-        return -errno;
-    }
-    const size_t n = strlen(name) + 1;
-    return (n > c->a[1]) ? -ENAMETOOLONG : espix_um_copyout(c->p->as, c->a[0], name, n);
 }

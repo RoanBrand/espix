@@ -186,7 +186,7 @@ void espix_tty_sane(struct termios *tio)
     memset(tio, 0, sizeof(*tio));
     tio->c_iflag = ICRNL;
     tio->c_oflag = OPOST | ONLCR;
-    tio->c_cflag = CREAD | CLOCAL;
+    tio->c_cflag = CS8 | CREAD;
     tio->c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK | IEXTEN;
     tio->c_cc[VINTR]  = 0x03;
     tio->c_cc[VQUIT]  = 0x1c;

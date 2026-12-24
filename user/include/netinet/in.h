@@ -1,4 +1,4 @@
-/* IPv4 and IPv6 addresses for U-mode apps: lwIP's layout and values. */
+/* IPv4 and IPv6 addresses: Linux's layout and values. */
 #pragma once
 
 #include <stdint.h>
@@ -17,15 +17,17 @@ struct in_addr {
 
 struct in6_addr {
     union {
-        uint32_t u32_addr[4];
-        uint8_t  u8_addr[16];
-    } un;
+        uint8_t  __s6_addr[16];
+        uint16_t __s6_addr16[8];
+        uint32_t __s6_addr32[4];
+    } __in6_union;
 };
-#define s6_addr un.u8_addr
+#define s6_addr   __in6_union.__s6_addr
+#define s6_addr16 __in6_union.__s6_addr16
+#define s6_addr32 __in6_union.__s6_addr32
 
 /* Members in network byte order. */
 struct sockaddr_in {
-    uint8_t        sin_len;
     sa_family_t    sin_family;
     in_port_t      sin_port;
     struct in_addr sin_addr;
@@ -33,7 +35,6 @@ struct sockaddr_in {
 };
 
 struct sockaddr_in6 {
-    uint8_t         sin6_len;
     sa_family_t     sin6_family;
     in_port_t       sin6_port;
     uint32_t        sin6_flowinfo;
@@ -62,19 +63,19 @@ struct ipv6_mreq {
 
 #define IP_TOS             1
 #define IP_TTL             2
-#define IP_ADD_MEMBERSHIP  3
-#define IP_DROP_MEMBERSHIP 4
-#define IP_MULTICAST_TTL   5
-#define IP_MULTICAST_IF    6
-#define IP_MULTICAST_LOOP  7
 #define IP_PKTINFO         8
+#define IP_MULTICAST_IF    32
+#define IP_MULTICAST_TTL   33
+#define IP_MULTICAST_LOOP  34
+#define IP_ADD_MEMBERSHIP  35
+#define IP_DROP_MEMBERSHIP 36
 
 #define IPV6_CHECKSUM        7
-#define IPV6_JOIN_GROUP      12
+#define IPV6_JOIN_GROUP      20
 #define IPV6_ADD_MEMBERSHIP  IPV6_JOIN_GROUP
-#define IPV6_LEAVE_GROUP     13
+#define IPV6_LEAVE_GROUP     21
 #define IPV6_DROP_MEMBERSHIP IPV6_LEAVE_GROUP
-#define IPV6_V6ONLY          27
+#define IPV6_V6ONLY          26
 
 #define INADDR_ANY       ((in_addr_t)0x00000000)
 #define INADDR_BROADCAST ((in_addr_t)0xffffffff)
@@ -84,16 +85,16 @@ struct ipv6_mreq {
 #define INET_ADDRSTRLEN  16
 #define INET6_ADDRSTRLEN 46
 
-#define IN6ADDR_ANY_INIT      {{{ 0, 0, 0, 0 }}}
-#define IN6ADDR_LOOPBACK_INIT {{{ 0, 0, 0, 0x01000000 }}}
+#define IN6ADDR_ANY_INIT      {{{ 0 }}}
+#define IN6ADDR_LOOPBACK_INIT {{{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }}}
 extern const struct in6_addr in6addr_any;
 extern const struct in6_addr in6addr_loopback;
 
-#define IN6_IS_ADDR_UNSPECIFIED(a) (((a)->un.u32_addr[0] | (a)->un.u32_addr[1] | (a)->un.u32_addr[2] | (a)->un.u32_addr[3]) == 0)
-#define IN6_IS_ADDR_LOOPBACK(a)    (((a)->un.u32_addr[0] | (a)->un.u32_addr[1] | (a)->un.u32_addr[2]) == 0 && (a)->un.u32_addr[3] == 0x01000000)
-#define IN6_IS_ADDR_V4MAPPED(a)    (((a)->un.u32_addr[0] | (a)->un.u32_addr[1]) == 0 && (a)->un.u32_addr[2] == 0xffff0000)
-#define IN6_IS_ADDR_LINKLOCAL(a)   (((a)->un.u8_addr[0] == 0xfe) && (((a)->un.u8_addr[1] & 0xc0) == 0x80))
-#define IN6_IS_ADDR_MULTICAST(a)   ((a)->un.u8_addr[0] == 0xff)
+#define IN6_IS_ADDR_UNSPECIFIED(a) (((a)->s6_addr32[0] | (a)->s6_addr32[1] | (a)->s6_addr32[2] | (a)->s6_addr32[3]) == 0)
+#define IN6_IS_ADDR_LOOPBACK(a)    (((a)->s6_addr32[0] | (a)->s6_addr32[1] | (a)->s6_addr32[2]) == 0 && (a)->s6_addr32[3] == 0x01000000)
+#define IN6_IS_ADDR_V4MAPPED(a)    (((a)->s6_addr32[0] | (a)->s6_addr32[1]) == 0 && (a)->s6_addr32[2] == 0xffff0000)
+#define IN6_IS_ADDR_LINKLOCAL(a)   (((a)->s6_addr[0] == 0xfe) && (((a)->s6_addr[1] & 0xc0) == 0x80))
+#define IN6_IS_ADDR_MULTICAST(a)   ((a)->s6_addr[0] == 0xff)
 
 /* picolibc's <machine/endian.h> may already define these as macros. */
 #ifndef htonl

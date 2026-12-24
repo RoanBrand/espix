@@ -1577,11 +1577,13 @@ int main(int argc, char **argv)
     }
     if (strcmp(mode, "prio") == 0) {
         /* The main thread raised to the top of the band, lowered, and read back. */
-        struct sched_param sp = { .sched_priority = sched_get_priority_max(SCHED_OTHER) };
-        const int up = pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
-        sp.sched_priority = 2;
-        const int down = pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+        struct sched_param sp;
         int policy;
+        (void)pthread_getschedparam(pthread_self(), &policy, &sp);
+        sp.sched_priority = sched_get_priority_max(policy);
+        const int up = pthread_setschedparam(pthread_self(), policy, &sp);
+        sp.sched_priority = 2;
+        const int down = pthread_setschedparam(pthread_self(), policy, &sp);
         sp.sched_priority = 0;
         (void)pthread_getschedparam(pthread_self(), &policy, &sp);
         printf("uapp: prio raise %s, lower %s, now %d\n", up == 0 ? "ok" : up == EPERM ? "EPERM" : strerror(up),
