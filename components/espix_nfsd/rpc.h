@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "espix_fs.h"
+
 /* ONC RPC, version 2, and just enough XDR to speak NFSv3. */
 
 #define RPC_MSG_CALL     0
@@ -29,8 +31,8 @@ typedef struct {
     uint32_t       xid;
     uint32_t       prog, vers, proc;
     uint32_t       cred_flavor;
-    uint32_t       uid, gid;
     bool           have_auth_sys;
+    espix_fs_subject_t cred;     /* what AUTH_SYS says, if it was sent */
 } rpc_call_t;
 
 bool rpc_parse_call(rpc_call_t *c, const uint8_t *buf, size_t len);

@@ -24,6 +24,8 @@
 #include "esp_blockdev.h"
 #include "esp_err.h"
 
+#include "espix_kernel.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -438,18 +440,20 @@ void espix_fs_set_owner_rule(espix_fs_owner_rule_t rule);
 void espix_fs_priv_begin(void);
 void espix_fs_priv_end(void);
 
+/* An identity, as a permission check sees it. */
+typedef struct espix_fs_subject {
+    uint16_t uid;
+    uint16_t gid;
+    uint16_t groups[ESPIX_NGROUPS_MAX];
+    uint8_t  ngroups;
+} espix_fs_subject_t;
+
 /*
- * Answer as another identity for the operations that follow, or stop doing so.
- *
- * espix's own tasks have a session or a process to be asked who they are, and
- * the NFS server has neither: it is answering as the client on the other end of
- * the wire, which is what makes a chmod, an anonuid and a permission check mean
- * anything over there. One pair is enough because it serves one request at a
- * time; a second caller would have to make this per-task, as the privileged
- * counter above already is.
+ * Make the calling session's file operations as `who`, which the caller keeps,
+ * until the next call; NULL is itself again. For a file server, which answers
+ * as its client: Linux's setfsuid().
  */
-void espix_fs_act_as(uint16_t uid, uint16_t gid);
-void espix_fs_act_as_none(void);
+void espix_fs_act_as(const espix_fs_subject_t *who);
 
 /*
  * Close every file still open on behalf of pid (an espix_pid_t; -1 for none).

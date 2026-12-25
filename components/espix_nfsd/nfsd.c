@@ -4,8 +4,7 @@
  * where the others are. mountd has no well-known port at all, which is the
  * whole reason the portmapper exists.
  *
- * This is the read-only half: the portmapper, mountd, and the exports the
- * server is willing to talk about. nfsd's own procedures come next.
+ * Here are the portmapper, mountd and the exports; nfsd's procedures are in nfs3.c.
  */
 
 #include <errno.h>
@@ -734,12 +733,11 @@ static size_t dispatch(const rpc_call_t *c, uint8_t *rep, size_t cap, uint32_t s
                (c->vers == 1 || c->vers == 2 || c->vers == MOUNT_VERS)) {
         out = handle_mount(c, &w, src);
     } else if (c->prog == NFS_PROG && c->vers == NFS_VERS) {
-        nfs3_set_peer(src, c->have_auth_sys, (uint16_t)c->uid,
-                      (uint16_t)c->gid);
+        nfs3_set_peer(src, c->have_auth_sys ? &c->cred : NULL);
         out = nfs3_handle(c, &w, s_io, IOCAP);
         /* Back to espix for everything after this: the trace below writes a
          * file, and it is not the client's to write. */
-        espix_fs_act_as_none();
+        espix_fs_act_as(NULL);
     } else if (c->prog == NSM_PROG && c->vers == NSM_VERS) {
         out = handle_nsm(c, &w);
     } else if (c->prog == NFS_PING_PROG && c->vers == NFS_PING_VERS) {

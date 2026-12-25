@@ -122,6 +122,9 @@ struct espix_session {
     uint16_t    groups[ESPIX_NGROUPS_MAX];
     uint8_t     ngroups;
 
+    /* Who a file server's session answers for just now, or NULL: see espix_fs_act_as(). */
+    const struct espix_fs_subject *acting;
+
     /*
      * Home directory, or empty for a session that has none. The prompt shows it
      * as `~`, and a bare `cd` returns to it. Root's is deliberately empty: the

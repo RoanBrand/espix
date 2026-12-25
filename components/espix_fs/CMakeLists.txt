@@ -43,13 +43,13 @@ idf_component_register(
     REQUIRES
         esp_common
         esp_blockdev
+        espix_kernel
     PRIV_REQUIRES
         esp_partition
         esp_driver_tsens
         esp_hw_support
         fatfs
         esp_lwext4
-        espix_kernel
         espix_proc
         espix_shell
         joltwallet__littlefs

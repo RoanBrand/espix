@@ -73,66 +73,73 @@
 #define PATH_CAP   256
 
 typedef struct {
-    uint16_t id;
-    char     path[PATH_CAP];
+    uint32_t id;                /* in the handle; 0 while free */
+    uint64_t fileid;            /* its "inode number", which no other here has */
+    char     path[PATH_CAP];    /* where it is now: a rename moves it */
 } nfs_slot_t;
 
 /*
- * The handle table: PSRAM, allocated on first use and kept for as long as the
- * daemon runs. A client looks up every entry it lists, so a 500-entry directory
- * needs about 500 handles alive at once. The old fixed 128-slot array wrapped
- * during that and evicted the directory's own handle; the next page came back
- * NFS3ERR_BADHANDLE, which macOS abandons the listing over -- that was the stop
- * at exactly 127 entries.
- *
- * It is never freed while the daemon lives, and that is not an optimisation
- * left undone. A table that ages out would take with it handles the client is
- * still holding: macOS mounted, listed, went quiet for a minute, listed again,
- * and every request came back BADHANDLE -- because the free was timed from the
- * last handle *minted*, and a client using the handles it already has mints
- * none. There is no signal that a client is finished with a handle, so the
- * only safe lifetime is the daemon's. 1024 slots of a 256-byte path is 258 KB
- * of PSRAM (2% of the 13 MB free), and none of it is touched until a client
- * asks for its first handle.
+ * The handle table, in PSRAM. A client keeps a handle for every entry it lists, for as long as it likes,
+ * so a slot is taken again only once all have been, and the table goes when no client has anything mounted.
  */
 static nfs_slot_t *s_slots;
 static uint32_t    s_next_id = 1;
+static uint32_t    s_table;         /* this table's own mark, in its handles: ids start over with the next */
 static int         s_cursor;
 
 /*
- * Who is asking. The daemon serves one request at a time, so statics hold the
- * source address and the credential exactly, and they cost nothing to check:
- * four bytes against the export's client list, and no I/O.
- *
- * The credential is here rather than in nfsd.c because it is what a squash
- * rewrites -- uid 0 becomes nobody, or everyone does -- and the result is what
- * the filesystem below is asked as.
+ * Who is asking: the address, held against the export's client list, and the
+ * credential, NULL for a call that carried none. One request at a time.
  */
-static uint32_t s_src;
-static bool     s_have_cred;
-static uint16_t s_cred_uid, s_cred_gid;
+static uint32_t                  s_src;
+static const espix_fs_subject_t *s_cred;
+static espix_fs_subject_t        s_who;     /* what the export's rule made of it */
 
-void nfs3_set_peer(uint32_t src, bool have_cred, uint16_t uid, uint16_t gid)
+void nfs3_set_peer(uint32_t src, const espix_fs_subject_t *cred)
 {
-    s_src      = src;
-    s_have_cred = have_cred;
-    s_cred_uid = uid;
-    s_cred_gid = gid;
+    s_src  = src;
+    s_cred = cred;
 }
 
-/* The identity a rule turns this client into, and the answer for a call that
- * carried no AUTH_SYS at all: nobody. */
+/* Carry on as whoever a rule turns this client into. */
 static void act_as(const nfs_client_t *rule)
 {
-    uint16_t uid = s_have_cred ? s_cred_uid : NFS_ANON_UID;
-    uint16_t gid = s_have_cred ? s_cred_gid : NFS_ANON_GID;
+    espix_fs_subject_t who;
 
-    if (rule->squash == NFS_SQUASH_ALL ||
-        (rule->squash == NFS_SQUASH_ROOT && uid == 0)) {
-        uid = rule->anon_uid;
-        gid = rule->anon_gid;
+    if (s_cred == NULL || rule->squash == NFS_SQUASH_ALL) {
+        who = (espix_fs_subject_t){ .uid = rule->anon_uid, .gid = rule->anon_gid };
+    } else {
+        who = *s_cred;
     }
-    espix_fs_act_as(uid, gid);
+    if (rule->squash == NFS_SQUASH_ROOT) {
+        who.uid = (who.uid != 0) ? who.uid : rule->anon_uid;
+        who.gid = (who.gid != 0) ? who.gid : rule->anon_gid;
+        for (uint8_t i = 0; i < who.ngroups; i++) {
+            who.groups[i] = (who.groups[i] != 0) ? who.groups[i] : rule->anon_gid;
+        }
+    }
+    s_who = who;
+    espix_fs_act_as(&s_who);
+}
+
+/*
+ * A file for one READ, WRITE or COMMIT. The client opened it once and a server cannot tell, so its
+ * owner goes on whatever the mode has become, as with Linux's: git writes into the 0444 file it made.
+ */
+static int open_again(const char *path, int flags)
+{
+    struct stat st;
+    int fd = open(path, flags);
+    if (fd < 0 && errno == EACCES) {
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == s_who.uid) {
+            espix_fs_act_as(NULL);
+            fd = open(path, flags);
+            espix_fs_act_as(&s_who);
+        } else {
+            errno = EACCES;
+        }
+    }
+    return fd;
 }
 
 void nfs3_slots_cleanup(void)
@@ -144,12 +151,57 @@ void nfs3_slots_cleanup(void)
 static bool slots_ensure(void)
 {
     if (s_slots == NULL) {
+        s_table = esp_random();
         s_slots = heap_caps_calloc(PATH_SLOTS, sizeof(*s_slots), MALLOC_CAP_SPIRAM);
         if (s_slots == NULL) {
             s_slots = heap_caps_calloc(PATH_SLOTS, sizeof(*s_slots), MALLOC_CAP_8BIT);
         }
     }
     return s_slots != NULL;
+}
+
+static uint32_t path_hash(const char *path)
+{
+    uint32_t h = 2166136261u;
+    for (; *path != '\0'; path++) {
+        h = (h ^ (uint8_t)*path) * 16777619u;
+    }
+    return h;
+}
+
+static nfs_slot_t *slot_of(const char *path)
+{
+    for (int i = 0; s_slots != NULL && i < PATH_SLOTS; i++) {
+        if (s_slots[i].id != 0 && strcmp(s_slots[i].path, path) == 0) {
+            return &s_slots[i];
+        }
+    }
+    return NULL;
+}
+
+/* What the client is told is the file's inode number. */
+static uint64_t fileid_of(const char *path)
+{
+    const nfs_slot_t *const n = slot_of(path);
+    return (n != NULL) ? n->fileid : path_hash(path);
+}
+
+/* `path` and what is under it are gone (to NULL), or are at `to`. */
+static void slots_moved(const char *path, const char *to)
+{
+    const size_t len = strlen(path);
+    for (int i = 0; s_slots != NULL && i < PATH_SLOTS; i++) {
+        nfs_slot_t *const n = &s_slots[i];
+        if (n->id == 0 || strncmp(n->path, path, len) != 0 || (n->path[len] != '\0' && n->path[len] != '/')) {
+            continue;
+        }
+        char now[PATH_CAP];
+        if (to == NULL || snprintf(now, sizeof(now), "%s%s", to, n->path + len) >= (int)sizeof(now)) {
+            n->id = 0;
+        } else {
+            strlcpy(n->path, now, sizeof(n->path));
+        }
+    }
 }
 
 static uint32_t nfserr(int err)
@@ -177,18 +229,33 @@ static uint32_t nfserr(int err)
 
 /* ------------------------------------------------------------- handles --- */
 
+/*
+ * A handle: "ESPX", the export, an id, the export's path hashed, and the table the id is of. Id 0 is the
+ * export's root, which is good after a restart too: a client told that the rest are stale looks them up from it.
+ */
+static uint32_t s_fh_err;       /* why the last handle was refused */
+
+static uint32_t fh_error(void)
+{
+    return (s_fh_err != 0) ? s_fh_err : NFS3ERR_ACCES;      /* the handle was good, so it is the name */
+}
+
 static bool fh_resolve(const uint8_t *fh, size_t len, int *exp,
                        char *path, size_t cap)
 {
-    if (len != FH_LEN || fh[0] != 'E' || fh[1] != 'S' ||
-        fh[2] != 'P' || fh[3] != 'X') {
+    uint32_t id, hash, table;
+
+    s_fh_err = NFS3ERR_BADHANDLE;
+    if (len != FH_LEN || memcmp(fh, "ESPX", 4) != 0) {
         return false;
     }
+    memcpy(&id, fh + 5, 4);
+    memcpy(&hash, fh + 9, 4);
+    memcpy(&table, fh + 13, 4);
 
-    const int      e  = fh[4];
-    const uint32_t id = (uint32_t)fh[5] | ((uint32_t)fh[6] << 8) |
-                        ((uint32_t)fh[7] << 16) | ((uint32_t)fh[8] << 24);
-    if (e < 0 || e >= nfsd_exports_count() || s_slots == NULL) {
+    s_fh_err = NFS3ERR_STALE;
+    const int e = fh[4];
+    if (e >= nfsd_exports_count()) {
         return false;
     }
 
@@ -199,64 +266,60 @@ static bool fh_resolve(const uint8_t *fh, size_t len, int *exp,
      */
     const nfs_export_t *x    = nfsd_export(e);
     const nfs_client_t *rule = nfsd_client_rule(x, s_src);
-    if (rule == NULL) {
+    if (rule == NULL || hash != path_hash(x->path)) {
+        return false;
+    }
+
+    const char *at = (id == 0) ? x->path : NULL;
+    for (int i = 0; at == NULL && s_slots != NULL && table == s_table && i < PATH_SLOTS; i++) {
+        at = (s_slots[i].id == id) ? s_slots[i].path : NULL;
+    }
+    if (at == NULL) {
         return false;
     }
     /* Every request answers as the client it came from, so a squash and a mode
      * check below see who is really asking. */
     act_as(rule);
-
-    for (int i = 0; i < PATH_SLOTS; i++) {
-        if (s_slots[i].id == id) {
-            *exp = e;
-            strlcpy(path, s_slots[i].path, cap);
-            return true;
-        }
-    }
-    return false;
+    *exp = e;
+    strlcpy(path, at, cap);
+    s_fh_err = 0;
+    return true;
 }
 
 static bool fh_make(int exp, const char *path, uint8_t *fh, size_t *len)
 {
-    if (!slots_ensure()) {
+    const nfs_export_t *const x = nfsd_export(exp);
+    if (x == NULL || !slots_ensure()) {
         return false;
     }
-    int slot = -1;
 
-    for (int i = 0; i < PATH_SLOTS; i++) {
-        if (s_slots[i].id != 0 && strcmp(s_slots[i].path, path) == 0) {
-            slot = i;
-            break;
+    uint32_t id = 0;
+    if (strcmp(path, x->path) != 0) {
+        nfs_slot_t *n = slot_of(path);
+        if (n == NULL) {
+            uint64_t fileid = path_hash(path);
+            n = &s_slots[s_cursor++ % PATH_SLOTS];
+            for (int i = 0; i < PATH_SLOTS; i++) {
+                /* A renamed file keeps its number, and this is the new one of its old name. */
+                if (s_slots[i].id != 0 && s_slots[i].fileid == fileid) {
+                    fileid |= (uint64_t)s_next_id << 32;
+                    break;
+                }
+            }
+            n->id     = s_next_id++;
+            n->fileid = fileid;
+            strlcpy(n->path, path, PATH_CAP);
         }
-    }
-    if (slot < 0) {
-        slot = s_cursor++ % PATH_SLOTS;
-        s_slots[slot].id = s_next_id++;
-        if (s_next_id == 0) {
-            s_next_id = 1;
-        }
-        strlcpy(s_slots[slot].path, path, PATH_CAP);
+        id = n->id;
     }
 
+    const uint32_t hash = path_hash(x->path), table = (id != 0) ? s_table : 0;
     memset(fh, 0, FH_LEN);
-    fh[0] = 'E'; fh[1] = 'S'; fh[2] = 'P'; fh[3] = 'X';
+    memcpy(fh, "ESPX", 4);
     fh[4] = (uint8_t)exp;
-    fh[5] = (uint8_t)(s_slots[slot].id & 0xFF);
-    fh[6] = (uint8_t)((s_slots[slot].id >> 8) & 0xFF);
-    fh[7] = (uint8_t)((s_slots[slot].id >> 16) & 0xFF);
-    fh[8] = (uint8_t)((s_slots[slot].id >> 24) & 0xFF);
-
-    /* The rest is a hash of the path rather than padding: a handle the client
-     * carries around should look like the opaque bytes a server hands out, and
-     * zeros were the last thing about ours that did not. */
-    uint32_t h = 2166136261u;
-    for (const char *p = path; p != NULL && *p != '\0'; p++) {
-        h = (h ^ (uint8_t)*p) * 16777619u;
-    }
-    for (size_t i = 9; i < FH_LEN; i++) {
-        fh[i] = (uint8_t)(h >> ((i % 4) * 8));
-        h = h * 16777619u + 0x9e3779b9u;
-    }
+    memcpy(fh + 5, &id, 4);
+    memcpy(fh + 9, &hash, 4);
+    memcpy(fh + 13, &table, 4);
     *len = FH_LEN;
     return true;
 }
@@ -305,7 +368,7 @@ static uint32_t ftype(mode_t m)
  * directory can have, and a clock that never answered gets the current time
  * rather than 1970 -- both of which are what a real server reports.
  */
-static void put_fattr(xdrw_t *w, int exp, const struct stat *st)
+static void put_fattr(xdrw_t *w, int exp, const char *path, const struct stat *st)
 {
     const bool dir = S_ISDIR(st->st_mode);
     const uint32_t nlink = (uint32_t)(st->st_nlink != 0 ? st->st_nlink : 1);
@@ -328,26 +391,20 @@ static void put_fattr(xdrw_t *w, int exp, const struct stat *st)
     xdrw_u64(w, (dir && used == 0) ? 4096 : used);
     xdrw_u32(w, 0);                     /* rdev: major, minor */
     xdrw_u32(w, 0);
-    /* A device hash and an inode, as a server reports them: 1/1 is the shape
-     * that is not. */
-    const nfs_export_t *e = nfsd_export(exp);
-    uint32_t h = 0x811c9dc5u;
-    for (const char *p = (e != NULL) ? e->path : NULL; p != NULL && *p != '\0'; p++) {
-        h = (h ^ (uint8_t)*p) * 16777619u;
-    }
-    xdrw_u64(w, (uint64_t)0x4553505800000000ull | h);
-    xdrw_u64(w, (uint64_t)(st->st_ino != 0 ? st->st_ino : h));
+    const nfs_export_t *const e = nfsd_export(exp);
+    xdrw_u64(w, 0x4553505800000000ull | ((e != NULL) ? path_hash(e->path) : 0));    /* the filesystem's id */
+    xdrw_u64(w, fileid_of(path));
     put_time(w, mt);
     put_time(w, mt);                    /* ctime: the VFS gives no separate one */
     put_time(w, mt);
 }
 
 /* post_op_attr: true and the attributes, or false. */
-static void put_post_attr(xdrw_t *w, bool have, int exp, const struct stat *st)
+static void put_post_attr(xdrw_t *w, bool have, int exp, const char *path, const struct stat *st)
 {
     xdrw_bool(w, have);
     if (have) {
-        put_fattr(w, exp, st);
+        put_fattr(w, exp, path, st);
     }
 }
 
@@ -383,7 +440,7 @@ static size_t proc_getattr(rpc_call_t *c, xdrw_t *w)
     }
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         return w->len;
     }
 
@@ -393,7 +450,7 @@ static size_t proc_getattr(rpc_call_t *c, xdrw_t *w)
         return w->len;
     }
     xdrw_u32(w, NFS3_OK);
-    put_fattr(w, exp, &st);
+    put_fattr(w, exp, path, &st);
     return w->len;
 }
 
@@ -418,13 +475,13 @@ static size_t proc_lookup(rpc_call_t *c, xdrw_t *w)
      * impossible in a way that looked like a disk fault.
      */
     if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir)) || !name_ok(name)) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
     if (!join_path(path, sizeof(path), dir, name)) {
         xdrw_u32(w, NFS3ERR_NAMETOOLONG);
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
@@ -432,7 +489,7 @@ static size_t proc_lookup(rpc_call_t *c, xdrw_t *w)
     if (stat(path, &st) != 0) {
         struct stat dst;
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, stat(dir, &dst) == 0, exp, &dst);
+        put_post_attr(w, stat(dir, &dst) == 0, exp, dir, &dst);
         return w->len;
     }
 
@@ -445,10 +502,10 @@ static size_t proc_lookup(rpc_call_t *c, xdrw_t *w)
 
     xdrw_u32(w, NFS3_OK);
     put_fh(w, child, clen);
-    put_post_attr(w, true, exp, &st);
+    put_post_attr(w, true, exp, path, &st);
 
     struct stat dst;
-    put_post_attr(w, stat(dir, &dst) == 0, exp, &dst);
+    put_post_attr(w, stat(dir, &dst) == 0, exp, dir, &dst);
     return w->len;
 }
 
@@ -466,33 +523,35 @@ static size_t proc_access(rpc_call_t *c, xdrw_t *w)
     }
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
     struct stat st;
     if (stat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
-    /* READ and LOOKUP on anything; the rest only if the bits allow it. */
     const uint32_t READ = 0x1, LOOKUP = 0x2, MODIFY = 0x4, EXTEND = 0x8,
                    DELETE = 0x10, EXECUTE = 0x20;
-    uint32_t granted = asked & (READ | LOOKUP);
-    if (may_write(exp)) {
-        if (st.st_mode & S_IWUSR) granted |= asked & (MODIFY | EXTEND | DELETE);
-        if (st.st_mode & S_IXUSR) granted |= asked & EXECUTE;
+    const bool     dir     = S_ISDIR(st.st_mode);
+    uint32_t       granted = 0;
+    if (access(path, R_OK) == 0) {
+        granted |= READ;
     }
-    if (S_ISDIR(st.st_mode)) {
-        granted |= asked & (LOOKUP | READ);
+    if (may_write(exp) && access(path, W_OK) == 0) {
+        granted |= MODIFY | EXTEND | (dir ? DELETE : 0);
+    }
+    if (access(path, X_OK) == 0) {
+        granted |= dir ? LOOKUP : EXECUTE;
     }
 
     xdrw_u32(w, NFS3_OK);
-    put_post_attr(w, true, exp, &st);
-    xdrw_u32(w, granted);
+    put_post_attr(w, true, exp, path, &st);
+    xdrw_u32(w, asked & granted);
     return w->len;
 }
 
@@ -510,8 +569,8 @@ static size_t proc_readlink(rpc_call_t *c, xdrw_t *w)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
@@ -521,11 +580,11 @@ static size_t proc_readlink(rpc_call_t *c, xdrw_t *w)
     struct stat st;
     if (stat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
     xdrw_u32(w, NFS3ERR_INVAL);
-    put_post_attr(w, true, exp, &st);
+    put_post_attr(w, true, exp, path, &st);
     return w->len;
 }
 
@@ -545,21 +604,21 @@ static size_t proc_read(rpc_call_t *c, xdrw_t *w, uint8_t *io, size_t iocap)
     }
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
-    const int fd = open(path, O_RDONLY);
+    const int fd = open_again(path, O_RDONLY);
     if (fd < 0) {
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
     if (off != 0 && lseek(fd, (off_t)off, SEEK_SET) < 0) {
         close(fd);
         xdrw_u32(w, NFS3ERR_INVAL);
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
@@ -571,12 +630,12 @@ static size_t proc_read(rpc_call_t *c, xdrw_t *w, uint8_t *io, size_t iocap)
 
     if (got < 0) {
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, have, exp, &st);
+        put_post_attr(w, have, exp, path, &st);
         return w->len;
     }
 
     xdrw_u32(w, NFS3_OK);
-    put_post_attr(w, have, exp, &st);
+    put_post_attr(w, have, exp, path, &st);
     xdrw_u32(w, (uint32_t)got);
     xdrw_bool(w, (size_t)got < want);
     xdrw_u32(w, (uint32_t)got);
@@ -638,21 +697,21 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
     DIR *d = opendir(path);
     if (d == NULL) {
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
     xdrw_u32(w, NFS3_OK);
     struct stat dst;
-    put_post_attr(w, stat(path, &dst) == 0, exp, &dst);
+    put_post_attr(w, stat(path, &dst) == 0, exp, path, &dst);
     xdrw_u32(w, 0);                     /* cookie verifier */
     xdrw_u32(w, 0);
 
@@ -700,8 +759,13 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
          * left the client timing out. The client looks up what it needs, and
          * the plus form is allowed to say the attributes are not here.
          */
+        char       child[PATH_CAP];
+        uint8_t    cfh[FH_LEN];
+        size_t     clen    = 0;
+        const bool have_fh = join_path(child, sizeof(child), path, de->d_name) && plus && fh_make(exp, child, cfh, &clen);
+
         xdrw_bool(w, true);             /* this entry exists */
-        xdrw_u64(w, (uint64_t)(de->d_ino != 0 ? de->d_ino : seen));
+        xdrw_u64(w, fileid_of(child));
         xdrw_string(w, de->d_name);
         xdrw_u64(w, seen);
         if (plus) {
@@ -714,9 +778,6 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
             espix_fs_entry_info_t ei;
             struct stat st;
             const bool  have = espix_fs_last_entry(&ei);
-            char        child[PATH_CAP];
-            uint8_t     cfh[FH_LEN];
-            size_t      clen = 0;
 
             memset(&st, 0, sizeof(st));
             if (have) {
@@ -727,15 +788,9 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
                 st.st_uid   = ouid;
                 st.st_gid   = ogid;
             }
-            put_post_attr(w, have, exp, &st);
+            put_post_attr(w, have, exp, child, &st);
 
-            strlcpy(child, path, sizeof(child));
-            if (child[0] == 0 || child[strlen(child) - 1] != '/') {
-                strlcat(child, "/", sizeof(child));
-            }
-            strlcat(child, de->d_name, sizeof(child));
-
-            if (fh_make(exp, child, cfh, &clen)) {
+            if (have_fh) {
                 xdrw_bool(w, true);
                 xdrw_u32(w, (uint32_t)clen);
                 xdrw_opaque(w, cfh, clen);
@@ -765,8 +820,8 @@ static size_t proc_fsstat(rpc_call_t *c, xdrw_t *w)
     }
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
@@ -811,7 +866,7 @@ static size_t proc_fsstat(rpc_call_t *c, xdrw_t *w)
 
     struct stat st;
     xdrw_u32(w, NFS3_OK);
-    put_post_attr(w, stat(path, &st) == 0, exp, &st);
+    put_post_attr(w, stat(path, &st) == 0, exp, path, &st);
     xdrw_u64(w, total);
     xdrw_u64(w, avail);
     xdrw_u64(w, avail);
@@ -835,8 +890,8 @@ static size_t proc_fsinfo(rpc_call_t *c, xdrw_t *w, size_t iocap)
     }
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
@@ -844,7 +899,7 @@ static size_t proc_fsinfo(rpc_call_t *c, xdrw_t *w, size_t iocap)
     struct stat    st;
     xdrw_u32(w, NFS3_OK);
     /* Also without attributes, as nfsd sends it: 80 bytes, not 164. */
-    put_post_attr(w, false, exp, &st);
+    put_post_attr(w, false, exp, path, &st);
     (void)st;
     /*
      * A write is what an export is for now, so the write sizes are the read
@@ -877,22 +932,22 @@ static size_t proc_pathconf(rpc_call_t *c, xdrw_t *w)
     }
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
-        put_post_attr(w, false, exp, NULL);
+        xdrw_u32(w, fh_error());
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
     struct stat st;
     if (stat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, false, exp, NULL);
+        put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
 
     xdrw_u32(w, NFS3_OK);
     /* Linux's nfsd answers PATHCONF without attributes (post_op_attr FALSE),
      * and that is the shape a client accepts -- 56 bytes, not 140. */
-    put_post_attr(w, false, exp, &st);
+    put_post_attr(w, false, exp, path, &st);
     (void)st;
     /* The values a real server reports, which is also the truth here: espix
      * makes no hard links, rejects an over-long name rather than truncating it,
@@ -939,7 +994,7 @@ static bool get_bool(rpc_call_t *c, bool *out)
  */
 static bool join_path(char *out, size_t cap, const char *dir, const char *name)
 {
-    if (strlcpy(out, dir, cap) >= cap || strlcat(out, "/", cap) >= cap) {
+    if (strlcpy(out, dir, cap) >= cap || (strcmp(dir, "/") != 0 && strlcat(out, "/", cap) >= cap)) {
         return false;
     }
     return strlcat(out, name, cap) < cap;
@@ -961,7 +1016,7 @@ static void put_wcc_attr(xdrw_t *w, const struct stat *st)
  * decodes the arm its status chose, so a failure that stops after the status
  * reaches it as an I/O error instead of the errno it was sent.
  */
-static void put_wcc(xdrw_t *w, int exp, bool have_before,
+static void put_wcc(xdrw_t *w, int exp, const char *path, bool have_before,
                     const struct stat *before, bool have_after,
                     const struct stat *after)
 {
@@ -969,7 +1024,7 @@ static void put_wcc(xdrw_t *w, int exp, bool have_before,
     if (have_before) {
         put_wcc_attr(w, before);
     }
-    put_post_attr(w, have_after, exp, after);
+    put_post_attr(w, have_after, exp, path, after);
 }
 
 /* Nothing to say about the object: legal, and what an error raised before the
@@ -997,7 +1052,7 @@ static void put_dir_wcc(xdrw_t *w, int exp, const char *dir,
     struct stat after;
     const bool  have_after = (stat(dir, &after) == 0);
 
-    put_wcc(w, exp, have_before, before, have_after, &after);
+    put_wcc(w, exp, dir, have_before, before, have_after, &after);
 }
 
 /*
@@ -1200,7 +1255,7 @@ static size_t proc_setattr(rpc_call_t *c, xdrw_t *w)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         return w->len;
     }
@@ -1237,7 +1292,7 @@ static size_t proc_setattr(rpc_call_t *c, xdrw_t *w)
     const bool  have_after = (stat(path, &after) == 0);
 
     xdrw_u32(w, NFS3_OK);
-    put_wcc(w, exp, true, &before, have_after, &after);
+    put_wcc(w, exp, path, true, &before, have_after, &after);
     return w->len;
 }
 
@@ -1269,7 +1324,7 @@ static size_t proc_write(rpc_call_t *c, xdrw_t *w)
 
     xdrw_accept(w, RPC_SUCCESS);
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         return w->len;
     }
@@ -1279,7 +1334,7 @@ static size_t proc_write(rpc_call_t *c, xdrw_t *w)
         return w->len;
     }
 
-    const int fd = open(path, O_WRONLY);
+    const int fd = open_again(path, O_WRONLY);
     if (fd < 0) {
         xdrw_u32(w, nfserr(errno));
         put_wcc_none(w);
@@ -1327,7 +1382,7 @@ static size_t proc_write(rpc_call_t *c, xdrw_t *w)
     }
 
     xdrw_u32(w, NFS3_OK);
-    put_wcc(w, exp, have_before, &before, have_after, &after);
+    put_wcc(w, exp, path, have_before, &before, have_after, &after);
     xdrw_u32(w, (uint32_t)done);
     xdrw_u32(w, (stable == STABLE_UNSTABLE) ? STABLE_UNSTABLE : STABLE_FILE);
     put_verf(w);
@@ -1366,7 +1421,7 @@ static size_t proc_create(rpc_call_t *c, xdrw_t *w)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir)) || !name_ok(name)) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         return w->len;
     }
@@ -1413,7 +1468,7 @@ static size_t proc_create(rpc_call_t *c, xdrw_t *w)
         xdrw_u32(w, (uint32_t)clen);
         xdrw_opaque(w, cfh, clen);
     }
-    put_post_attr(w, have_st, exp, &st);
+    put_post_attr(w, have_st, exp, path, &st);
     put_dir_wcc(w, exp, dir, have_dbefore, &dbefore);
     return w->len;
 }
@@ -1434,7 +1489,7 @@ static size_t proc_mkdir(rpc_call_t *c, xdrw_t *w)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir)) || !name_ok(name)) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         return w->len;
     }
@@ -1474,7 +1529,7 @@ static size_t proc_mkdir(rpc_call_t *c, xdrw_t *w)
         xdrw_u32(w, (uint32_t)clen);
         xdrw_opaque(w, cfh, clen);
     }
-    put_post_attr(w, have_st, exp, &st);
+    put_post_attr(w, have_st, exp, path, &st);
     put_dir_wcc(w, exp, dir, have_dbefore, &dbefore);
     return w->len;
 }
@@ -1513,7 +1568,7 @@ static size_t proc_remove(rpc_call_t *c, xdrw_t *w, bool is_dir)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir)) || !name_ok(name)) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         return w->len;
     }
@@ -1550,6 +1605,8 @@ static size_t proc_remove(rpc_call_t *c, xdrw_t *w, bool is_dir)
         return w->len;
     }
 
+    slots_moved(path, NULL);
+
     xdrw_u32(w, NFS3_OK);
     put_dir_wcc(w, exp, dir, have_dbefore, &dbefore);
     return w->len;
@@ -1573,7 +1630,7 @@ static size_t proc_rename(rpc_call_t *c, xdrw_t *w)
     if (!fh_resolve(ffh, ffhlen, &fexp, fdir, sizeof(fdir)) ||
         !fh_resolve(tfh, tfhlen, &texp, tdir, sizeof(tdir)) ||
         !name_ok(fname) || !name_ok(tname)) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         put_wcc_none(w);
         return w->len;
@@ -1603,6 +1660,11 @@ static size_t proc_rename(rpc_call_t *c, xdrw_t *w)
         return w->len;
     }
 
+    if (strcmp(fpath, tpath) != 0) {
+        slots_moved(tpath, NULL);
+        slots_moved(fpath, tpath);
+    }
+
     xdrw_u32(w, NFS3_OK);
     put_dir_wcc(w, fexp, fdir, have_f, &fbefore);
     put_dir_wcc(w, texp, tdir, have_t, &tbefore);
@@ -1626,7 +1688,7 @@ static size_t proc_commit(rpc_call_t *c, xdrw_t *w)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, path, sizeof(path))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         put_wcc_none(w);
         return w->len;
     }
@@ -1642,7 +1704,7 @@ static size_t proc_commit(rpc_call_t *c, xdrw_t *w)
      * arguments is a hint a server may narrow; this one keeps no per-range
      * cache to narrow it with.
      */
-    const int fd = open(path, O_RDWR);
+    const int fd = open_again(path, O_RDWR);
     if (fd < 0) {
         xdrw_u32(w, nfserr(errno));
         put_wcc_none(w);
@@ -1664,7 +1726,7 @@ static size_t proc_commit(rpc_call_t *c, xdrw_t *w)
     }
 
     xdrw_u32(w, NFS3_OK);
-    put_wcc(w, exp, have_before, &before, have_after, &after);
+    put_wcc(w, exp, path, have_before, &before, have_after, &after);
     put_verf(w);
     return w->len;
 }
@@ -1707,9 +1769,9 @@ static size_t proc_notsupp(rpc_call_t *c, xdrw_t *w, bool link)
     xdrw_accept(w, RPC_SUCCESS);
 
     if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir))) {
-        xdrw_u32(w, NFS3ERR_BADHANDLE);
+        xdrw_u32(w, fh_error());
         if (link) {
-            put_post_attr(w, false, exp, NULL);
+            put_post_attr(w, false, exp, NULL, NULL);
         }
         put_wcc_none(w);
         return w->len;
@@ -1717,7 +1779,7 @@ static size_t proc_notsupp(rpc_call_t *c, xdrw_t *w, bool link)
 
     xdrw_u32(w, NFS3ERR_NOTSUPP);
     if (link) {
-        put_post_attr(w, false, exp, NULL);         /* the file side */
+        put_post_attr(w, false, exp, NULL, NULL);         /* the file side */
     }
     put_dir_wcc(w, exp, dir, false, NULL);
     return w->len;

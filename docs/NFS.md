@@ -96,25 +96,24 @@ what nobody is. Anything else is ignored rather than refused, which is the only
 way one file can serve two servers.
 
 **A squash is enforced, not decorative.** Every request is answered as the client
-it came from: espix's filesystem asks who is calling, and the NFS server has no
-session of its own, so it supplies the client's identity rewritten by the rule.
-That is what makes a permission check mean anything over there -- with the
-default `root_squash` a client cannot write into a root-owned directory, and
-`no_root_squash` lets it. What a squash does *not* change is ownership: espix
-decides who owns a file from its path (the rootfs) or from the mount (FAT), never
-from who created it.
+it came from: its uid, gid and groups, rewritten by the rule, are what espix's
+filesystem checks permissions against, for that request alone. With the default
+`root_squash` a client cannot write into a root-owned directory, and
+`no_root_squash` lets it. A new file belongs to whoever made it, on the rootfs and
+on ext4; on FAT everything is the mount's owner's. A uid over 65535, which espix
+cannot hold, counts as nobody.
 
 The client list is checked on **every request**, not only at mount: a handle lives
 for as long as the client likes, so a narrower export has to reach the requests
 that follow a mount as well as the mount itself. A request from an address the
-export does not list is answered `NFS3ERR_BADHANDLE`, which clients recover from;
+export does not list is answered `NFS3ERR_STALE`;
 mountd answers `MNT3ERR_ACCES`.
 
 Editing the file does not need a restart:
 
 ```sh
 $ sudo vi /etc/exports
-$ nfsd reload            # the daemon re-reads it on its next pass, within 5 s
+$ sudo nfsd reload       # the daemon re-reads it on its next pass, within 5 s
 $ nfsd exports           # what it understood, options and all
 ```
 
@@ -126,8 +125,9 @@ client.
 ## Handles, listings, and ownership
 
 A file handle is 28 bytes and names a slot in a table of paths rather than
-carrying a path: a 64-byte handle cannot hold one, and a path changes when a
-directory is renamed. The table is 1024 slots in PSRAM -- 258 KB, because a slot
+carrying a path: a 64-byte handle cannot hold one, and a path changes when a file
+or a directory is renamed, which the table follows, so that a file open on the
+client stays the same file. The table is 1024 slots in PSRAM -- 266 KB, because a slot
 holds a path of the 256 bytes espix allows anywhere, and most paths are thirty --
 allocated on the first handle a client asks for.
 
@@ -139,8 +139,10 @@ holding. Measured on the board, PSRAM in use: 291 KB with nothing mounted, 557 K
 while a client has the export mounted, 297 KB once the client unmounts -- macOS
 included. A client that never unmounts -- it crashed, or the cable went -- keeps
 the table, which is the safe direction of that trade. A handle whose slot has been
-reused, or whose client has lost its permission, answers `NFS3ERR_BADHANDLE`,
-which clients are built to recover from.
+reused, whose file was removed, or whose client has lost its permission, answers
+`NFS3ERR_STALE`, and the client looks the name up again. A restart makes every
+handle stale but the export's own root, which is where that looking up starts, so
+a mounted client carries on.
 
 A listing is **one** directory walk. `READDIRPLUS` carries each entry's
 attributes and a ready-made handle, both taken from the walk rather than from a
@@ -154,11 +156,10 @@ mounted it. `uid=`/`gid=` on the mount are therefore what a client sees.
 ## Commands
 
 ```sh
-$ nfsd                   # is it running, and on what
 $ nfsd exports           # what the loaded export table holds, options and all
-$ nfsd reload            # re-read /etc/exports without stopping the unit
-$ nfsd trace on          # append every RPC to /tmp/nfsd.trace
-$ nfsd start             # run it in this session instead of as a unit
+$ sudo nfsd reload       # re-read /etc/exports without stopping the unit
+$ sudo nfsd trace on     # append every RPC to /tmp/nfsd.trace
+$ sudo nfsd              # run it in this session instead of as a unit
 ```
 
 `sudo systemctl enable --now nfsd` starts it, and again at every boot. Nothing
@@ -225,12 +226,9 @@ the bugs in this file were found by exactly that.
   `NFS3ERR_ROFS` to every writing procedure; with no option the export is
   writable, as espix's mounts are.
 - **NFSv3 only.** No v4, and no NFS over RDMA, obviously.
-- **A squash decides access, not ownership.** What a client may do is the
-  export's to say, and `root_squash` is the default: a client's uid 0 becomes
-  nobody for the permission check that follows. What it does not change is who
-  owns a file -- espix decides that from the path (the rootfs) or from the mount
-  (FAT), never from who created it. Exports are meant for a private LAN, which is
-  also why `/etc/exports` is not narrowed by default.
+- **A client says who it is and is believed**, as with any NFS without Kerberos:
+  anyone who can reach the board can claim any uid but root's. Exports are for a
+  private LAN; name addresses in `/etc/exports` to narrow them.
 - **No advisory locking.** statd answers so that a client will mount; there is no
   lock manager behind it, so `flock`/POSIX locks between clients are not
   arbitrated: a lock is local to the client that took it, and the board's own

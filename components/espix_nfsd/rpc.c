@@ -1,5 +1,6 @@
 #include <string.h>
 
+#include "nfsd_internal.h"
 #include "rpc.h"
 
 static uint32_t rd32(const uint8_t *p)
@@ -71,6 +72,17 @@ bool rpc_get_string(rpc_call_t *c, char *out, size_t cap)
     return true;
 }
 
+/* An id of the client's. espix's have 16 bits: a larger one is nobody's here, and must not wrap round to root. */
+static bool get_id(rpc_call_t *c, uint16_t *id)
+{
+    uint32_t v;
+    if (!rpc_get_u32(c, &v)) {
+        return false;
+    }
+    *id = (v > UINT16_MAX) ? NFS_ANON_UID : (uint16_t)v;
+    return true;
+}
+
 bool rpc_parse_call(rpc_call_t *c, const uint8_t *buf, size_t len)
 {
     uint32_t v, flavor, clen;
@@ -104,12 +116,14 @@ bool rpc_parse_call(rpc_call_t *c, const uint8_t *buf, size_t len)
         return false;
     }
     if (flavor == RPC_AUTH_SYS) {
-        uint32_t stamp, machlen;
+        uint32_t stamp, machlen, n;
         if (rpc_get_u32(c, &stamp) && rpc_get_u32(c, &machlen) &&
-            c->pos + ((machlen + 3) & ~(size_t)3) <= cred_end) {
+            machlen <= 255 && c->pos + ((machlen + 3) & ~(size_t)3) <= cred_end) {
             c->pos += (machlen + 3) & ~(size_t)3;
-            if (rpc_get_u32(c, &c->uid) && rpc_get_u32(c, &c->gid)) {
-                c->have_auth_sys = true;
+            c->have_auth_sys = get_id(c, &c->cred.uid) && get_id(c, &c->cred.gid) && rpc_get_u32(c, &n);
+            while (c->have_auth_sys && n-- > 0 && c->pos < cred_end && c->cred.ngroups < ESPIX_NGROUPS_MAX &&
+                   get_id(c, &c->cred.groups[c->cred.ngroups])) {
+                c->cred.ngroups++;
             }
         }
     }

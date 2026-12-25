@@ -11,13 +11,15 @@
  *
  *   1. A task that has raised privilege. espix_auth reaching /etc/passwd, and
  *      nothing else; see espix_fs_priv_begin().
- *   2. A process, whose credentials were copied from its session at spawn.
+ *   2. A file server's client, for the request it is answering; see
+ *      espix_fs_act_as().
+ *   3. A process, whose credentials were copied from its session at spawn.
  *      Copied, not followed: a backgrounded process outlives the command that
  *      started it, and the session lives on that command's stack.
- *   3. The task's current session, which covers builtins -- `cat`, `rm` and the
+ *   4. The task's current session, which covers builtins -- `cat`, `rm` and the
  *      rest run in the session task, so without this a shell user would be
  *      unchecked and the mode bits would be advice rather than policy.
- *   4. Nothing: espix itself. SNTP, the WiFi driver, an SSH connection task
+ *   5. Nothing: espix itself. SNTP, the WiFi driver, an SSH connection task
  *      before it has a session. Those are the kernel and are allowed, which is
  *      also what stops boot failing to read its own configuration.
  *
@@ -31,6 +33,7 @@
  * someone who knows the full path.
  */
 
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>
@@ -110,53 +113,23 @@ static const char *op_name(espix_fs_access_t op)
     return "?";
 }
 
-/*
- * The caller's identity, or false if there is nobody to hold to account.
- *
- * A set of groups rather than one, because that is the only way two accounts
- * can share access to a file: the primary gid alone could never say anything
- * the uid did not already.
- */
-typedef struct {
-    uint16_t uid;
-    uint16_t gid;
-    uint16_t groups[ESPIX_NGROUPS_MAX];
-    uint8_t  ngroups;
-} subject_t;
+typedef espix_fs_subject_t subject_t;
 
-/*
- * A caller that is not the task it runs in. The NFS server has no session of
- * its own and has to answer as the client on the other end -- including for a
- * permission check, which is the whole point of root_squash. Cross-task rather
- * than per-task because there is one daemon and it serves one request at a
- * time; see espix_fs_act_as().
- */
-static bool     s_act_as;
-static uint16_t s_act_uid, s_act_gid;
-
-void espix_fs_act_as(uint16_t uid, uint16_t gid)
+void espix_fs_act_as(const espix_fs_subject_t *who)
 {
-    s_act_as  = true;
-    s_act_uid = uid;
-    s_act_gid = gid;
+    espix_session_t *const s = espix_shell_current();
+    assert(s != NULL);
+    s->acting = who;
 }
 
-void espix_fs_act_as_none(void)
-{
-    s_act_as = false;
-}
-
+/* The caller's identity, or false if there is nobody to hold to account. */
 static bool subject(subject_t *out)
 {
     memset(out, 0, sizeof(*out));
 
-    if (s_act_as) {
-        /*
-         * No supplementary groups: an AUTH_SYS call carries its own and nothing
-         * reads them yet, so a group-only permission is one this cannot grant.
-         */
-        out->uid = s_act_uid;
-        out->gid = s_act_gid;
+    const espix_session_t *s = espix_shell_current();
+    if (s != NULL && s->acting != NULL) {
+        *out = *s->acting;
         return true;
     }
 
@@ -165,7 +138,6 @@ static bool subject(subject_t *out)
         return true;
     }
 
-    const espix_session_t *s = espix_shell_current();
     if (s != NULL) {
         out->uid     = s->uid;
         out->gid     = s->gid;

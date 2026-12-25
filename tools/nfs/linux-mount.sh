@@ -61,6 +61,14 @@ if [ "$MODE" = "rw" ]; then
     mv "$d/note.txt" "$d/renamed.txt" && echo "  renamed"
     ls -ln "$d" | sed 's/^/  /'
 
+    echo "--- a lock file renamed over the real one, three times, as git does"
+    ( set -C; for i in 1 2 3; do echo $i > "$d/lock" && mv -f "$d/lock" "$d/real" || echo "  round $i failed"; done )
+    [ "$(cat "$d/real")" = 3 ] && [ ! -e "$d/lock" ] && echo "  ok" || echo "  WRONG: $(cat "$d/real")"
+
+    echo "--- a file renamed while it is open"
+    exec 5> "$d/open"; echo one >&5; mv "$d/open" "$d/moved"; echo two >&5; exec 5>&-
+    [ "$(cat "$d/moved" | tr '\n' ' ')" = "one two " ] && echo "  ok" || echo "  WRONG: $(cat "$d/moved")"
+
     echo "--- links, which this filesystem has not got"
     ln -s target "$d/sym" 2>&1 && echo "  symlink created (unexpected)" || echo "  symlink refused"
     ln "$d/copy.bin" "$d/hard" 2>&1 && echo "  hard link created (unexpected)" || echo "  hard link refused"
@@ -69,7 +77,7 @@ if [ "$MODE" = "rw" ]; then
     rmdir "$d" 2>&1 && echo "  rmdir removed it (unexpected)" || echo "  rmdir refused"
 
     echo "--- remove"
-    rm -f "$d/copy.bin" "$d/renamed.txt"
+    rm -f "$d/copy.bin" "$d/renamed.txt" "$d/real" "$d/moved"
     ls -ln "$d" | sed 's/^/  /'
 fi
 
