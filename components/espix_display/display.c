@@ -2540,7 +2540,8 @@ size_t espix_display_bench(espix_display_bench_t *out, size_t max)
 
         espix_px_t *src = buf_alloc(buf_size(w, h));
         uint32_t   *dst = buf_alloc((size_t)w * h * 4);
-        if (src == NULL || dst == NULL) {
+        /* Nor a size the PPA does not take, its output not being whole cache lines. */
+        if (src == NULL || dst == NULL || (((size_t)w * h * 4) & (BUF_ALIGN - 1)) != 0) {
             heap_caps_free(src);
             heap_caps_free(dst);
             continue;
