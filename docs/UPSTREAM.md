@@ -20,7 +20,8 @@ Checked against ESP-IDF v6.1.1 and the esp-15.2.0_20251204 toolchains.
 - [ESP-IDF: FatFs](#esp-idf-fatfs): mounting without a path, `FF_USE_LABEL`,
   64-bit sectors, and `readdir` errors.
 - [ESP-IDF: drivers and Bluetooth](#esp-idf-drivers-and-bluetooth): the 2D-DMA
-  reset spin, DMAs left running across a restart, and A2DP on the S31.
+  reset spin, DMAs left running across a restart, the S31's boot after
+  an EN-pin reset, and A2DP on the S31.
 - [USB host](#usb-host-usb-and-usb_host_msc)
 - [USB device](#usb-device-esp_tinyusb)
 - [Partition tables](#partition-tables-esp_ext_part_tables)
@@ -384,6 +385,18 @@ heap.
 **espix:** `tools/patch-restart-dma.py` applies upstream's fix to the IDF tree.
 **Upstream:** fixed on release/v6.1 after v6.1.1 (1a675fde28). The script skips
 itself once IDF has it; delete it when espix moves past v6.1.1.
+
+### The first boot after an EN-pin reset locks up when code runs from PSRAM (S31)
+
+After a reset that reads as a power-on, `pmu_init()` calls
+`esp_ocode_calib_init()`, which v6.1.1 leaves in flash. With
+`CONFIG_SPIRAM_XIP_FROM_PSRAM` it is too early to run code from there: after an
+EN-pin reset the CPU locked up and reset, and the second boot skips the call. A
+power cycle was seen to boot cleanly all the same.
+`components/espix_kernel/linker.lf` puts the file in internal RAM.
+
+**Upstream:** fixed on release/v6.1 after v6.1.1 (`beb039e985`). Delete the
+fragment when espix moves past v6.1.1.
 
 ### An A2DP source cannot open against some sinks (issue #19130)
 

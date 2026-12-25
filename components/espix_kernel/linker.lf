@@ -1,0 +1,7 @@
+# This calibration runs before code in PSRAM can. See docs/UPSTREAM.md.
+[mapping:espix_early_boot]
+archive: libesp_hw_support.a
+entries:
+    * (default)
+    if IDF_TARGET_ESP32S31 = y && SPIRAM_FLASH_LOAD_TO_PSRAM = y:
+        ocode_init (noflash)

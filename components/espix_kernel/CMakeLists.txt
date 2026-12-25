@@ -93,6 +93,8 @@ idf_component_register(
         "${CMAKE_CURRENT_BINARY_DIR}"
     PRIV_INCLUDE_DIRS
         "priv_include"
+    LDFRAGMENTS
+        "linker.lf"
     REQUIRES
         esp_common
     PRIV_REQUIRES

@@ -105,12 +105,6 @@ of these.
   nothing. The same board once timed out an erase and refused write-enable until
   a reset; `/` goes read-only then. OTA checks every archive's SHA-256 for this.
 
-- **The first boot after an EN-pin reset locks up (S31)**, as esptool's resets
-  are: core 0 faults on its first instruction from flash
-  (`esp_ocode_calib_init`, then the panic handler), the chip takes a
-  `CPU_LOCKUP_RESET`, and the second boot runs normally. `uptime` then says
-  "last reset: unknown". A power cycle and a panic's restart boot cleanly.
-
 - **A panic restarts through a watchdog one time in six (S31)**: 4 of 25
   `crash` panics during USB writes came back as `other-wdt`, with Thread off.
   The board comes up either way.
