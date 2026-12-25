@@ -134,11 +134,22 @@ const char *espix_net_hostname(void);
 
 /*
  * mDNS/DNS-SD, when CONFIG_ESPIX_MDNS is on: register for the address event
- * and, on the first address an interface gets, advertise <hostname>.local
- * plus _ssh and _sftp-ssh. Safe to call twice.
+ * and, on the first address an interface gets, advertise <hostname>.local and
+ * what has been announced. Safe to call twice.
  */
 esp_err_t espix_net_mdns_init(void);
 esp_err_t espix_net_mdns_start(void);
+
+/*
+ * A service that runs, for others to find by mDNS: its DNS-SD type ("_smb", a
+ * constant) and TCP port, or port 0 once it has stopped. Before there is a
+ * network it is remembered. Without CONFIG_ESPIX_MDNS it does nothing.
+ */
+#if CONFIG_ESPIX_MDNS
+void espix_net_announce(const char *type, uint16_t port);
+#else
+static inline void espix_net_announce(const char *type, uint16_t port) { (void)type; (void)port; }
+#endif
 
 /*
  * Apply `name` to every interface — the hostname is per-netif in lwip, so

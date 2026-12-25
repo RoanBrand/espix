@@ -5,9 +5,8 @@
  * The responder is espressif/mdns rather than anything written here: probing
  * and conflict resolution, the cache-flush bit, per-interface sockets and
  * DNS-SD browsing are the parts of mDNS that look simple and are not. What
- * this file decides is what is advertised -- the name espix already keeps in
- * /etc/hostname, and the door that already exists: SSH, and its sftp
- * subsystem, on 22. No _http._tcp until there is a web UI to point it at.
+ * this file decides is what is advertised: the name espix keeps in
+ * /etc/hostname, and the services that say they run (espix_net_announce()).
  *
  * It starts on the address event rather than at init, because the responder
  * needs an interface with an address; the call is idempotent, since the event
@@ -15,6 +14,8 @@
  */
 
 #include "esp_event.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "mdns.h"
 
 #include <string.h>
@@ -45,9 +46,45 @@ static bool mdns_wanted(void)
 }
 
 static bool s_up;
+static bool s_off;                      /* by MDNS_CONF_PATH */
 static esp_event_handler_instance_t s_ip_handler;
 
-esp_err_t espix_net_mdns_start(void)
+/* What runs, and the lock over it and s_up. */
+#define SERVICES_MAX 8
+static struct {
+    const char *type;
+    uint16_t    port;
+} s_services[SERVICES_MAX];
+static SemaphoreHandle_t s_lock;
+
+void espix_net_announce(const char *type, uint16_t port)
+{
+    if (s_lock == NULL) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t at = SERVICES_MAX;
+    for (size_t i = 0; i < SERVICES_MAX; i++) {
+        if (s_services[i].port != 0 && strcmp(s_services[i].type, type) == 0) {
+            at = i;
+            break;
+        }
+        at = (s_services[i].port == 0 && at == SERVICES_MAX) ? i : at;
+    }
+    if (at < SERVICES_MAX && s_services[at].port != port) {
+        if (s_up && !s_off && s_services[at].port != 0) {
+            (void)mdns_service_remove(type, "_tcp");
+        }
+        s_services[at].type = type;
+        s_services[at].port = port;
+        if (s_up && !s_off && port != 0) {
+            (void)mdns_service_add(NULL, type, "_tcp", port, NULL, 0);
+        }
+    }
+    xSemaphoreGive(s_lock);
+}
+
+static esp_err_t start(void)
 {
     if (s_up) {
         return ESP_OK;
@@ -55,7 +92,7 @@ esp_err_t espix_net_mdns_start(void)
 
     if (!mdns_wanted()) {
         espix_klog(ESPIX_KLOG_INFO, TAG, "disabled by %s", MDNS_CONF_PATH);
-        s_up = true;                    /* decided once; the event fires often */
+        s_up = s_off = true;            /* decided once; the event fires often */
         return ESP_OK;
     }
 
@@ -76,14 +113,24 @@ esp_err_t espix_net_mdns_start(void)
         return e;
     }
 
-    (void)mdns_instance_name_set("espix");
-    (void)mdns_service_add(NULL, "_ssh", "_tcp", 22, NULL, 0);
-    (void)mdns_service_add(NULL, "_sftp-ssh", "_tcp", 22, NULL, 0);
+    (void)mdns_instance_name_set(host);
+    for (size_t i = 0; i < SERVICES_MAX; i++) {
+        if (s_services[i].port != 0) {
+            (void)mdns_service_add(NULL, s_services[i].type, "_tcp", s_services[i].port, NULL, 0);
+        }
+    }
 
     s_up = true;
-    espix_klog(ESPIX_KLOG_INFO, TAG, "advertising %s.local (_ssh, _sftp-ssh)",
-               host);
+    espix_klog(ESPIX_KLOG_INFO, TAG, "advertising %s.local", host);
     return ESP_OK;
+}
+
+esp_err_t espix_net_mdns_start(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    const esp_err_t e = start();
+    xSemaphoreGive(s_lock);
+    return e;
 }
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -97,6 +144,10 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
 
 esp_err_t espix_net_mdns_init(void)
 {
+    s_lock = xSemaphoreCreateMutex();
+    if (s_lock == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
     return esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID,
                                                on_ip_event, NULL,
                                                &s_ip_handler);

@@ -275,9 +275,9 @@ menu "espix networking"
         bool "Advertise <hostname>.local with mDNS/DNS-SD"
         default y
         help
-            Answers <hostname>.local on the local link and advertises _ssh and
-            _sftp-ssh, so a client reaches the board without knowing its
-            address -- see components/espix_net/mdns.c.
+            Answers <hostname>.local on the local link and advertises the
+            services that run (SSH, SMB), so a client reaches the board
+            without knowing its address -- see components/espix_net/mdns.c.
 
             On by default, as Raspberry Pi OS is: the hostname carries a
             MAC-derived suffix, so two boards do not claim one name, and

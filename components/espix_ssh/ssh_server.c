@@ -30,6 +30,7 @@
 #include "espix_kernel.h"
 #include "espix_proc.h"
 #include "espix_task.h"
+#include "espix_net.h"
 #include "espix_ssh.h"
 #include "sdkconfig.h"
 #include "ssh_priv.h"
@@ -820,6 +821,8 @@ esp_err_t espix_ssh_run(bool (*keep_going)(void))
 
     s_status.running = true;
     s_status.port    = CONFIG_ESPIX_SSH_PORT;
+    espix_net_announce("_ssh", CONFIG_ESPIX_SSH_PORT);
+    espix_net_announce("_sftp-ssh", CONFIG_ESPIX_SSH_PORT);
     espix_klog(ESPIX_KLOG_INFO, TAG, "listening on port %d",
                CONFIG_ESPIX_SSH_PORT);
 
@@ -857,6 +860,8 @@ esp_err_t espix_ssh_run(bool (*keep_going)(void))
         serve(fd, &peer);
     }
 
+    espix_net_announce("_ssh", 0);
+    espix_net_announce("_sftp-ssh", 0);
     close(s_listen_fd);
     s_listen_fd      = -1;
     s_status.running = false;
