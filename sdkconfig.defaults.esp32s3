@@ -19,6 +19,15 @@ CONFIG_IDF_TARGET="esp32s3"
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/esp32s3-8mb.csv"
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+
+#
+# The kernel runs from a copy in PSRAM, made at boot. While the flash is written it
+# cannot be read, and this board's Boya chip cannot suspend an erase, so a kernel in
+# flash would stop both cores for each one; cache maintenance in that window faults
+# (exccause 0x47), and the crypto DMA does it for every SSH packet.
+#
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
 
 #
 # PSRAM — apps get loaded here, so it is not optional on this target.

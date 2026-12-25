@@ -98,6 +98,7 @@ idf_component_register(
     REQUIRES
         esp_common
     PRIV_REQUIRES
+        bootloader_support spi_flash
         esp_timer
         esp_hw_support
         esp_system

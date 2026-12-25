@@ -7,8 +7,9 @@
 # running at that moment did not stall but *faulted*, which is how four parallel
 # suites came to panic the board with exccause 0x47 in Cache_WriteBack_Addr.
 #
-# CONFIG_SPIRAM_XIP_FROM_PSRAM fixed it by moving .text and .rodata into PSRAM
-# at boot, so a flash write no longer needs the cache off. This suite is the
+# The S3 moves .text and .rodata into PSRAM at boot (CONFIG_SPIRAM_XIP_FROM_PSRAM),
+# and the S31's flash suspends an erase to be read (CONFIG_SPI_FLASH_AUTO_SUSPEND),
+# so a flash write needs the cache off on neither. This suite is the
 # only thing that would notice if that were ever turned back off: everything
 # else about the system looks identical until something crashes.
 #
@@ -66,21 +67,12 @@ esac
 # visible in whether the board crashes, and a suite cannot assert that.
 #
 # What it can check is two things that are observable directly. First, that the
-# image really is in PSRAM: with .text and .rodata copied there at boot, the
-# PSRAM heap starts about a megabyte smaller. Second -- and this is the one that
-# actually decides whether a write disables the cache -- that no flash mapping
-# is live. The first is a proxy for the second and does not imply it.
-#
-# Board-specific, deliberately, and it says so when it fails: on the N16R8 that
-# is espix's target of record, `free` reports 8189K of PSRAM with the image in
-# flash and 7114K with it in PSRAM. The S31's WROOM-3 is a 16 MB part, whose
-# heap is 16384K in flash and about 14.6 MB with the image in PSRAM; the same
-# 8 MB ceiling would read "not in PSRAM" for a board that is.
+# kernel is where it should be: on the S3 a copy in PSRAM, whose heap is then
+# smaller by it (7114K of 8189K on the N16R8); on the S31 in flash, with the
+# PSRAM whole. Second -- and this is the one that actually decides whether a
+# write disables the cache -- what `free` says of it.
 
-case "$ESPIX_TARGET" in
-    esp32s31) FS_PSRAM_CEILING_K=15360 ;;
-    *)        FS_PSRAM_CEILING_K=7800  ;;
-esac
+FS_PSRAM_LIMIT_K=7800
 FS_SAMPLES=5
 FS_BATCH=25
 FS_ERASERS=2
@@ -89,7 +81,7 @@ now_ms() { "$ESPIX_PYTHON" -c 'import time;print(int(time.time()*1000))'; }
 median_of() { printf '%s\n' "$@" | sort -n | sed -n "$(( ($# + 1) / 2 ))p"; }
 
 # ---------------------------------------------------------------------------
-# The assertion: is the image in PSRAM?
+# The assertion: is the kernel where it should be?
 # ---------------------------------------------------------------------------
 
 psram_k=$(dev_run 'free' | awk '/^psram/ {print $2}')
@@ -99,11 +91,18 @@ case "${psram_k:-}" in
         return 0 ;;
 esac
 
-if [ "$psram_k" -le "$FS_PSRAM_CEILING_K" ]; then
+if [ "$ESPIX_TARGET" = esp32s31 ]; then
+    if [ "$psram_k" -ge 16000 ]; then
+        espix_pass "the kernel runs from flash (${psram_k}K PSRAM heap)"
+    else
+        espix_fail "the kernel runs from flash" \
+                   "PSRAM heap is ${psram_k}K of 16 MB: is CONFIG_SPIRAM_XIP_FROM_PSRAM set?"
+    fi
+elif [ "$psram_k" -le "$FS_PSRAM_LIMIT_K" ]; then
     espix_pass "the image is in PSRAM (${psram_k}K PSRAM heap)"
 else
     espix_fail "the image is in PSRAM" \
-               "PSRAM heap is ${psram_k}K, above the ${FS_PSRAM_CEILING_K}K ceiling" \
+               "PSRAM heap is ${psram_k}K, above the ${FS_PSRAM_LIMIT_K}K limit" \
                "that is the size it has when .text and .rodata are still in flash" \
                "check CONFIG_SPIRAM_FETCH_INSTRUCTIONS and CONFIG_SPIRAM_RODATA --" \
                "note that clearing CONFIG_SPIRAM_XIP_FROM_PSRAM alone does nothing," \
@@ -129,9 +128,11 @@ fi
 # and the panic back.
 #
 # `free` reports it because there is nowhere else to see it; see cmd_sys.c.
-mmap_line=$(dev_run 'free' | sed -n 's/^flash mmap: //p')
+mmap_line=$(dev_run 'free' | sed -n 's/^flash[ a-z]*: //p')
 
 case "${mmap_line:-}" in
+    *"suspended to read"*)
+        espix_pass "the flash suspends an erase to be read, so a write leaves the cache on" ;;
     "none live"*)
         espix_pass "no flash mapping is live, so a write leaves the cache on" ;;
     "regions live"*)
@@ -170,7 +171,7 @@ erase_ms=$(median_of $erases)
 # One real assertion here after all: the erase has to be happening. If
 # `coredump erase` were a no-op the numbers above would be meaningless, and so
 # would any future attempt to time the stall with them.
-if [ "$erase_ms" -ge 50 ]; then
+if [ "$erase_ms" -ge 20 ]; then      # a blank 64 KB erases in 45 ms on the S31
     espix_pass "control: erasing 64KB of flash costs ${erase_ms}ms (samples$erases)"
 else
     espix_fail "control: erasing 64KB of flash costs measurable time" \

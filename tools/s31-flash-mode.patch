@@ -1,0 +1,27 @@
+Put the flash on four lines at the start of the kernel, if the bootloader has not. It
+is not replaced by an update over the network, and may be from before that mode.
+
+diff --git a/components/esp_system/port/cpu_start.c b/components/esp_system/port/cpu_start.c
+--- a/components/esp_system/port/cpu_start.c
++++ b/components/esp_system/port/cpu_start.c
+@@ -90,6 +90,7 @@
+ #include "esp_private/spi_flash_os.h"
+ #include "esp_private/mspi_timing_tuning.h"
+ #include "bootloader_flash_config.h"
++#include "flash_qio_mode.h"
+ #include "bootloader_flash.h"
+ #include "esp_private/crosscore_int.h"
+ 
+@@ -613,6 +614,12 @@
+      * different chips.
+      * In this stage, we re-configure the Flash (and MSPI) to required configuration
+      */
++#if CONFIG_IDF_TARGET_ESP32S31 && CONFIG_ESPTOOLPY_FLASHMODE_QIO
++    // A bootloader built for another mode leaves that one on, and it is older than the app after an update.
++    if (bootloader_flash_get_spi_mode() != ESP_ROM_SPIFLASH_QIO_MODE) {
++        bootloader_enable_qio_mode();
++    }
++#endif
+     spi_flash_init_chip_state();
+     // This function needs to be called when PLL is enabled. Needs to be called after spi_flash_init_chip_state in case
+     // some state of flash is modified.

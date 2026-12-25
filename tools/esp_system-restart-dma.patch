@@ -1,6 +1,6 @@
 Backport of esp-idf 1a675fde28 (release/v6.1, after v6.1.1), the S3 and S31 hunks:
 "fix(esp_system): stop all DMA masters before resetting the bus on restart".
-Applied by tools/patch-restart-dma.py.
+Applied by tools/patch-idf.py.
 
 diff --git a/components/esp_system/port/soc/esp32s3/system_internal.c b/components/esp_system/port/soc/esp32s3/system_internal.c
 index 31c7a0e64a..b7052c4811 100644

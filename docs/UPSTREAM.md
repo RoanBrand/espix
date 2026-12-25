@@ -383,9 +383,21 @@ boot. On the S31 after a soft `reboot`, the EMAC's receive DMA was still on,
 pointed at the old boot's descriptor ring in internal RAM, until espix started
 Ethernet about 6 s later. A heap-debug build caught a received frame in freed
 heap.
-**espix:** `tools/patch-restart-dma.py` applies upstream's fix to the IDF tree.
+**espix:** `tools/patch-idf.py` applies upstream's fix to the IDF tree.
 **Upstream:** fixed on release/v6.1 after v6.1.1 (1a675fde28). The script skips
 itself once IDF has it; delete it when espix moves past v6.1.1.
+
+### A restart hangs with the flash in high performance mode (S31)
+
+With `CONFIG_SPI_FLASH_HPM_DC_ON` an XMC flash runs with a longer dummy phase, set
+in the chip's volatile status register, and a restart leaves it set. The bootloader
+resets the chip (`CONFIG_BOOTLOADER_FLASH_DC_AWARE`), but the S31's ROM reads the
+bootloader first, prints `Invalid image block`, asserts, and waits a second for the
+watchdog. Every restart, 5 of 5.
+**espix:** `tools/s31-flash-restart.patch` calls `bootloader_flash_reset_chip()` last
+in `esp_restart_noos_inner()`; 5 of 5 restarts and both panics tried then came back
+at once.
+**Upstream:** the same call there. Not reported.
 
 ### The first boot after an EN-pin reset locks up when code runs from PSRAM (S31)
 

@@ -5,3 +5,11 @@ entries:
     * (default)
     if IDF_TARGET_ESP32S31 = y && SPIRAM_FLASH_LOAD_TO_PSRAM = y:
         ocode_init (noflash)
+
+# Changes how the flash is read, so it cannot be read from there (tools/s31-flash-mode.patch).
+[mapping:espix_flash_mode]
+archive: libbootloader_support.a
+entries:
+    * (default)
+    if IDF_TARGET_ESP32S31 = y && ESPTOOLPY_FLASHMODE_QIO = y:
+        flash_qio_mode (noflash)

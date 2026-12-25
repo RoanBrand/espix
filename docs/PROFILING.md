@@ -32,6 +32,35 @@ For a focused question, `esp_cpu_get_cycle_count()` around a region is exact and
 cheap; the audio engine already carries a version of this (the read/decode/feed
 milliseconds). It is the fallback when the question is narrower than a profiler.
 
+### Where the kernel's code is read from (S31)
+
+Medians. The last two columns differ only in where the kernel is, and the last is
+what espix ships. The desktop's is one 642x468 window drawn anew.
+
+| kernel in | PSRAM | flash | flash | flash | flash | PSRAM | flash |
+|---|---|---|---|---|---|---|---|
+| lines, MHz | | 2, 80 | 4, 80 | 4, 120 | 4, 120 | | 4, 120 |
+| compiled | `-Og` | `-Og` | `-Og` | `-Og` | `-O2` | `-Os` | **`-Os`** |
+| an empty system call | 3.5 us | 3.5 | 3.5 | 3.5 | 3.2 | 3.4 | 3.4 |
+| `stat` | 33 us | 55 | 45 | 38 | 42 | 39 | 39 |
+| a byte through two pipes and back | 96 us | 128 | 112 | 102 | 81 | 96 | 89 |
+| open, read, close | 4.4 ms | 6.2 | 5.7 | 4.8 | 4.6 | 4.2 | 4.0 |
+| seven different calls in turn | 1.0 ms | 1.9 | 1.5 | 1.3 | 1.2 | 1.0 | 1.2 |
+| 256 KB over the loopback | 79 ms | 129 | 100 | 92 | 78 | 68 | 77 |
+| the desktop's window | 15 ms | 25 | 19 | 17 | 19 | 15 | 18 |
+| PSRAM in all | 12.6 MB | 16.3 | 16.3 | 16.3 | 16.3 | 12.9 | 16.3 |
+| internal RAM in all | 323 KB | 338 | 338 | 333 | 331 | | 346 |
+
+- Video (640x352, 24 fps), Doom (41 fps), an MP3's decoder (113 ms of each second)
+  and music over Bluetooth are the same from either, erases included.
+- **An app's use of PSRAM gains nothing** from the kernel being out of it: a copy
+  runs at 47 MB/s, and at 40 beside a busy kernel, with both. The cache is the
+  limit, not the bus.
+- **The caches' prefetcher** (`CACHE_L1_*_AUTOLOAD`), which IDF leaves off, halved
+  the D-cache's fills and changed no time; switching its mode hung the chip once.
+- The I-cache is two-way, so moving code about changes these numbers by several
+  percent by itself.
+
 ### Transfer throughput: `scp` and the filesystem
 
 A 1MB `scp` upload runs at about 78KB/s on a filesystem that has been used, and

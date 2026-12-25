@@ -18,8 +18,23 @@ CONFIG_IDF_TARGET="esp32s31"
 # table that matches the physical flash. See docs/OTA.md 11.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/esp32s31-8mb.csv"
-# DIO, IDF's own default for this target (the S3 uses QIO).
-CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+
+#
+# The kernel runs from flash, at the flash's best: four lines at 120 MHz, 60 MB/s.
+# The chip suspends an erase whenever the cache has to read (IDF's list of chips that
+# can: spi_flash_chip_*.c, get_caps), so nothing stops while a file is written. tRS is
+# the longest IDF's chips ask for.
+#
+# Above 104 MHz the chip needs its high performance mode. The kernel sets both itself,
+# so a bootloader from before this will do (tools/s31-flash-mode.patch), and takes the
+# chip out of them before a restart, for the ROM (tools/s31-flash-restart.patch).
+#
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_120M=y
+CONFIG_SPI_FLASH_HPM_ENA=y
+CONFIG_BOOTLOADER_FLASH_DC_AWARE=y
+CONFIG_SPI_FLASH_AUTO_SUSPEND=y
+CONFIG_SPI_FLASH_SUSPEND_TRS_VAL_US=100
 
 
 #
@@ -27,8 +42,6 @@ CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 #
 CONFIG_SPIRAM_SPEED_250M=y
 
-# XIP-from-PSRAM is inherited from the target-independent defaults (it is what
-# closes the flash-cache crash documented there).
 # Load relocated ELF text/data into PSRAM (this is the elf_loader, not XIP).
 # There is no bus-address mirror to rely on as on the S3; the component
 # handles the target itself.

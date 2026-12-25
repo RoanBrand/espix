@@ -1,0 +1,27 @@
+Reset the flash chip as the last step of a restart, where IDF left it in its high
+performance mode. The ROM reads the bootloader with the chip's power-on settings:
+without this it finds "Invalid image block", and waits for the watchdog.
+
+diff --git a/components/esp_system/port/soc/esp32s31/system_internal.c b/components/esp_system/port/soc/esp32s31/system_internal.c
+--- a/components/esp_system/port/soc/esp32s31/system_internal.c
++++ b/components/esp_system/port/soc/esp32s31/system_internal.c
+@@ -31,6 +31,7 @@
+ #include "hal/axi_dma_ll.h"
+ #include "hal/dma2d_ll.h"
+ #include "esp_memory_utils.h"
++#include "bootloader_flash.h"
+ 
+ #define ALIGN_DOWN(val, align)  ((val) & ~((align) - 1))
+ extern int _bss_end;
+@@ -125,6 +126,11 @@
+     REG_CLR_BIT(HP_SYS_HP_PSRAM_FLASH_ADDR_INTERCHANGE_REG, HP_SYS_HP_PSRAM_FLASH_ADDR_INTERCHANGE_DMA | HP_SYS_HP_PSRAM_FLASH_ADDR_INTERCHANGE_CPU);
+ #endif
+ 
++#if CONFIG_SPI_FLASH_HPM_DC_ON
++    // The ROM boots with the flash's power-on settings, not the longer dummy phase of its high performance mode.
++    bootloader_flash_reset_chip();
++#endif
++
+     // Reset CPUs
+     if (core_id == 0) {
+         // Running on PRO CPU: APP CPU is stalled. Can reset both CPUs.

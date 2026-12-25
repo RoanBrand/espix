@@ -453,31 +453,8 @@ and permission chapters are still unpublished.
 
 - **IDF past v6.1.1**: bisect the S31 heap regression on `release/v6.1`
   ([README](../README.md)) before espix follows the branch again.
-- **The S31's kernel run from flash** instead of from a copy in PSRAM, with
-  `CONFIG_SPI_FLASH_AUTO_SUSPEND`: an erase is suspended whenever the cache has
-  to read the flash, so nothing stops. `profiles/xipflash.conf` builds it, and it
-  runs: 16.3 MB of PSRAM instead of 12.6, 15 KB more internal RAM, and no longer
-  stalls during an erase.
-
-  | | from PSRAM | from flash |
-  |---|---|---|
-  | an empty system call | 3.5 us | 3.5 us |
-  | `stat` | 33 us | 46 us |
-  | a byte through two pipes and back | 96 us | 110 us |
-  | open, read, close | 4.4 ms | 5.3 ms |
-  | seven different calls in turn | 1.0 ms | 1.9 ms |
-  | 256 KB over the loopback | 79 ms | 122 ms |
-  | SMB, up and down | 57, 114 KB/s | 56, 116 KB/s |
-
-  - The flash runs in DIO at 80 MHz, 20 MB/s, a twenty-fifth of the PSRAM's
-    bandwidth. QIO doubles it, but needs the second-stage bootloader flashed over
-    serial, and IDF past v6.1.1 has 120 MHz. Then move what is hot to IRAM.
-  - Not measured: the desktop, audio, video and Bluetooth.
-  - Only for a flash chip that can suspend, by its ID: the S31 board's XMC
-    (`464018`) can.
-- **The S3 stays with its copy**: its board's Boya flash cannot suspend, and with
-  the kernel in flash each 4 KB erase would stop both cores for tens of ms. What
-  helps there is a smaller image: fonts and certificates are 200 KB.
+- **A smaller image for the S3**, whose kernel is copied to its 8 MB of PSRAM:
+  fonts and certificates are 200 KB of it.
 - **A test runner that respects memory.** Suites declare what they need
   (`RESOURCES:` already exists) so the runner never schedules together the
   suites that exhaust internal RAM; a full S31 run at `-j 4` falls to 27 KB

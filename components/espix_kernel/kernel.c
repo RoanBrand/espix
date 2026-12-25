@@ -9,9 +9,13 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
+#include "bootloader_flash.h"
 #include "esp_app_desc.h"
 #include "esp_chip_info.h"
 #include "esp_idf_version.h"
+#include "esp_rom_serial_output.h"
+#include "esp_rom_sys.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
 #if CONFIG_IDF_TARGET_ESP32S31
@@ -325,6 +329,15 @@ void espix_kernel_early_init(void)
     espix_klog(ESPIX_KLOG_INFO, TAG, "espix %s starting on %s",
                s_version, CONFIG_IDF_TARGET);
 
+#if CONFIG_SPI_FLASH_HPM_DC_ON
+    /* The startup could not put the flash on four lines, and files would read as garbage. Nothing is touched yet, and
+     * a kernel that restarts before it is confirmed is rolled back. */
+    if (bootloader_flash_get_spi_mode() != ESP_ROM_SPIFLASH_QIO_MODE) {
+        esp_rom_printf("\nespix: this flash chip did not go into the mode the kernel needs\n\n");
+        esp_rom_output_tx_wait_idle(CONFIG_ESP_CONSOLE_ROM_SERIAL_PORT_NUM);
+        esp_restart();
+    }
+#endif
 #if CONFIG_IDF_TARGET_ESP32S31 && CONFIG_SPI_FLASH_AUTO_SUSPEND
     /* An access to PSRAM can queue behind a flash erase for longer than the cores' bus timeouts allow. */
     REG_CLR_BIT(HP_SYSTEM_CORE_IBUS_TIMEOUT_CONF_REG, HP_SYSTEM_CORE_IBUS_TIMEOUT_PROTECT_EN);

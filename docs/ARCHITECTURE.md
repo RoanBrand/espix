@@ -276,19 +276,23 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
 
 ### Flash
 
-- By default a flash write or erase turns the cache off, suspends every other
-  task, and makes cache maintenance fault. `CONFIG_SPIRAM_XIP_FROM_PSRAM`, on
-  for both targets, copies `.text` and `.rodata` to PSRAM so the cache stays
-  on; PSRAM's total drops by the image's size when it has taken.
-- That holds only while no flash mapping is live at all: one mapping never
-  unmapped sends every later write back to the cache-off path (`spi1_start()`,
-  `flash_mmap_remain()`). `free` prints `flash mmap: none live`, and
-  65-flashstall asserts it.
+- A flash chip that erases cannot be read. By default IDF turns the cache off for
+  that time, which stops every other task and makes cache maintenance fault. Each
+  target avoids it in its own way:
+  - **The S31 runs the kernel from flash**, at 120 MHz on four lines, with
+    `CONFIG_SPI_FLASH_AUTO_SUSPEND`: the controller suspends the erase whenever
+    the cache has to read. It needs a flash chip that can (the `get_caps` of IDF's
+    `spi_flash_chip_*.c`), and the cores' bus timeouts off
+    (`espix_kernel_early_init()`).
+  - **The S3 copies `.text` and `.rodata` to PSRAM** at boot
+    (`CONFIG_SPIRAM_XIP_FROM_PSRAM`), as its board's Boya chip cannot suspend.
+    PSRAM's total drops by the image's size when it has taken. That holds only
+    while no flash mapping is live at all: one mapping never unmapped sends every
+    later write back to the cache-off path (`spi1_start()`,
+    `flash_mmap_remain()`). `free` prints `flash mmap: none live`, and
+    65-flashstall asserts it.
 - Clearing `CONFIG_SPIRAM_XIP_FROM_PSRAM` leaves the two options it selects set;
   `MMAP_EXECUTABLES_FROM_FLASH` (`flash_mmap.h`) is what decides.
-- `CONFIG_SPI_FLASH_AUTO_SUSPEND` avoids all of this, where the flash chip can
-  suspend (the `get_caps` of IDF's `spi_flash_chip_*.c`). The S3 board's Boya
-  cannot.
 - An `ESP_INTR_FLAG_IRAM` handler survives a flash write only if everything it
   calls and reads is in internal RAM.
 

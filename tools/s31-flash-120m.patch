@@ -1,0 +1,798 @@
+commit 65af14e825226499dbaf16b5ebffc5c79705e488
+Author: Song Ruo Jing <songruojing@espressif.com>
+Date:   Wed Jul 8 17:05:58 2026 +0800
+
+    feat(mspi): add 120M flash timing tuning support for esp32s31
+
+diff --git a/components/bootloader_support/bootloader_flash/src/bootloader_flash_config_esp32s31.c b/components/bootloader_support/bootloader_flash/src/bootloader_flash_config_esp32s31.c
+index f9ac78c2b1..766e477da2 100644
+--- a/components/bootloader_support/bootloader_flash/src/bootloader_flash_config_esp32s31.c
++++ b/components/bootloader_support/bootloader_flash/src/bootloader_flash_config_esp32s31.c
+@@ -48,7 +48,7 @@ void IRAM_ATTR bootloader_init_mspi_clock(void)
+ {
+     cache_hal_disable(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_ALL);
+     clk_ll_cpll_enable();
+-    _mspi_timing_ll_set_flash_core_clock(0, 80);
++    mspi_timing_ll_set_flash_core_clock(0, 80);
+     _mspi_timing_ll_set_flash_clk_src(0, FLASH_CLK_SRC_CPLL);
+     cache_hal_enable(CACHE_LL_LEVEL_EXT_MEM, CACHE_TYPE_ALL);
+ }
+diff --git a/components/esp_hal_mspi/esp32s31/include/hal/mspi_ll.h b/components/esp_hal_mspi/esp32s31/include/hal/mspi_ll.h
+index 6944dc02fa..cc25fb429a 100644
+--- a/components/esp_hal_mspi/esp32s31/include/hal/mspi_ll.h
++++ b/components/esp_hal_mspi/esp32s31/include/hal/mspi_ll.h
+@@ -49,10 +49,21 @@ extern "C" {
+ #define MSPI_TIMING_LL_MSPI_ID_0                      0
+ #define MSPI_TIMING_LL_MSPI_ID_1                      1
+ #define MSPI_TIMING_LL_FLASH_CORE_80M_CLK_DIV         4 // clk src is 320M CPLL
++#define MSPI_TIMING_LL_HP_FLASH_CORE_CLK_DIV          4 // clk src is 480M BBPLL
++#define MSPI_TIMING_LL_FLASH_FDUMMY_RIN_SUPPORTED     1
+ 
+ // PSRAM frequency should be constrained by AXI frequency to avoid FIFO underflow.
+ #define MSPI_TIMING_LL_PSRAM_FREQ_AXI_CONSTRAINED     1
+ 
++#define MSPI_TIMING_LL_FLASH_OCT_MASK                 (SPI_MEM_C_FCMD_OCT | SPI_MEM_C_FADDR_OCT | SPI_MEM_C_FDIN_OCT | SPI_MEM_C_FDOUT_OCT)
++#define MSPI_TIMING_LL_FLASH_QUAD_MASK                (SPI_MEM_C_FASTRD_MODE | SPI_MEM_C_FREAD_DUAL | SPI_MEM_C_FREAD_DIO | SPI_MEM_C_FREAD_QUAD | SPI_MEM_C_FREAD_QIO)
++#define MSPI_TIMING_LL_FLASH_QIO_MODE_MASK            (SPI_MEM_C_FREAD_QIO | SPI_MEM_C_FASTRD_MODE)
++#define MSPI_TIMING_LL_FLASH_QUAD_MODE_MASK           (SPI_MEM_C_FREAD_QUAD | SPI_MEM_C_FASTRD_MODE)
++#define MSPI_TIMING_LL_FLASH_DIO_MODE_MASK            (SPI_MEM_C_FREAD_DIO | SPI_MEM_C_FASTRD_MODE)
++#define MSPI_TIMING_LL_FLASH_DUAL_MODE_MASK           (SPI_MEM_C_FREAD_DUAL | SPI_MEM_C_FASTRD_MODE)
++#define MSPI_TIMING_LL_FLASH_FAST_MODE_MASK           (SPI_MEM_C_FASTRD_MODE)
++#define MSPI_TIMING_LL_FLASH_SLOW_MODE_MASK           0
++
+ #define MSPI_LL_AXI_DISABLE_SUPPORTED                 1
+ #define MSPI_LL_INTR_EVENT_SUPPORTED                  1
+ 
+@@ -94,6 +105,19 @@ typedef enum {
+     MSPI_LL_PIN_MAX,
+ } mspi_ll_pin_t;
+ 
++/**
++ * MSPI flash mode
++ */
++typedef enum {
++    MSPI_TIMING_LL_FLASH_OPI_MODE = BIT(0),
++    MSPI_TIMING_LL_FLASH_QIO_MODE = BIT(1),
++    MSPI_TIMING_LL_FLASH_QUAD_MODE = BIT(2),
++    MSPI_TIMING_LL_FLASH_DIO_MODE = BIT(3),
++    MSPI_TIMING_LL_FLASH_DUAL_MODE = BIT(4),
++    MSPI_TIMING_LL_FLASH_FAST_MODE = BIT(5),
++    MSPI_TIMING_LL_FLASH_SLOW_MODE = BIT(6),
++} mspi_timing_ll_flash_mode_t;
++
+ /*---------------------------------------------------------------
+                     PSRAM tuning
+ ---------------------------------------------------------------*/
+@@ -218,6 +242,30 @@ static inline void _mspi_timing_ll_set_flash_clk_src(uint32_t mspi_id, soc_perip
+     HP_SYS_CLKRST.flash_ctrl0.reg_flash_clk_src_sel = clk_val;
+ }
+ 
++/*
++ * @brief Get FLASH clock source
++ *
++ * @param mspi_id      mspi_id
++ *
++ * @return clock source, see valid sources in type `soc_periph_flash_clk_src_t`
++ */
++__attribute__((always_inline))
++static inline soc_periph_flash_clk_src_t mspi_timing_ll_get_flash_clk_src(uint32_t mspi_id)
++{
++    HAL_ASSERT(mspi_id == MSPI_TIMING_LL_MSPI_ID_0);
++    switch (HP_SYS_CLKRST.flash_ctrl0.reg_flash_clk_src_sel) {
++    case 0:
++        return FLASH_CLK_SRC_XTAL;
++    case 1:
++        return FLASH_CLK_SRC_BBPLL;
++    case 2:
++        return FLASH_CLK_SRC_CPLL;
++    default:
++        HAL_ASSERT(false);
++        return (soc_periph_flash_clk_src_t)0;
++    }
++}
++
+ /**
+  * @brief Get FLASH clock source
+  *
+@@ -249,15 +297,317 @@ static inline soc_periph_flash_clk_src_t _mspi_timing_ll_get_flash_clk_src(uint3
+  * @param core_clk_mhz  core clock mhz
+  */
+ __attribute__((always_inline))
+-static inline void _mspi_timing_ll_set_flash_core_clock(int spi_num, uint32_t core_clk_mhz)
++static inline void mspi_timing_ll_set_flash_core_clock(int spi_num, uint32_t core_clk_mhz)
+ {
+     HAL_ASSERT(spi_num == MSPI_TIMING_LL_MSPI_ID_0);
+-    if (core_clk_mhz == 80) {
++    if (core_clk_mhz == 120) { // clk src is 480M BBPLL
++        HAL_FORCE_MODIFY_U32_REG_FIELD(HP_SYS_CLKRST.flash_ctrl0, reg_flash_core_clk_div_num, (MSPI_TIMING_LL_HP_FLASH_CORE_CLK_DIV - 1));
++        HP_SYS_CLKRST.flash_ctrl0.reg_flash_core_clk_en = 1;
++    } else if (core_clk_mhz == 80) { // clk src is 320M CPLL
+         HAL_FORCE_MODIFY_U32_REG_FIELD(HP_SYS_CLKRST.flash_ctrl0, reg_flash_core_clk_div_num, (MSPI_TIMING_LL_FLASH_CORE_80M_CLK_DIV - 1));
+         HP_SYS_CLKRST.flash_ctrl0.reg_flash_core_clk_en = 1;
+     } else {
+-        //ESP32S31 flash timing tuning is based on SPLL==480MHz, flash_core_clock==120MHz / 80MHz. We add assertion here to ensure this
++        // No other core clock frequency is supported
++        HAL_ASSERT(false);
++    }
++}
++
++/**
++ * Set MSPI Flash clock
++ *
++ * @param spi_num  SPI0 / SPI1
++ * @param freqdiv  Divider value
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_set_flash_clock(uint8_t spi_num, uint32_t freqdiv)
++{
++    if (spi_num == MSPI_TIMING_LL_MSPI_ID_0) {
++        if (freqdiv == 1) {
++            WRITE_PERI_REG(SPI_MEM_C_CLOCK_REG, SPI_MEM_C_CLK_EQU_SYSCLK);
++        } else {
++            uint32_t freqbits = (((freqdiv - 1) << SPI_MEM_C_CLKCNT_N_S)) | (((freqdiv / 2 - 1) << SPI_MEM_C_CLKCNT_H_S)) | ((freqdiv - 1) << SPI_MEM_C_CLKCNT_L_S);
++            WRITE_PERI_REG(SPI_MEM_C_CLOCK_REG, freqbits);
++        }
++    } else if (spi_num == MSPI_TIMING_LL_MSPI_ID_1) {
++        if (freqdiv == 1) {
++            WRITE_PERI_REG(SPI1_MEM_C_CLOCK_REG, SPI1_MEM_C_CLK_EQU_SYSCLK);
++        } else {
++            uint32_t freqbits = (((freqdiv - 1) << SPI1_MEM_C_CLKCNT_N_S)) | (((freqdiv / 2 - 1) << SPI1_MEM_C_CLKCNT_H_S)) | ((freqdiv - 1) << SPI1_MEM_C_CLKCNT_L_S);
++            WRITE_PERI_REG(SPI1_MEM_C_CLOCK_REG, freqbits);
++        }
++    } else {
++        HAL_ASSERT(false);
++    }
++}
++
++/**
++ * Enable Flash timing adjust clock
++ *
++ * @param spi_num  SPI0 / SPI1
++ */
++__attribute__((always_inline))
++static inline void mspi_timinng_ll_enable_flash_timing_adjust_clk(uint8_t spi_num)
++{
++    HAL_ASSERT(spi_num == MSPI_TIMING_LL_MSPI_ID_0);
++    // Should set ie always on to ensure it can read flash sr2
++    REG_SET_BIT(SPI_MEM_C_CTRL_REG, SPI_MEM_C_DATA_IE_ALWAYS_ON);
++    REG_GET_BIT(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CLK_ENA);
++}
++
++/**
++ * Set MSPI Flash din mode
++ *
++ * @param spi_num   SPI0 / SPI1
++ * @param din_mode  Din mode value
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_set_flash_din_mode(uint8_t spi_num, uint8_t din_mode)
++{
++    (void)spi_num;
++    uint32_t reg_val = (REG_READ(SPI_MEM_C_DIN_MODE_REG) & (~(SPI_MEM_C_DIN0_MODE_M | SPI_MEM_C_DIN1_MODE_M | SPI_MEM_C_DIN2_MODE_M | SPI_MEM_C_DIN3_MODE_M | SPI_MEM_C_DIN4_MODE_M | SPI_MEM_C_DIN5_MODE_M | SPI_MEM_C_DIN6_MODE_M | SPI_MEM_C_DIN7_MODE_M | SPI_MEM_C_DINS_MODE_M)))
++                       | (din_mode << SPI_MEM_C_DIN0_MODE_S) | (din_mode << SPI_MEM_C_DIN1_MODE_S) | (din_mode << SPI_MEM_C_DIN2_MODE_S) | (din_mode << SPI_MEM_C_DIN3_MODE_S)
++                       | (din_mode << SPI_MEM_C_DIN4_MODE_S) | (din_mode << SPI_MEM_C_DIN5_MODE_S) | (din_mode << SPI_MEM_C_DIN6_MODE_S) | (din_mode << SPI_MEM_C_DIN7_MODE_S) | (din_mode << SPI_MEM_C_DINS_MODE_S);
++    REG_WRITE(SPI_MEM_C_DIN_MODE_REG, reg_val);
++    REG_SET_BIT(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CALI_UPDATE);
++}
++
++/**
++ * Set MSPI Flash din num
++ *
++ * @param spi_num   SPI0 / SPI1
++ * @param din_num   Din num value
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_set_flash_din_num(uint8_t spi_num, uint8_t din_num)
++{
++    (void)spi_num;
++    uint32_t reg_val = (REG_READ(SPI_MEM_C_DIN_NUM_REG) & (~(SPI_MEM_C_DIN0_NUM_M | SPI_MEM_C_DIN1_NUM_M | SPI_MEM_C_DIN2_NUM_M | SPI_MEM_C_DIN3_NUM_M | SPI_MEM_C_DIN4_NUM_M | SPI_MEM_C_DIN5_NUM_M | SPI_MEM_C_DIN6_NUM_M | SPI_MEM_C_DIN7_NUM_M | SPI_MEM_C_DINS_NUM_M)))
++                       | (din_num << SPI_MEM_C_DIN0_NUM_S) | (din_num << SPI_MEM_C_DIN1_NUM_S) | (din_num << SPI_MEM_C_DIN2_NUM_S) | (din_num << SPI_MEM_C_DIN3_NUM_S)
++                       | (din_num << SPI_MEM_C_DIN4_NUM_S) | (din_num << SPI_MEM_C_DIN5_NUM_S) | (din_num << SPI_MEM_C_DIN6_NUM_S) | (din_num << SPI_MEM_C_DIN7_NUM_S) | (din_num << SPI_MEM_C_DINS_NUM_S);
++    REG_WRITE(SPI_MEM_C_DIN_NUM_REG, reg_val);
++    REG_SET_BIT(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CALI_UPDATE);
++}
++
++/**
++ * Set MSPI Flash extra dummy
++ *
++ * @param spi_num      SPI0 / SPI1
++ * @param extra_dummy  Extra dummy
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_set_flash_extra_dummy(uint8_t spi_num, uint8_t extra_dummy)
++{
++    if (spi_num == MSPI_TIMING_LL_MSPI_ID_0) {
++        if (extra_dummy > 0) {
++            SET_PERI_REG_MASK(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CALI_M);
++            SET_PERI_REG_BITS(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_EXTRA_DUMMY_CYCLELEN_V, extra_dummy, SPI_MEM_C_EXTRA_DUMMY_CYCLELEN_S);
++        } else {
++            CLEAR_PERI_REG_MASK(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CALI_M);
++            SET_PERI_REG_BITS(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_EXTRA_DUMMY_CYCLELEN_V, 0, SPI_MEM_C_EXTRA_DUMMY_CYCLELEN_S);
++        }
++        REG_SET_BIT(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CALI_UPDATE);
++    } else if (spi_num == MSPI_TIMING_LL_MSPI_ID_1) {
++        if (extra_dummy > 0) {
++            SET_PERI_REG_MASK(SPI1_MEM_C_TIMING_CALI_REG, SPI1_MEM_C_TIMING_CALI);
++            SET_PERI_REG_BITS(SPI1_MEM_C_TIMING_CALI_REG, SPI1_MEM_C_EXTRA_DUMMY_CYCLELEN_V, extra_dummy, SPI1_MEM_C_EXTRA_DUMMY_CYCLELEN_S);
++        } else {
++            CLEAR_PERI_REG_MASK(SPI1_MEM_C_TIMING_CALI_REG, SPI1_MEM_C_TIMING_CALI);
++            SET_PERI_REG_BITS(SPI1_MEM_C_TIMING_CALI_REG, SPI1_MEM_C_EXTRA_DUMMY_CYCLELEN_V, 0, SPI1_MEM_C_EXTRA_DUMMY_CYCLELEN_S);
++        }
++        REG_SET_BIT(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_TIMING_CALI_UPDATE);
++    } else {
++        HAL_ASSERT(false);
++    }
++}
++
++/**
++ * Set MSPI Flash user dummy
++ *
++ * @param spi_num      SPI0 / SPI1
++ * @param user_dummy   user dummy
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_set_flash_user_dummy(uint8_t spi_num, uint8_t user_dummy)
++{
++    if (spi_num == MSPI_TIMING_LL_MSPI_ID_0) {
++        REG_SET_FIELD(SPI_MEM_C_USER1_REG, SPI_MEM_C_USR_DUMMY_CYCLELEN, user_dummy);
++    } else if (spi_num == MSPI_TIMING_LL_MSPI_ID_1) {
++        REG_SET_FIELD(SPI1_MEM_C_USER1_REG, SPI1_MEM_C_USR_DUMMY_CYCLELEN, user_dummy);
++    } else {
++        HAL_ASSERT(false);
++    }
++}
++
++/**
++ * Enable/Disable Flash variable dummy
++ *
++ * @param spi_num  SPI0 / SPI1
++ * @param enable   Enable / Disable
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_enable_flash_variable_dummy(uint8_t spi_num, bool enable)
++{
++    (void)spi_num;
++    REG_SET_FIELD(SPI1_MEM_C_DDR_REG, SPI1_MEM_C_FMEM_VAR_DUMMY, enable);
++}
++
++/**
++ * Mask invalid DQS
++ *
++ * @param spi_num  SPI0 / SPI1
++ * @param enable   Enable / Disable
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_mask_invalid_dqs(uint8_t spi_num, bool enable)
++{
++    if (spi_num == MSPI_TIMING_LL_MSPI_ID_0) {
++        REG_SET_FIELD(SPI_MEM_C_CTRL_REG, SPI_MEM_C_FDUMMY_RIN, enable);
++    } else if (spi_num == MSPI_TIMING_LL_MSPI_ID_1) {
++        REG_SET_FIELD(SPI1_MEM_C_CTRL_REG, SPI1_MEM_C_FDUMMY_RIN, enable);
++    } else {
++        HAL_ASSERT(false);
++    }
++}
++
++/**
++ * Get if cs setup is enabled or not
++ *
++ * @param spi_num    SPI0 / SPI1
++ *
++ * @return
++ *        true: enabled; false: disabled
++ */
++__attribute__((always_inline))
++static inline bool mspi_timing_ll_is_cs_setup_enabled(uint8_t spi_num)
++{
++    (void)spi_num;
++    return REG_GET_BIT(SPI_MEM_C_USER_REG, SPI_MEM_C_CS_SETUP);
++}
++
++/**
++ * Get cs setup val
++ *
++ * @param spi_num    SPI0 / SPI1
++ *
++ * @return
++ *        cs setup reg val
++ */
++static inline uint32_t mspi_timing_ll_get_cs_setup_val(uint8_t spi_num)
++{
++    (void)spi_num;
++    return REG_GET_FIELD(SPI_MEM_C_CTRL2_REG, SPI_MEM_C_CS_SETUP_TIME);
++}
++
++/**
++ * Get if cs hold is enabled or not
++ *
++ * @param spi_num    SPI0 / SPI1
++ *
++ * @return
++ *        true: enabled; false: disabled
++ */
++__attribute__((always_inline))
++static inline bool mspi_timing_ll_is_cs_hold_enabled(uint8_t spi_num)
++{
++    (void)spi_num;
++    return REG_GET_FIELD(SPI_MEM_C_USER_REG, SPI_MEM_C_CS_HOLD);
++}
++
++/**
++ * Get cs hold val
++ *
++ * @param spi_num    SPI0 / SPI1
++ *
++ * @return
++ *        cs hold reg val
++ */
++static inline uint32_t mspi_timing_ll_get_cs_hold_val(uint8_t spi_num)
++{
++    (void)spi_num;
++    return REG_GET_FIELD(SPI_MEM_C_CTRL2_REG, SPI_MEM_C_CS_HOLD_TIME);
++}
++
++/**
++ * Get clock reg val
++ *
++ * @param spi_num    SPI0 / SPI1
++ *
++ * @return
++ *        clock reg val
++ */
++__attribute__((always_inline))
++static inline uint32_t mspi_timing_ll_get_clock_reg(uint8_t spi_num)
++{
++    (void)spi_num;
++    return READ_PERI_REG(SPI1_MEM_C_CLOCK_REG);
++}
++
++/**
++ * Get MSPI Flash mode
++ *
++ * @param spi_num   SPI0 / SPI1
++ *
++ * @return Flash mode
++ */
++__attribute__((always_inline))
++static inline mspi_timing_ll_flash_mode_t mspi_timing_ll_get_flash_mode(uint8_t spi_num)
++{
++    uint32_t ctrl_reg = READ_PERI_REG(SPI_MEM_C_CTRL_REG);
++    if (ctrl_reg & MSPI_TIMING_LL_FLASH_OCT_MASK) {
++        return MSPI_TIMING_LL_FLASH_OPI_MODE;
++    }
++
++    switch (ctrl_reg & MSPI_TIMING_LL_FLASH_QUAD_MASK) {
++    case MSPI_TIMING_LL_FLASH_QIO_MODE_MASK:
++        return MSPI_TIMING_LL_FLASH_QIO_MODE;
++    case MSPI_TIMING_LL_FLASH_QUAD_MODE_MASK:
++        return MSPI_TIMING_LL_FLASH_QUAD_MODE;
++    case MSPI_TIMING_LL_FLASH_DIO_MODE_MASK:
++        return MSPI_TIMING_LL_FLASH_DIO_MODE;
++    case MSPI_TIMING_LL_FLASH_DUAL_MODE_MASK:
++        return MSPI_TIMING_LL_FLASH_DUAL_MODE;
++    case MSPI_TIMING_LL_FLASH_FAST_MODE_MASK:
++        return MSPI_TIMING_LL_FLASH_FAST_MODE;
++    case MSPI_TIMING_LL_FLASH_SLOW_MODE_MASK:
++        return MSPI_TIMING_LL_FLASH_SLOW_MODE;
++    default:
++        HAL_ASSERT(false);
++        return (mspi_timing_ll_flash_mode_t)0;
++    }
++}
++
++/**
++ * Get MSPI flash dummy info
++ */
++__attribute__((always_inline))
++static inline void mspi_timing_ll_get_flash_dummy(uint8_t spi_num, int *usr_dummy, int *extra_dummy)
++{
++    if (spi_num == MSPI_TIMING_LL_MSPI_ID_0) {
++        *usr_dummy = REG_GET_FIELD(SPI_MEM_C_USER1_REG, SPI_MEM_C_USR_DUMMY_CYCLELEN);
++        *extra_dummy = REG_GET_FIELD(SPI_MEM_C_TIMING_CALI_REG, SPI_MEM_C_EXTRA_DUMMY_CYCLELEN);
++    } else if (spi_num == MSPI_TIMING_LL_MSPI_ID_1) {
++        *usr_dummy = REG_GET_FIELD(SPI1_MEM_C_USER1_REG, SPI1_MEM_C_USR_DUMMY_CYCLELEN);
++        *extra_dummy = REG_GET_FIELD(SPI1_MEM_C_TIMING_CALI_REG, SPI1_MEM_C_EXTRA_DUMMY_CYCLELEN);
++    } else {
++        HAL_ASSERT(false);
++    }
++}
++
++/**
++ * Get invalid DQS mask
++ *
++ * @param spi_num  SPI0 / SPI1
++ */
++__attribute__((always_inline))
++static inline uint32_t mspi_timing_ll_get_invalid_dqs_mask(uint8_t spi_num)
++{
++    if (spi_num == MSPI_TIMING_LL_MSPI_ID_0) {
++        return REG_GET_FIELD(SPI_MEM_C_CTRL_REG, SPI_MEM_C_FDUMMY_RIN);
++    } else if (spi_num == MSPI_TIMING_LL_MSPI_ID_1) {
++        return REG_GET_FIELD(SPI1_MEM_C_CTRL_REG, SPI1_MEM_C_FDUMMY_RIN);
++    } else {
+         HAL_ASSERT(false);
++        return 0;
+     }
+ }
+ 
+diff --git a/components/esp_hal_mspi/esp32s31/include/hal/spi_flash_ll.h b/components/esp_hal_mspi/esp32s31/include/hal/spi_flash_ll.h
+index 4d8cb13a59..1547cb7304 100644
+--- a/components/esp_hal_mspi/esp32s31/include/hal/spi_flash_ll.h
++++ b/components/esp_hal_mspi/esp32s31/include/hal/spi_flash_ll.h
+@@ -70,7 +70,6 @@ typedef union  {
+ #define spi_flash_ll_set_cs_setup(dev, cs_setup_time)        gpspi_flash_ll_set_cs_setup((spi_dev_t*)dev, cs_setup_time)
+ #define spi_flash_ll_set_extra_address(dev, extra_addr)      { /* Not supported on gpspi on ESP32-S31*/ }
+ #define spi_flash_ll_wb_mode_enable(dev, wb_mode_enale)      { /* Not supported on gpspi on ESP32-S31*/ }
+-#define spi_flash_ll_set_dummy_out(dev, en, lev)             gpspi_flash_ll_set_dummy_out((spi_dev_t*)dev, en, lev)
+ #else
+ #define spi_flash_ll_reset(dev)                              spimem_flash_ll_reset((spi_mem_dev_t*)dev)
+ #define spi_flash_ll_cmd_is_done(dev)                        spimem_flash_ll_cmd_is_done((spi_mem_dev_t*)dev)
+@@ -102,7 +101,6 @@ typedef union  {
+ #define spi_flash_ll_set_extra_address(dev, extra_addr)      spimem_flash_ll_set_extra_address((spi_mem_dev_t*)dev, extra_addr)
+ #define spi_flash_ll_wb_mode_enable(dev, wb_mode_enale)      spimem_flash_ll_wb_mode_enable((spi_mem_dev_t*)dev, wb_mode_enale)
+ #define spi_flash_ll_get_ctrl_val(dev)                       spimem_flash_ll_get_ctrl_val((spi_mem_dev_t*)dev)
+-#define spi_flash_ll_set_dummy_out(dev, en, lev)             spimem_flash_ll_set_dummy_out((spi_mem_dev_t*)dev, en, lev)
+ #define spi_flash_ll_sync_reset()                            spimem_flash_ll_sync_reset()
+ #define spi_flash_ll_set_common_command_register_info(dev, ctrl_reg, user_reg, user1_reg, user2_reg)        spimem_flash_ll_set_common_command_register_info((spi_mem_dev_t*)dev, ctrl_reg, user_reg, user1_reg, user2_reg)
+ #define spi_flash_ll_get_common_command_register_info(dev, ctrl_reg, user_reg, user1_reg, user2_reg)        spimem_flash_ll_get_common_command_register_info((spi_mem_dev_t*)dev, ctrl_reg, user_reg, user1_reg, user2_reg)
+diff --git a/components/esp_hal_mspi/esp32s31/include/hal/spimem_flash_ll.h b/components/esp_hal_mspi/esp32s31/include/hal/spimem_flash_ll.h
+index a159d4294e..41ea735080 100644
+--- a/components/esp_hal_mspi/esp32s31/include/hal/spimem_flash_ll.h
++++ b/components/esp_hal_mspi/esp32s31/include/hal/spimem_flash_ll.h
+@@ -782,21 +782,6 @@ static inline uint32_t spimem_flash_ll_get_ctrl_val(spi_mem_dev_t *dev)
+     return dev->ctrl.val;
+ }
+ 
+-/**
+- * Set D/Q output level during dummy phase
+- *
+- * @param dev Beginning address of the peripheral registers.
+- * @param out_en whether to enable IO output for dummy phase
+- * @param out_level dummy output level
+- */
+-static inline void spimem_flash_ll_set_dummy_out(spi_mem_dev_t *dev, uint32_t out_en, uint32_t out_lev)
+-{
+-    dev->ctrl.fdummy_rin = out_en;
+-    dev->ctrl.q_pol = out_lev;
+-    dev->ctrl.d_pol = out_lev;
+-    dev->ctrl.wp_reg = out_lev;
+-}
+-
+ /**
+  * @brief Disable FLASH MSPI clock
+  *
+@@ -818,11 +803,11 @@ __attribute__((always_inline))
+ static inline void spimem_flash_ll_sync_reset(void)
+ {
+     SPIMEM1.ctrl2.sync_reset = 0;
+-    // SPIMEM0ctrl2.sync_reset = 0;
++    SPIMEM0.mem_ctrl2.mem_sync_reset = 0;
+     SPIMEM1.ctrl2.sync_reset = 1;
+-    // SPIMEM0ctrl2.sync_reset = 1;
++    SPIMEM0.mem_ctrl2.mem_sync_reset = 1;
+     SPIMEM1.ctrl2.sync_reset = 0;
+-    // SPIMEM0ctrl2.sync_reset = 0;
++    SPIMEM0.mem_ctrl2.mem_sync_reset = 0;
+ }
+ 
+ /**
+diff --git a/components/esp_hal_pmu/include/hal/rtc_hal.h b/components/esp_hal_pmu/include/hal/rtc_hal.h
+index 8df1a16cd7..c026d3faa7 100644
+--- a/components/esp_hal_pmu/include/hal/rtc_hal.h
++++ b/components/esp_hal_pmu/include/hal/rtc_hal.h
+@@ -10,7 +10,7 @@
+ #include "soc/soc_caps.h"
+ #include "hal/gpio_types.h"
+ 
+-#if SOC_PMU_SUPPORTED || SOC_IS(ESP32S31) // TODO: ["ESP32S31"] IDF-14653
++#if SOC_PMU_SUPPORTED
+ #include "hal/pmu_ll.h"
+ #else
+ #include "hal/rtc_cntl_ll.h"
+diff --git a/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_config.c b/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_config.c
+index 8d322f8705..bd15c3c22d 100644
+--- a/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_config.c
++++ b/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_config.c
+@@ -16,7 +16,7 @@
+ #include "mspi_timing_tuning_configs.h"
+ #include "hal/psram_ctrlr_ll.h"
+ #include "hal/mspi_ll.h"
+-#include "soc/hp_sys_clkrst_struct.h"
++#include "hal/clk_tree_ll.h"
+ 
+ ESP_LOG_ATTR_TAG(TAG, "MSPI Timing");
+ 
+@@ -38,9 +38,16 @@ void mspi_timing_config_set_psram_clock(uint32_t psram_freq_mhz, mspi_timing_spe
+ void mspi_timing_config_set_flash_clock(uint32_t flash_freq_mhz, mspi_timing_speed_mode_t speed_mode, bool control_both_mspi)
+ {
+ #if MSPI_TIMING_FLASH_NEEDS_TUNING
+-    assert(HP_SYS_CLKRST.peri_clk_ctrl00.reg_flash_clk_src_sel == 1);
++    // In ESP32S31 bootloader, the flash clock source is set to CPLL by default for a 80MHz flash frequency.
++    // When timing tuning is needed, it means the flash frequency needs to be raised to 120MHz, so we need to set the flash clock source to BBPLL.
++    // esp_clk_tree_initialize() is called later, so we cannot call esp_clk_tree_enable_src() to enable BBPLL here.
++    // Instead, we will enable BBPLL by LL directly. ref count will still be incremented by esp_clk_tree_initialize() later.
++    if (mspi_timing_ll_get_flash_clk_src(MSPI_TIMING_LL_MSPI_ID_0) != FLASH_CLK_SRC_BBPLL) {
++        clk_ll_bbpll_enable();
++        _mspi_timing_ll_set_flash_clk_src(MSPI_TIMING_LL_MSPI_ID_0, FLASH_CLK_SRC_BBPLL);
++    }
+ 
+-    uint32_t core_clock_mhz = MSPI_TIMING_SPLL_FREQ_MHZ / MSPI_TIMING_LL_HP_FLASH_CORE_CLK_DIV;
++    uint32_t core_clock_mhz = MSPI_TIMING_BBPLL_FREQ_MHZ / MSPI_TIMING_LL_HP_FLASH_CORE_CLK_DIV;
+     assert(core_clock_mhz == 120);
+     uint32_t freqdiv = core_clock_mhz / flash_freq_mhz;
+ 
+diff --git a/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_tuning_configs.h b/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_tuning_configs.h
+index 645f75b75e..303f11c0d2 100644
+--- a/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_tuning_configs.h
++++ b/components/esp_hw_support/mspi/mspi_timing_tuning/port/esp32s31/mspi_timing_tuning_configs.h
+@@ -6,6 +6,7 @@
+ #pragma once
+ 
+ #include "sdkconfig.h"
++#include "esp_assert.h"
+ 
+ #define MSPI_TIMING_MSPI1_IS_INVOLVED       CONFIG_ESPTOOLPY_FLASHFREQ_120M   //This means esp flash driver needs to be notified
+ #define MSPI_TIMING_CONFIG_NUM_MAX          32  //This should be larger than the max available timing config num
+@@ -27,7 +28,7 @@
+ #else
+ #define MSPI_TIMING_MPLL_FREQ_MHZ           400
+ #endif
+-#define MSPI_TIMING_SPLL_FREQ_MHZ           480
++#define MSPI_TIMING_BBPLL_FREQ_MHZ          480
+ 
+ #define MSPI_TIMING_PSRAM_DTR_MODE          CONFIG_SPIRAM_MODE_OCT
+ #define MSPI_TIMING_FLASH_STR_MODE          1
+@@ -49,6 +50,14 @@
+ #define MSPI_TIMING_FLASH_CORE_CLOCK_MHZ    80
+ #endif
+ 
++/**
++ * @note
++ * Limitation 1: SDR mode requires the core clock divider (core_clk / div = module_clk) to be even number or 1.
++ */
++#if MSPI_TIMING_FLASH_STR_MODE
++ESP_STATIC_ASSERT((MSPI_TIMING_FLASH_CORE_CLOCK_MHZ == MSPI_TIMING_FLASH_MODULE_CLOCK) || (MSPI_TIMING_FLASH_CORE_CLOCK_MHZ % (2 * MSPI_TIMING_FLASH_MODULE_CLOCK) == 0), "FLASH Mode configuration are not supported");
++#endif
++
+ //------------------------------------------Helper Macros to get FLASH/PSRAM tuning configs-----------------------------------------------//
+ #define __GET_TUNING_CONFIG(type, core_clock, module_clock, mode) \
+         (mspi_timing_config_t) { .tuning_config_table = MSPI_TIMING_##type##_CONFIG_TABLE_CORE_CLK_##core_clock##M_MODULE_CLK_##module_clock##M_##mode, \
+@@ -58,3 +67,11 @@
+ #define _GET_TUNING_CONFIG(type, core_clock, module_clock, mode) __GET_TUNING_CONFIG(type, core_clock, module_clock, mode)
+ 
+ #define MSPI_TIMING_FLASH_GET_TUNING_CONFIG(core_clock_mhz, module_clock_mhz, mode) _GET_TUNING_CONFIG(FLASH, core_clock_mhz, module_clock_mhz, mode)
++
++/**
++ * Timing Tuning Parameters
++ */
++//FLASH: core clock 120M, module clock 120M, STR mode
++#define MSPI_TIMING_FLASH_CONFIG_TABLE_CORE_CLK_120M_MODULE_CLK_120M_STR_MODE        {{2, 0, 1}, {0, 0, 0}, {2, 2, 2}, {2, 1, 2}, {2, 0, 2}, {0, 0, 1}, {2, 2, 3}, {2, 1, 3}, {2, 0, 3}, {0, 0, 2}, {2, 2, 4}, {2, 1, 4}}
++#define MSPI_TIMING_FLASH_CONFIG_NUM_CORE_CLK_120M_MODULE_CLK_120M_STR_MODE          12
++#define MSPI_TIMING_FLASH_DEFAULT_CONFIG_ID_CORE_CLK_120M_MODULE_CLK_120M_STR_MODE   2
+diff --git a/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_flash_delay.c b/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_flash_delay.c
+index 57f540b07a..62e95300a4 100644
+--- a/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_flash_delay.c
++++ b/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_flash_delay.c
+@@ -23,6 +23,7 @@
+ #include "mspi_timing_tuning_configs.h"
+ #include "esp_private/mspi_timing_config.h"
+ #include "hal/mspi_ll.h"
++#include "hal/spi_flash_ll.h"
+ #include "rom/spi_flash.h"
+ #include "esp_private/spi_flash_os.h"
+ 
+@@ -210,16 +211,26 @@ void mspi_timing_flash_config_set_tuning_regs(bool control_both_mspi)
+     }
+ 
+ #if MSPI_TIMING_FLASH_NEEDS_TUNING && CONFIG_SPI_FLASH_HPM_ON
++    // dummy_len is derived as qio_dummy - 1 (SPI_MEM_USR_DUMMY_CYCLELEN is N-1 encoded and qio_dummy
++    // already reflects HPM), e.g. qio_dummy 10 -> dummy_len 9.
+     uint32_t dummy_len = spi_timing_config_get_dummy();
+-#if CONFIG_ESPTOOLPY_FLASHMODE_QIO && !CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH
+-    // In the ROM configuration, when esp_rom_spi_set_rd_cmd_bit_len issues the read command in QIO mode, it automatically inserts two dummy cycles.
+-    // Therefore, when validating the dummy cycles at 120 MHz, the effective value should be 10 − 2, i.e. 8 dummy cycles.
+-    // However, when the 32 MHz cache access configuration is enabled, the corresponding register will be overwritten,
+-    // so the extra two dummy cycles no longer exist. In that case, the dummy cycle setting should simply be 10.
+-    mspi_timing_ll_set_flash_user_dummy(MSPI_TIMING_LL_MSPI_ID_0, dummy_len - 2);
++#if CONFIG_ESPTOOLPY_FLASHMODE_QIO
++    // In QIO mode the SPI0 (cache) read carries 8 continuous-read mode bits (M7-M0) after the address;
++    // on 4 IO lines they take 2 clock cycles.
++#if CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH && !SPI_FLASH_LL_SUPPORT_WB_MODE_INDEPENDENT_CONTROL
++    // Special case (e.g. ESP32-P4): the 32-bit-address cache read set up by esp_rom_spiflash_cache_mode_config()
++    // drives the mode bits via the dummy-output control and programs the whole read latency into the dummy
++    // register, so the full dummy_len is used (e.g. dummy_len 9 -> 10 cycles).
++    mspi_timing_ll_set_flash_user_dummy(MSPI_TIMING_LL_MSPI_ID_0, dummy_len);
+ #else
++    // Every other QIO read keeps the 2 mode-bit cycles *outside* SPI_MEM_USR_DUMMY_CYCLELEN: they are folded
++    // into the address phase (non 32-bit map), or emitted through the hardware WB phase on WB-mode targets
++    // (e.g. ESP32-S31). So the programmed dummy is reduced by 2 (e.g. dummy_len 9 -> user dummy 7).
++    mspi_timing_ll_set_flash_user_dummy(MSPI_TIMING_LL_MSPI_ID_0, dummy_len - 2);
++#endif
++#else // !CONFIG_ESPTOOLPY_FLASHMODE_QIO: no continuous-read mode phase, program the full dummy
+     mspi_timing_ll_set_flash_user_dummy(MSPI_TIMING_LL_MSPI_ID_0, dummy_len);
+-#endif // CONFIG_ESPTOOLPY_FLASHMODE_QIO && !CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH
++#endif // CONFIG_ESPTOOLPY_FLASHMODE_QIO
+ #endif
+ 
+     int spi1_usr_dummy = 0;
+diff --git a/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_mspi_delay.c b/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_mspi_delay.c
+index b1ba720177..e46c6266ec 100644
+--- a/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_mspi_delay.c
++++ b/components/esp_hw_support/mspi/mspi_timing_tuning/tuning_scheme_impl/mspi_timing_by_mspi_delay.c
+@@ -357,7 +357,16 @@ void mspi_timing_flash_config_set_tuning_regs(bool control_both_mspi)
+     }
+ 
+ #if MSPI_TIMING_FLASH_NEEDS_TUNING && CONFIG_ESPTOOLPY_FLASHMODE_QIO && CONFIG_SPI_FLASH_HPM_ON
+-    mspi_timing_ll_set_flash_user_dummy(MSPI_TIMING_LL_MSPI_ID_0, 7);
++    // The total SPI0 (cache) QIO read latency is qio_dummy cycles. On the targets that have
++    // SPI_FLASH_LL_SUPPORT_WB_MODE_INDEPENDENT_CONTROL, the ROM's esp_rom_spiflash_cache_mode_config() sends
++    // the 8 continuous-read mode bits (M7-M0) through the hardware WB-mode phase, which already consumes 2 of
++    // those cycles, so the value programmed into SPI_MEM_USR_DUMMY_CYCLELEN must be reduced by 2. dummy_len
++    // is derived as qio_dummy - 1 (the register is N-1 encoded and qio_dummy already reflects HPM), so the
++    // final user dummy is dummy_len - 2, e.g. qio_dummy 10 -> user dummy 7.
++#if SPI_FLASH_LL_SUPPORT_WB_MODE_INDEPENDENT_CONTROL
++    uint32_t dummy_len = spi_flash_hpm_get_dummy()->qio_dummy - 1;
++    mspi_timing_ll_set_flash_user_dummy(MSPI_TIMING_LL_MSPI_ID_0, dummy_len - 2);
++#endif
+ #endif
+ 
+     int spi1_usr_dummy = 0;
+diff --git a/components/esp_hw_support/port/esp32s31/esp_clk_tree.c b/components/esp_hw_support/port/esp32s31/esp_clk_tree.c
+index 9b4939dd45..f5e37d397c 100644
+--- a/components/esp_hw_support/port/esp32s31/esp_clk_tree.c
++++ b/components/esp_hw_support/port/esp32s31/esp_clk_tree.c
+@@ -569,9 +569,11 @@ esp_err_t esp_clk_tree_enable_src(soc_module_clk_t clk_src, bool enable)
+         }
+     case SOC_MOD_CLK_BBPLL:
+         esp_clk_tree_enable_power(SOC_ROOT_CIRCUIT_CLK_BBPLL, enable);
++        // TODO: IDF-16120 if truly enabled, needs to do calibration
+         return ESP_OK;
+     case SOC_MOD_CLK_CPLL:
+         esp_clk_tree_enable_power(SOC_ROOT_CIRCUIT_CLK_CPLL, enable);
++        // TODO: IDF-16120 if truly enabled, needs to do calibration
+         return ESP_OK;
+     case SOC_MOD_CLK_RC_FAST:   gated_clk_id = ESP_CLK_TREE_GATED_CLK_RC_FAST;   break;
+     case SOC_MOD_CLK_PLL_F20M:  gated_clk_id = ESP_CLK_TREE_GATED_CLK_PLL_F20M;  break;
+diff --git a/components/esp_hw_support/port/esp32s31/include/soc/rtc.h b/components/esp_hw_support/port/esp32s31/include/soc/rtc.h
+index 8be278f8bb..a7198ea6ae 100644
+--- a/components/esp_hw_support/port/esp32s31/include/soc/rtc.h
++++ b/components/esp_hw_support/port/esp32s31/include/soc/rtc.h
+@@ -11,6 +11,7 @@
+ #include "soc/soc.h"
+ #include "soc/clk_tree_defs.h"
+ #include "hal/hal_utils.h"
++#include "sdkconfig.h"
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -128,6 +129,11 @@ typedef struct {
+ /**
+  * Default initializer for rtc_clk_config_t
+  */
++#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
++#define RTC_CLK_CONFIG_DEFAULT_DISABLE_BBPLL    0   /* USB PHY relies on BBPLL */
++#else
++#define RTC_CLK_CONFIG_DEFAULT_DISABLE_BBPLL    1
++#endif // CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+ #define RTC_CLK_CONFIG_DEFAULT() { \
+     .xtal_freq = CONFIG_XTAL_FREQ, \
+     .cpu_freq_mhz = CONFIG_BOOTLOADER_CPU_CLK_FREQ_MHZ, \
+@@ -141,7 +147,7 @@ typedef struct {
+     .disable_apll = 1, \
+     .disable_mpll = 1, \
+     .disable_cpll = 0, /* Keep CPLL: Flash (bootloader) and typical CPU freqs use it */ \
+-    .disable_bbpll = 1, \
++    .disable_bbpll = RTC_CLK_CONFIG_DEFAULT_DISABLE_BBPLL, \
+ }
+ 
+ /**
+diff --git a/components/esp_hw_support/port/esp32s31/rtc_clk_init.c b/components/esp_hw_support/port/esp32s31/rtc_clk_init.c
+index 1363595c70..0ceec9b0e5 100644
+--- a/components/esp_hw_support/port/esp32s31/rtc_clk_init.c
++++ b/components/esp_hw_support/port/esp32s31/rtc_clk_init.c
+@@ -8,7 +8,6 @@
+ #include <stdint.h>
+ #include <stddef.h>
+ #include <stdlib.h>
+-#include "sdkconfig.h"
+ #include "esp32s31/rom/ets_sys.h"
+ #include "esp32s31/rom/rtc.h"
+ #include "soc/rtc.h"
+@@ -39,12 +38,9 @@ static inline void rtc_clk_pll_disable(rtc_clk_config_t cfg)
+     if (cfg.disable_cpll) {
+         clk_ll_cpll_disable();
+     }
+-#if !CONFIG_USJ_ENABLE_USB_SERIAL_JTAG && !CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG_ENABLED
+-    // USB-Serial-JTAG depends on bbpll480M, bypass disable bbpll if USB console is used.
+     if (cfg.disable_bbpll) {
+         clk_ll_bbpll_disable();
+     }
+-#endif
+ }
+ 
+ void rtc_clk_init(rtc_clk_config_t cfg)
+diff --git a/components/soc/esp32s31/include/soc/Kconfig.soc_caps.in b/components/soc/esp32s31/include/soc/Kconfig.soc_caps.in
+index 34600d4250..56dfc88f5c 100644
+--- a/components/soc/esp32s31/include/soc/Kconfig.soc_caps.in
++++ b/components/soc/esp32s31/include/soc/Kconfig.soc_caps.in
+@@ -971,6 +971,10 @@ config SOC_MEMSPI_TIMING_TUNING_BY_DQS
+     bool
+     default y
+ 
++config SOC_MEMSPI_TIMING_TUNING_BY_FLASH_DELAY
++    bool
++    default y
++
+ config SOC_SPI_MEM_SUPPORT_CACHE_32BIT_ADDR_MAP
+     bool
+     default y
+@@ -991,6 +995,10 @@ config SOC_PSRAM_MEMSPI_IS_INDEPENDENT
+     bool
+     default y
+ 
++config SOC_SPI_MEM_FLASH_SUPPORT_HPM
++    bool
++    default y
++
+ config SOC_MEMSPI_ENCRYPTION_ALIGNMENT
+     int
+     default 16
+diff --git a/components/soc/esp32s31/include/soc/soc_caps.h b/components/soc/esp32s31/include/soc/soc_caps.h
+index a0050e972f..30feafe044 100644
+--- a/components/soc/esp32s31/include/soc/soc_caps.h
++++ b/components/soc/esp32s31/include/soc/soc_caps.h
+@@ -358,8 +358,9 @@
+ #define SOC_SPI_MEM_SUPPORT_IDLE_INTR                     (1)
+ #define SOC_SPI_MEM_SUPPORT_SW_SUSPEND                    (1)
+ #define SOC_SPI_MEM_SUPPORT_CHECK_SUS                     (1)
+-#define SOC_SPI_MEM_SUPPORT_TIMING_TUNING         (1)
+-#define SOC_MEMSPI_TIMING_TUNING_BY_DQS           (1)
++#define SOC_SPI_MEM_SUPPORT_TIMING_TUNING                 (1)
++#define SOC_MEMSPI_TIMING_TUNING_BY_DQS                   (1)
++#define SOC_MEMSPI_TIMING_TUNING_BY_FLASH_DELAY           (1)
+ #define SOC_SPI_MEM_SUPPORT_CACHE_32BIT_ADDR_MAP          (1)
+ #define SOC_SPI_MEM_SUPPORT_TSUS_TRES_SEPERATE_CTR        (1)
+ 
+@@ -367,6 +368,8 @@
+ #define SOC_MEMSPI_IS_INDEPENDENT                 1
+ #define SOC_PSRAM_MEMSPI_IS_INDEPENDENT           1
+ 
++#define SOC_SPI_MEM_FLASH_SUPPORT_HPM                     (1) /*!< Support High Performance Mode */
++
+ #define SOC_MEMSPI_ENCRYPTION_ALIGNMENT           16    /*!< 16-byte alignment restriction to mem addr and size if encryption is enabled */
+ 
+ /*-------------------------- SYSTIMER CAPS ----------------------------------*/
+diff --git a/components/spi_flash/Kconfig b/components/spi_flash/Kconfig
+index e99d071f06..e37eefaf18 100644
+--- a/components/spi_flash/Kconfig
++++ b/components/spi_flash/Kconfig
+@@ -54,9 +54,9 @@ menu "Main Flash configuration"
+ 
+         config SPI_FLASH_HPM_ON
+             bool
+-            # For ESP32-S3, it's enabled by default. For later chips it should be disabled by default
++            # For ESP32-S3/P4, it's enabled by default. For later chips it should be disabled by default
+             default y if (IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32P4) && ((SPI_FLASH_HPM_ENA || SPI_FLASH_HPM_AUTO)) || \
+-                (!IDF_TARGET_ESP32S3 && SPI_FLASH_HPM_ENA)
++                (!IDF_TARGET_ESP32S3 && !IDF_TARGET_ESP32P4 && SPI_FLASH_HPM_ENA)
+             help
+                 This option is invisible, and will be selected automatically
+                 when ``ESPTOOLPY_FLASHFREQ_120M`` is selected.
+diff --git a/components/spi_flash/esp32s31/Kconfig.flash_freq b/components/spi_flash/esp32s31/Kconfig.flash_freq
+index a3310e0b29..b3169f3a09 100644
+--- a/components/spi_flash/esp32s31/Kconfig.flash_freq
++++ b/components/spi_flash/esp32s31/Kconfig.flash_freq
+@@ -1,6 +1,8 @@
+ choice ESPTOOLPY_FLASHFREQ
+     prompt "Flash SPI speed"
+     default ESPTOOLPY_FLASHFREQ_80M
++    config ESPTOOLPY_FLASHFREQ_120M
++        bool "120 MHz"
+     config ESPTOOLPY_FLASHFREQ_80M
+         bool "80 MHz"
+     config ESPTOOLPY_FLASHFREQ_40M
+@@ -14,3 +16,4 @@ config ESPTOOLPY_FLASHFREQ_VAL
+     default 20 if ESPTOOLPY_FLASHFREQ_20M
+     default 40 if ESPTOOLPY_FLASHFREQ_40M
+     default 80 if ESPTOOLPY_FLASHFREQ_80M
++    default 120 if ESPTOOLPY_FLASHFREQ_120M

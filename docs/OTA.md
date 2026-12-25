@@ -219,6 +219,10 @@ repairs it by archiving itself at the next boot.
   has come up or failed, or after 15 seconds. It does not wait for a login, which
   would break a headless boot. It then archives itself if `/boot` has no copy;
   `upgrade` waits for both.
+- **The bootloader is not updated**, so a kernel cannot count on what a newer one
+  does. The S31's puts the flash in the mode it runs from itself
+  (`tools/s31-flash-mode.patch`); on a chip that will not take it, it restarts
+  before touching a file, and is rolled back.
 - **A manual rollback** is `upgrade --rollback`: it queues `previous`.
   Confirming it swaps the pair again. The automatic path never uses `previous`;
   a failed boot always restores `good`.

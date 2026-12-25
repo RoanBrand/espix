@@ -326,33 +326,20 @@ static int cmd_free(espix_session_t *s, int argc, char **argv)
                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024));
 
     /*
-     * Whether a flash write still has to switch the cache off, which is not a
-     * memory statistic so much as the invariant the rest of the system rests
-     * on, and there is nowhere else to see it.
-     *
-     * CONFIG_SPIRAM_XIP_FROM_PSRAM is supposed to make the answer "no" -- that
-     * is the entire reason espix executes from PSRAM rather than flash. With
-     * the cache left on, crypto DMA calling esp_cache_msync() cannot fault
-     * against a concurrent erase. But IDF's actual condition
-     * (spi_flash_os_func_app.c, spi1_start) is narrower than the summary:
-     *
-     *     a write or erase keeps the cache only while no mmap region is live
-     *
-     * and s_mmap_remain_count is a global that is only ever decremented by a
-     * matching munmap. A single mapping taken without BLOCKS_WRITE is counted
-     * for the rest of the boot and quietly puts every later write back on the
-     * cache-disable path -- the exact path that panics with a CacheError in
-     * Cache_WriteBack_Addr when SSH crypto is running at the same time.
-     *
-     * Nothing else about the system looks different when that happens, which
-     * is why it is printed rather than assumed. See docs/ARCHITECTURE.md, Platform
-     * rules, and tests/suites/65-flashstall.sh, which asserts it.
+     * Whether a flash write has to switch the cache off, which stops every task and faults the crypto DMA's cache
+     * maintenance: never where the chip suspends its erases, else while any flash mapping is live (spi1_start() in
+     * IDF's spi_flash_os_func_app.c). Nothing else shows it, and one mapping never unmapped is enough. 65-flashstall
+     * asserts it.
      */
+#if CONFIG_SPI_FLASH_AUTO_SUSPEND
+    espix_printf(s, "flash: a write is suspended to read, and leaves the cache on\n");
+#else
     const bool mapped = flash_mmap_remain();
 
     espix_printf(s, "flash mmap: %s; a write %s\n",
                  mapped ? "regions live" : "none live",
                  mapped ? "must disable the cache" : "leaves the cache on");
+#endif
 
     /*
      * Whether this image checks the heap as it goes, for the same reason the

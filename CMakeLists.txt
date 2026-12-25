@@ -252,17 +252,18 @@ if(NOT espix_umode_patch_result EQUAL 0)
 endif()
 
 # Stop the EMAC, USB OTG and SD DMAs on a restart, which otherwise write into the
-# next boot's heap: upstream's fix after v6.1.1. See tools/patch-restart-dma.py.
+# next boot's heap; the S31's flash at 120 MHz, and its reset before a restart. See
+# tools/patch-idf.py.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${IDF_PATH}/components/esp_system/port/soc/esp32s3/system_internal.c"
     "${IDF_PATH}/components/esp_system/port/soc/esp32s31/system_internal.c")
 execute_process(
-    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch-restart-dma.py"
+    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch-idf.py"
             --idf-path "${IDF_PATH}"
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    RESULT_VARIABLE espix_restart_dma_patch_result)
-if(NOT espix_restart_dma_patch_result EQUAL 0)
-    message(FATAL_ERROR "tools/patch-restart-dma.py failed; see the message above")
+    RESULT_VARIABLE espix_idf_patch_result)
+if(NOT espix_idf_patch_result EQUAL 0)
+    message(FATAL_ERROR "tools/patch-idf.py failed; see the message above")
 endif()
 
 # Add READ CAPACITY(16), READ(16) and WRITE(16) to espressif/usb_host_msc,
@@ -364,6 +365,12 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
 idf_component_get_property(espix_coredump_lib espcoredump COMPONENT_LIB)
 target_compile_definitions(${espix_coredump_lib} PRIVATE
     LOG_LOCAL_LEVEL=${CONFIG_LOG_DEFAULT_LEVEL})
+
+# Runs before there is anything to log with (components/espix_kernel/linker.lf).
+idf_component_get_property(espix_boot_lib bootloader_support COMPONENT_LIB)
+idf_component_get_property(espix_boot_dir bootloader_support COMPONENT_DIR)
+set_source_files_properties("${espix_boot_dir}/bootloader_flash/src/flash_qio_mode.c" TARGET_DIRECTORY ${espix_boot_lib}
+    PROPERTIES COMPILE_DEFINITIONS LOG_LOCAL_LEVEL=0)
 
 # Its addresses are set wherever the range is good, which -Os does not see.
 idf_component_get_property(espix_lwext4_lib esp_lwext4 COMPONENT_LIB)
