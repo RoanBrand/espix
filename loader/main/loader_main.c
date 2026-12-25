@@ -7,7 +7,7 @@
  * state the kernel left in NVS, installs the named /boot file into the kernel
  * slot, points the bootloader at the slot, and reboots.
  *
- * See docs/OTA.md section 11.
+ * See docs/OTA.md.
  */
 #include <dirent.h>
 #include <stdio.h>
@@ -79,8 +79,8 @@ static void state_set(nvs_handle_t h, const char *key, const char *val)
 }
 
 /*
- * Check the file before the slot is erased for it: esptool appends the SHA-256
- * of everything before it. esp_ota_end() checks the slot again once written,
+ * Check that the file fits the slot, and is whole, before the slot is erased for
+ * it: esptool appends the SHA-256 of everything before it. esp_ota_end() checks the slot again once written,
  * but by then a bad file has already replaced a good kernel. The same check as
  * espix_ota_verify_file(), which the loader cannot link.
  */
@@ -98,6 +98,10 @@ static esp_err_t verify_file(const char *path)
         fstat(fileno(f), &st) != 0 || st.st_size <= (off_t)(sizeof(hdr) + 32)) {
         fclose(f);
         return ESP_ERR_INVALID_VERSION;
+    }
+    if (st.st_size > (off_t)s_kernel->size) {
+        fclose(f);
+        return ESP_ERR_INVALID_SIZE;
     }
     rewind(f);
 

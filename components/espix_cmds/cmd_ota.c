@@ -1,13 +1,13 @@
 /*
- * \`upgrade\`: get a kernel image into /boot and hand it to the loader.
- *
- * Nothing here writes flash. The image is archived as a file, checked, and
- * queued; the loader installs it on the next boot. See docs/OTA.md section 11.
+ * `upgrade`: get a kernel image into /boot and hand it to the loader, which
+ * installs it on the next boot; then bring that release's files. See docs/OTA.md.
  */
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 
 #include "espix_cmds_priv.h"
@@ -114,6 +114,16 @@ static void report_progress(void *ctx, const char *path, size_t done,
     }
 }
 
+/* One line a file. */
+static void report_file(void *ctx, const char *path, size_t done, size_t total)
+{
+    progress_ctx_t *p = ctx;
+
+    if (total > 0 && done == total) {
+        espix_printf(p->s, "  %s\n", path);
+    }
+}
+
 /* Last path component of a URL, without any query or fragment. */
 static void url_basename(const char *url, char *out, size_t len)
 {
@@ -155,8 +165,75 @@ static int fetch_and_queue(espix_session_t *s, const char *url, const char *name
     return 0;
 }
 
+static bool confirmed(espix_session_t *s, bool assume_yes)
+{
+    if (assume_yes) {
+        return true;
+    }
+    char ans[8];
+    if (s == NULL || s->read_line == NULL ||
+        s->read_line(s, "Proceed? [y/N] ", ans, sizeof(ans)) < 0) {
+        espix_eprintf(s, "upgrade: no answer\n");
+        return false;
+    }
+    if (ans[0] != 'y' && ans[0] != 'Y') {
+        espix_printf(s, "upgrade: cancelled\n");
+        return false;
+    }
+    return true;
+}
+
+/* The running release's programs, libraries and loader. */
+static int update_files(espix_session_t *s, const espix_ota_manifest_t *m, bool check_only,
+                        bool assume_yes)
+{
+    espix_printf(s, "espix %s is running, but not yet with its programs and libraries\n",
+                 m->version);
+    if (check_only) {
+        return 100;
+    }
+    if (!confirmed(s, assume_yes)) {
+        return 1;
+    }
+
+    char err[192];
+    unsigned changed = 0;
+    progress_ctx_t p = { .s = s, .last_decile = -1 };
+    if (espix_ota_files_update(m, false, report_file, &p, &changed, err, sizeof(err)) != ESP_OK) {
+        espix_eprintf(s, "upgrade: %s\n", err);
+        return 1;
+    }
+    espix_printf(s, "upgrade: %u files updated\n", changed);
+    return 0;
+}
+
+/* Room in /boot for the new image, asking before the only way back is given up. */
+static bool make_room(espix_session_t *s, size_t size, bool assume_yes)
+{
+    if (espix_ota_make_room(size, false)) {
+        return true;
+    }
+    if (assume_yes) {
+        espix_eprintf(s, "upgrade: no room beside the running kernel's copy in /boot; "
+                         "without -y, upgrade offers to go on without it\n");
+        return false;
+    }
+    espix_printf(s, "There is no room beside the running kernel's copy in /boot. Without the copy "
+                    "an\nupdate that does not start needs a flash over serial.\n");
+    if (!confirmed(s, false)) {
+        return false;
+    }
+    if (!espix_ota_make_room(size, true)) {
+        espix_eprintf(s, "upgrade: still no room: %u KB are needed on /\n",
+                      (unsigned)(size / 1024));
+        return false;
+    }
+    return true;
+}
+
 /* The repo half: check the manifest, then download what it points at. */
-static int run_manifest(espix_session_t *s, bool check_only, bool assume_yes)
+static int run_manifest_into(espix_session_t *s, espix_ota_manifest_t *m, bool check_only,
+                             bool assume_yes)
 {
     const char *src = espix_ota_source();
     char err[192];
@@ -172,28 +249,31 @@ static int run_manifest(espix_session_t *s, bool check_only, bool assume_yes)
         return 1;
     }
 
-    espix_ota_manifest_t m;
-    const esp_err_t e = espix_ota_check(src, &m, err, sizeof(err));
+    const esp_err_t e = espix_ota_check(src, m, err, sizeof(err));
     if (e != ESP_OK) {
         espix_eprintf(s, "upgrade: %s\n", (err[0] != '\0') ? err : esp_err_to_name(e));
         return 1;
     }
 
-    switch (espix_ota_compare(&m)) {
+    switch (espix_ota_compare(m->version, m->build)) {
     case ESPIX_OTA_UPDATE_UP_TO_DATE:
+        if (m->files[0] != 0 && strcmp(m->build, espix_build_id()) == 0 &&
+            !espix_ota_files_current()) {
+            return update_files(s, m, check_only, assume_yes);
+        }
         espix_printf(s, "espix %s is up to date (build %s)\n",
                      espix_version(), espix_build_id());
         return 0;
     case ESPIX_OTA_UPDATE_UNKNOWN:
-        espix_eprintf(s, "upgrade: cannot tell whether %s is newer\n", m.version);
+        espix_eprintf(s, "upgrade: cannot tell whether %s is newer\n", m->version);
         return 1;
     default:
         break;
     }
 
-    espix_printf(s, "update available: espix %s", m.version);
-    if (m.build[0] != '\0') {
-        espix_printf(s, " (build %.9s)", m.build);
+    espix_printf(s, "update available: espix %s", m->version);
+    if (m->build[0] != '\0') {
+        espix_printf(s, " (build %.9s)", m->build);
     }
     espix_printf(s, "\n");
 
@@ -201,32 +281,56 @@ static int run_manifest(espix_session_t *s, bool check_only, bool assume_yes)
         return 100;         /* dnf check-update's "updates are available" */
     }
 
-    if (!espix_ota_meets_min(&m)) {
+    if (!espix_ota_meets_min(m)) {
         espix_eprintf(s, "upgrade: this update needs espix %s or newer; this is %s\n",
-                      m.min_version, espix_version());
+                      m->min_version, espix_version());
         return 1;
     }
 
-    if (!assume_yes) {
-        char ans[8];
-        if (s == NULL || s->read_line == NULL ||
-            s->read_line(s, "Proceed? [y/N] ", ans, sizeof(ans)) < 0) {
-            espix_eprintf(s, "upgrade: no answer\n");
-            return 1;
-        }
-        if (ans[0] != 'y' && ans[0] != 'Y') {
-            espix_printf(s, "upgrade: cancelled\n");
+    if (m->size > espix_ota_slot_size()) {
+        espix_eprintf(s, "upgrade: its kernel needs %u KB and this board's slot has %u; it takes "
+                         "a flash over serial\n", (unsigned)(m->size / 1024),
+                      (unsigned)(espix_ota_slot_size() / 1024));
+        return 1;
+    }
+
+    if (!confirmed(s, assume_yes) || !make_room(s, m->size, assume_yes)) {
+        return 1;
+    }
+
+    if (m->files[0] != 0) {
+        progress_ctx_t p = { .s = s, .last_decile = -1 };
+        unsigned changed;
+        if (espix_ota_files_update(m, true, report_file, &p, &changed, err, sizeof(err)) != ESP_OK) {
+            espix_eprintf(s, "upgrade: %s\n", err);
             return 1;
         }
     }
 
     char name[ESPIX_OTA_NAME_MAX];
-    if (m.build[0] != '\0') {
-        snprintf(name, sizeof(name), "espix-%s-%.9s.bin", m.version, m.build);
+    if (m->build[0] != '\0') {
+        snprintf(name, sizeof(name), "espix-%s-%.9s.bin", m->version, m->build);
     } else {
-        snprintf(name, sizeof(name), "espix-%s.bin", m.version);
+        snprintf(name, sizeof(name), "espix-%s.bin", m->version);
     }
-    return fetch_and_queue(s, m.url, name, m.sha256);
+    const int rc = fetch_and_queue(s, m->url, name, m->sha256);
+    if (rc == 0 && m->files[0] != 0) {
+        espix_printf(s, "After that, 'upgrade' once more brings its programs and libraries.\n");
+    }
+    return rc;
+}
+
+static int run_manifest(espix_session_t *s, bool check_only, bool assume_yes)
+{
+    espix_ota_manifest_t *m = heap_caps_malloc_prefer(sizeof(*m), 2, MALLOC_CAP_SPIRAM,
+                                                      MALLOC_CAP_DEFAULT);
+    if (m == NULL) {
+        espix_eprintf(s, "upgrade: out of memory\n");
+        return 1;
+    }
+    const int rc = run_manifest_into(s, m, check_only, assume_yes);
+    free(m);
+    return rc;
 }
 
 static int cmd_upgrade(espix_session_t *s, int argc, char **argv)
@@ -335,9 +439,9 @@ static int cmd_upgrade(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_ota_cmds[] = {
     { .name = "upgrade", .fn = cmd_upgrade,
-      .help = "fetch a kernel image, queue it for the loader",
+      .help = "update the kernel, then its programs and libraries",
       .usage = "upgrade [-y|--check] | --slots | --file <path> | --rollback | <url>",
-      .stack = 8192,
+      .stack = 10240,
 
       /*
        * Queueing ends in esp_ota_set_boot_partition(), which validates the

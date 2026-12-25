@@ -73,7 +73,7 @@ CONFIG_ESPIX_BT=y
 CONFIG_ESPIX_I2S=y
 
 # NB: CONFIG_ESP_SYSTEM_USE_FRAME_POINTER would make watchdog dumps readable,
-# but it adds ~152 KB of code -- enough to overflow the 3.5 MB kernel slot. Not
+# but it adds ~152 KB of code -- enough to overflow the kernel slot of a 0.4.1 board. Not
 # on this part; the coredump backtrace is the tool for real faults.
 
 # Audio playback (play). The decoder set -- MP3 and the WAV container, and

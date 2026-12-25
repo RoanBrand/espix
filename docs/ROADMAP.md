@@ -40,6 +40,8 @@ unordered.
   independent of it. The loader still checks `DT_NEEDED` at `exec`: the
   registry installs dependencies, the loader enforces them. Signed metadata
   later; a checksum detects corruption, not who published.
+  A release's files have such an index already (`tools/ota-files.py`), which
+  `upgrade` reads.
 - **`pkg`**: `search`, `install` (by name or URL), `remove`, `list`, `update`.
   Each download goes to a temporary file, is verified, then renamed into place;
   a shared library another package needs is never replaced or removed under it.
@@ -49,14 +51,26 @@ unordered.
   offers, with install and remove, once `pkg` exists.
 - **A root filesystem on a USB disk or an SD card.** The S31's flash rootfs has
   about 4 MB to spare, one kernel's worth, and `/bin` and `/lib` are most of
-  what fills it, so they move with it. That also gives the S31 room for a third
-  kernel, which `upgrade` needs beside the good and the previous one. One
-  option beside it: `/etc` kept on flash (littlefs), since it decides what
-  starts at boot and how espix behaves, which should hold with the disk
-  unplugged; a missing or damaged disk still boots, to a shell that can repair
-  it. ext4 can carry it now: listings report failures, crashes and pulls replay
-  with nothing lost, and a USB stick reads at 11 MB/s and writes at 1.6 MB/s.
-  FAT has no owners or modes to give a rootfs.
+  what fills it, so they move with it. One option beside it: `/etc` kept on
+  flash (littlefs), since it decides what starts at boot and how espix behaves,
+  which should hold with the disk unplugged; a missing or damaged disk still
+  boots, to a shell that can repair it. ext4 can carry it now: listings report
+  failures, crashes and pulls replay with nothing lost, and a USB stick reads
+  at 11 MB/s and writes at 1.6 MB/s. FAT has no owners or modes to give a
+  rootfs.
+- **Moving `/` when the layout changes**, so that no release needs a cable. The
+  loader does it, as nothing is mounted then: it is delivered before the kernel
+  that needs it, and a release that old boards cannot take directly names a step
+  in between ([OTA.md](OTA.md#boards-with-an-older-layout)). littlefs counts its
+  blocks from the partition's start, so to a lower offset it moves as raw blocks and
+  grows at the next mount. To a higher one it loses blocks at the end: those are
+  emptied first (littlefs relocates what sits in a block that refuses a write),
+  then `lfs_fs_grow()` shrinks it, and the copy runs from the end. Progress goes to
+  NVS, so a power cut resumes, and the partition table is written last. Needed
+  once the S31's kernel outgrows 0.4.1's 3.5 MiB slot; it has 57 KB left.
+- **Compressed kernels in `/boot`**, inflated by the loader with the ROM's
+  `tinfl`: 1.7 MB in place of 2.6 on the S3 and 2.2 in place of 3.6 on the S31.
+  That is room for two kernels and the programs on 8 MB of flash.
 
 ## Apps and ports
 
@@ -464,6 +478,14 @@ and permission chapters are still unpublished.
   serial flash confirms 921600.
 - **Real IRAM for a loaded app**: a section slot for `.iram1.*` in the loader, a
   link that keeps it, and a budget, since internal RAM is the heap.
+- **A board with 4 MB of flash.** The S3's layout has everything but `storage`
+  in the first 4 MB. Missing: a table without `storage`, a kernel that mounts `/`
+  from an SD card or a USB disk ([above](#packages-and-storage)), and a loader that
+  reads a kernel from the card.
+- **Updating the bootloader.** IDF's `esp_ota` writes one, and the S31's ROM can
+  fall back to a second copy, whose place an eFuse names, while the first is
+  replaced. The S3's cannot, so
+  there a power cut in that moment needs a cable.
 - **A board without PSRAM**: espix has never been built with `CONFIG_SPIRAM=n`.
 - **`wall`, and a power-off that stays off.** `poweroff` always arms the wake
   timer, deliberately, so a headless board is never gone for good.

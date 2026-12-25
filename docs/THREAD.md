@@ -146,11 +146,8 @@ everything else follows from Kconfig.
 Its own `sdkconfig.esp32s31-thread` and `build-esp32s31-thread`, so switching
 between it and the normal build is not a rebuild.
 
-The Thread-plus-border-router image is about 3.92 MB, so `ota_1` is 4.5 MB and
-the loader's `ota_0` is 256 KB. The S31 and S3 tables are the same shape, differ
-only in the storage partition, and every app offset is 64 KB aligned. Adopting the
-layout moves `storage`, so it is a full reflash once; after that a kernel can be
-written to `ota_1` directly or pushed as a file.
+The S31's kernel slot is 4.5 MB to have room for it
+([OTA.md](OTA.md#the-layout)).
 
 ## 7. The lock: one rule
 

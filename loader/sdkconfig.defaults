@@ -56,3 +56,6 @@ CONFIG_ESP_ERR_TO_NAME_LOOKUP=y
 # legitimately writes the table for the flash it finds.
 #
 CONFIG_SPI_FLASH_DANGEROUS_WRITE_ALLOWED=y
+
+# The same source gives the same file, so an update leaves an unchanged loader alone.
+CONFIG_APP_REPRODUCIBLE_BUILD=y

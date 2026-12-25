@@ -357,6 +357,15 @@ espix_fetch_status_t espix_net_fetch(const char *url, const char *path,
                                      espix_fetch_progress_fn progress, void *ctx,
                                      espix_fetch_info_t *info);
 
+/* The same for `length` bytes of it from `offset`; a server without ranges is ESPIX_FETCH_NO_NET. */
+espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_t length,
+                                           const char *path, const char *expect_sha256,
+                                           espix_fetch_progress_fn progress, void *ctx,
+                                           espix_fetch_info_t *info);
+
+/* SHA-256 of a file, or of its first `max` bytes when max is not 0, as lowercase hex. */
+bool espix_net_sha256_file(const char *path, size_t max, char out[65]);
+
 #ifdef __cplusplus
 }
 #endif

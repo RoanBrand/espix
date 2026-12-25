@@ -3,7 +3,7 @@
  *
  * This side never writes an application slot. It archives the running image
  * into /boot, verifies and queues other images, and records good / previous /
- * pending in NVS for the loader to act on. See docs/OTA.md section 11.
+ * pending in NVS for the loader to act on. See docs/OTA.md.
  */
 #include <dirent.h>
 #include <errno.h>
@@ -282,6 +282,53 @@ static void prune_strays(void)
     prune_boot(good[0] ? good : NULL, prev[0] ? prev : NULL, NULL);
 }
 
+/* Given once this boot's image is confirmed and archived; before that, /boot is still being tidied. */
+static SemaphoreHandle_t s_settled;
+
+static void settled_wait(void)
+{
+    if (s_settled != NULL) {
+        xSemaphoreTake(s_settled, portMAX_DELAY);
+        xSemaphoreGive(s_settled);
+    }
+}
+
+size_t espix_ota_slot_size(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    return (run != NULL) ? run->size : 0;
+}
+
+static bool drop_archive(const char *key)
+{
+    char name[ESPIX_OTA_NAME_MAX] = {0};
+    char path[320];
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    name_get(h, key, name, sizeof(name));
+    nvs_close(h);
+    snprintf(path, sizeof(path), ESPIX_OTA_BOOT_DIR "/%s", name);
+    if (name[0] == 0 || unlink(path) != 0) {
+        return false;
+    }
+    espix_klog(ESPIX_KLOG_INFO, TAG, "dropped %s, the %s image, for room", name, key);
+    return true;
+}
+
+bool espix_ota_make_room(size_t bytes, bool drop_good)
+{
+    settled_wait();
+    if (archive_fits(bytes)) {
+        return true;
+    }
+    prune_strays();
+    return archive_fits(bytes) ||
+           (drop_archive("previous") && archive_fits(bytes)) ||
+           (drop_good && drop_archive("good") && archive_fits(bytes));
+}
+
 esp_err_t espix_ota_archive_self(char *name, size_t len)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
@@ -361,17 +408,6 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
     espix_klog(ESPIX_KLOG_INFO, TAG, "archived %s (%u bytes)", name,
                (unsigned)meta.image_len);
     return ESP_OK;
-}
-
-/* Given once this boot's image is confirmed and archived; before that, /boot is still being tidied. */
-static SemaphoreHandle_t s_settled;
-
-static void settled_wait(void)
-{
-    if (s_settled != NULL) {
-        xSemaphoreTake(s_settled, portMAX_DELAY);
-        xSemaphoreGive(s_settled);
-    }
 }
 
 static void confirm(void)
@@ -654,6 +690,14 @@ esp_err_t espix_ota_queue(const char *name, char *err, size_t err_len)
         return verr;
     }
 
+    struct stat st;
+    if (stat(path, &st) != 0 || (size_t)st.st_size > espix_ota_slot_size()) {
+        if (err != NULL) {
+            snprintf(err, err_len, "%s is larger than this board's kernel slot", path);
+        }
+        return ESP_ERR_INVALID_SIZE;
+    }
+
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
         if (err != NULL) {
@@ -696,15 +740,8 @@ bool espix_ota_enabled(void)
 
 bool espix_ota_available(void)
 {
-    const esp_partition_t *loader = esp_partition_find_first(
-        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
-    if (loader == NULL) {
-        return false;
-    }
-    /* The partition existing is not enough: the loader has to be in it, or
-     * queueing an image would select a slot the bootloader cannot boot. */
-    esp_app_desc_t desc;
-    return esp_ota_get_partition_description(loader, &desc) == ESP_OK;
+    return esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                    ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL) != NULL;
 }
 
 static const char *short_name(uint8_t subtype, const char *label)
@@ -774,7 +811,7 @@ size_t espix_ota_slots(espix_ota_slot_t *out, size_t n)
 /* ------------------------------------------------------------------ */
 
 #define OTA_CONF_PATH "/etc/espix.conf"
-#define MANIFEST_MAX  2048
+#define MANIFEST_MAX  16384
 
 const char *espix_ota_source(void)
 {
@@ -853,13 +890,9 @@ static int semver_cmp(const char *a, const char *b)
     return 0;
 }
 
-espix_ota_update_t espix_ota_compare(const espix_ota_manifest_t *m)
+espix_ota_update_t espix_ota_compare(const char *version, const char *build)
 {
-    if (m == NULL) {
-        return ESPIX_OTA_UPDATE_UNKNOWN;
-    }
-
-    const int c = semver_cmp(m->version, espix_version());
+    const int c = semver_cmp(version, espix_version());
     if (c > 0) {
         return ESPIX_OTA_UPDATE_AVAILABLE;
     }
@@ -870,8 +903,7 @@ espix_ota_update_t espix_ota_compare(const espix_ota_manifest_t *m)
     /* Same version. A different build is still worth having -- the middle rule
      * in docs/OTA.md, which makes a rebuilt rolling release an update rather
      * than a silent no-op. */
-    if (m->build[0] != '\0' &&
-        strncasecmp(m->build, espix_build_id(), 9) != 0) {
+    if (build[0] != '\0' && strncasecmp(build, espix_build_id(), 9) != 0) {
         return ESPIX_OTA_UPDATE_AVAILABLE;
     }
     return ESPIX_OTA_UPDATE_UP_TO_DATE;
@@ -959,8 +991,8 @@ static bool json_subobject(const char *json, const char *quoted_key,
     return false;
 }
 
-esp_err_t espix_ota_manifest_fetch(const char *url, espix_ota_manifest_t *m,
-                                   char *err, size_t err_len)
+static esp_err_t manifest_fetch(const char *url, espix_ota_manifest_t *m,
+                                char *err, size_t err_len)
 {
     if (err != NULL && err_len > 0) {
         err[0] = 0;
@@ -1059,6 +1091,12 @@ esp_err_t espix_ota_manifest_fetch(const char *url, espix_ota_manifest_t *m,
     json_string(obj, "\"sha256\"",      m->sha256,      sizeof(m->sha256));
     json_string(obj, "\"min_version\"", m->min_version, sizeof(m->min_version));
     json_string(obj, "\"chip\"",        m->chip,        sizeof(m->chip));
+    json_string(obj, "\"files\"",       m->files,       sizeof(m->files));
+    json_string(obj, "\"files_sha256\"", m->files_sha256, sizeof(m->files_sha256));
+    json_string(obj, "\"via\"",         m->via,         sizeof(m->via));
+    char size[16] = {0};
+    json_string(obj, "\"size\"", size, sizeof(size));
+    m->size = strtoul(size, NULL, 10);
     free(buf);
 
     if (m->version[0] == '\0') {
@@ -1093,6 +1131,19 @@ esp_err_t espix_ota_manifest_fetch(const char *url, espix_ota_manifest_t *m,
     return ESP_OK;
 }
 
+/* A release too new for this espix may name the manifest of one on the way to it. */
+esp_err_t espix_ota_manifest_fetch(const char *url, espix_ota_manifest_t *m,
+                                   char *err, size_t err_len)
+{
+    esp_err_t e = manifest_fetch(url, m, err, err_len);
+    for (int i = 0; i < 4 && e == ESP_OK && !espix_ota_meets_min(m) && m->via[0] != 0; i++) {
+        char *via = strdup(m->via);
+        e = (via != NULL) ? manifest_fetch(via, m, err, err_len) : ESP_ERR_NO_MEM;
+        free(via);
+    }
+    return e;
+}
+
 /* ------------------------------------------------------------------ */
 /* The cached verdict, for the greeting and the periodic check         */
 /* ------------------------------------------------------------------ */
@@ -1114,77 +1165,82 @@ static void state_save(const espix_ota_manifest_t *m, esp_err_t e)
     if (e == ESP_OK && m != NULL) {
         fprintf(f, "version=%s\n", m->version);
         fprintf(f, "build=%s\n", m->build);
+        if (m->files[0] != 0) {
+            fprintf(f, "files=yes\n");
+        }
     } else {
         fprintf(f, "error=%s\n", esp_err_to_name(e));
     }
     fclose(f);
 }
 
-static bool state_load(espix_ota_manifest_t *m, time_t *checked)
+/* What the last check found, without the URLs: the greeting reads it on a session's stack. */
+typedef struct {
+    char   version[32];
+    char   build[72];
+    bool   files;
+    time_t checked;
+} state_t;
+
+static bool state_load(state_t *st)
 {
-    *checked = 0;
-    memset(m, 0, sizeof(*m));
+    memset(st, 0, sizeof(*st));
 
     FILE *f = fopen(OTA_STATE_PATH, "r");
     if (f == NULL) {
         return false;
     }
 
-    char line[160];
-    bool have = false;
-
+    char line[128];
     while (fgets(line, sizeof(line), f) != NULL) {
-        char *nl = strpbrk(line, "\r\n");
-        if (nl != NULL) {
-            *nl = 0;
-        }
-        char *eq = strchr(line, '=');
-        if (eq == NULL) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *val = strchr(line, '=');
+        if (val == NULL) {
             continue;
         }
-        *eq = 0;
-        const char *key = line;
-        const char *val = eq + 1;
-
-        if (strcmp(key, "checked") == 0) {
-            *checked = (time_t)strtol(val, NULL, 10);
-        } else if (strcmp(key, "version") == 0) {
-            strlcpy(m->version, val, sizeof(m->version));
-            have = true;
-        } else if (strcmp(key, "build") == 0) {
-            strlcpy(m->build, val, sizeof(m->build));
+        *val++ = 0;
+        if (strcmp(line, "checked") == 0) {
+            st->checked = (time_t)strtol(val, NULL, 10);
+        } else if (strcmp(line, "version") == 0) {
+            strlcpy(st->version, val, sizeof(st->version));
+        } else if (strcmp(line, "build") == 0) {
+            strlcpy(st->build, val, sizeof(st->build));
+        } else if (strcmp(line, "files") == 0) {
+            st->files = true;
         }
     }
     fclose(f);
-    return have;
+    return st->version[0] != 0;
 }
 
 esp_err_t espix_ota_check(const char *url, espix_ota_manifest_t *m,
                           char *err, size_t err_len)
 {
-    espix_ota_manifest_t local;
-    espix_ota_manifest_t *out = (m != NULL) ? m : &local;
-
-    const esp_err_t e = espix_ota_manifest_fetch(url, out, err, err_len);
-    state_save(out, e);
+    const esp_err_t e = espix_ota_manifest_fetch(url, m, err, err_len);
+    state_save(m, e);
     return e;
 }
 
 bool espix_ota_known_update(char *version, size_t len)
 {
-    espix_ota_manifest_t m;
-    time_t checked;
+    state_t st;
 
-    if (!state_load(&m, &checked)) {
-        return false;
-    }
-    if (espix_ota_compare(&m) != ESPIX_OTA_UPDATE_AVAILABLE) {
+    if (!state_load(&st) ||
+        espix_ota_compare(st.version, st.build) != ESPIX_OTA_UPDATE_AVAILABLE) {
         return false;
     }
     if (version != NULL && len > 0) {
-        strlcpy(version, m.version, len);
+        strlcpy(version, st.version, len);
     }
     return true;
+}
+
+bool espix_ota_known_files(void)
+{
+    state_t st;
+
+    return state_load(&st) && st.files && strcmp(st.build, espix_build_id()) == 0 &&
+           !espix_ota_files_current();
 }
 
 #if CONFIG_ESPIX_OTA_AUTO_CHECK
@@ -1236,19 +1292,18 @@ static void check_task(void *arg)
 
     for (;;) {
         if (espix_ota_available() && auto_check_enabled()) {
-            espix_ota_manifest_t m;
-            time_t checked;
+            state_t st;
             char ifname[ESPIX_IF_NAME_MAX];
             uint32_t gw;
 
-            state_load(&m, &checked);
+            state_load(&st);
 
             const int64_t now = esp_timer_get_time();
             const bool routed = espix_net_default_route(ifname, sizeof(ifname), &gw);
             bool due = (last_us == 0) || (now - last_us >= period_us);
 
-            if (due && espix_time_is_synced() && checked != 0) {
-                const long delta = (long)time(NULL) - (long)checked;
+            if (due && espix_time_is_synced() && st.checked != 0) {
+                const long delta = (long)time(NULL) - (long)st.checked;
                 /* A negative delta means the clock was reset backwards since
                  * the last check; trust the monotonic interval instead. */
                 due = (delta < 0) ||

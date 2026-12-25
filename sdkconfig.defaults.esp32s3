@@ -15,7 +15,7 @@ CONFIG_IDF_TARGET="esp32s3"
 # addressable to the top; the image itself is flashed with the smallest table
 # (8 MB), which is valid on any larger chip, and the loader writes the table for
 # the physical flash it finds. One image then runs on 8 and 16 MB.
-# See docs/OTA.md section 11.
+# See docs/OTA.md.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions/esp32s3-8mb.csv"
 CONFIG_ESPTOOLPY_FLASHMODE_QIO=y

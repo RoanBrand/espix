@@ -72,6 +72,24 @@ if [ -z "$ver" ] || [ -z "$sha" ]; then
 fi
 
 model=$(printf '%s' "$board" | cut -d- -f1)
+size=$(wc -c < "$bin" | tr -d ' ')
+
+# espix before 0.5.0 erases its 3.5 MB kernel slot before it finds an image too large for it,
+# so such an image is kept from it. Later ones compare `size` with their slot.
+min=""
+if [ "$size" -gt $((0x380000)) ]; then
+    min='
+      "min_version": "0.5.0",'
+fi
+
+# What /bin and /lib should hold (tools/ota-files.py), when the release packed it.
+files=""
+if [ -f "$build/espix-$model-files.txt" ]; then
+    files=',
+      "files": "'"$1/espix-$model-files.txt"'",
+      "files_sha256": "'"$(espix_sha256 "$build/espix-$model-files.txt")"'"'
+fi
+
 out="$build/espix-ota.json"
 cat > "$out" <<EOF
 {
@@ -81,8 +99,9 @@ cat > "$out" <<EOF
       "version": "$ver",
       "build": "$sha",
       "sha256": "$img_sha",
-      "chip": "$chip",
-      "url": "$1/espix-$model-ota.bin"
+      "chip": "$chip",$min
+      "size": "$size",
+      "url": "$1/espix-$model-ota.bin"$files
     }
   }
 }

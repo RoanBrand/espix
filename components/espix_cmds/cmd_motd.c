@@ -432,6 +432,8 @@ void espix_cmds_print_greeting(espix_session_t *s)
     if (espix_ota_enabled() && espix_ota_known_update(update, sizeof(update))) {
         snprintf(value, sizeof(value), "espix %s; run 'upgrade'", update);
         row_fact(&ctx, "Updates", value);
+    } else if (espix_ota_enabled() && espix_ota_known_files()) {
+        row_fact(&ctx, "Updates", "programs and libraries; run 'upgrade'");
     }
 
     /* Any logo lines not yet consumed still have to be drawn. */

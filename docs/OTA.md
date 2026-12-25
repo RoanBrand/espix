@@ -6,8 +6,9 @@ IDF's rollback state brings the previous kernel back when a new one does not
 come up. The running kernel never writes a slot, and the loader never touches
 the network.
 
-Only the kernel is updated. The rootfs, `/bin` and `/etc` are not (see
-[Limits](#limits)). Open issues are in
+A release's programs, libraries and loader follow in a second step, once its
+kernel runs ([Programs, libraries and the loader](#programs-libraries-and-the-loader)).
+Nothing in `/etc` or `/home` is changed. Open issues are in
 [KNOWN-ISSUES](KNOWN-ISSUES.md#updates-and-crash-dumps).
 
 ## Contents
@@ -19,9 +20,11 @@ Only the kernel is updated. The rootfs, `/bin` and `/etc` are not (see
   - [Configuration](#configuration)
 - [How it works](#how-it-works)
   - [The layout](#the-layout)
+  - [Boards with an older layout](#boards-with-an-older-layout)
   - [Who does what](#who-does-what)
   - [Rollback](#rollback)
   - [Integrity](#integrity)
+  - [Programs, libraries and the loader](#programs-libraries-and-the-loader)
   - [Space in `/boot`](#space-in-boot)
   - [One image for every flash size](#one-image-for-every-flash-size)
   - [The loader](#the-loader)
@@ -40,12 +43,14 @@ Only the kernel is updated. The rootfs, `/bin` and `/etc` are not (see
 
 ### The `upgrade` command
 
-Installing is root only. Every form that installs ends by queueing a file and
-selecting the loader; the image goes in at the next `reboot`.
+Installing is root only. A kernel is queued for the loader and goes in at the
+next `reboot`. With the release's kernel running, `upgrade` brings its programs,
+libraries and loader, and needs no reboot. The greeting says when either is
+there to be had.
 
 | Command | Does |
 |---|---|
-| `upgrade` | Check the manifest, prompt y/N, download into `/boot`, queue it |
+| `upgrade` | Check the manifest and prompt y/N. A newer kernel: download it into `/boot` and queue it. The running one's files: fetch those that differ |
 | `upgrade -y` / `--yes` | The same without asking |
 | `upgrade --check` | Report only. Exits 0 when current, 100 when an update exists (as `dnf check-update`), 1 on error |
 | `upgrade <url>` | Download that image into `/boot` and queue it |
@@ -126,8 +131,6 @@ pin a version or point at a development server. It is re-read on every use.
 
 ### The layout
 
-Every table, on both chips, is the same through the kernel slot:
-
 ```
 # Name,     Type, SubType,  Offset,    Size
 nvs,        data, nvs,      0x9000,    0x4000
@@ -135,19 +138,22 @@ otadata,    data, ota,      0xd000,    0x2000
 phy_init,   data, phy,      0xf000,    0x1000
 coredump,   data, coredump, 0x10000,   0x10000
 ota_0,      app,  ota_0,    0x20000,   0x40000      # loader, 256 KiB
-ota_1,      app,  ota_1,    0x60000,   0x480000     # kernel, 4.5 MiB
-storage,    data, littlefs, 0x4E0000,  rest of flash
+ota_1,      app,  ota_1,    0x60000,   0x3A0000     # kernel; 0x480000 on the S31
+storage,    data, littlefs, 0x400000,  rest of flash  # 0x4E0000 on the S31
 ```
 
-`storage` is 3.125 MiB on 8 MB flash, 11.125 MiB on 16 MB and 27.125 MiB on
-32 MB (`partitions/<target>-<size>.csv`). `nvs` at 0x4000, as in IDF's two-OTA
-example, lets the first app start at 0x20000 behind a 64 KiB coredump, with no
-gaps and every app slot on a 64 KiB boundary.
+| | Kernel slot | Kernel today | `storage` on 8 / 16 / 32 MB |
+|---|---|---|---|
+| S3 | 3.625 MiB | 2.4 MiB | 4 / 12 MiB |
+| S31 | 4.5 MiB | 3.4 MiB | 3.125 / 11.125 / 27.125 MiB |
 
-Today's images: the S3 kernel is about 2.6 MB and the S31's about 3.9 MB of the
-4.5 MiB slot; the loader is 207 KB (S3) and 224 KB (S31) of 256 KiB. The loader's
-margin is deliberate: it is the recovery path.
-
+- **On the S3 everything but `storage` ends at 4 MB**, so a chip with 4 MB of
+  flash can hold the system and keep its rootfs elsewhere
+  ([ROADMAP](ROADMAP.md#platform)). The S31's Thread and Bluetooth need the larger
+  slot, and its modules have 8 MB or more.
+- The tables are `partitions/<target>-<size>.csv`: no gaps, and the app slots and
+  `coredump` on 64 KiB boundaries. The loader takes 202 KB (S3) and 219 KB (S31)
+  of its 256; the margin is deliberate, as it is the recovery path.
 - **The loader is `ota_0`, not `factory`.** `factory` is not an OTA subtype, so
   `esp_ota_set_boot_partition()` cannot select it and `esp_ota_begin()` on it is
   `ESP_ERR_INVALID_ARG`. As `ota_0` it is writable and selectable like any slot.
@@ -158,15 +164,31 @@ margin is deliberate: it is the recovery path.
 - **`otadata` holds the choice and the rollback state**: two alternately written
   copies of `{ota_seq, ota_state, crc}`, so a power cut mid-write cannot corrupt
   it. All-0xFF boots `ota_0`.
-- **The layout is fixed once it is in the field.** IDF's OTA writes inside
-  partitions and never moves one. Growing the kernel slot moves `storage`, and
-  littlefs neither moves nor resizes, so `/` would have to be copied off (a USB
-  disk does it: `cp -a / /mnt/sda1/`), reformatted and restored. Until a
-  migration is needed, the answer is a cable and `make flash-all`.
 
 IDF prints one harmless build warning: it checks the kernel against the first
 app partition, the loader, and reports `ota_0` too small. The kernel goes to
 `ota_1` and fits.
+
+### Boards with an older layout
+
+Neither the kernel nor the loader assumes an offset: both look partitions up in
+the table the board has. A board flashed with 0.4.1 has a 3.5 MiB kernel slot and
+its `storage` elsewhere, and keeps both through any number of updates.
+
+- **What has to fit is the slot.** The manifest gives the image's size, and
+  `upgrade` compares it with the slot before it downloads. The loader compares
+  again before it erases. 0.4.1 does neither: it erases first and is then left
+  without a kernel, so an image larger than its slot carries `min_version` 0.5.0
+  (`tools/ota-manifest.sh`), which it honours.
+- **The loader comes with the release, before its kernel**, so a new one can do
+  what the one a board was flashed with could not.
+- **A step in between.** A manifest entry whose `min_version` is newer than the
+  board may name another manifest, `via`; `upgrade` goes by that one instead. A
+  change old boards cannot take directly is staged through a release that they can.
+- **Moving `storage` is not done yet**
+  ([ROADMAP](ROADMAP.md#packages-and-storage)). Until then a board whose slot is
+  too small takes `make flash-all` over serial, with `/` copied to a USB disk
+  before and back after.
 
 ### Who does what
 
@@ -255,21 +277,44 @@ Each step checks against something independent of the bytes it is checking:
   fetched it.
 - **The loader** verifies again before erasing `ota_1`.
 
+### Programs, libraries and the loader
+
+A release has them in `espix-<model>-files.tar`, with an index beside it: each
+file's SHA-256, offset, size, mode, package and path. `upgrade` fetches the index,
+hashes what the board has, and fetches each file that differs as a byte range of
+the tar, under a temporary name until its hash is right.
+
+- **A package is a program.** Its files are taken if `/bin/<package>` exists, so a
+  program that was removed stays removed. `base` is taken by every board:
+  `libc.so`, the loader and `/usr/lib/os-release`. A library belongs to each
+  program that needs it.
+- **A file in `/etc` is only ever added**, never replaced.
+- **The loader is written while the kernel runs** from the other slot, and
+  verified. Until the next update the bootloader goes to the kernel, so a power
+  cut there costs nothing but doing it again.
+- **`/usr/lib/os-release` goes last.** Its `BUILD_ID` says whose files these are:
+  while it is not the running kernel's, `upgrade` offers them, and an interrupted
+  update resumes with what is missing.
+
+The order is the loader, the kernel, a reboot, the rest: a kernel may count on its
+release's loader, and a program on its kernel. 0.4.1 fetches only the kernel, so
+its loader comes with the rest.
+
 ### Space in `/boot`
 
 Images live on the rootfs, so space is checked rather than assumed. Steady state
 is two files, `good` and `previous`.
 
-- A download refuses when it would leave less than 64 KiB free on `/`
-  (`no room: N bytes free on /`). Nothing is deleted to make room.
+- `upgrade` deletes the previous image when a new one needs its room. When even
+  that is not enough it asks before deleting the good one too, since a kernel
+  that then does not start needs a serial flash; with `-y` it refuses instead.
 - Confirming deletes everything but `good` and `previous`; the archive after it
   copies only if 5% of `/` stays free. Otherwise it warns and skips.
 - `tools/flash-ota.sh` deletes every kernel but the running one before it pushes.
 
 This is where the loader design is weaker than A/B: two fixed slots always have
-room for an image, and a full rootfs does not. On an 8 MB module the rootfs is
-3.125 MiB, so the S3 has room for one archived kernel, and the S31's 3.9 MB
-kernel fits neither as an archive nor pushed to `/tmp`.
+room for an image, and a full rootfs does not. With 8 MB of flash there is no room
+for two kernels and the programs on either chip.
 
 ### One image for every flash size
 
@@ -305,8 +350,9 @@ PSRAM mode is sized at run time.
   than the mounter's, so the loader's value must never drop below the kernel's.
 - It needs no TLS and never writes `/boot`. Downloads happen in the running
   kernel.
-- It has its own version (`loader/version.txt`), is in both first-flash images,
-  and is flashed by cable; an OTA release never carries it.
+- It has its own version (`loader/version.txt`). It is in both first-flash images
+  and in a release's files, and builds reproducibly, so a release with the same
+  loader leaves the slot alone.
 
 ### Versions, and what counts as an update
 
@@ -351,9 +397,12 @@ for the model:
     espix-s3-ota.bin       the kernel, for remote updating        (likewise s31)
     espix-s3-minimal.bin   first flash, no rootfs (the kernel formats one)
     espix-s3-full.bin      first flash, with the stock apps
+    espix-s3-files.tar     programs, libraries and loader, for `upgrade`
+    espix-s3-files.txt     its index
     espix-ota.json         one manifest for every board
 
-`tools/ota-manifest.sh` writes one board's entry from the build;
+`tools/ota-files.py` packs the files; `tools/ota-manifest.sh` writes one board's
+entry from the build;
 `tools/ota-merge.py` merges every target's entry present in the tree and
 rewrites each `url` to the tag being released; `tools/release-notes.py`
 regenerates the body from the merged manifest on every run, so a release that
@@ -366,11 +415,14 @@ gains a board gains its notes.
   "format": 1,
   "boards": {
     "s31": {
-      "version": "0.4.1",
+      "version": "0.5.0",
       "build": "26ea8a3ab",
       "sha256": "<SHA-256 of espix-s31-ota.bin>",
       "chip": "esp32s31",
-      "url": "https://github.com/RoanBrand/espix/releases/download/v0.4.1/espix-s31-ota.bin"
+      "size": "3604896",
+      "url": "https://github.com/RoanBrand/espix/releases/download/v0.5.0/espix-s31-ota.bin",
+      "files": "https://github.com/RoanBrand/espix/releases/download/v0.5.0/espix-s31-files.txt",
+      "files_sha256": "<SHA-256 of espix-s31-files.txt>"
     }
   }
 }
@@ -379,7 +431,9 @@ gains a board gains its notes.
 The device reads its own board's entry, so an asset name never encodes the flash
 size and a new target adds an entry. `build` is read from the image's descriptor
 by the script, so it cannot disagree with what the device will report. An
-optional `min_version` is honoured.
+optional `min_version` is honoured, and `via` with it
+([Boards with an older layout](#boards-with-an-older-layout)). 0.4.1 reads only the
+first 2 KB, so its boards come first in the file.
 
 One small GET answers "is there anything new?"; the image is fetched only when
 there is. Downloads go through `espix_net_fetch()` (`esp_http_client`), the
@@ -428,23 +482,21 @@ without the API.
 
 ### Limits
 
-- **Only the kernel updates.** A release that changes files under `/bin` or
-  `/etc` does not reach a device by OTA. A rootfs image or a tarball the release
-  also applies is where that would go.
+- **The bootloader and the partition table are not updated.**
 - **No signing.** TLS authenticates the server and the hash the bytes; nothing
   proves who built the release. `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT` with
   `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT` gives signed images without
   the Secure Boot eFuse commitment, and is the cheap half to consider.
 - **A full rootfs loses the rollback target** ([Space in `/boot`](#space-in-boot)).
-- **Not covered by the suite:** table provisioning, the fail-to-confirm-then-
-  restore cycle, and the retention and `--rollback` policy. All have run on
-  hardware by hand, as have a full GitHub download, check, queue, install and
-  confirm.
+- **Not covered by the suite:** all of this. By hand, on both chips: 0.4.1 as
+  released, upgraded to 0.5.0 and its files, on its own layout; a kernel that
+  crashes at boot, rescued by the loader that came with the update. On the S3
+  also: a reset while the loader was being written, an image larger than the slot,
+  and a full `/`.
 
 ### Open
 
 - Signed images, and when.
-- Rootfs updates.
 
 ## Sources
 

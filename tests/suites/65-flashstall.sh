@@ -15,7 +15,7 @@
 #
 # The erase generator is `coredump erase`, deliberately. It is a real
 # esp_partition_erase_range() over the whole 64KB coredump partition
-# (partitions/esp32s3-16mb.csv, 0x10000 at 0x410000 -- sixteen sectors),
+# (partitions/, sixteen sectors),
 # unconditional, and it touches littlefs not at all. Writing files to the
 # filesystem would work too and would dirty it: LittleFS frees a block on delete
 # without erasing it, so every later write to that block pays an erase, and

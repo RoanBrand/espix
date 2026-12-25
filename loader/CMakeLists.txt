@@ -17,5 +17,5 @@ project(espix_loader)
 #
 # LTO was tried here and does not link: IDF's assembly stubs reference symbols
 # that the LTO pass removes (xt_unhandled_exception). Not worth chasing for a
-# loader that is already 153 KiB. See docs/OTA.md section 11.
+# loader that is already this small. See docs/OTA.md.
 #

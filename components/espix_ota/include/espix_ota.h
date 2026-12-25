@@ -5,7 +5,7 @@
  * running from, and with a single kernel slot there is no other. Instead it
  * keeps images as files under /boot, records which is good, previous and
  * pending in NVS, and hands over to the loader (ota_1) when something needs
- * installing. The loader does the flash write. See docs/OTA.md section 11.
+ * installing. The loader does the flash write. See docs/OTA.md.
  */
 #pragma once
 
@@ -102,9 +102,13 @@ typedef struct {
     char url[256];
     char sha256[72];
     char min_version[32];
+    char via[256];                      /* manifest to go by when min_version is not met */
     char board[24];                     /* "s3-n16r8"; empty means "any" */
     char chip[16];                      /* "esp32s3"; empty means "any" */
-} espix_ota_manifest_t;
+    size_t size;                        /* the image's; 0 when it does not say */
+    char files[256];                    /* index of the release's files; empty for none */
+    char files_sha256[72];
+} espix_ota_manifest_t;                 /* over 1 KB: not for a stack */
 
 typedef enum {
     ESPIX_OTA_UPDATE_UP_TO_DATE = 0,
@@ -115,11 +119,30 @@ typedef enum {
 const char *espix_ota_source(void);
 esp_err_t espix_ota_manifest_fetch(const char *url, espix_ota_manifest_t *m,
                                    char *err, size_t err_len);
-espix_ota_update_t espix_ota_compare(const espix_ota_manifest_t *m);
+espix_ota_update_t espix_ota_compare(const char *version, const char *build);
 bool espix_ota_meets_min(const espix_ota_manifest_t *m);
 esp_err_t espix_ota_check(const char *url, espix_ota_manifest_t *m,
                           char *err, size_t err_len);
 bool espix_ota_known_update(char *version, size_t len);
+
+/* The kernel slot's size, which an image has to fit. */
+size_t espix_ota_slot_size(void);
+
+/* Make room on / for a download of `bytes`, dropping the previous image, and with `drop_good` the
+ * running one's archive too, which leaves nothing to roll back to. */
+bool espix_ota_make_room(size_t bytes, bool drop_good);
+
+/* Whether /bin and /lib are this kernel's release's (/usr/lib/os-release says whose they are). */
+bool espix_ota_files_current(void);
+
+/* The last check found the files of the running release, and they are not installed. */
+bool espix_ota_known_files(void);
+
+/* Bring the programs that are installed, the libraries and the loader to the release's, or only
+ * the loader: it goes before a kernel, which may count on what it can do. */
+esp_err_t espix_ota_files_update(const espix_ota_manifest_t *m, bool loader_only,
+                                 espix_ota_progress_fn progress, void *ctx,
+                                 unsigned *changed, char *err, size_t err_len);
 
 /* Confirm this image: roll the NVS triad, prune /boot, cancel rollback, and
  * archive the image if /boot has no copy. An upgrade waits for this. */

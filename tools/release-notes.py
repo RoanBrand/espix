@@ -57,13 +57,15 @@ def main(argv):
         ("espix-*-minimal.bin", "bootloader, partition table, kernel, loader"),
         ("espix-*-full.bin", "the same plus the stock apps; reflashes everything"),
         ("espix-*-ota.bin", "the kernel, for remote updating"),
+        ("espix-*-files.tar", "the programs, libraries and loader, likewise (.txt: its index)"),
         ("espix-ota.json", "the manifest every board reads"),
     ):
         out.append("%-24s  %s" % (name, what))
     out.append(FENCE)
 
     out.append("")
-    out.append("Updating an espix already on the network: `sudo upgrade`")
+    out.append("Updating an espix already on the network: `sudo upgrade`, `sudo reboot`, and "
+               "`sudo upgrade` once more for its programs and libraries")
 
     sys.stdout.write("\n".join(out) + "\n")
     return 0

@@ -108,6 +108,31 @@ cp "$build/espix.bin" "$img"
 loader="$build/espix-loader-$model.bin"
 cp "$loader_build/espix_loader.bin" "$loader"
 
+# The rootfs a release carries is built from apps/ into a clean directory, never
+# from the local fsroot/: that tree is a development convenience and may hold a
+# test app or a personal wifi.conf, neither of which belongs in a release.
+factory_root="$build/factory-fsroot"
+rm -rf "$factory_root"
+mkdir -p "$factory_root/bin"
+( cd "$root" && ESPIX_APPS_STAGE="$factory_root/bin" tools/build-apps.sh >/dev/null )
+
+# Whose files these are. `upgrade` compares BUILD_ID with the running kernel's.
+buildid=$(dd if="$build/espix.bin" bs=1 skip=176 count=32 2>/dev/null |
+          od -An -tx1 -v | tr -d ' \n' | cut -c1-9)
+mkdir -p "$factory_root/usr/lib"
+cat > "$factory_root/usr/lib/os-release" <<EOF
+NAME="espix"
+ID=espix
+PRETTY_NAME="espix $ver"
+VERSION_ID=$ver
+BUILD_ID=$buildid
+HOME_URL="https://github.com/$slug"
+EOF
+
+printf 'release: packing the programs and libraries\n'
+"$ESPIX_PYTHON" "$root/tools/ota-files.py" "$factory_root" "$loader" "$build/espix-$model" \
+    "$("$root/tools/espix-cc" --target="$kmodel" --tool=readelf)"
+
 printf 'release: writing the manifest\n'
 ( cd "$root" && tools/ota-manifest.sh \
     "https://github.com/$slug/releases/download/$tag" "$build" )
@@ -125,13 +150,6 @@ manifest="$build/release/espix-ota.json"
     "$root"/build-*/espix-ota.json
 [ -f "$manifest" ] || die "could not merge the manifests"
 
-# The rootfs a release carries is built from apps/ into a clean directory, never
-# from the local fsroot/: that tree is a development convenience and may hold a
-# test app or a personal wifi.conf, neither of which belongs in a release.
-factory_root="$build/factory-fsroot"
-rm -rf "$factory_root"
-mkdir -p "$factory_root/bin"
-( cd "$root" && ESPIX_APPS_STAGE="$factory_root/bin" tools/build-apps.sh >/dev/null )
 factory_fs="$build/factory-storage.bin"
 ( cd "$root" && tools/make-fs-image.sh "$factory_root" "$factory_fs" >/dev/null )
 
@@ -181,9 +199,7 @@ notes="$build/release-notes.md"
 
 trap - ERR
 
-# The loader is in both merged images and is never delivered over OTA, so it is
-# not published on its own; `make flash-loader` writes it when it needs a cable update.
-assets="$img $manifest $minimal $full"
+assets="$img $manifest $minimal $full $build/espix-$model-files.tar $build/espix-$model-files.txt"
 
 if [ "$dry" = 1 ]; then
     printf 'release: dry run; would push %s and publish:\n' "$tag"

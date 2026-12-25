@@ -4,7 +4,7 @@
     tools/ota-merge.py <out.json> <release-base-url> <in.json> ...
 
 Each input is a single-board manifest as tools/ota-manifest.sh writes it. Every
-board keeps its version and hashes; `url` is rewritten to the release base this
+board keeps its version and hashes; the URLs are rewritten to the release base this
 run publishes under, so a manifest left in another target's build directory from
 an earlier version cannot point an update at the wrong tag.
 
@@ -34,6 +34,8 @@ def main():
             model = board.split("-", 1)[0]
             entry = dict(entry)
             entry["url"] = "%s/espix-%s-ota.bin" % (base, model)
+            if "files" in entry:
+                entry["files"] = "%s/espix-%s-files.txt" % (base, model)
             boards[board] = entry
 
     if not boards:

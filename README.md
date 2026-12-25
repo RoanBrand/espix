@@ -238,7 +238,8 @@ is on the device.
 
 The kernel is a file, not a slot: `upgrade` writes it to `/boot` and the loader
 installs it on the next reboot. If it does not confirm itself, the bootloader
-falls back to the loader, which restores the previous one.
+falls back to the loader, which restores the previous one. A release's programs
+and libraries follow with a second `upgrade`, once its kernel runs.
 
 From the device:
 
@@ -246,7 +247,7 @@ From the device:
     upgrade --check          # is there a newer release? (exit 100 means yes)
     sudo upgrade             # check, ask, then install
     sudo upgrade -y          # ...without asking
-    sudo upgrade --file /mnt/sda1/espix.bin   # install from a file
+    sudo upgrade --file /tmp/espix.bin   # install from a file on /
     sudo upgrade <url>       # install from a URL
 
 From the development machine, with no cable at all:
@@ -261,7 +262,7 @@ queueing it.
 The update source is `ota.url` in `/etc/espix.conf`, defaulting to espix's GitHub
 release page. A release publishes `espix-ota.json` (the manifest,
 `tools/ota-manifest.sh`, with every target's entry merged by `tools/ota-merge.py`)
-and the `espix-<model>-*` images (`s3`, `s31`). See [docs/OTA.md](docs/OTA.md).
+and the `espix-<model>-*` images and files (`s3`, `s31`). See [docs/OTA.md](docs/OTA.md).
 
 **After changing ESP-IDF versions, clean twice.** `idf.py fullclean` covers the
 firmware, but each project under `apps/` is a *separate* IDF project with its

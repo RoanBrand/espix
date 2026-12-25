@@ -98,8 +98,7 @@ static esp_err_t fetch_event(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-/* The file's SHA-256 as 64 lowercase hex characters. */
-static bool sha256_of(const char *path, char out[65])
+bool espix_net_sha256_file(const char *path, size_t max, char out[65])
 {
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
@@ -120,10 +119,13 @@ static bool sha256_of(const char *path, char out[65])
         return false;
     }
 
-    bool ok  = true;
-    size_t n = 0;
-    while (ok && (n = fread(buf, 1, HASH_CHUNK, f)) > 0) {
+    bool   ok   = true;
+    size_t left = (max > 0) ? max : SIZE_MAX;
+    size_t n;
+    while (ok && left > 0 &&
+           (n = fread(buf, 1, left < HASH_CHUNK ? left : HASH_CHUNK, f)) > 0) {
         ok = (psa_hash_update(&op, buf, n) == PSA_SUCCESS);
+        left -= n;
     }
     if (ferror(f)) {
         ok = false;
@@ -148,6 +150,14 @@ espix_fetch_status_t espix_net_fetch(const char *url, const char *path,
                                      const char *expect_sha256,
                                      espix_fetch_progress_fn progress, void *ctx,
                                      espix_fetch_info_t *info)
+{
+    return espix_net_fetch_range(url, 0, 0, path, expect_sha256, progress, ctx, info);
+}
+
+espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_t length,
+                                           const char *path, const char *expect_sha256,
+                                           espix_fetch_progress_fn progress, void *ctx,
+                                           espix_fetch_info_t *info)
 {
     espix_fetch_info_t local = { 0 };
     if (info == NULL) {
@@ -223,6 +233,13 @@ espix_fetch_status_t espix_net_fetch(const char *url, const char *path,
         return ESPIX_FETCH_NO_NET;
     }
 
+    if (length > 0) {
+        char range[48];
+        snprintf(range, sizeof(range), "bytes=%u-%u", (unsigned)offset,
+                 (unsigned)(offset + length - 1));
+        esp_http_client_set_header(c, "Range", range);
+    }
+
     const esp_err_t err = esp_http_client_perform(c);
     info->http_status   = esp_http_client_get_status_code(c);
     esp_http_client_cleanup(c);
@@ -242,14 +259,16 @@ espix_fetch_status_t espix_net_fetch(const char *url, const char *path,
         remove(part);
         return ESPIX_FETCH_IO;
     }
-    if (err != ESP_OK || info->http_status != 200 || sink.done == 0) {
+    /* 206 is the range; a server that ignores ranges answers 200 with everything. */
+    if (err != ESP_OK || info->http_status != (length > 0 ? 206 : 200) ||
+        sink.done == 0 || (length > 0 && sink.done != length)) {
         remove(part);
         return ESPIX_FETCH_NO_NET;
     }
 
     if (expect_sha256 != NULL && expect_sha256[0] != 0) {
         char actual[65];
-        if (!sha256_of(part, actual)) {
+        if (!espix_net_sha256_file(part, 0, actual)) {
             remove(part);
             return ESPIX_FETCH_IO;
         }
