@@ -8,6 +8,7 @@ idf_component_register(
         "."
     PRIV_REQUIRES
         libsmb2
+        espix_auth
         espix_fs
         espix_kernel
         espix_net

@@ -1,0 +1,20 @@
+The reply counted the padding after its encryption context as data: impacket refuses 3.1.1 over it.
+
+diff --git a/lib/smb2-cmd-negotiate.c b/lib/smb2-cmd-negotiate.c
+index 794cf4e..17d0827 100644
+--- a/lib/smb2-cmd-negotiate.c
++++ b/lib/smb2-cmd-negotiate.c
+@@ -109,7 +109,12 @@ smb2_encode_encryption_context(struct smb2_context *smb2, struct smb2_pdu *pdu,
+                 ciphers[n++] = SMB2_ENCRYPTION_AES_128_CCM;
+         }
+ 
+-        data_len = PAD_TO_64BIT(2 + 2 * n);
++        /* Samba wants no padding after a request's context, so there it is
++         * counted as data. A reply must give the exact length. */
++        data_len = 2 + 2 * n;
++        if (!reply) {
++                data_len = PAD_TO_64BIT(data_len);
++        }
+         len = 8 + data_len;
+         len = PAD_TO_64BIT(len);
+         buf = malloc(len);

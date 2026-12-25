@@ -1,0 +1,27 @@
+A server that encodes FileInternalInformation and FileEaInformation: Linux asks for the first (its inode)
+whenever it opens a file, and Windows for both to answer GetFileInformationByHandle.
+
+diff --git a/lib/smb2-cmd-query-info.c b/lib/smb2-cmd-query-info.c
+index a683064..143d3ae 100644
+--- a/lib/smb2-cmd-query-info.c
++++ b/lib/smb2-cmd-query-info.c
+@@ -209,11 +209,19 @@ smb2_encode_query_info_reply(struct smb2_context *smb2,
+                         case SMB2_FILE_COMPRESSION_INFORMATION:
+                                 break;
+                         case SMB2_FILE_EA_INFORMATION:
++                                smb2_set_uint32(iov, 0,
++                                        *(const uint32_t *)rep->output_buffer);
++                                created_output_buffer_length = 4;
+                                 break;
+                         case SMB2_FILE_FULL_EA_INFORMATION:
+                                 break;
+                         case SMB2_FILE_ID_INFORMATION:
+                                 break;
++                        case SMB2_FILE_INTERNAL_INFORMATION:
++                                smb2_set_uint64(iov, 0,
++                                        *(const uint64_t *)rep->output_buffer);
++                                created_output_buffer_length = 8;
++                                break;
+                         case SMB2_FILE_MODE_INFORMATION:
+                                 break;
+                         case SMB2_FILE_NETWORK_OPEN_INFORMATION:

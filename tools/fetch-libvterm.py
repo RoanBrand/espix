@@ -3,7 +3,7 @@
 Fetch libvterm's release tarball, pinned by sha256, into the gitignored external/libvterm.
 
 Upstream is bzr on launchpad and releases tarballs, so this pins a tarball hash where
-fetch-libsmb2.py pins a commit. The tarball already ships the generated encoding tables
+fetch-git.py pins a commit. The tarball already ships the generated encoding tables
 (src/encoding/*.inc), so there is no perl step. components/libvterm builds the tree.
 
 Then applies espix's patches to it (tools/libvterm-*.patch, each a plain diff that could go

@@ -35,18 +35,6 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # One lock per target, so a build for one chip leaves the other's pins alone.
 idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock.${IDF_TARGET}")
 
-# Fetch libsmb2 (tools/fetch-libsmb2.py) for components/libsmb2, which registers
-# its sources itself: upstream's ESP glue predates IDF 5 and does not build.
-# Not in EXTRA_COMPONENT_DIRS, unlike esp_lwext4, because what is registered is
-# a component of ours that builds a fetched tree, not the fetched tree itself.
-execute_process(
-    COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-libsmb2.py"
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    RESULT_VARIABLE espix_libsmb2_fetch_result)
-if(NOT espix_libsmb2_fetch_result EQUAL 0)
-    message(FATAL_ERROR "tools/fetch-libsmb2.py failed; see the message above")
-endif()
-
 # An upstream tree at a commit, in external/, for the component of the same name to build.
 function(espix_fetch name repo commit)
     execute_process(
@@ -55,10 +43,15 @@ function(espix_fetch name repo commit)
     if(NOT result EQUAL 0)
         message(FATAL_ERROR "tools/fetch-git.py ${name} failed; see the message above")
     endif()
+    file(GLOB patches CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/components/${name}/patches/*.patch")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-git.py" ${patches})
 endfunction()
 
 espix_fetch(monocypher https://github.com/LoupVaillant/Monocypher.git
             ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f)   # 4.0.3
+espix_fetch(libsmb2 https://github.com/sahlberg/libsmb2.git
+            994bc153788935882a3079ca2dfc355312d37aba)   # master of 2026-12-23: 7.0.0, and the server's guests
 
 # Fetch libvterm (tools/fetch-libvterm.py) for components/libvterm: the desktop terminal's emulator.
 execute_process(

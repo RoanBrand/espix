@@ -1,0 +1,22 @@
+Windows 10 drops an SMB 3.0.x session whose final SESSION_SETUP reply is not signed. Samba signs it too.
+
+diff --git a/lib/libsmb2.c b/lib/libsmb2.c
+index a17af08..0b54375 100644
+--- a/lib/libsmb2.c
++++ b/lib/libsmb2.c
+@@ -6054,10 +6054,11 @@ reply:
+                         pdu->header.status = SMB2_STATUS_MORE_PROCESSING_REQUIRED;
+                 }
+                 else {
+-                        /* 3.1.1 always signs the final response of an
+-                         * authenticated session, so the client can check
+-                         * the preauth integrity hash (MS-SMB2 3.3.5.5.3) */
+-                        if (smb2->dialect == SMB2_VERSION_0311 &&
++                        /* SMB 3 always signs the final response of an
++                         * authenticated session; with 3.1.1 it is how the
++                         * client checks the preauth integrity hash
++                         * (MS-SMB2 3.3.5.5.3) */
++                        if (smb2->dialect >= SMB2_VERSION_0300 &&
+                             smb2->session_key_size &&
+                             !(rep.session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
+                                                    SMB2_SESSION_FLAG_IS_NULL))) {

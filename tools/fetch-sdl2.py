@@ -13,7 +13,7 @@ What is not patched in: the port itself. SDL_config_espix.h and the espix video
 and audio backends live in user/sdl2/ and are compiled against this tree, so a
 new release is a version bump here rather than a rebase of a forked source.
 
-Pinned by release tag and checked by sha256, as fetch-libsmb2.py pins a commit:
+Pinned by release tag and checked by sha256, as fetch-git.py pins a commit:
 a tarball can be replaced, and a checksum is what notices.
 """
 

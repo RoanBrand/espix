@@ -29,6 +29,7 @@ Checked against ESP-IDF v6.1.1 and the esp-15.2.0_20251204 toolchains.
 - [App loading](#app-loading-elf_loader-210)
 - [LittleFS](#littlefs-joltwallet)
 - [ext4](#ext4-lwext4)
+- [SMB](#smb-libsmb2)
 - [LVGL](#lvgl-960)
 - [Toolchain](#toolchain)
 
@@ -769,6 +770,24 @@ after the last entry that could be read. `ext4_dir_entry_next()` is kept over it
 `test_fs_test_tools` and `ci/scripts/fs-roundtrip.sh` when the build directory's
 path is long. Run the round trip with a relative build directory.
 **Upstream:** not reported.
+
+## SMB (libsmb2)
+
+From the server half of [libsmb2](https://github.com/sahlberg/libsmb2), checked
+at 994bc15 (7.0.0). `components/libsmb2/patches/` has a small patch for each, none
+of them particular to espix, and `tools/fetch-git.py` applies them.
+
+- **Two information classes a server cannot answer.** It has no encoder for
+  FileInternalInformation and FileEaInformation, and sends the reply empty. The
+  Linux client asks for the first at every open, Windows for the second.
+- **Guests who sign the mechanism list are refused.** With `allow_anonymous`, a
+  client that sends a mechListMIC, as Windows and pyspnego do, has it checked
+  against a session key that a guest does not have.
+- **The last session setup of SMB 3.0 and 3.0.2 is not signed**, only 3.1.1's.
+  Windows 10 drops the session.
+- **The encryption context of a 3.1.1 reply gives the wrong length**: 8, with the
+  padding counted, where it is 4. impacket refuses it. In a request the padding is
+  counted on purpose, for Samba.
 
 ## LVGL (9.6.0)
 

@@ -321,9 +321,12 @@ picolibc stays the kernel's libc.
 - **NFS**: handles as (offset, length) into a path pool (~72 KB for 2,000 paths,
   against 264 KB now), NLM locking into the kernel's own locks, more than one
   request at a time, then NFSv4 (weeks: COMPOUND, a pseudo-filesystem, leases).
+- **SMB logins for every account**: Samba's `smbpasswd`, whose file holds each
+  user's NT hash, which libsmb2 takes in place of a password. `/etc/smb.conf`
+  then has no password in it, and SMB could be on by default without guests.
 - **SMB**: named streams, so macOS stops writing `._` files; CHANGE_NOTIFY;
   locks in the kernel's table (`espix_fs_lock()`), where every one is granted
-  today; NT ACLs from espix's owners and modes; SMB 3.1.1.
+  today; NT ACLs from espix's owners and modes; encryption.
 
 ## Audio
 

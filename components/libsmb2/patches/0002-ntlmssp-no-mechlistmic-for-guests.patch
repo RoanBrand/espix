@@ -1,0 +1,20 @@
+A server with allow_anonymous refused every guest whose client signs the SPNEGO mechanism list, as
+pyspnego and Windows do: it checked the MIC against a session key a guest does not have.
+
+diff --git a/lib/ntlmssp.c b/lib/ntlmssp.c
+index d487563..b64810f 100644
+--- a/lib/ntlmssp.c
++++ b/lib/ntlmssp.c
+@@ -1266,9 +1266,10 @@ ntlmssp_generate_blob(struct smb2_server *server, struct smb2_context *smb2, tim
+                                 /*
+                                  * RFC 4178: the MICs are mandatory when we chose NTLMSSP over
+                                  * the initiator's preferred mech, and an acceptor that gets one
+-                                 * must check it and send its own.
++                                 * must check it and send its own. A guest or anonymous
++                                 * session has no key to do either with.
+                                  */
+-                                if (auth_data->is_authenticated &&
++                                if (auth_data->is_authenticated && !auth_data->session_flags &&
+                                     (mic_len || auth_data->counter_proposed)) {
+                                         if (auth_data->mech_types == NULL || mic_len != 16) {
+                                                 smb2_set_error(smb2, "NTLMSSP: no usable SPNEGO "
