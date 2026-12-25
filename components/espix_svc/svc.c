@@ -52,6 +52,12 @@
 
 typedef enum { JOB_NONE, JOB_START, JOB_STOP, JOB_RESTART } job_t;
 
+/* A line of output, until its end comes. */
+typedef struct {
+    size_t n;
+    char   text[160];
+} line_t;
+
 typedef struct unit {
     struct unit      *next;
     char              name[ESPIX_SVC_NAME_MAX];
@@ -82,8 +88,7 @@ typedef struct unit {
     uint32_t          limit_n;
 
     espix_session_t  *session;
-    char              out[160];         /* a line one of the kernel's commands has not ended yet */
-    size_t            out_n;
+    line_t            out;              /* what one of the kernel's commands prints */
 } unit_t;
 
 static unit_t           *s_units;       /* in order of name */
@@ -97,41 +102,58 @@ static volatile bool     s_online;      /* an interface has had an address */
 
 /* ---------------------------------------------------------------- output --- */
 
-static int log_write(void *cookie, const char *buf, int len)
+/* Output comes in pieces, down to a letter at a time: a line of it is logged once it is whole. */
+static void line_add(line_t *l, const char *tag, const char *data, size_t len)
 {
-    const espix_session_t *const s = cookie;
-    for (const char *p = buf, *const end = buf + len; p < end; ) {
-        const char *const nl = memchr(p, '\n', (size_t)(end - p));
-        const char *const e  = (nl != NULL) ? nl : end;
-        if (e > p) {
-            espix_klog(ESPIX_KLOG_INFO, s->name, "%.*s", (int)(e - p), p);
+    for (size_t i = 0; i < len; i++) {
+        if (data[i] != '\n') {
+            l->text[l->n++] = data[i];
         }
-        p = e + 1;
+        if (l->n > 0 && (data[i] == '\n' || l->n == sizeof(l->text))) {
+            espix_klog(ESPIX_KLOG_INFO, tag, "%.*s", (int)l->n, l->text);
+            l->n = 0;
+        }
     }
-    return len;
 }
 
-/* A kernel command's output comes in pieces: a line of it is logged once it is whole. */
 static int command_write(espix_session_t *s, const char *data, size_t len)
 {
     unit_t *const u = s->transport;
-    for (size_t i = 0; i < len; i++) {
-        if (data[i] != '\n') {
-            u->out[u->out_n++] = data[i];
-        }
-        if (u->out_n > 0 && (data[i] == '\n' || u->out_n == sizeof(u->out))) {
-            (void)log_write(s, u->out, (int)u->out_n);
-            u->out_n = 0;
-        }
-    }
+    line_add(&u->out, s->name, data, len);
     return (int)len;
+}
+
+/* A program's stdout or stderr. */
+typedef struct {
+    line_t      line;
+    const char *tag;
+} log_t;
+
+static int log_write(void *cookie, const char *data, int len)
+{
+    log_t *const g = cookie;
+    line_add(&g->line, g->tag, data, (size_t)len);
+    return len;
+}
+
+static int log_close(void *cookie)
+{
+    log_t *const g = cookie;
+    line_add(&g->line, g->tag, "\n", 1);
+    free(g);
+    return 0;
 }
 
 static FILE *log_open(espix_session_t *s, espix_stream_t which)
 {
-    FILE *const f = (which == ESPIX_STREAM_IN) ? NULL : funopen(s, NULL, log_write, NULL, NULL);
-    if (f != NULL) {
-        setvbuf(f, NULL, _IOLBF, 128);
+    log_t *const g = (which == ESPIX_STREAM_IN) ? NULL : svc_calloc(sizeof(*g));
+    if (g == NULL) {
+        return NULL;
+    }
+    g->tag = s->name;
+    FILE *const f = funopen(g, NULL, log_write, NULL, log_close);
+    if (f == NULL) {
+        free(g);
     }
     return f;
 }
@@ -192,6 +214,50 @@ static int command_main(void *arg)
     return code;
 }
 
+/* A uid for a DynamicUser= unit, of the range systemd takes them from: its name's own, or the next one free. */
+static uint16_t dynamic_uid(const unit_t *u)
+{
+    enum { FIRST = 61184, COUNT = 65519 - FIRST + 1 };
+    uint32_t h = 2166136261u;
+    for (const char *p = u->name; *p != '\0'; p++) {
+        h = (h ^ (uint8_t)*p) * 16777619u;
+    }
+    for (;; h++) {
+        const uint16_t uid = (uint16_t)(FIRST + h % COUNT);
+        const unit_t  *o   = s_units;
+        while (o != NULL && (o == u || !is_active(o) || o->session == NULL || o->session->uid != uid)) {
+            o = o->next;
+        }
+        if (o == NULL) {
+            return uid;
+        }
+    }
+}
+
+/* StateDirectory=: a place of the unit's own in /var/lib, which $STATE_DIRECTORY names. */
+static esp_err_t state_ready(const unit_t *u, espix_session_t *s)
+{
+    char        all[ESPIX_PATH_MAX] = "", path[ESPIX_PATH_MAX] = "/var/lib/";
+    const size_t root = strlen(path);
+    const char *names = u->conf.state;
+
+    (void)mkdir("/var", 0755);
+    (void)mkdir("/var/lib", 0755);
+    while (unit_word(&names, path + root, sizeof(path) - root)) {
+        struct stat st;
+        if (strchr(path + root, '/') != NULL || path[root] == '.' ||
+            (mkdir(path, 0755) != 0 && errno != EEXIST) || stat(path, &st) != 0 ||
+            ((st.st_uid != s->uid || st.st_gid != s->gid) && espix_fs_chown(path, s->uid, s->gid) != ESP_OK)) {
+            espix_klog(ESPIX_KLOG_ERROR, TAG, "%s: cannot make %s", u->name, path);
+            return ESP_FAIL;
+        }
+        strlcat(all, (all[0] != '\0') ? ":" : "", sizeof(all));
+        strlcat(all, path, sizeof(all));
+    }
+    (void)espix_env_set(s, "STATE_DIRECTORY", all, true);
+    return ESP_OK;
+}
+
 /* Who the unit runs as, where, and with which environment: read at each start. */
 static esp_err_t session_ready(unit_t *u)
 {
@@ -209,16 +275,22 @@ static esp_err_t session_ready(unit_t *u)
     s->transport   = u;
     strlcpy(s->cwd, (c->dir != NULL) ? c->dir : "/", sizeof(s->cwd));
     strlcpy(s->user, "root", sizeof(s->user));
-    if (c->user != NULL) {
+    if (c->user != NULL || c->dynamic) {
         espix_user_t who;
-        if (espix_auth_lookup(c->user, &who) != ESP_OK) {
+        strlcpy(s->user, (c->user != NULL) ? c->user : u->name, sizeof(s->user));
+        if (c->user == NULL) {
+            s->user[strcspn(s->user, ".")] = '\0';
+        }
+        if (espix_auth_lookup(s->user, &who) == ESP_OK) {
+            strlcpy(s->home, who.home, sizeof(s->home));
+            s->uid = who.uid;
+            s->gid = who.gid;
+        } else if (c->dynamic) {
+            s->uid = s->gid = dynamic_uid(u);
+        } else {
             espix_klog(ESPIX_KLOG_ERROR, TAG, "%s: no user %s", u->name, c->user);
             return ESP_ERR_NOT_FOUND;
         }
-        strlcpy(s->user, who.name, sizeof(s->user));
-        strlcpy(s->home, who.home, sizeof(s->home));
-        s->uid = who.uid;
-        s->gid = who.gid;
     }
     s->ngroups = (uint8_t)espix_auth_groups(s->user, s->groups, ESPIX_NGROUPS_MAX);
     if (c->group != NULL && !espix_auth_group_id(c->group, &s->gid)) {
@@ -236,7 +308,7 @@ static esp_err_t session_ready(unit_t *u)
         (void)espix_env_set(s, line, eq + 1, true);
         e += len + (e[len] == '\n');
     }
-    return ESP_OK;
+    return (c->state != NULL) ? state_ready(u, s) : ESP_OK;
 }
 
 static esp_err_t run(unit_t *u, const char *line, espix_pid_t *pid)

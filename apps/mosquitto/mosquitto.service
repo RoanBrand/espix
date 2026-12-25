@@ -5,7 +5,8 @@ After=network-online.target
 
 [Service]
 ExecStart=/bin/mosquitto -c /etc/mosquitto.conf
-User=mosquitto
+DynamicUser=yes
+StateDirectory=mosquitto
 Restart=on-failure
 
 [Install]

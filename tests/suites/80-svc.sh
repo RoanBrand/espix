@@ -76,6 +76,9 @@ service t-who   "Type=oneshot" "User=$ESPIX_USER" "WorkingDirectory=/etc" 'Envir
     "ExecStart=/bin/id" "ExecStart=/bin/pwd" "ExecStart=$APP env get T_ONE" \
     "ExecStart=$APP env get T_TWO" "ExecStart=$APP env get HOME"
 service t-nouser "Type=oneshot" "User=nobodyhere" "ExecStart=/bin/true"
+service t-dyn   "Type=oneshot" "DynamicUser=yes" "StateDirectory=t-dyn" "ExecStart=$APP id" "ExecStart=/bin/env" \
+    "ExecStart=/bin/touch /var/lib/t-dyn/mine" "ExecStart=/bin/ls -l /var/lib/t-dyn" "ExecStart=$APP may /etc/passwd"
+service t-both  "Type=oneshot" "ExecStart=$APP both"
 service t-family "Type=oneshot" "ExecStart=$APP orphan 60 keep"
 service t-odd   "Type=oneshot" "ExecStart=/bin/true" "ProtectSystem=strict"
 service t-nofile "ExecStart=/bin/nosuchprogram" "Restart=always"
@@ -204,6 +207,19 @@ assert_contains "and its Environment=, quotes and all" "T_ONE=a b" "$who"
 assert_contains "more than one to a line" "T_TWO=c" "$who"
 assert_contains "and the user's HOME" "HOME=/home/$ESPIX_USER" "$who"
 assert_eq "a user there is none of fails it" 1 "$(rc_of 'sudo systemctl start t-nouser')"
+
+dev_run "sudo systemctl start t-both" >/dev/null 2>&1
+assert_contains "what a program says on stderr is logged by the line" "this-is-stderr" "$(dev_run dmesg | grep 't-both: ')"
+
+assert_eq "DynamicUser= needs no account" 0 "$(rc_of 'sudo systemctl start t-dyn')"
+dyn=$(dev_run dmesg | tr -d '\r' | sed -n 's/^.* t-dyn: //p')
+uid=$(printf '%s\n' "$dyn" | sed -n 's/^uid=\([0-9]*\) .*/\1/p')
+{ [ "${uid:-0}" -ge 61184 ] && [ "$uid" -le 65519 ]; } && espix_pass "it gets a uid of systemd's range" ||
+    espix_fail "it gets a uid of systemd's range" "$uid"
+assert_contains "and nobody's rights to others' files" "f=0 r=0 w=13 x=13 now=13 then=1" "$dyn"
+assert_contains "StateDirectory= is named to it" "STATE_DIRECTORY=/var/lib/t-dyn" "$dyn"
+assert_contains "and is its own to write" " $uid $uid 0 " "$(printf '%s\n' "$dyn" | grep mine | tr -s ' ')"
+dev_run "sudo rm -r /var/lib/t-dyn" >/dev/null 2>&1
 
 # --- what is left behind -------------------------------------------------------------------
 

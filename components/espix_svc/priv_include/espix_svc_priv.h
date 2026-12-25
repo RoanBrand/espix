@@ -31,6 +31,8 @@ typedef struct {
     bool           remain;      /* RemainAfterExit= */
     char          *exec_pre, *exec_start, *exec_stop;
     char          *user, *group, *dir;
+    bool           dynamic;     /* DynamicUser= */
+    char          *state;       /* StateDirectory= */
     char          *env;         /* NAME=value lines */
     unit_restart_t restart;
     int64_t        restart_us;

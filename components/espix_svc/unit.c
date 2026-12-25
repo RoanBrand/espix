@@ -287,6 +287,8 @@ static const struct {
     { "Service", "TimeoutStopSec",        K_SPAN,     OFF(stop_us) },
     { "Service", "User",                  K_TEXT,     OFF(user) },
     { "Service", "Group",                 K_TEXT,     OFF(group) },
+    { "Service", "DynamicUser",           K_BOOL,     OFF(dynamic) },
+    { "Service", "StateDirectory",        K_NAMES,    OFF(state) },
     { "Service", "WorkingDirectory",      K_TEXT,     OFF(dir) },
     { "Service", "Environment",           K_ENV,      OFF(env) },
     { "Timer",   "OnBootSec",             K_SPAN,     OFF(on_boot_us) },
@@ -435,7 +437,8 @@ static void parse(const char *name, char *text, unit_conf_t *c)
 void unit_conf_free(unit_conf_t *c)
 {
     char *const strings[] = { c->description, c->after, c->before, c->requires, c->wants, c->exec_pre,
-                              c->exec_start, c->exec_stop, c->user, c->group, c->dir, c->env, c->timer_unit };
+                              c->exec_start, c->exec_stop, c->user, c->group, c->dir, c->state, c->env,
+                              c->timer_unit };
     for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
         free(strings[i]);
     }

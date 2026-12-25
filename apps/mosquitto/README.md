@@ -17,11 +17,13 @@ Then, on the board:
     mosquitto -c /etc/mosquitto.conf
 
 or as a service that starts at boot, with [mosquitto.service](mosquitto.service)
-copied to `/etc/systemd/system`:
+in `/etc/systemd/system`, where a rootfs image has it:
 
-    sudo useradd -r mosquitto
-    sudo systemctl daemon-reload
+    sudo systemctl daemon-reload            # only if it was copied there by hand
     sudo systemctl enable --now mosquitto
+
+The service runs as a user of its own, with nothing to set up, and may write only
+in `/var/lib/mosquitto`: that is the place for `persistence_location`.
 
 Copying the binary by hand has one trap: sftp lands it mode 0644, so after
 `sudo mv /tmp/mosquitto /bin/mosquitto` it needs `sudo chmod 755`, or the

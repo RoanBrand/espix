@@ -43,7 +43,8 @@ After=network-online.target
 
 [Service]
 ExecStart=/bin/mosquitto -c /etc/mosquitto.conf
-User=mosquitto
+DynamicUser=yes
+StateDirectory=mosquitto
 Restart=on-failure
 
 [Install]
@@ -58,12 +59,16 @@ The keys mean what they mean in
 | Section | Keys |
 |---|---|
 | `[Unit]` | `Description`, `After`, `Before`, `Requires`, `Wants`, `StartLimitIntervalSec`, `StartLimitBurst` |
-| `[Service]` | `Type` (`simple`, `exec`, `oneshot`), `ExecStartPre`, `ExecStart`, `ExecStop`, `RemainAfterExit`, `Restart`, `RestartSec`, `RestartMaxDelaySec`, `SuccessExitStatus`, `TimeoutStopSec`, `User`, `Group`, `WorkingDirectory`, `Environment` |
+| `[Service]` | `Type` (`simple`, `exec`, `oneshot`), `ExecStartPre`, `ExecStart`, `ExecStop`, `RemainAfterExit`, `Restart`, `RestartSec`, `RestartMaxDelaySec`, `SuccessExitStatus`, `TimeoutStopSec`, `User`, `Group`, `DynamicUser`, `StateDirectory`, `WorkingDirectory`, `Environment` |
 | `[Timer]` | `OnBootSec`, `OnUnitActiveSec`, `OnUnitInactiveSec`, `Unit` |
 | `[Install]` | any, which makes the unit one that can be enabled |
 
 A key espix does not have is named in the log and skipped, so a file written for
 Linux usually works as it is; `Type=notify` and `Type=forking` run as `simple`.
+
+`DynamicUser=yes` runs the service as a user of its own that no other has, with no
+account to make first; `StateDirectory=` gives it a folder in `/var/lib` that it
+may write. That is the way to run anything that needs neither root nor a login.
 
 A command is a program, or one of the kernel's by its path in `/bin`. It is not
 run by a shell: no pipes, `$VARIABLES` or `;`, though quotes and a leading `-` (its

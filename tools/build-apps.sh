@@ -62,11 +62,17 @@ manifest_dir="$(dirname "$stage_dir")/etc/apps"
 
 # An app's desktop entry (apps/<name>/<name>.desktop) goes to usr/share/applications beside
 # this stage root, where the start menu reads it, and to the user's Desktop as well when the app
-# has a `desktop-icon` file. Copied every time, as the manifest is.
+# has a `desktop-icon` file. Copied every time, as the manifest is. A daemon's unit
+# (apps/<name>/<name>.service) goes to etc/systemd/system, for `systemctl enable` to start.
 entry_dir="$(dirname "$stage_dir")/usr/share/applications"
 icon_dir="$(dirname "$stage_dir")/home/esp/Desktop"
+unit_dir="$(dirname "$stage_dir")/etc/systemd/system"
 stage_entry() {
-    rm -f "$entry_dir/$name.desktop" "$icon_dir/$name.desktop"
+    rm -f "$entry_dir/$name.desktop" "$icon_dir/$name.desktop" "$unit_dir/$name.service"
+    if [ -f "$app/$name.service" ] && [ ! -f "$app/manual" ]; then
+        mkdir -p "$unit_dir"
+        cp "$app/$name.service" "$unit_dir/"
+    fi
     [ -f "$app/$name.desktop" ] || return 0
     mkdir -p "$entry_dir"
     cp "$app/$name.desktop" "$entry_dir/"
