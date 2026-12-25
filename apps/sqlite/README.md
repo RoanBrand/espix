@@ -17,11 +17,14 @@ then, on the board, `sudo cp /tmp/sqlite3 /bin/` and `chmod 755` it.
   `fcntl()`'s ([POSIX.md](../../docs/POSIX.md)).
 - **A transaction is whole or not there**, through a `kill -9` too: the next to
   open the database rolls the journal back.
-- **No write-ahead log** (`pragma journal_mode=wal` stays `delete`). Its processes
-  share an index through `mmap()`, and espix gives each its own copy of the page.
+- **`pragma journal_mode=wal` works**, between processes too: a writer never keeps a
+  reader waiting. With `pragma synchronous=normal` a commit then waits for no sync: a
+  small one takes 30 ms on a USB stick's ext4.
+- **Keep a database that is written often on a USB stick**, not on the internal
+  flash: each commit there erases several blocks of it, and takes about 100 ms.
 - **Memory**: 830 KB of program, which the S3 loads again for each copy that runs,
   so about three at once there; the S31 shares it. Sorting and temporary tables are
   in PSRAM, not on flash.
 
-What it needed from espix: `fcntl()` locks, `getrusage()`, and `prog < file` from
-espix's own shell.
+What it needed from espix: `fcntl()` locks, mappings of a file that processes share,
+`getrusage()`, and `prog < file` from espix's own shell.

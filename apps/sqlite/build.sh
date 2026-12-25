@@ -18,9 +18,8 @@ src=("$here"/third_party/sqlite-*/)
 mkdir -p "$build"
 
 # The shell has one thread and loads no extensions; sorting and temporary tables stay off the flash.
-# No write-ahead log: its processes share an index through mmap(), where espix gives each a copy (README.md).
 opts=(-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_TEMP_STORE=2 -DSQLITE_DEFAULT_MEMSTATUS=0
-      -DSQLITE_OMIT_WAL -DSQLITE_MAX_MMAP_SIZE=0 -DHAVE_USLEEP=1 -DHAVE_LOCALTIME_R=1 -DHAVE_GMTIME_R=1)
+      -DHAVE_USLEEP=1 -DHAVE_LOCALTIME_R=1 -DHAVE_GMTIME_R=1)
 case "$target" in
     esp32s31|esp32s3) ;;
     *) echo "sqlite: no target $target (esp32s31, esp32s3)" >&2; exit 1 ;;
