@@ -347,11 +347,14 @@ esp_err_t espix_fs_remount_root(bool read_only)
     return ESP_OK;
 }
 
+static void unmount_all(int64_t deadline_us);
+
 esp_err_t espix_fs_mount_root(void)
 {
     if (s_mounted) {
         return ESP_OK;
     }
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_STORAGE, unmount_all, "storage");
 
     /*
      * Two steps, and keeping them apart is the point.
@@ -715,12 +718,16 @@ bool espix_fs_conf_get(const char *path, const char *key,
     return found;
 }
 
-size_t espix_fs_unmount_all(int64_t deadline_us)
+/*
+ * Flush and unmount every volume but the root at shutdown. The root is littlefs,
+ * which is power-loss-safe; a FAT or ext volume needs the flush, and unmounting
+ * is FatFs's only one. The shell's record of who mounted what is not updated.
+ */
+static void unmount_all(int64_t deadline_us)
 {
     (void)deadline_us;      /* an unmount either succeeds or refuses at once */
 
-    char   path[ESPIX_PATH_MAX];
-    size_t left = 0;
+    char path[ESPIX_PATH_MAX];
 
     /*
      * Index 0 every time: a successful unmount removes the entry, so the next
@@ -741,10 +748,7 @@ size_t espix_fs_unmount_all(int64_t deadline_us)
             espix_klog(ESPIX_KLOG_WARN, TAG,
                        "%s: not flushed (%s); it may need a filesystem check",
                        path, esp_err_to_name(err));
-            left++;
             break;
         }
     }
-
-    return left;
 }

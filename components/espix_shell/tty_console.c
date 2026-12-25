@@ -45,8 +45,10 @@
 #include "driver/usb_serial_jtag_vfs.h"
 #endif
 
+#include "espix_display.h"
 #include "espix_kernel.h"
 #include "espix_shell.h"
+#include "espix_shell_priv.h"
 #include "espix_task.h"
 #include "espix_tty.h"
 
@@ -851,13 +853,8 @@ static int console_write(espix_session_t *s, const char *data, size_t len)
 /* ------------------------------------------------------------------ */
 
 /*
- * Hold the FIRST prompt — and only the first — until boot has settled.
- *
- * Boot kicks off asynchronous work that narrates itself from other tasks.
- * Drawing the prompt while that is in flight means it is immediately
- * overwritten, and since the session task then blocks inside the editor with no
- * way for an outside caller to force a redraw, the prompt stays stranded until
- * the user presses Enter. Every boot, as the first thing anyone sees.
+ * Hold the FIRST prompt — and only the first — until boot has settled, so the
+ * greeting has an address to show and no boot message lands in the middle of it.
  *
  * An earlier version waited purely for the kernel log to fall silent for 300ms.
  * That releases too early, because the boot log has silent gaps of its own: WiFi
@@ -900,7 +897,8 @@ static void wait_for_boot_settled(void)
     vTaskDelay(pdMS_TO_TICKS(SETTLE_TAIL_MS));
 }
 
-esp_err_t espix_console_session_start(void)
+/* The hardware, the terminal and its editor. */
+static esp_err_t console_open(void)
 {
     ESP_RETURN_ON_ERROR(console_hw_init(), TAG, "console hw init failed");
 
@@ -1076,13 +1074,20 @@ esp_err_t espix_console_session_start(void)
                "stdio"
 #endif
               );
+    return ESP_OK;
+}
 
+static void console_task(void *arg)
+{
+    (void)arg;
+
+    const esp_err_t err = console_open();
+    if (err != ESP_OK) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "no console session: %s", esp_err_to_name(err));
+        return;
+    }
     wait_for_boot_settled();
 
-    /*
-     * The same greeting an SSH session gets, reached through the ordinary
-     * dispatch so this file needs no knowledge of what is in it.
-     */
     /*
      * A console session that ends starts another, which is what init does when
      * a login shell exits on a terminal. There is no login to return to here,
@@ -1100,6 +1105,7 @@ esp_err_t espix_console_session_start(void)
         espix_env_set_login_defaults(&s_console);
         console_input_reset();
 
+        /* The same greeting an SSH session gets, through the same command. */
         espix_shell_exec(&s_console, "motd");
         espix_shell_session_run(&s_console);
 
@@ -1109,6 +1115,18 @@ esp_err_t espix_console_session_start(void)
 
         espix_klog(ESPIX_KLOG_DEBUG, TAG, "console session ended; starting another");
     }
+}
 
-    return ESP_OK;     /* not reached */
+esp_err_t espix_console_init(void)
+{
+    static const espix_display_default_t on_screen = {
+        .start = espix_console_canvas_start,
+        .stop  = espix_console_canvas_stop,
+    };
+    espix_display_set_default(&on_screen);
+
+    /* It runs commands inline, as an SSH connection's task does. */
+    return espix_kthread_start(&(const espix_kthread_t){
+        .name = "console", .fn = console_task, .stack = 8192,
+        .priority = 1, .core = tskNO_AFFINITY }, NULL);
 }

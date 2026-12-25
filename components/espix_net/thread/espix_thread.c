@@ -156,6 +156,16 @@ bool espix_thread_is_started(void)
 
 static int cli_output(void *context, const char *format, va_list args);
 
+/*
+ * The radio is off before a restart: a CPU reset with OpenThread running leaves
+ * the next boot unable to tune PSRAM, and it spins until the LP watchdog.
+ */
+static void thread_shutdown(int64_t deadline_us)
+{
+    (void)deadline_us;
+    (void)espix_thread_stop();
+}
+
 esp_err_t espix_thread_start(void)
 {
     ctl_lock();
@@ -191,6 +201,7 @@ esp_err_t espix_thread_start(void)
         return err;
     }
     s_started = true;
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_HARDWARE, thread_shutdown, "thread");
 
     /*
      * Point the OpenThread CLI's output at espix's sessions rather than the

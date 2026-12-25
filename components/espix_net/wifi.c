@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/lock.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
@@ -29,6 +30,7 @@
 
 /* Installed as the applier at init, defined with the policy further down. */
 static void pm_apply(espix_pm_need_t need, bool active);
+static void pm_update(void);
 #include "espix_net.h"
 #include "espix_net_priv.h"
 
@@ -426,7 +428,7 @@ static void quiet_driver_logs(void)
 #endif
 }
 
-static esp_err_t driver_start(void)
+static esp_err_t driver_start_locked(void)
 {
     if (s_sta != NULL) {
         return ESP_OK;
@@ -468,8 +470,20 @@ static esp_err_t driver_start(void)
 
     /* The station owns the radio, so it owns what a request for it means. */
     espix_pm_set_applier(pm_apply);
+    pm_update();
 
     return ESP_OK;
+}
+
+/* The boot thread and any session may ask at once; the later one waits for the driver. */
+static esp_err_t driver_start(void)
+{
+    static _lock_t lock;
+
+    _lock_acquire(&lock);
+    const esp_err_t err = driver_start_locked();
+    _lock_release(&lock);
+    return err;
 }
 
 esp_err_t espix_net_wifi_start(void)

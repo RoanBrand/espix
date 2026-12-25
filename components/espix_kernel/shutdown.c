@@ -15,7 +15,7 @@
  *
  * It lives in the kernel because it is a kernel facility -- reboot(2) is not a
  * service -- and it depends on nothing above it. Each subsystem registers what
- * it has to do; espix_main.c, which already knows all of them, does the wiring.
+ * it has to do, when it starts.
  *
  * The sequence runs on a task of its own rather than the caller's, for two
  * reasons. It may be a session, the desktop's event path or a unit's task, and
@@ -71,18 +71,27 @@ esp_err_t espix_shutdown_add(espix_shutdown_phase_t phase, espix_shutdown_fn fn,
     if (fn == NULL || (unsigned)phase >= ESPIX_SHUTDOWN_PHASE_COUNT) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (s_started) {
-        /* Nothing joins a shutdown already under way: its phase may have run. */
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (s_count[phase] >= SHUTDOWN_PER_PHASE) {
-        return ESP_ERR_NO_MEM;
-    }
 
-    s_handlers[phase][s_count[phase]].fn   = fn;
-    s_handlers[phase][s_count[phase]].name = (name != NULL) ? name : "?";
-    s_count[phase]++;
-    return ESP_OK;
+    esp_err_t err = ESP_OK;
+    int       i   = 0;
+
+    portENTER_CRITICAL(&s_mux);
+    while (i < s_count[phase] && s_handlers[phase][i].fn != fn) {
+        i++;
+    }
+    if (i < s_count[phase]) {
+        /* There already. */
+    } else if (s_started) {
+        /* Nothing joins a shutdown already under way: its phase may have run. */
+        err = ESP_ERR_INVALID_STATE;
+    } else if (i >= SHUTDOWN_PER_PHASE) {
+        err = ESP_ERR_NO_MEM;
+    } else {
+        s_handlers[phase][i] = (shutdown_entry_t){ .fn = fn, .name = (name != NULL) ? name : "?" };
+        s_count[phase]++;
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return err;
 }
 
 bool espix_shutdown_started(void)

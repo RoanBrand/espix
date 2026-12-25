@@ -24,6 +24,7 @@
 #include "espix_kernel.h"
 #include "espix_net.h"
 #include "espix_net_priv.h"
+#include "espix_task.h"
 #include "espix_thread.h"
 
 #define TAG "net"
@@ -663,8 +664,59 @@ esp_err_t espix_net_set_hostname(const char *name, bool persist)
 
 /* ------------------------------------------------------------------ */
 
+/*
+ * The drivers, on a thread of their own: Wi-Fi's calibration and the Ethernet
+ * PHY's reset take a second that nothing else in the boot depends on. A failure
+ * costs that link and nothing more.
+ */
+static void interfaces_start(void *arg)
+{
+    (void)arg;
+
+    esp_err_t err = espix_net_wifi_start();
+    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "wifi start failed: %s",
+                   esp_err_to_name(err));
+    }
+
+#if CONFIG_ESPIX_USB_NCM_ENABLED
+    /* usb0 is registered whether or not anything is plugged in. */
+    err = espix_net_usb_start();
+    if (err != ESP_OK) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "usb-ncm start failed: %s",
+                   esp_err_to_name(err));
+    }
+#endif
+
+#if CONFIG_ESPIX_ETH_ENABLED
+    /* After wlan0: the route policy prefers Ethernet, and so sees Wi-Fi's state. */
+    err = espix_net_eth_start();
+    if (err != ESP_OK) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "eth start failed: %s",
+                   esp_err_to_name(err));
+    }
+#endif
+
+    /* It can only bridge interfaces that exist. */
+    (void)espix_net_bridge_apply();
+
+#if CONFIG_ESPIX_THREAD
+    /* Last: a border router wants its backbone, eth0, already registered. */
+    err = espix_thread_init();
+    if (err != ESP_OK) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "thread: %s", esp_err_to_name(err));
+    }
+#endif
+
+    espix_kernel_boot_release();
+}
+
 esp_err_t espix_net_init(void)
 {
+    if (s_inited) {
+        return ESP_OK;
+    }
+
 #if CONFIG_ESPIX_MDNS
     if (espix_net_mdns_init() != ESP_OK) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
@@ -672,12 +724,7 @@ esp_err_t espix_net_init(void)
     }
 #endif
 
-    if (s_inited) {
-        return ESP_OK;
-    }
-
-    /* esp_wifi keeps calibration and its own state here; this is what finally
-     * puts the nvs partition we reserved to use. */
+    /* esp_wifi keeps its calibration and its own state here. */
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "nvs unusable, erasing");
@@ -707,57 +754,14 @@ esp_err_t espix_net_init(void)
 
     s_inited = true;
 
-    /* Never blocks: if there is no config, or the AP is unreachable, the shell
-     * still has to come up. */
-    err = espix_net_wifi_start();
-    if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "wifi start failed: %s",
-                   esp_err_to_name(err));
-    }
-
-#if CONFIG_ESPIX_USB_NCM_ENABLED
-    /*
-     * Same bargain as WiFi: usb0 is registered whether or not anything is
-     * plugged in, and a failure here costs the USB link rather than the boot.
-     * A board with no cable in the OTG socket is the common case, not an error.
-     */
-    err = espix_net_usb_start();
+    /* Core 0, where the drivers' interrupts stay; internal, as NVS writes flash. */
+    espix_kernel_boot_hold();
+    err = espix_kthread_start(&(const espix_kthread_t){
+        .name = "net:start", .fn = interfaces_start, .stack = 6144,
+        .priority = 5, .core = 0, .internal_stack = true }, NULL);
     if (err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "usb-ncm start failed: %s",
-                   esp_err_to_name(err));
+        interfaces_start(NULL);
     }
-#endif
-
-#if CONFIG_ESPIX_ETH_ENABLED
-    /*
-     * Last, so eth0 is registered after wlan0: the route policy prefers
-     * Ethernet, and starting it after WiFi means it can see WiFi's state.
-     */
-    err = espix_net_eth_start();
-    if (err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "eth start failed: %s",
-                   esp_err_to_name(err));
-    }
-#endif
-
-    /*
-     * After every interface, because it can only bridge ones that exist; the
-     * configuration decided which of them were created as ports.
-     */
-    (void)espix_net_bridge_apply();
-
-#if CONFIG_ESPIX_THREAD
-    /*
-     * Last of all: OpenThread wants esp_netif and the event loop up, and a
-     * border router wants its backbone (eth0) already registered. Not fatal --
-     * a board with no Thread configured simply never gets here.
-     */
-    const esp_err_t thread_err = espix_thread_init();
-    if (thread_err != ESP_OK) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "thread: %s", esp_err_to_name(thread_err));
-    }
-#endif
-
     return ESP_OK;
 }
 

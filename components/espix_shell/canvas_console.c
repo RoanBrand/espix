@@ -31,6 +31,7 @@
 #include "espix_kernel.h"
 #include "espix_task.h"
 #include "espix_shell.h"
+#include "espix_shell_priv.h"
 #include "espix_term.h"
 #include "espix_vt.h"
 

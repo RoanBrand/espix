@@ -86,7 +86,7 @@ menu "espix processes"
         range 1 10
         default 3
         help
-            Above the console session, which runs on main_task at priority 1,
+            Above the serial console's shell, which runs at priority 1,
             so a newly created app preempts the shell that started it. proc_task
             waits on the process lock at entry because of that; see the comment
             there before changing this.

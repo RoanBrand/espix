@@ -272,6 +272,9 @@ bool espix_kernel_boot_settled_wait(uint32_t timeout_ms)
 
     for (;;) {
         if (espix_kernel_boot_pending() == 0) {
+            if (s_boot_done != NULL) {
+                (void)xSemaphoreGive(s_boot_done);     /* passed on to the next waiter */
+            }
             return true;
         }
 
@@ -322,4 +325,5 @@ void espix_kernel_early_init(void)
      * call in the tree blocks on the UART from here on. */
     espix_klog_start_flusher();
     espix_reaper_start();
+    espix_heapcheck_start();
 }

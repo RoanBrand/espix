@@ -84,12 +84,10 @@ typedef struct {
 } espix_ifinfo_t;
 
 /*
- * Brings up NVS, the event loop, esp_netif and the interface table, resolves
- * the hostname, and starts WiFi if /etc/wifi.conf names a network.
- *
- * Returns as soon as the bring-up is *started*: association and DHCP happen on
- * the event loop. A missing config or an unreachable AP must never delay the
- * shell, so this never blocks on the network.
+ * Brings up NVS, the event loop, esp_netif and the interface table, and resolves
+ * the hostname: sockets work once this returns. The interfaces come up after it,
+ * on a thread of their own, and a call that needs the Wi-Fi driver waits for it.
+ * That thread holds the boot barrier until it is done.
  */
 esp_err_t espix_net_init(void);
 

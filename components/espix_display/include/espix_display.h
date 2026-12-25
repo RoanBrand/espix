@@ -609,9 +609,8 @@ bool        espix_display_owns(const espix_screen_t *screen);
 
 /*
  * What a viewer gets when nothing else owns the screen -- the on-screen
- * console. Registered by main, which is the only place that knows both the
- * display and the shell, and started only while a viewer is attached, so a
- * headless board pays for none of it.
+ * console, which espix_shell registers. Started only while a viewer is
+ * attached, so a headless board pays for none of it.
  */
 typedef struct {
     esp_err_t (*start)(void);   /* claim the screen and begin drawing */

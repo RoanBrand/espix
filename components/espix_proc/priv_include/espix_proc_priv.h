@@ -322,9 +322,6 @@ typedef struct {
     int               wake_fd;
     int               in_select;      /* atomic */
 
-    bool              was_kthread;      /* a KTHREAD that became a login's
-                                           shell, and is one again after */
-
     /*
      * The interval timer behind alarm() and setitimer(), and so the only source
      * of SIGALRM. One per process, as POSIX allows, created on first use and

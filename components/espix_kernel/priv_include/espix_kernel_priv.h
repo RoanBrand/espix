@@ -12,6 +12,9 @@ void espix_klog_install_esp_log_hook(void);
 /* The task espix_task_end() hands a task to. */
 void espix_reaper_start(void);
 
+/* CONFIG_ESPIX_HEAP_CHECK_MS's thread; nothing when that is 0. */
+void espix_heapcheck_start(void);
+
 #ifdef __cplusplus
 }
 #endif

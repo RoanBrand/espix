@@ -7,7 +7,6 @@ set(espix_main_requires
     espix_proc
     espix_shell
     espix_cmds
-    espix_display
     espix_net
     espix_usb
     espix_auth
@@ -16,10 +15,11 @@ set(espix_main_requires
     espix_svc
 )
 
-# espix_main.c overrides esp_trace_get_user_params() to name the esp_sysview
-# encoder; that header only exists when the build has an external trace library,
-# so require the component only then.
+set(espix_main_srcs "espix_main.c")
+
+# esp_trace's header exists only when the build has an external trace library.
 if(CONFIG_ESP_TRACE_LIB_EXTERNAL)
+    list(APPEND espix_main_srcs "trace.c")
     list(APPEND espix_main_requires esp_trace)
 endif()
 
@@ -30,9 +30,11 @@ list(APPEND espix_main_requires espix_i2s)
 
 idf_component_register(
     SRCS
-        "espix_main.c"
+        ${espix_main_srcs}
     INCLUDE_DIRS
         "."
     REQUIRES
         ${espix_main_requires}
+    # Or the linker drops trace.c, whose one function IDF has a weak copy of.
+    WHOLE_ARCHIVE
 )

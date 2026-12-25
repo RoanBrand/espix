@@ -10,6 +10,8 @@ idf_component_register(
         "canvas_console.c"
     INCLUDE_DIRS
         "include"
+    PRIV_INCLUDE_DIRS
+        "priv_include"
     REQUIRES
         esp_common
         espix_kernel

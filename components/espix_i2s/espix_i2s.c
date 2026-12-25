@@ -414,14 +414,10 @@ static const espix_audio_source_ops_t s_es8311_source = {
     .stop      = source_stop,
 };
 
-esp_err_t espix_i2s_sink_register(void)
+esp_err_t espix_i2s_init(void)
 {
-    return espix_audio_sink_register(&s_es8311_sink);
-}
-
-esp_err_t espix_i2s_source_register(void)
-{
-    return espix_audio_source_register(&s_es8311_source);
+    const esp_err_t err = espix_audio_sink_register(&s_es8311_sink);
+    return (err != ESP_OK) ? err : espix_audio_source_register(&s_es8311_source);
 }
 
 #endif /* CONFIG_ESPIX_I2S */

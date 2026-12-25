@@ -121,9 +121,6 @@ typedef struct {
 
 void espix_kthread_set_ops(const espix_kthread_ops_t *ops);
 
-/* CONFIG_ESPIX_HEAP_CHECK_MS's thread; nothing when that is 0. */
-void espix_heapcheck_start(void);
-
 #ifdef __cplusplus
 }
 #endif

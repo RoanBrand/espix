@@ -50,7 +50,7 @@ static void print_reach(espix_session_t *s, uint16_t port)
     if (reachable_addr(addr, sizeof(addr))) {
         espix_printf(s, "vnc: point a VNC client at %s:%u\n", addr, (unsigned)port);
     } else {
-        espix_printf(s, "vnc: no address yet -- bring wlan0 up, then connect\n");
+        espix_printf(s, "vnc: no address yet; 'vnc' shows it once there is one\n");
     }
 }
 

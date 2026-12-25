@@ -539,10 +539,11 @@ static void stamp_task(void *arg)
     vTaskDelete(NULL);
 }
 
-void espix_fs_stamp_missing(void)
+esp_err_t espix_fs_stamp_missing(void)
 {
     /* Low priority, and an internal stack: it reads and writes flash. */
-    (void)xTaskCreate(stamp_task, "fs:stamp", 6144, NULL, 1, NULL);
+    return (xTaskCreate(stamp_task, "fs:stamp", 6144, NULL, 1, NULL) == pdPASS) ? ESP_OK
+                                                                                : ESP_ERR_NO_MEM;
 }
 
 esp_err_t espix_fs_ensure_mode(const char *abs_path, mode_t mode)

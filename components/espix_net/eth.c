@@ -218,6 +218,7 @@ esp_err_t espix_net_eth_start(void)
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
     phy_config.phy_addr       = CONFIG_ESPIX_ETH_PHY_ADDR;
     phy_config.reset_gpio_num = CONFIG_ESPIX_ETH_PHY_RST_GPIO;
+    phy_config.autonego_timeout_ms = 0;     /* the link timer below sees it finish */
 
     eth_esp32_emac_config_t emac = ETH_ESP32_EMAC_DEFAULT_CONFIG();
     emac.smi_gpio.mdc_num  = CONFIG_ESPIX_ETH_MDC_GPIO;
@@ -252,7 +253,8 @@ esp_err_t espix_net_eth_start(void)
         return ESP_FAIL;
     }
 
-    const esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
+    esp_eth_config_t config = ETH_DEFAULT_CONFIG(mac, phy);
+    config.check_link_period_ms = 500;
     esp_err_t err = esp_eth_driver_install(&config, &s_handle);
     if (err != ESP_OK) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "driver install: %s", esp_err_to_name(err));

@@ -34,8 +34,13 @@ espix_ota        A/B updates: slots, the passive-slot write, the manifest
     ↑
 espix_cmds       the actual commands
     ↑
-  main           app_main = the init sequence, nothing else
+  main           app_main = a table of what starts, in order
 ```
+
+Each component has one start function, and registers what it has to do at
+shutdown itself (`espix_shutdown_add()`). No step waits for hardware or a network:
+Wi-Fi, Ethernet and Thread start on a thread of their own, and so does the serial
+console's shell. `app_main` ends once the image is confirmed.
 
 `espix_net` sits outside this chain, as do the components that grew on top of
 it since — SSH, USB, display and the desktop on LVGL, services — and `espix_tty`, a leaf the shell, the

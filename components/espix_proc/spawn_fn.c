@@ -146,72 +146,35 @@ esp_err_t espix_proc_adopt(espix_session_t *s, const char *name,
     }
 
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-
-    /*
-     * A kernel task that becomes a login's shell -- sshd:conn -- keeps its pid
-     * and its parent, and is a kernel task again when the login ends.
-     */
     espix_proc_slot_t *const self = espix_proc_self();
-    if (self != NULL) {
-        if (self->info.kind != ESPIX_PROC_KTHREAD || self->info.task !=
-            xTaskGetCurrentTaskHandle()) {
-            xSemaphoreGive(g_espix_proc_lock);
-            return ESP_ERR_INVALID_STATE;
-        }
-        strlcpy(self->info.name, name, sizeof(self->info.name));
-        self->was_kthread  = true;
-        self->info.kind    = ESPIX_PROC_SESSION;
-        self->info.session = s;
-        self->info.pgid    = self->info.pid;
-        self->info.sid     = self->info.pid;
-        if (out_pid != NULL) {
-            *out_pid = self->info.pid;
-        }
+    if (self == NULL || self->info.kind != ESPIX_PROC_KTHREAD ||
+        self->info.task != xTaskGetCurrentTaskHandle()) {
         xSemaphoreGive(g_espix_proc_lock);
-        return ESP_OK;
+        return ESP_ERR_INVALID_STATE;
     }
-    espix_proc_slot_t *const slot = espix_proc_alloc_slot();
-    if (slot == NULL) {
-        xSemaphoreGive(g_espix_proc_lock);
-        return ESP_ERR_NO_MEM;
-    }
-
-    strlcpy(slot->info.name, name, sizeof(slot->info.name));
-    slot->info.kind       = ESPIX_PROC_SESSION;
-    slot->info.pid        = espix_proc_next_pid();
-    slot->info.ppid       = ESPIX_PID_NONE;
-    slot->info.pgid       = slot->info.pid;
-    slot->info.sid        = slot->info.pid;
-    slot->info.session    = s;
-    slot->info.started_us = esp_timer_get_time();
-    slot->wake_fd         = -1;
-    slot->info.task       = xTaskGetCurrentTaskHandle();
-    slot->info.state      = ESPIX_PROC_RUNNING;
-
+    strlcpy(self->info.name, name, sizeof(self->info.name));
+    self->info.kind    = ESPIX_PROC_SESSION;
+    self->info.session = s;
+    self->info.pgid    = self->info.pid;
+    self->info.sid     = self->info.pid;
     if (out_pid != NULL) {
-        *out_pid = slot->info.pid;
+        *out_pid = self->info.pid;
     }
     xSemaphoreGive(g_espix_proc_lock);
     return ESP_OK;
 }
 
-void espix_proc_leave(int status)
+void espix_proc_leave(void)
 {
     espix_proc_slot_t *const slot = espix_proc_self();
 
     if (slot == NULL || slot->info.kind != ESPIX_PROC_SESSION) {
         return;
     }
-    if (slot->was_kthread) {
-        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-        slot->info.kind    = ESPIX_PROC_KTHREAD;
-        slot->info.session = NULL;
-        slot->was_kthread  = false;
-        xSemaphoreGive(g_espix_proc_lock);
-        return;
-    }
-    espix_proc_release_resources(slot);
-    espix_proc_finish(slot, ESPIX_PROC_EXITED, status);
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    slot->info.kind    = ESPIX_PROC_KTHREAD;
+    slot->info.session = NULL;
+    xSemaphoreGive(g_espix_proc_lock);
 }
 
 /* ------------------------------------------------------- espix_kthread_* --- */

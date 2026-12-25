@@ -158,7 +158,7 @@ so it can watch the VNC or audio path *while it runs*. It is a separate build:
 `profiles/sysview.conf` becomes `sdkconfig.<target>-sysview` in
 `build-<target>-sysview`; a release is the normal build and links none of it
 (the release image is byte-identical with the component declared). The encoder is
-`espressif/esp_sysview`; `main/espix_main.c` overrides
+`espressif/esp_sysview`; `main/trace.c` overrides
 `esp_trace_get_user_params()` to name it "sysview" -- Kconfig's external-library
 default is the generic "ext" -- and to select the CPU. Without that override the
 image aborts at boot in `ipc0` with `init function ... has failed (0x105)`.

@@ -44,7 +44,7 @@ CONFIG_FREERTOS_THREAD_LOCAL_STORAGE_POINTERS=4
 CONFIG_FREERTOS_HZ=250
 
 #
-# Main task — app_main runs the boot sequence and then the console session.
+# Main task — app_main runs the boot sequence, and ends.
 #
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
 

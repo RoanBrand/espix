@@ -6,32 +6,11 @@
 
 #include "sdkconfig.h"
 
-#include "espix_audio.h"
 #include "espix_cmds_priv.h"
 #include "espix_shell.h"
 #include "espix_bt.h"
 
 #if CONFIG_ESPIX_BT
-
-/*
- * Bring Bluetooth up.
- *
- * EXPERIMENT (uncommitted): the audio decoder reservation that used to happen
- * here is disabled, to find out whether it is still needed now that the reaper,
- * ota:check and cmd_task stacks live in PSRAM (+10 kB of largest free block).
- *
- * If playback is still ~430 ms per interval and no "decoder memory: internal
- * refused" line appears, the reservation can go for good and this stays simple.
- * If the decode drops back to ~1150 ms with that line, it is load-bearing and
- * comes back with the reason written down.
- *
- * It lived here rather than in espix_bt_init() because espix_audio already
- * depends on espix_bt, so the reverse would be a component cycle.
- */
-static esp_err_t bt_up(void)
-{
-    return espix_bt_init();
-}
 
 static void bt_devices(espix_session_t *s)
 {
@@ -75,9 +54,6 @@ static int cmd_bt(espix_session_t *s, int argc, char **argv)
     if (strcmp(sub, "power") == 0) {
         const char *arg = (argc > 2) ? argv[2] : "on";
         if (strcmp(arg, "off") == 0) {
-            /* Stop playback with the controller: nothing left to play to.
-             * Unbounded here, because this is a person waiting for an answer. */
-            (void)espix_audio_stop_wait(0);
             const esp_err_t err = espix_bt_shutdown();
             if (err != ESP_OK) {
                 espix_eprintf(s, "bluetoothctl: %s\n", esp_err_to_name(err));
@@ -86,7 +62,7 @@ static int cmd_bt(espix_session_t *s, int argc, char **argv)
             espix_printf(s, "Controller off\n");
             return 0;
         }
-        const esp_err_t err = bt_up();
+        const esp_err_t err = espix_bt_init();
         if (err != ESP_OK) {
             espix_eprintf(s, "bluetoothctl: %s\n", esp_err_to_name(err));
             return 1;
@@ -97,7 +73,7 @@ static int cmd_bt(espix_session_t *s, int argc, char **argv)
 
     if (strcmp(sub, "scan") == 0) {
         const char *arg = (argc > 2) ? argv[2] : "on";
-        const esp_err_t ierr = bt_up();
+        const esp_err_t ierr = espix_bt_init();
         if (ierr != ESP_OK) {
             if (ierr == ESP_ERR_NOT_SUPPORTED) {
                 espix_eprintf(s, "bluetoothctl: Bluetooth is not built into this image\n");
@@ -217,7 +193,7 @@ static int cmd_bt(espix_session_t *s, int argc, char **argv)
         if (bt_addr_arg(s, argc, argv, bda) != 0) {
             return 1;
         }
-        if (bt_up() != ESP_OK) {
+        if (espix_bt_init() != ESP_OK) {
             espix_eprintf(s, "bluetoothctl: Bluetooth is not up\n");
             return 1;
         }

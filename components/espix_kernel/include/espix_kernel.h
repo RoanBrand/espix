@@ -105,16 +105,15 @@ void espix_kernel_early_init(void);
  * Boot barrier.
  *
  * A subsystem whose bring-up continues asynchronously past its init call takes
- * a hold, and releases it once it has settled one way or the other. Its only
- * consumer is the console transport, which uses it to avoid drawing its first
- * prompt into the middle of boot chatter — asynchronous output would overwrite
- * it, and the session task is then blocked inside a line editor that offers no
- * way to redraw.
+ * a hold, and releases it once it has settled one way or the other. The serial
+ * console waits for it before its first greeting, so that has an address to show
+ * and no boot message lands in it; the OTA confirm waits for it before it calls
+ * the image good.
  *
  * Deliberately a plain count rather than a set of named events: the shell must
  * not need to know what is booting, and eth0/usb0/an SSH listener should slot in
  * without it learning. Holders must guarantee a release on every path, including
- * failure — the console's cap is a backstop, not the mechanism.
+ * failure — a waiter's cap is a backstop, not the mechanism.
  */
 void     espix_kernel_boot_hold(void);
 void     espix_kernel_boot_release(void);
@@ -301,9 +300,9 @@ espix_klog_level_t espix_klog_console_level(void);
  *   - the hardware an app switched on, which a reset does not switch off.
  *
  * Hence the phases, which are the order and not a ranking: each is what the one
- * after it depends on. A subsystem registers what it has to do rather than being
- * called by name, because this is the bottom of the component graph and must not
- * learn what ssh or nfsd is. espix_main.c does the wiring.
+ * after it depends on. A subsystem registers what it has to do when it starts,
+ * rather than being called by name, because this is the bottom of the component
+ * graph and must not learn what ssh or nfsd is.
  */
 typedef enum {
     /* SIGTERM every process -- apps, and the daemons units run -- and wait for
@@ -346,7 +345,8 @@ uint32_t espix_shutdown_remaining_ms(int64_t deadline_us);
 
 /*
  * Register one, in the phase it belongs to. Handlers run in the order they were
- * added, and the name is for the log.
+ * added, and the name is for the log. From any task; adding one again changes
+ * nothing, so a driver may do it on every start.
  *
  * ESP_ERR_INVALID_STATE once a shutdown has begun -- a table filled after the
  * fact would be a phase that silently did not run -- and ESP_ERR_NO_MEM when

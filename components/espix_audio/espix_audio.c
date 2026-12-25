@@ -42,8 +42,8 @@
 /*
  * The sink registry.
  *
- * Registration happens once, at boot, before the console takes over (see
- * main/espix_main.c), so a plain array and no lock are enough. The first sink
+ * Registration happens at boot, before anything can play, so a plain array and
+ * no lock are enough. The first sink
  * registered is the default that "play" uses; choosing among several is a
  * later piece.
  */
@@ -435,6 +435,11 @@ bool espix_audio_stop_wait(uint32_t timeout_ms)
 
     s_stop = true;
     return espix_task_exit_wait(&s_exit, timeout_ms);
+}
+
+static void audio_shutdown(int64_t deadline_us)
+{
+    (void)espix_audio_stop_wait(espix_shutdown_remaining_ms(deadline_us));
 }
 
 static esp_audio_simple_dec_type_t type_from_uri(const char *uri)
@@ -2419,6 +2424,7 @@ static esp_err_t play_common(const char *uri, bool wait)
         return ESP_FAIL;
     }
     s_running = true;
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_HARDWARE, audio_shutdown, "audio");
     return ESP_OK;
 }
 

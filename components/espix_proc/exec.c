@@ -575,9 +575,8 @@ static void proc_task(void *arg)
      * Wait until the parent has finished admitting us to the process table.
      *
      * xTaskCreate() starts this task at CONFIG_ESPIX_PROC_PRIORITY, which is
-     * *higher* than the console session's -- that runs on main_task at
-     * priority 1, whatever the Kconfig help used to claim -- so the child
-     * preempts the parent the instant it is created, before espix_proc_spawn_elf()
+     * *higher* than the serial console's shell, so the child preempts the
+     * parent the instant it is created, before espix_proc_spawn_elf()
      * has stored the task handle in the slot. An app that called getpid() or
      * installed a signal handler in that window found no table entry for itself
      * at all: its slot still read task=NULL, state=READY.

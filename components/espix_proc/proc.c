@@ -173,17 +173,14 @@ static void shell_begin(espix_session_t *s)
     const bool  ssh  = strncmp(s->name, "ssh", 3) == 0 ||
                        strcmp(s->name, "sftp") == 0;
     const char *name = ssh ? "sshd:conn" : "sh";
-    if (espix_proc_adopt(s, name, &s->pid) == ESP_ERR_NO_MEM) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "%s: no process slot for the session",
-                   s->user);
-    }
+    (void)espix_proc_adopt(s, name, &s->pid);
     espix_proc_set_fg(s, ESPIX_PID_NONE);
 }
 
 static size_t shell_end(espix_session_t *s)
 {
     const size_t ended = espix_proc_hangup(s);
-    espix_proc_leave(s->last_status);
+    espix_proc_leave();
     s->pid = ESPIX_PID_NONE;
     return ended;
 }
@@ -270,6 +267,8 @@ static int tty_background(void)
     return (espix_sigcheck_io() || caught) ? -EINTR : 0;
 }
 
+static void proc_stop_all(int64_t deadline_us);
+
 esp_err_t espix_proc_init(void)
 {
     if (g_espix_proc_lock != NULL) {
@@ -330,6 +329,7 @@ esp_err_t espix_proc_init(void)
     (void)espix_pipe_init();
     espix_proc_abi_gfx_register();
     espix_proc_abi_audio_register();
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_PROCESSES, proc_stop_all, "processes");
 
 #if CONFIG_ESPIX_PROC_ABI_WATCHPOINT
     /* After the last registration, so setup's own writes do not trip it. */
@@ -1095,8 +1095,7 @@ static esp_err_t proc_wait_gone(espix_pid_t pid, TickType_t timeout)
 
 /*
  * The shutdown path: SIGTERM every live process but the caller, then wait for
- * the table to empty or the deadline to pass. Returns how many were still alive
- * when it gave up.
+ * the table to empty or the deadline to pass.
  *
  * No escalation, deliberately. espix_proc_kill()'s forced half is unsafe on a
  * shared address space -- a task deleted while holding the VFS lock or a
@@ -1111,7 +1110,7 @@ static esp_err_t proc_wait_gone(espix_pid_t pid, TickType_t timeout)
  * had for that task runs it on the caller's, and then signalling itself would
  * only make it wait for itself.
  */
-size_t espix_proc_stop_all(int64_t deadline_us)
+static void proc_stop_all(int64_t deadline_us)
 {
     /*
      * Heap, not stack: this is a whole process table, and the caller is whichever
@@ -1121,7 +1120,7 @@ size_t espix_proc_stop_all(int64_t deadline_us)
     espix_proc_info_t *live = calloc(ESPIX_PROC_MAX, sizeof(*live));
     if (live == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot list processes to stop them");
-        return 0;
+        return;
     }
 
     const espix_pid_t self = espix_proc_self_pid();
@@ -1180,7 +1179,6 @@ size_t espix_proc_stop_all(int64_t deadline_us)
     }
 
     free(live);
-    return left;
 }
 
 /*

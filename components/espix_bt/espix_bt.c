@@ -56,6 +56,16 @@
 #include "esp_a2dp_legacy_api.h"
 #include "esp_avrc_api.h"
 
+#define BT_BOOT_WAIT_MS 5000
+
+#if CONFIG_ESPIX_AUDIO_SINK_BT_A2DP
+#include "espix_audio.h"
+#include "espix_audio_sink.h"
+
+#define AUDIO_STOP_MS 2000      /* the decoder answers in a frame's time */
+static const espix_audio_sink_ops_t s_a2dp_sink;
+#endif
+
 static espix_bt_dev_t s_devs[DEV_MAX];
 static size_t         s_dev_count;
 static bool           s_inited;
@@ -862,12 +872,21 @@ static void bt_unwind(int stage)
     if (stage >= BT_UP_CTRL)       { (void)esp_bt_controller_deinit(); }
 }
 
+static void bt_shutdown_step(int64_t deadline_us)
+{
+    (void)deadline_us;
+    (void)espix_bt_shutdown();
+}
+
 esp_err_t espix_bt_init(void)
 {
     if (s_inited) {
         return ESP_OK;
     }
     s_last_error[0] = '\0';
+
+    /* Wi-Fi shares the radio, and may still be starting. */
+    (void)espix_kernel_boot_settled_wait(BT_BOOT_WAIT_MS);
 
     const size_t free_int = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     const size_t big_int  = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -1004,6 +1023,7 @@ esp_err_t espix_bt_init(void)
         }
     }
 
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_HARDWARE, bt_shutdown_step, "bluetooth");
     espix_klog(ESPIX_KLOG_INFO, TAG, "up as '%s' (a2dp source)", CONFIG_ESPIX_BT_NAME);
     return ESP_OK;
 
@@ -1026,6 +1046,13 @@ esp_err_t espix_bt_shutdown(void)
     if (!s_inited) {
         return ESP_OK;
     }
+
+#if CONFIG_ESPIX_AUDIO_SINK_BT_A2DP
+    /* The player first: it crashes with the stream torn down under it. */
+    if (espix_audio_sink_default() == &s_a2dp_sink) {
+        (void)espix_audio_stop_wait(AUDIO_STOP_MS);
+    }
+#endif
 
     /* Stop wanting the link first: the retry timer would otherwise reconnect
      * into a stack that is being torn down. */
@@ -1210,8 +1237,6 @@ esp_err_t espix_bt_remove(const uint8_t bda[ESPIX_BDA_LEN])
 }
 
 #if CONFIG_ESPIX_AUDIO_SINK_BT_A2DP
-
-#include "espix_audio_sink.h"
 
 /*
  * The A2DP sink, published to the audio engine.

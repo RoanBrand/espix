@@ -356,8 +356,9 @@ them, `stat` reports the medium's size, and `mount`, `umount` and `blkid` take
 would need its own rules, such as refusing a mounted device.
 
 espix_fs knows nothing of USB and espix_usb nothing of the VFS.
-`espix_usb_set_dev_hook()` fires on attach and detach, and `main/espix_main.c`
-turns that into `espix_dev_register_block()` / `espix_dev_unregister_block()`.
+`espix_usb_set_dev_hook()` fires on attach and detach, and the mount code
+(`espix_cmds/cmd_blk.c`) turns that into `espix_dev_register_block()` /
+`espix_dev_unregister_block()`, and applies `/etc/fstab`.
 The node pool is fixed at twenty (four disks, four partitions each).
 
 ### /etc/fstab

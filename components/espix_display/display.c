@@ -3171,6 +3171,13 @@ void      espix_display_stop(void)  { display_down(); }
 esp_err_t espix_display_rfb_listen(uint16_t port);
 void      espix_display_rfb_stop(void);
 
+/* The viewer only: the desktop on the canvas may be what asked for the shutdown. */
+static void vnc_shutdown(int64_t deadline_us)
+{
+    (void)deadline_us;
+    espix_display_vnc_stop();
+}
+
 esp_err_t espix_display_vnc_start(uint16_t port)
 {
     if (port == 0) {
@@ -3202,6 +3209,7 @@ esp_err_t espix_display_vnc_start(uint16_t port)
         }
         return lerr;
     }
+    (void)espix_shutdown_add(ESPIX_SHUTDOWN_HARDWARE, vnc_shutdown, "display");
     return ESP_OK;
 }
 

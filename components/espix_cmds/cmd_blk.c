@@ -1190,8 +1190,8 @@ static int cmd_umount(espix_session_t *s, int argc, char **argv)
 /*
  * The device a mount came from has gone.
  *
- * Called from espix_usb's detach hook, *before* the USB stack gives the block
- * device back -- that order is the whole point, and it is why this exists rather
+ * Called *before* the USB stack gives the block device back -- that order is the
+ * whole point, and it is why this exists rather
  * than being left to an umount command: nothing else notices a stick leaving.
  *
  * Marked dead first, so anything still holding a file fails instead of reading
@@ -1199,12 +1199,8 @@ static int cmd_umount(espix_session_t *s, int argc, char **argv)
  * free again. The unmount refuses while a file is open, and that refusal is fine:
  * the mount stays, marked, refusing everything until its reader is finished.
  */
-void espix_blk_device_gone(const char *dev)
+static void device_gone(const char *dev)
 {
-    if (dev == NULL) {
-        return;
-    }
-
     for (size_t i = 0; i < ESPIX_FS_MAX_MOUNTS; i++) {
         mount_rec_t *rec = &s_mounts[i];
 
@@ -1679,12 +1675,8 @@ static void fstab_apply(const espix_usb_dev_t *devs, size_t n, const char *dev)
 }
 
 /* A storage device has appeared: apply /etc/fstab. Runs on the USB work task. */
-void espix_blk_device_added(const char *dev)
+static void device_added(const char *dev)
 {
-    if (dev == NULL) {
-        return;
-    }
-
     /*
      * Static, not automatic: this array is a couple of KB and this function runs
      * on the USB work task, whose stack cannot hold it -- it overflowed when this
@@ -1696,6 +1688,25 @@ void espix_blk_device_added(const char *dev)
     const size_t n = espix_usb_devlist(devs, ESPIX_USB_MAX_DEVS);
 
     fstab_apply(devs, n, dev);
+}
+
+/* A disk and each of its partitions are in /dev while it is attached, and /etc/fstab is applied to them. */
+static void usb_disk(const espix_usb_dev_t *disk, bool attached)
+{
+    if (!attached) {
+        device_gone(disk->name);
+    }
+    for (size_t i = 0; i <= disk->nparts; i++) {
+        const char *const name = (i == 0) ? disk->name : disk->parts[i - 1].name;
+        if (attached) {
+            (void)espix_dev_register_block(name, (i == 0) ? disk->size : disk->parts[i - 1].size);
+        } else {
+            espix_dev_unregister_block(name);
+        }
+    }
+    if (attached) {
+        device_added(disk->name);
+    }
 }
 
 /*
@@ -1805,4 +1816,5 @@ void espix_cmds_register_blk(void)
 {
     espix_cmds_register_table(s_blk_cmds,
                               sizeof(s_blk_cmds) / sizeof(s_blk_cmds[0]));
+    espix_usb_set_dev_hook(usb_disk);
 }

@@ -687,16 +687,9 @@ size_t espix_shell_session_end(espix_session_t *s);
 
 bool espix_shell_sigcheck(void);
 
-esp_err_t espix_console_session_start(void);
-
-/*
- * The on-screen console: the same shell, rendered into the display canvas and
- * fed from the display's input queue. Started and stopped by the display
- * service when a viewer attaches and leaves, so a headless board pays for
- * none of it.
- */
-esp_err_t espix_console_canvas_start(void);
-void      espix_console_canvas_stop(void);
+/* Start the serial console's shell, on a kernel thread of its own, and give the
+ * display service the on-screen one. */
+esp_err_t espix_console_init(void);
 
 #ifdef __cplusplus
 }

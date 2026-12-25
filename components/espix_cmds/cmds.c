@@ -117,7 +117,7 @@ void espix_cmds_register_table(espix_cmd_t *table, size_t count)
     }
 }
 
-void espix_cmds_register_all(void)
+esp_err_t espix_cmds_register_all(void)
 {
     espix_cmds_register_env();
     espix_cmds_register_fs();
@@ -149,4 +149,5 @@ void espix_cmds_register_all(void)
 #endif
     espix_cmds_register_exec_fallback();
     espix_shell_publish_bin();
+    return ESP_OK;
 }
