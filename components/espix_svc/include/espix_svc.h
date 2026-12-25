@@ -8,58 +8,71 @@
 #include "espix_proc.h"
 
 /*
- * espix_svc -- what runs unattended.
+ * espix_svc -- init: what runs unattended, by systemd's rules.
  *
- * A unit is a program espix starts at boot and keeps running, independent of
- * any login. A background job dies with its session by design, and the one
- * thing a daemon needs is to outlive the shell that would otherwise have
- * started it.
- *
- * Units come from /etc/units, one per line:
- *
- *     name   restart   [options]   command [args...]
- *     nfsd   always                nfsd
- *     poll   every 6h  success=100 upgrade --check
- *     desk   once      requires=vnc desktop start
- *
- * restart is always, once, or every <interval> (s, m, h, d); a failed
- * scheduled run retries sooner a few times. success= lists exit statuses
- * besides 0 that mean it worked; requires= names units that must be up first.
- *
- * A command starting with / is a program; anything else is a shell builtin,
- * run as a DAEMON process under the unit's session.
+ * A unit is a file in /etc/systemd/system, or one of the kernel's own in
+ * /lib/systemd/system. A .service is a program espix starts and keeps running,
+ * independent of any login; a .timer starts one on a schedule. See
+ * docs/SERVICES.md for the keys.
  */
 
-#define ESPIX_SVC_NAME_MAX 32
+#define ESPIX_SVC_NAME_MAX 64           /* with its ".service" */
+
+typedef enum {
+    ESPIX_SVC_INACTIVE = 0,
+    ESPIX_SVC_STARTING,         /* a oneshot, or what comes before a service, runs */
+    ESPIX_SVC_ACTIVE,           /* its process runs; a timer waits */
+    ESPIX_SVC_EXITED,           /* active without a process: RemainAfterExit= */
+    ESPIX_SVC_STOPPING,
+    ESPIX_SVC_RESTARTING,       /* ended, and waits out its restart delay */
+    ESPIX_SVC_FAILED,
+} espix_svc_state_t;
 
 typedef struct {
-    char        name[ESPIX_SVC_NAME_MAX];
-    espix_pid_t pid;             /* ESPIX_PID_NONE when not running */
-    bool        always;          /* restart policy */
-    bool        enabled;         /* wants to run */
-    uint32_t    every_s;         /* 0 unless scheduled */
-    uint32_t    restarts;
-    bool        stopping;        /* asked to stop, and not gone yet */
-    bool        ran;             /* has started at least once */
-    int         last_code;       /* what it exited with, once it has */
-    bool        last_ok;         /* and whether that counts as success */
-    bool        waiting;         /* due, but something it requires is not up */
+    char              name[ESPIX_SVC_NAME_MAX];
+    char              description[80];
+    bool              found;            /* its file is there */
+    bool              timer;
+    bool              etc;              /* its file is in /etc, else the kernel's own */
+    bool              install;          /* may be enabled */
+    bool              enabled;          /* starts at boot */
+    espix_svc_state_t state;
+    bool              queued;           /* is to start, once what it waits for has */
+    char              waiting[ESPIX_SVC_NAME_MAX];
+    const char       *result;           /* "success", or why it failed, in systemd's words */
+    int64_t           since_us;         /* when it came into this state; 0 for never */
+    espix_pid_t       pid;              /* its process, or ESPIX_PID_NONE */
+    bool              ran;              /* a process of its has ended: */
+    int               status;           /* how, as waitpid() has it */
+    uint32_t          restarts;
+    int64_t           next_us;          /* a timer's next start; 0 for none */
+    char              triggers[ESPIX_SVC_NAME_MAX];     /* and what it starts */
 } espix_svc_info_t;
 
-/* Read the units file and start the supervisor. Safe to call twice. */
+/* Read the units and start the supervisor, pid 1, with what is enabled. */
 esp_err_t espix_svc_init(void);
 
-/* For the service command. The lock is taken inside each call. */
-int       espix_svc_count(void);
-bool      espix_svc_info(int index, espix_svc_info_t *out);
+/* By place in the list, which is in order of name; false past the end. Or by name. */
+bool espix_svc_info(int index, espix_svc_info_t *out);
+bool espix_svc_find(const char *name, espix_svc_info_t *out);
+
+/* Asked for here and done by init; ESP_ERR_NOT_FOUND for a unit there is none of. */
 esp_err_t espix_svc_start(const char *name);
 esp_err_t espix_svc_stop(const char *name);
+esp_err_t espix_svc_restart(const char *name);
 
-esp_err_t espix_svc_reload(void);
+/* Wait until nothing asked of the unit is left to do. False when the caller was signalled first. */
+bool espix_svc_wait(const char *name, espix_svc_info_t *out);
+
+/* Whether it starts at boot. ESP_ERR_NOT_SUPPORTED for one with no [Install] section. */
+esp_err_t espix_svc_enable(const char *name, bool on);
+
+/* Read the files again. What runs goes on running. */
+void espix_svc_reload(void);
 
 /*
- * True when the last boot left a core dump, so units are being held stopped.
- * A fault on the previous boot is the one signal that says "do not start
- * unattended work again yet": one bad unit otherwise becomes a boot loop.
+ * After a boot that crashed only sshd is started, so that one bad unit is not a
+ * boot loop: safe mode, as systemd's rescue mode. This starts the rest.
  */
-bool      espix_svc_safe_mode(void);
+bool espix_svc_safe_mode(void);
+void espix_svc_default(void);

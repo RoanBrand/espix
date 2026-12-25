@@ -3,7 +3,7 @@
  *
  * nano's shape, not vi's: there are no modes, typing inserts, and the two keys
  * that matter are Ctrl-O (write) and Ctrl-X (exit). That is the smaller editor,
- * the one somebody editing /etc/units over a serial console wants, and the one
+ * the one somebody editing a unit file over a serial console wants, and the one
  * this much code can get right. A vi subset would sit on the same rendering and
  * input path and is a later thing.
  *
@@ -17,7 +17,7 @@
  * full-screen editor because it hands back a line, not a key.
  *
  * The file is one malloc'd string per line, and the limits are named rather
- * than discovered: /etc/units is a few hundred bytes, and a file bigger than
+ * than discovered: a unit file is a few hundred bytes, and one bigger than
  * MAX_TOTAL is refused with a reason instead of being silently truncated.
  *
  * Compared with nano, what is missing, and why nothing pretends otherwise:
@@ -220,7 +220,7 @@ static bool load_file(void)
     if (f == NULL) {
         /*
          * Absent is not the same as unreadable. A path that exists but is not
-         * this account's to read -- root's /etc/units, say -- used to open as an
+         * this account's to read -- root's /etc/sudoers, say -- used to open as an
          * empty buffer and be announced as a new file, which is a lie that turns
          * into data loss the moment somebody types and saves. Only ENOENT starts
          * one; anything else is reported as the error it is.

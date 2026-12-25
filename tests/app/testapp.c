@@ -2242,10 +2242,13 @@ static int cmd_setid(const char *self, const char *path, const char *user)
 }
 
 /* A child that outlives this process and its session, for init to adopt and reap; it ends with 7. */
-static int cmd_orphan(const char *self, const char *secs, bool child)
+static int cmd_orphan(const char *self, const char *secs, const char *mode)
 {
-    if (child) {
-        setsid();
+    const bool keep = strcmp(mode, "keep") == 0;        /* the child stays in this session */
+    if (strcmp(mode, "child") == 0 || strcmp(mode, "kept") == 0) {
+        if (mode[0] == 'c') {
+            setsid();
+        }
         sleep((unsigned)strtol(secs, NULL, 10));
         return 7;
     }
@@ -2254,7 +2257,7 @@ static int cmd_orphan(const char *self, const char *secs, bool child)
     for (int fd = 0; fd < 3; fd++) {
         posix_spawn_file_actions_addclose(&fa, fd);
     }
-    char *const av[] = { (char *)self, "orphan", (char *)secs, "child", NULL };
+    char *const av[] = { (char *)self, "orphan", (char *)secs, keep ? "kept" : "child", NULL };
     pid_t pid;
     const int r = posix_spawn(&pid, self, &fa, NULL, av, NULL);
     posix_spawn_file_actions_destroy(&fa);
@@ -2263,7 +2266,7 @@ static int cmd_orphan(const char *self, const char *secs, bool child)
         return 1;
     }
     /* Out of this session before it ends, or its hangup takes the child too. */
-    for (int i = 0; i < 50 && getsid(pid) != pid; i++) {
+    for (int i = 0; i < 50 && !keep && getsid(pid) != pid; i++) {
         usleep(100 * 1000);
     }
     printf("orphan: child %d, own session %d\n", (int)pid, getsid(pid) == pid);
@@ -3575,7 +3578,7 @@ int main(int argc, char **argv)
         return cmd_caps(argc - 2, argv + 2);
     }
     if (strcmp(cmd, "orphan") == 0 && argc > 2) {
-        return cmd_orphan(argv[0], argv[2], argc > 3);
+        return cmd_orphan(argv[0], argv[2], (argc > 3) ? argv[3] : "");
     }
     if (strcmp(cmd, "setid") == 0 && argc > 2) {
         return cmd_setid(argv[0], argv[2], (argc > 3) ? argv[3] : NULL);

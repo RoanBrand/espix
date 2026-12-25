@@ -1,0 +1,12 @@
+[Unit]
+Description=Mosquitto MQTT broker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/bin/mosquitto -c /etc/mosquitto.conf
+User=mosquitto
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

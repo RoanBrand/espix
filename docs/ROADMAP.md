@@ -279,11 +279,10 @@ picolibc stays the kernel's libc.
   descriptors 0-2, as Linux does, so the process owns it.
 - **Commands with Linux's options and output**: a sweep of every builtin against
   coreutils, procps and bash.
-- **A service manager closer to systemd.** In order: more than eight units and
-  a restart delay that grows; per-unit `User=`, `WorkingDirectory=`,
-  `Environment=` and a filesystem view (`ProtectSystem=`, `ReadWritePaths=`,
-  over Landlock); unit files in a directory with systemd's keys, and
-  `systemctl`'s verbs.
+- **More of systemd's keys** ([SERVICES.md](SERVICES.md)): a filesystem view
+  (`ProtectSystem=`, `ReadWritePaths=`, over Landlock), `OnCalendar=`,
+  `ExecReload=`, `Type=notify` once there are Unix sockets, and enabling by
+  symbolic links once there are those.
 - **A terminfo database, then ncurses as a system library** (`-lncurses`), so
   htop stops building its own.
 - **A password prompt**, then `sudo` re-asking and `su`.

@@ -1128,11 +1128,9 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
                             bool foreground, espix_pid_t *out_pid)
 {
     /*
-     * Nothing starts while the system is leaving. The service supervisor, the
-     * accept loops and this all read one flag, so no door is left open by
-     * remembering two of the three.
+     * Nothing starts once the system is leaving and its services have stopped.
      */
-    if (espix_shutdown_started()) {
+    if (espix_shutdown_closed()) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -1503,7 +1501,7 @@ static void child_app_free(espix_proc_app_t *app)
 int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_pid)
 {
 #if CONFIG_ESPIX_UMODE
-    if (espix_shutdown_started()) {
+    if (espix_shutdown_closed()) {
         return -EAGAIN;
     }
     espix_proc_app_t *const app = child_app(parent->app);
@@ -1557,7 +1555,7 @@ int espix_proc_fork(espix_proc_slot_t *parent, void *um_fork, espix_pid_t *out_p
 
 int espix_proc_vfork_child(espix_proc_slot_t *parent, void *posix, void *jb, espix_proc_slot_t **out)
 {
-    if (espix_shutdown_started()) {
+    if (espix_shutdown_closed()) {
         return -EAGAIN;
     }
     espix_proc_app_t *const app = child_app(parent->app);

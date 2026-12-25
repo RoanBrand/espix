@@ -1,5 +1,5 @@
 /*
- * sshd -- the SSH server, run as a unit ("sshd  always  sshd"). Stopping it
+ * sshd -- the SSH server, run as sshd.service. Stopping it
  * stops new logins; the ones already open carry on.
  */
 
@@ -15,7 +15,7 @@
 
 static bool keep_going(void)
 {
-    return !espix_proc_stopping() && !espix_shutdown_started();
+    return !espix_proc_stopping();
 }
 
 static int cmd_sshd(espix_session_t *s, int argc, char **argv)

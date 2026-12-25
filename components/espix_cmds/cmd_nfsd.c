@@ -1,6 +1,6 @@
 /*
- * nfsd -- the NFSv3 server. Run it as a unit ("nfsd always nfsd"), or the way
- * a Unix daemon runs in the foreground, which is the same thing.
+ * nfsd -- the NFSv3 server. Run it as nfsd.service, or the way a Unix daemon
+ * runs in the foreground, which is the same thing.
  */
 
 #include <stdio.h>
@@ -15,7 +15,7 @@
  * when the system is going down. Either way the daemon learns it, and returns. */
 static bool keep_going(void)
 {
-    return !espix_proc_stopping() && !espix_shutdown_started();
+    return !espix_proc_stopping();
 }
 
 static int cmd_nfsd(espix_session_t *s, int argc, char **argv)

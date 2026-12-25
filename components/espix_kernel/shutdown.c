@@ -56,6 +56,7 @@ static int                s_count[ESPIX_SHUTDOWN_PHASE_COUNT];
 
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile bool s_started;
+static volatile bool s_closed;
 
 typedef enum {
     SHUTDOWN_REBOOT = 0,
@@ -99,6 +100,11 @@ bool espix_shutdown_started(void)
     return s_started;
 }
 
+bool espix_shutdown_closed(void)
+{
+    return s_closed;
+}
+
 uint32_t espix_shutdown_remaining_ms(int64_t deadline_us)
 {
     const int64_t left_us = deadline_us - esp_timer_get_time();
@@ -116,11 +122,11 @@ static void shutdown_task(void *arg)
     (void)arg;
 
     /*
-     * One budget for the whole sequence, taken before anything runs. A handler
-     * that waits gives up when the system's time is gone, not its own -- so a
-     * slow phase cannot push the act past what the caller was promised.
+     * One budget for all that follows the services, taken before it runs. A
+     * handler that waits gives up when the system's time is gone, not its own --
+     * so a slow phase cannot push the act past what the caller was promised.
      */
-    const int64_t deadline_us = esp_timer_get_time() + ESPIX_SHUTDOWN_GRACE_US;
+    int64_t deadline_us = 0;
 
     espix_klog(ESPIX_KLOG_WARN, TAG, "%s: going down",
                (s_mode == SHUTDOWN_REBOOT) ? "reboot" : "poweroff");
@@ -137,6 +143,10 @@ static void shutdown_task(void *arg)
      * registered in is the ordering and nothing else.
      */
     for (unsigned p = 0; p < ESPIX_SHUTDOWN_PHASE_COUNT; p++) {
+        if (p <= ESPIX_SHUTDOWN_PROCESSES) {
+            deadline_us = esp_timer_get_time() + ESPIX_SHUTDOWN_GRACE_US;
+            s_closed    = p == ESPIX_SHUTDOWN_PROCESSES;
+        }
         for (int i = 0; i < s_count[p]; i++) {
             espix_klog(ESPIX_KLOG_INFO, TAG, "%s", s_handlers[p][i].name);
             s_handlers[p][i].fn(deadline_us);

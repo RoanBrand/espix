@@ -107,7 +107,7 @@ which is also where the one build option hardware decides today is explained.
 | Storage | `mkfs`: make a filesystem | **partial** | `mkfs storage` makes an empty littlefs on the rootfs partition while it is not mounted; nothing else is ever formatted |
 | Storage | `mount -o remount,ro\|rw /` | **yes** | a failed flash program or erase makes `/` read-only, as ext4's `errors=remount-ro`; `remount,rw` mounts it again from flash |
 | Storage | Serve the stick over the network | **yes** | NFSv3: the portmapper, mountd and nfsd, statd so a client needs no lock option, and a write path (writable unless the export says `ro`); a Linux or macOS client mounts it with no options, a 500-entry listing is one directory walk, and 4 MiB copies at ~410 KB/s — [NFS.md](docs/NFS.md) |
-| Storage | Serve files to Windows, macOS and Linux | **partial** | SMB 2.0.2 to 3.0.2 through [libsmb2](https://github.com/sahlberg/libsmb2)'s server engine with eight patches, the files mapped onto the VFS: one share (`/home` by default) described by `/etc/smb.conf`, guest read-write plus one NTLMv2 user whose session signs. Windows 10 opens `\\<board>\home` from Explorer's credential dialog and Notepad and Photos read from it; Finder and `mount_smbfs` list, read, write and delete; a Linux desktop edits and saves; a Samsung phone's My Files (SMB 2.1) browses and copies with the share in its address. Explorer, Finder and My Files list the shares at `\\<board>` (srvsvc and wkssvc on IPC$, from a small hand-written DCE/RPC responder). Off by default (`smbd` in `/etc/units`) |
+| Storage | Serve files to Windows, macOS and Linux | **partial** | SMB 2.0.2 to 3.0.2 through [libsmb2](https://github.com/sahlberg/libsmb2)'s server engine with eight patches, the files mapped onto the VFS: one share (`/home` by default) described by `/etc/smb.conf`, guest read-write plus one NTLMv2 user whose session signs. Windows 10 opens `\\<board>\home` from Explorer's credential dialog and Notepad and Photos read from it; Finder and `mount_smbfs` list, read, write and delete; a Linux desktop edits and saves; a Samsung phone's My Files (SMB 2.1) browses and copies with the share in its address. Explorer, Finder and My Files list the shares at `\\<board>` (srvsvc and wkssvc on IPC$, from a small hand-written DCE/RPC responder). Off by default (`sudo systemctl enable --now smbd`) |
 | Programs | Run a native app: load, argv, exit status | **yes** | cross-compiled on a PC, copied over, run by name |
 | Programs | An app's identity, filesystem and environment | **yes** | the published ABI: `getuid`, `open`/`stat`, `getenv` — an allowlist in `components/espix_proc/abi_*.c`, so a name espix does not publish stops an app loading rather than loading and answering ENOSYS |
 | Programs | A root for one app — `confine` | **yes** | it cannot *name* a path outside |
@@ -117,8 +117,8 @@ which is also where the one build option hardware decides today is explained.
 | Programs | Fetching a file over HTTP(S) | **yes** | `fetch <url> <path>`, sharing `upgrade`'s HTTP and TLS stack and certificate bundle; checks room first and says where to get some back. An app declares its data in `/etc/apps/<name>.conf` and the launcher — desktop icon or command line — fetches anything missing before it starts, so no program holds a network handle of its own |
 | Programs | Arduino sketches as apps | **partial** | `apps/neopixel` is a sketch with an app-side shim; a runtime shared by every sketch, and an Arduino IDE board that deploys over `scp`, are in [ROADMAP.md](docs/ROADMAP.md#apps-and-ports) |
 | Shell | Serial console and SSH, same commands | **yes** | 89 commands |
-| System | Services and timers that outlive a login | **yes** | `/etc/units` is written on the first boot from a self-documenting template at 0600: `always`, `once` or `every <interval>` units (a program or a shell builtin), each a process, with `success=` exit statuses and `requires=` ordering, `init` (pid 1) reaping every child as it ends, `service` to manage them, and safe mode after a fault; `sshd` (which safe mode still starts) and the update check `autoupdate` are on by default |
-| System | `reboot`, `poweroff` | **yes** | one sequence for both: the units are asked to stop, every process is signalled and waited for, every volume is flushed and unmounted, and then the reset. `poweroff` is deep sleep with a 10-minute timer, because the chip cannot cut its own power; both are root only — [POSIX.md](docs/POSIX.md#processes) |
+| System | Services and timers that outlive a login | **yes** | unit files in systemd's format in `/etc/systemd/system`, and `systemctl` to run them: ordering and requirements, restarts that back off, stop timeouts, `User=` and `Environment=`, timers, and safe mode after a crash. `sshd` and the update check are on by default; `nfsd`, `smbd`, `vpn`, `vnc` and `desktop` are a `systemctl enable` away — [SERVICES.md](docs/SERVICES.md) |
+| System | `reboot`, `poweroff` | **yes** | one sequence for both: the services stop in order, every other process is signalled and waited for, every volume is flushed and unmounted, and then the reset. `poweroff` is deep sleep with a 10-minute timer, because the chip cannot cut its own power; both are root only — [POSIX.md](docs/POSIX.md#processes) |
 | Networking | WiFi, DHCP, NTP | **yes** | comes up as `wlan0`, reconnects on boot |
 | Networking | WiFi access point | **yes** | `wifi ap start` brings up `wlan1` beside the station and NATs clients out the uplink; one radio, one AP, shared channel |
 | Networking | SSH server, `scp`/`sftp` | **yes** | permission-checked like the shell |
@@ -151,7 +151,7 @@ which is also where the one build option hardware decides today is explained.
 | Display | Fitting a picture to a window | **yes** | `espix_surface_scale` — PPA SRM with the scale factors set, and a nearest-neighbour loop where there is no PPA at all, which is the S3 |
 | Display | Playing a video | **partial** | MJPEG — raw, or inside an AVI whose 16-bit PCM plays with it; fullscreen, with controls that hide. The S31 runs 1280x720 at 23-24 fps, the S3 drops frames to keep real time, and an unobscured window goes out as the frame's own JPEG in a Tight rectangle (~26 updates/s). No inter-frame codec — [DISPLAY.md](docs/DISPLAY.md#known-limitations) |
 | Display | A terminal you can work in | **yes** | the desktop's terminal runs a real shell session in libvterm: xterm's scroll regions, alternate screen, 256 and 24-bit colour and UTF-8, so htop and nano draw as they do over SSH; anti-aliased text, box drawing drawn exactly, scrollback by wheel, scrollbar or Shift+PgUp |
-| Services | Scheduled work: a `cron` | **partial** | units with `every <interval>` — `autoupdate` is one, every 6h; crontab syntax, per-user jobs and `at` are not there |
+| Services | Scheduled work: a `cron` | **partial** | `.timer` units, by time since boot or since the last run — `autoupdate.timer` is one; calendar times, crontab syntax, per-user jobs and `at` are not there |
 
 ## Getting started
 
@@ -321,7 +321,7 @@ where it got to. The hostname is derived from the MAC — `esp32s3-cb5d74` — a
 
 ### Logging in over SSH
 
-`sshd` listens on port 22 from boot, as the first unit in `/etc/units`. Once `ip addr` shows an address:
+`sshd` listens on port 22 from boot (`sshd.service`). Once `ip addr` shows an address:
 
 ```bash
 ssh esp@esp32s3-cb5d74          # or the IP; .lan works if your router adds it

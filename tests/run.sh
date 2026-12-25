@@ -283,7 +283,7 @@ check_build_matches() {
     return 1
 }
 
-# A board may start the desktop and VNC at boot (/etc/units). They hold internal
+# A board may start the desktop and VNC at boot (their units). They hold internal
 # RAM the suites need, and the screen suites start them themselves.
 stop_screen() {
     dev_run "desktop stop" >/dev/null 2>&1

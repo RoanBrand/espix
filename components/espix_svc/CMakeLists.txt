@@ -1,15 +1,23 @@
 idf_component_register(
     SRCS
         "svc.c"
+        "unit.c"
     INCLUDE_DIRS
         "include"
+    PRIV_INCLUDE_DIRS
+        "priv_include"
     REQUIRES
         esp_common
         espix_proc
     PRIV_REQUIRES
         espix_kernel
+        espix_auth
         espix_fault
         espix_fs
         espix_shell
         freertos
+        heap
+        esp_event
+        esp_netif
+        esp_timer
 )

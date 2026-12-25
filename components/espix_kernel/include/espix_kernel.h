@@ -305,9 +305,11 @@ espix_klog_level_t espix_klog_console_level(void);
  * graph and must not learn what ssh or nfsd is.
  */
 typedef enum {
-    /* SIGTERM every process -- apps, and the daemons units run -- and wait for
-     * the table to empty. The supervisor starts nothing once shutdown begins. */
-    ESPIX_SHUTDOWN_PROCESSES = 0,
+    /* The units stop, in order, each in its own time; that is not the budget's. */
+    ESPIX_SHUTDOWN_SERVICES = 0,
+    /* SIGTERM every process there is left, and wait for the table to empty.
+     * Nothing can be started from here on (espix_shutdown_closed()). */
+    ESPIX_SHUTDOWN_PROCESSES,
     /* Flush and unmount every volume. */
     ESPIX_SHUTDOWN_STORAGE,
     /* Park what a reset would otherwise leave running: radios, audio, display. */
@@ -359,12 +361,15 @@ esp_err_t espix_shutdown_add(espix_shutdown_phase_t phase, espix_shutdown_fn fn,
  * Whether a shutdown is under way.
  *
  * This is what makes "no new connections" real rather than a race: an accept
- * loop asks it and refuses, the service supervisor asks it and starts nothing,
- * espix_proc_spawn_elf() asks it and loads nothing. It is set before the first
- * handler runs, so the moment between the request and the sequence is not a hole
- * for something new to arrive through.
+ * loop asks it and refuses. It is set before the first handler runs, so the
+ * moment between the request and the sequence is not a hole for something new to
+ * arrive through.
  */
 bool espix_shutdown_started(void);
+
+/* Whether it is past the services, whose ExecStop= may still run a program:
+ * from here nothing starts, and espix_proc asks this before it makes a process. */
+bool espix_shutdown_closed(void);
 
 /*
  * Reboot, or power off, after the sequence. Each returns once the sequence is

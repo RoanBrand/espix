@@ -1,6 +1,6 @@
 /*
- * smbd -- the SMB2/3 file server. Run it as a unit ("smbd always smbd"), or the
- * way a Unix daemon runs in the foreground, which is the same thing.
+ * smbd -- the SMB2/3 file server. Run it as smbd.service, or the way a Unix
+ * daemon runs in the foreground, which is the same thing.
  */
 
 #include <stdio.h>
@@ -15,7 +15,7 @@
  * when the system is going down. Either way the daemon learns it, and returns. */
 static bool keep_going(void)
 {
-    return !espix_proc_stopping() && !espix_shutdown_started();
+    return !espix_proc_stopping();
 }
 
 static int cmd_smbd(espix_session_t *s, int argc, char **argv)

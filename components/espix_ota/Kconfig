@@ -20,10 +20,8 @@ menu "espix OTA"
             It never installs anything.
 
             This is off by default because the task is resident for the sake of
-            a check that runs rarely. The scheduled unit in /etc/units does the
-            same work and exists only while it runs:
-
-                poll every 6h upgrade --check
+            a check that runs rarely. The unit autoupdate.timer does the
+            same work, and its process exists only while it runs.
 
     config ESPIX_OTA_CHECK_PERIOD_S
         int "Minimum seconds between background checks"

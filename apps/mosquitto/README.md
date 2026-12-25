@@ -16,6 +16,13 @@ Then, on the board:
 
     mosquitto -c /etc/mosquitto.conf
 
+or as a service that starts at boot, with [mosquitto.service](mosquitto.service)
+copied to `/etc/systemd/system`:
+
+    sudo useradd -r mosquitto
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now mosquitto
+
 Copying the binary by hand has one trap: sftp lands it mode 0644, so after
 `sudo mv /tmp/mosquitto /bin/mosquitto` it needs `sudo chmod 755`, or the
 shell refuses to run it and nothing says why. `make flash-fs` and a release

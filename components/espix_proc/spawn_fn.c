@@ -48,7 +48,7 @@ esp_err_t espix_proc_spawn_fn(const espix_proc_fn_opts_t *o, espix_pid_t *out_pi
         o->kind == ESPIX_PROC_APP) {
         return ESP_ERR_INVALID_ARG;
     }
-    if (g_espix_proc_lock == NULL || espix_shutdown_started()) {
+    if (g_espix_proc_lock == NULL || espix_shutdown_closed()) {
         return ESP_ERR_INVALID_STATE;
     }
 

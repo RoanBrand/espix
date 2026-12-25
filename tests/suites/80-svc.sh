@@ -1,8 +1,7 @@
-# Services: a unit runs unattended and outlives the login that started it.
+# Services: units in systemd's format, run by init and outliving the login that started them.
 #
-# RESOURCES: none -- it rewrites /etc/units and puts the operator's file back
-# afterwards, and only ever looks at its own unit by name. A unit's output goes
-# to the klog, not to this session.
+# RESOURCES: none -- its units are t-*.service and t-*.timer, which it removes again, and it
+# leaves the operator's alone. What a unit prints goes to the klog, not to this session.
 
 if ! dev_testapp_present; then
     espix_skip "test app not built -- run 'make test-app'"
@@ -10,194 +9,219 @@ if ! dev_testapp_present; then
 fi
 
 APP="/home/$ESPIX_USER/testapp"
-UNIT=/tmp/svc-units-$ESPIX_WORKER
-# The operator's file, kept so it can be put back: this suite rewrites
-# /etc/units, and on a board somebody is using that file is theirs. It used to
-# be emptied on the way out, which destroyed whatever was there. Kept in the
-# home, not /tmp, which make flash-ota empties; and one still there is from a
-# run that never got to the end, so it is the operator's and goes back first.
-KEEP=/home/$ESPIX_USER/.svc-keep-$ESPIX_WORKER
+ETC=/etc/systemd/system
+UNITS=$(mktemp -d "${TMPDIR:-/tmp}/espix-units.XXXXXX")
 
-if dev_status "ls $KEEP"; then
-    dev_run "sudo cp $KEEP /etc/units" >/dev/null 2>&1
-fi
-dev_run "sudo cp /etc/units $KEEP" >/dev/null 2>&1
-
-# One always-unit, running the test app as a daemon. The file is built in /tmp
-# and copied into place as root: the redirection belongs to this session, so
-# sudo cannot raise it. The reload is root's as well -- the file is 0600 root,
-# which is also what makes reading it the privileged half of the command.
-dev_run "echo svcprobe always $APP hold 300 1000 > $UNIT" >/dev/null 2>&1
-dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
-
-# A reload wakes init, but starting a program takes a moment. Asking for the
-# state straight afterwards is a race, and the answer is exactly what the
-# assertions below are about -- so wait for it rather than sleeping a guessed
-# amount and hoping.
-svc_wait_for_state() {                # <name> <state> [tries]
-    local name="$1" want="$2" tries="${3:-10}" seen=""
-    while [ "$tries" -gt 0 ]; do
-        seen=$(dev_run 'service')
-        case "$seen" in
-            *"$name"*"$want"*) printf '%s' "$seen"; return 0 ;;
-        esac
-        sleep 1
-        tries=$((tries - 1))
+svc_clean() {
+    local u
+    for u in $(dev_run "ls -1 $ETC" | tr -d '\r' | grep '^t-'); do
+        dev_run "sudo systemctl disable --now $u" >/dev/null 2>&1
+        dev_run "sudo rm $ETC/$u" >/dev/null 2>&1
     done
-    printf '%s' "$seen"
-    return 1
+    dev_run "sudo systemctl daemon-reload" >/dev/null 2>&1
 }
 
-assert_status "the units file reloads" 0 dev_status 'sudo service reload'
+unit() {        # <name> <line>...: a unit file, one line each
+    local name="$1"; shift
+    printf '%s\n' "$@" > "$UNITS/$name"
+}
 
-out=$(svc_wait_for_state svcprobe running)
-assert_contains "a unit is listed" "svcprobe" "$out"
-assert_contains "and it is running" "running" "$out"
+service() {     # <name> <line>...: one with only a [Service] section
+    local name="$1"; shift
+    unit "$name.service" "[Service]" "$@"
+}
 
-# sshd is a unit too. A file that does not name it gets it back, or a reload of
-# this suite's file would have closed the way in; and a login is its child.
-assert_contains "a units file without sshd gets it back" "sshd  always  sshd" \
-    "$(dev_run 'sudo cat /etc/units')"
-spid=$(printf '%s' "$out" | awk '$1 == "sshd" && $4 == "running" {print $2; exit}')
-if [ -n "$spid" ] && [ "$spid" -gt 0 ] 2>/dev/null; then
-    espix_pass "sshd is a running unit ($spid)"
-    me=$(dev_run 'echo $$')
-    assert_eq "and this login is its child" "$spid" \
-        "$(dev_run ps | awk -v p="$me" 'NR == 1 { for (i = 1; i <= NF; i++)
-            if ($i == "PPID") c = i } $1 == p { print $c; exit }')"
-else
-    espix_fail "sshd is a running unit" "$out"
-fi
+rc_of() {       # <command>: its exit status
+    dev_run "$1; echo rc=\$?" 2>&1 | tr -d '\r' | sed -n 's/^rc=//p' | tail -1
+}
 
-# The point of the whole thing: a unit is a process, not a job, so nothing
-# about its life belongs to the session that started it. A different login
-# sees it.
-saw=$(dev_once 'service | grep -c svcprobe')
-saw=$(printf '%s' "$saw" | tr -d '[:space:]')
-assert_eq "a different login sees the unit" "1" "$saw"
+state_of() { dev_run "systemctl is-active $1" | tr -d '\r'; }
 
-# Restart policy: an always unit comes back after it is killed.
-pid=$(printf '%s' "$out" | awk '/svcprobe/ {print $2; exit}')
-if [ -n "$pid" ] && [ "$pid" -gt 0 ] 2>/dev/null; then
-    dev_run "kill -9 $pid" >/dev/null 2>&1
-    # Init reaps it as it ends and starts it again a second later, so this is a
-    # wait rather than a sleep.
-    restarted=$(svc_wait_for_state svcprobe running |
-                awk '/svcprobe/ {print $4; exit}')
-    assert_eq "an always unit is restarted" "running" "$restarted"
-else
-    espix_fail "an always unit is restarted" "no pid in: $out"
-fi
-
-# Only root may change what runs; anyone may look.
-assert_contains "a user cannot stop a unit" "only root" "$(dev_run 'service stop svcprobe' 2>&1)"
-
-# stop means stop, and it stays stopped.
-dev_run 'sudo service stop svcprobe' >/dev/null 2>&1
-stopped=$(svc_wait_for_state svcprobe stopped |
-          awk '/svcprobe/ {print $4; exit}')
-assert_eq "a stopped unit stays stopped" "stopped" "$stopped"
-
-# A once unit runs and is not brought back.
-dev_run "echo onceprobe once $APP exit 0 > $UNIT" >/dev/null 2>&1
-dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
-dev_run 'sudo service reload' >/dev/null 2>&1
-# A oneshot that ran is "done", not "stopped": it exited and its effect did not
-# (svc: a oneshot that ran is done, not stopped). Waiting for it to have run and
-# then leaving it alone for a beat is what shows it is not brought back -- a
-# second run would put it back to running.
-once=$(svc_wait_for_state onceprobe done | awk '/onceprobe/ {print $4; exit}')
-assert_eq "a once unit runs and is done" "done" "$once"
-sleep 3
-still=$(dev_run 'service' | awk '/onceprobe/ {print $4; exit}')
-assert_eq "and it is not restarted" "done" "$still"
-
-# A builtin unit is a process too: a pid, a row in ps, and the same stop. It
-# used to run on a bare task with none of those, so a reload that dropped its
-# line left it running with nothing tracking it.
-dev_run "echo sleepunit always sleep 600 > $UNIT" >/dev/null 2>&1
-dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
-dev_run 'sudo service reload' >/dev/null 2>&1
-out=$(svc_wait_for_state sleepunit running)
-bpid=$(printf '%s' "$out" | awk '/sleepunit/ {print $2; exit}')
-if [ -n "$bpid" ] && [ "$bpid" -gt 0 ] 2>/dev/null; then
-    espix_pass "a builtin unit has a pid ($bpid)"
-    assert_eq "and ps lists it under that pid" "sleepunit" \
-        "$(dev_run 'ps' | awk -v p="$bpid" '$1 == p {print $2; exit}')"
-
-    # SIGKILL asks espix's own code to stop rather than deleting it; the unit
-    # ends itself, and being an always unit, comes back under a new pid.
-    dev_run "kill -9 $bpid" >/dev/null 2>&1
-    again=""
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        again=$(dev_run 'service' | awk '/sleepunit/ && $4 == "running" {print $2; exit}')
-        [ -n "$again" ] && [ "$again" != "$bpid" ] && break
-        sleep 1
+wait_for() {    # <tries> <state> <unit>
+    local tries="$1" seen
+    while seen=$(state_of "$3"); [ "$seen" != "$2" ] && [ "$tries" -gt 0 ]; do
+        sleep 0.5; tries=$((tries - 1))
     done
-    if [ -n "$again" ] && [ "$again" != "$bpid" ]; then
-        espix_pass "kill -9 stops a builtin unit, and always brings it back"
-    else
-        espix_fail "kill -9 stops a builtin unit, and always brings it back" \
-            "$(dev_run 'service')"
-    fi
-    assert_not_contains "and it was asked, not deleted" "killed pid $bpid " \
-        "$(dev_run 'dmesg') "
+    printf '%s' "$seen"
+}
 
-    # Dropping its line from the file ends it.
-    dev_run "echo onceprobe once $APP exit 0 > $UNIT" >/dev/null 2>&1
-    dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
-    dev_run 'sudo service reload' >/dev/null 2>&1
-    gone=""
-    for i in 1 2 3 4 5; do
-        gone=$(dev_run 'ps' | sed -n '1,/^finished:/p' | awk '$2 == "sleepunit"')
-        [ -z "$gone" ] && break
-        sleep 1
-    done
-    assert_eq "a reload that drops a builtin unit stops it" "" "$gone"
+klog_of() {     # <unit>: what init logged of it, without the times
+    dev_run dmesg | tr -d '\r' | sed -n "s/^.* init: $1: //p"
+}
+
+pid_of() { dev_run "systemctl status $1" | tr -d '\r' | sed -n 's/^ *Main PID: //p'; }
+
+# --- all of the suite's units, in one copy -----------------------------------------------
+
+unit t-probe.service "[Unit]" "Description=The probe" "" "[Service]" "ExecStart=$APP hold 300 1000" \
+    "Restart=always" "" "[Install]" "WantedBy=multi-user.target"
+unit t-good.service "[Unit]" "Wants=network-online.target" "After=network-online.target" "" "[Service]" "Type=oneshot" \
+    "ExecStart=$APP exit 0"
+service t-bad   "Type=oneshot" "ExecStart=$APP exit 7"
+service t-okcode "Type=oneshot" "ExecStart=$APP exit 100" "SuccessExitStatus=100"
+service t-seq   "Type=oneshot" "ExecStartPre=/bin/echo one" "ExecStartPre=-$APP exit 3" "ExecStart=/bin/echo two" \
+    'ExecStart=/bin/echo "three  words" and \' "    a second line"
+service t-remain "Type=oneshot" "RemainAfterExit=yes" "ExecStart=/bin/echo is up" "ExecStop=/bin/echo is down"
+service t-first "Type=oneshot" "RemainAfterExit=yes" "ExecStart=$APP sleep 2"
+unit t-second.service "[Unit]" "Requires=t-first.service" "After=t-first.service" "" "[Service]" \
+    "ExecStart=/bin/sleep 600"
+unit t-needsbad.service "[Unit]" "Requires=t-bad.service" "After=t-bad.service" "" "[Service]" "ExecStart=/bin/sleep 600"
+unit t-needsnone.service "[Unit]" "Requires=nosuch.service" "" "[Service]" "ExecStart=/bin/sleep 600"
+unit t-loop1.service "[Unit]" "After=t-loop2.service" "Wants=t-loop2.service" "" "[Service]" "Type=oneshot" "ExecStart=/bin/true"
+unit t-loop2.service "[Unit]" "After=t-loop1.service" "" "[Service]" "Type=oneshot" "ExecStart=/bin/true"
+service t-deaf  "ExecStart=$APP sig ignore" "TimeoutStopSec=1"
+service t-crash "ExecStart=$APP exit 1" "Restart=on-failure" "RestartSec=200ms" "RestartMaxDelaySec=800ms"
+unit t-limit.service "[Unit]" "StartLimitBurst=3" "" "[Service]" "ExecStart=$APP exit 1" "Restart=always" "RestartSec=100ms"
+service t-who   "Type=oneshot" "User=$ESPIX_USER" "WorkingDirectory=/etc" 'Environment="T_ONE=a b" T_TWO=c' \
+    "ExecStart=/bin/id" "ExecStart=/bin/pwd" "ExecStart=$APP env get T_ONE" \
+    "ExecStart=$APP env get T_TWO" "ExecStart=$APP env get HOME"
+service t-nouser "Type=oneshot" "User=nobodyhere" "ExecStart=/bin/true"
+service t-family "Type=oneshot" "ExecStart=$APP orphan 60 keep"
+service t-odd   "Type=oneshot" "ExecStart=/bin/true" "ProtectSystem=strict"
+service t-nofile "ExecStart=/bin/nosuchprogram" "Restart=always"
+service t-tick  "Type=oneshot" "ExecStart=/bin/echo tick"
+unit t-tick.timer "[Timer]" "OnBootSec=1s" "OnUnitActiveSec=2s" "" "[Install]" "WantedBy=timers.target"
+
+svc_clean
+dev_run "mkdir /tmp/t-units" >/dev/null 2>&1
+_dev_scp "$UNITS"/t-* "$ESPIX_USER@$ESPIX_HOST:/tmp/t-units/" >/dev/null 2>&1
+for f in "$UNITS"/t-*; do
+    dev_run "sudo cp /tmp/t-units/${f##*/} $ETC/${f##*/}" >/dev/null 2>&1
+done
+rm -rf "$UNITS"
+assert_eq "the units are read" 0 "$(rc_of 'sudo systemctl daemon-reload')"
+
+# --- one service's life ------------------------------------------------------------------
+
+assert_eq "a service starts" 0 "$(rc_of 'sudo systemctl start t-probe')"
+out=$(dev_run systemctl)
+assert_contains "and is listed" "t-probe.service" "$out"
+assert_contains "as running, by its description" "active       running      The probe" "$out"
+assert_eq "a different login sees it" "active" "$(dev_once 'systemctl is-active t-probe' | tr -d '[:space:]')"
+
+pid=$(pid_of t-probe)
+ps=$(dev_run ps | tr -d '\r')
+ppid() { printf '%s\n' "$ps" | awk -v p="$1" 'NR == 1 { for (i = 1; i <= NF; i++) if ($i == "PPID") c = i }
+                                              $1 == p { print $c; exit }'; }
+assert_eq "its parent is init" 1 "$(ppid "$pid")"
+assert_eq "this login's is sshd, which is a service too" "$(pid_of sshd)" "$(ppid "$(dev_run 'echo $$' | tr -d '\r')")"
+
+assert_contains "a user may look, and not touch" "Access denied" "$(dev_run 'systemctl stop t-probe' 2>&1)"
+
+dev_run "kill -9 $pid" >/dev/null 2>&1
+dev_run "sudo kill -9 $pid" >/dev/null 2>&1
+sleep 0.3
+assert_eq "killed, it waits to be started again" "activating" "$(state_of t-probe)"
+assert_eq "and is" "active" "$(wait_for 10 active t-probe)"
+again=$(pid_of t-probe)
+[ -n "$again" ] && [ "$again" != "$pid" ] && espix_pass "with a new pid" || espix_fail "with a new pid" "$pid, then $again"
+
+assert_eq "service takes Linux's order" 0 "$(rc_of 'sudo service t-probe stop')"
+assert_eq "a stopped service says so" 3 "$(rc_of 'systemctl is-active t-probe')"
+sleep 1.5
+assert_eq "and stays stopped" "inactive" "$(state_of t-probe)"
+
+dev_run "sudo systemctl enable t-probe" >/dev/null 2>&1
+assert_eq "enable is an entry in wants" 0 "$(rc_of "ls $ETC/multi-user.target.wants/t-probe.service")"
+assert_eq "which is-enabled reads" "enabled" "$(dev_run 'systemctl is-enabled t-probe' | tr -d '\r')"
+dev_run "sudo systemctl disable t-probe" >/dev/null 2>&1
+assert_eq "disable takes it out" "disabled" "$(dev_run 'systemctl is-enabled t-probe' | tr -d '\r')"
+assert_contains "a unit with no [Install] cannot be" "no [Install] section" "$(dev_run 'sudo systemctl enable t-good' 2>&1)"
+
+dev_run "sudo systemctl start t-probe" >/dev/null 2>&1
+dev_run "sudo rm $ETC/t-probe.service" >/dev/null 2>&1
+dev_run "sudo systemctl daemon-reload" >/dev/null 2>&1
+assert_contains "a service whose file has gone runs on" "not-found active       running" "$(dev_run systemctl | grep t-probe)"
+dev_run "sudo systemctl stop t-probe" >/dev/null 2>&1
+dev_run "sudo systemctl daemon-reload" >/dev/null 2>&1
+assert_eq "until it is stopped" 4 "$(rc_of 'systemctl status t-probe')"
+assert_eq "there is no such unit" 5 "$(rc_of 'sudo systemctl start nosuch')"
+
+# --- what a oneshot runs -----------------------------------------------------------------
+
+assert_eq "start waits for a oneshot, and is its result" 0 "$(rc_of 'sudo systemctl start t-good')"
+assert_eq "bad ones included" 1 "$(rc_of 'sudo systemctl start t-bad')"
+assert_eq "which is a failed unit" "failed" "$(state_of t-bad)"
+assert_eq "SuccessExitStatus= is success" 0 "$(rc_of 'sudo systemctl start t-okcode')"
+dev_run "sudo systemctl start t-seq" >/dev/null 2>&1
+assert_eq "commands run in order, a '-' one may fail, and quotes hold" "one two three  words and a second line" \
+    "$(dev_run dmesg | tr -d '\r' | sed -n 's/^.* t-seq: //p' | tr '\n' ' ' | sed 's/ $//')"
+dev_run "sudo systemctl start t-remain" >/dev/null 2>&1
+assert_eq "RemainAfterExit= stays active" "active" "$(state_of t-remain)"
+dev_run "sudo systemctl stop t-remain" >/dev/null 2>&1
+assert_contains "and ExecStop= takes it down" "t-remain: is down" "$(dev_run dmesg)"
+assert_eq "a missing program fails at once" 1 "$(rc_of 'sudo systemctl start t-nofile')"
+assert_contains "a key espix does not know is named, and skipped" "t-odd.service:4: ProtectSystem= in [Service] is not supported" \
+    "$(dev_run dmesg)"
+
+# --- order -------------------------------------------------------------------------------
+
+assert_eq "starting a unit starts what it requires" 0 "$(rc_of 'sudo systemctl start t-second')"
+assert_eq "which is up by then" "active" "$(state_of t-first)"
+assert_contains "having been waited for" "waiting for t-first.service" "$(klog_of t-second.service)"
+dev_run "sudo systemctl stop t-first" >/dev/null 2>&1
+assert_eq "stopping it stops what requires it" "inactive" "$(state_of t-second)"
+order=$(dev_run dmesg | tr -d '\r' | sed -n 's/^.* init: \(t-[a-z]*\).service: stopping$/\1/p' | tail -2 | tr '\n' ' ')
+assert_eq "and that goes first" "t-second t-first " "$order"
+assert_eq "a requirement that fails fails the unit" 1 "$(rc_of 'sudo systemctl start t-needsbad')"
+assert_contains "for that reason" "failed (dependency)" "$(dev_run 'systemctl status t-needsbad')"
+assert_eq "so does one that does not exist" 1 "$(rc_of 'sudo systemctl start t-needsnone')"
+assert_eq "units that wait for each other start all the same" 0 "$(rc_of 'sudo systemctl start t-loop1')"
+
+# --- time --------------------------------------------------------------------------------
+
+dev_run "sudo systemctl start t-deaf" >/dev/null 2>&1
+sleep 0.5
+before=$(date +%s)
+dev_run "sudo systemctl stop t-deaf" >/dev/null 2>&1
+took=$(($(date +%s) - before))
+assert_contains "a service deaf to SIGTERM is killed" "did not stop in time, killing it" "$(klog_of t-deaf.service)"
+[ "$took" -le 3 ] && espix_pass "after its TimeoutStopSec=" || espix_fail "after its TimeoutStopSec=" "took $took s"
+
+dev_run "sudo systemctl start t-crash" >/dev/null 2>&1
+sleep 2.5
+dev_run "sudo systemctl stop t-crash" >/dev/null 2>&1
+assert_contains "the restart delay doubles, up to its limit" "200 400 800 800" \
+    "$(klog_of t-crash.service | sed -n 's/^starting again in \([0-9]*\) ms$/\1/p' | tr '\n' ' ')"
+dev_run "sudo systemctl start t-limit" >/dev/null 2>&1
+assert_eq "one that starts too often is left" "failed" "$(wait_for 6 failed t-limit)"
+assert_contains "for that reason" "failed (start-limit-hit)" "$(dev_run 'systemctl status t-limit')"
+
+assert_eq "a timer starts" 0 "$(rc_of 'sudo systemctl start t-tick.timer')"
+assert_contains "and is listed" "t-tick.service" "$(dev_run 'systemctl list-timers')"
+sleep 5
+ticks=$(dev_run dmesg | grep -c 't-tick: tick')
+[ "$ticks" -ge 2 ] && espix_pass "its service runs on time ($ticks times in 5 s)" || espix_fail "its service runs on time" "$ticks"
+dev_run "sudo systemctl stop t-tick.timer" >/dev/null 2>&1
+
+# --- as whom, where, and with what --------------------------------------------------------
+
+assert_eq "a service runs as its User=" 0 "$(rc_of 'sudo systemctl start t-who')"
+who=$(dev_run dmesg | tr -d '\r' | sed -n 's/^.* t-who: //p')
+assert_contains "with its ids" "uid=1000($ESPIX_USER)" "$who"
+assert_contains "in its WorkingDirectory=" "/etc" "$who"
+assert_contains "and its Environment=, quotes and all" "T_ONE=a b" "$who"
+assert_contains "more than one to a line" "T_TWO=c" "$who"
+assert_contains "and the user's HOME" "HOME=/home/$ESPIX_USER" "$who"
+assert_eq "a user there is none of fails it" 1 "$(rc_of 'sudo systemctl start t-nouser')"
+
+# --- what is left behind -------------------------------------------------------------------
+
+dev_run "sudo systemctl start t-family" >/dev/null 2>&1
+child=$(dev_run dmesg | tr -d '\r' | sed -n 's/^.* t-family: orphan: child \([0-9]*\), .*$/\1/p' | tail -1)
+sleep 0.5
+if [ -n "$child" ]; then
+    assert_eq "what a service leaves running ends with it" "" \
+        "$(dev_run ps | sed '/^finished:/,$d' | awk -v p="$child" '$1 == p')"
 else
-    espix_fail "a builtin unit has a pid" "no pid in: $out"
+    espix_fail "what a service leaves running ends with it" "no child pid"
 fi
 
-# success=: exit statuses besides 0 that mean a unit worked, as systemd's
-# SuccessExitStatus. upgrade --check exits 100 when there is an update.
-dev_run "echo okcode once success=100 $APP exit 100 > $UNIT" >/dev/null 2>&1
-dev_run "echo badcode once $APP exit 100 >> $UNIT" >/dev/null 2>&1
-dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
-dev_run 'sudo service reload' >/dev/null 2>&1
-out=$(svc_wait_for_state badcode failed)
-assert_eq "a listed exit status is success" "done" \
-    "$(printf '%s' "$out" | awk '$1 == "okcode" {print $4}')"
-assert_eq "and an unlisted one is not" "failed" \
-    "$(printf '%s' "$out" | awk '$1 == "badcode" {print $4}')"
-
-# requires=: a unit starts only once what it requires is up. A once unit is up
-# when it has exited successfully, so second waits out first's three seconds.
-dev_run "echo first once $APP sleep 3 > $UNIT" >/dev/null 2>&1
-dev_run "echo second once requires=first $APP exit 0 >> $UNIT" >/dev/null 2>&1
-dev_run "echo bad once $APP exit 1 >> $UNIT" >/dev/null 2>&1
-dev_run "echo blocked once requires=bad $APP exit 0 >> $UNIT" >/dev/null 2>&1
-dev_run "echo orphan once requires=nosuch $APP exit 0 >> $UNIT" >/dev/null 2>&1
-dev_run "sudo cp $UNIT /etc/units" >/dev/null 2>&1
-dev_run 'sudo service reload' >/dev/null 2>&1
-out=$(svc_wait_for_state first running)
-assert_eq "a unit waits while what it requires runs" "waiting" \
-    "$(printf '%s' "$out" | awk '$1 == "second" {print $4}')"
-out=$(svc_wait_for_state second done)
-assert_eq "and starts once it has succeeded" "done" \
-    "$(printf '%s' "$out" | awk '$1 == "second" {print $4}')"
-assert_eq "a unit whose requirement failed does not start" "waiting" \
-    "$(printf '%s' "$out" | awk '$1 == "blocked" {print $4}')"
-assert_eq "nor one that requires a unit that does not exist" "waiting" \
-    "$(printf '%s' "$out" | awk '$1 == "orphan" {print $4}')"
-assert_contains "and the klog says why" "blocked: waiting for bad, which failed" \
-    "$(dev_run 'dmesg')"
-
-# An orphan is init's child, and init reaps it with the status it ended with, as Linux's pid 1 does.
-opid=$(dev_run "$APP orphan 3" | sed -n 's/^orphan: child \([0-9]*\), own session 1$/\1/p')
-if [ -n "$opid" ] && [ "$opid" -gt 0 ] 2>/dev/null; then
-    assert_eq "an orphan's parent is init" "1" \
-        "$(dev_run ps | awk -v p="$opid" 'NR == 1 { for (i = 1; i <= NF; i++)
-            if ($i == "PPID") c = i } $1 == p { print $c; exit }')"
+# An orphan of a login is init's child, and init reaps it with the status it ended with.
+opid=$(dev_run "$APP orphan 3" | sed -n 's/^orphan: child \([0-9]*\), own session 1.*$/\1/p')
+if [ -n "$opid" ]; then
+    ps=$(dev_run ps | tr -d '\r')
+    assert_eq "an orphan's parent is init" "1" "$(ppid "$opid")"
     reaped=""
     for i in 1 2 3 4 5 6 7 8; do
         reaped=$(dev_run 'dmesg' | grep -c "pid $opid exited (7), reaped by init")
@@ -209,9 +233,5 @@ else
     espix_fail "an orphan's parent is init" "no child pid"
 fi
 
-# Put the operator's file back, so nothing of this suite outlives it -- neither
-# a test unit nor an emptied file.
-dev_run "sudo cp $KEEP /etc/units" >/dev/null 2>&1
-dev_run "sudo rm $KEEP" >/dev/null 2>&1
-dev_run 'sudo service reload' >/dev/null 2>&1
-sleep 1
+svc_clean
+dev_run "rm -r /tmp/t-units" >/dev/null 2>&1

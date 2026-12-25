@@ -89,9 +89,7 @@ not supported; push the file with `scp`.
 
 ### The update check and the greeting
 
-The stock units file (`/etc/units`) runs the check every six hours:
-
-    autoupdate  every 6h  success=100  upgrade --check
+`autoupdate.timer` runs `upgrade --check` every six hours.
 
 `upgrade --check` records its verdict in `/var/lib/espix/update`, a plain text
 file, so `cat` shows why the greeting says what it says. Only root can write

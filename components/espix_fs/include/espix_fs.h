@@ -571,7 +571,13 @@ bool espix_fs_conf_get(const char *path, const char *key,
 typedef size_t (*espix_fs_bin_text_t)(char *buf, size_t cap, int32_t key);
 esp_err_t espix_fs_bin_add(const char *name, espix_fs_bin_text_t text, int32_t key);
 
-/* Whether a stat() answered for one of those rather than for a file: st_rdev says so. */
+/* The kernel's own files, shown read-only in `dir`: at boot, for one directory. The array stays the caller's. */
+typedef struct {
+    const char *name, *text;
+} espix_fs_text_t;
+esp_err_t espix_fs_texts_add(const char *dir, const espix_fs_text_t *files, int n);
+
+/* Whether a stat() answered for one of the programs above rather than for a file: st_rdev says so. */
 #define ESPIX_FS_RDEV_KERNEL 0x4b45
 bool espix_fs_is_kernel(const struct stat *st);
 

@@ -161,7 +161,7 @@ $ nfsd trace on          # append every RPC to /tmp/nfsd.trace
 $ nfsd start             # run it in this session instead of as a unit
 ```
 
-The unit is `nfsd always nfsd` in `/etc/units`, so it comes up at boot. Nothing
+`sudo systemctl enable --now nfsd` starts it, and again at every boot. Nothing
 else is needed: the portmapper, mountd and nfsd are one task with six sockets and
 two PSRAM buffers.
 
