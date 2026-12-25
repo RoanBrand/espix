@@ -69,18 +69,13 @@ static int cmd_service(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    if (strcmp(argv[1], "reload") == 0) {
-        /*
-         * Root's, because the file is: /etc/units is 0600 -- a unit line is a
-         * root command line and can carry a password -- and a reload is what
-         * reads it. The split systemctl draws: daemon-reload is root,
-         * list-units is not. Listing here stays open to everyone.
-         */
-        if (s != NULL && s->uid != 0) {
-            espix_eprintf(s, "service: only root may reload the units\n");
-            return 1;
-        }
+    /* As systemctl has it: anyone may look, and only root may change what runs. */
+    if (s != NULL && s->uid != 0) {
+        espix_eprintf(s, "service: only root may do that\n");
+        return 1;
+    }
 
+    if (strcmp(argv[1], "reload") == 0) {
         const esp_err_t err = espix_svc_reload();
         if (err != ESP_OK) {
             espix_eprintf(s, "service: reload failed: %s\n",

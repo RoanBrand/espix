@@ -89,8 +89,11 @@ else
     espix_fail "an always unit is restarted" "no pid in: $out"
 fi
 
+# Only root may change what runs; anyone may look.
+assert_contains "a user cannot stop a unit" "only root" "$(dev_run 'service stop svcprobe' 2>&1)"
+
 # stop means stop, and it stays stopped.
-dev_run 'service stop svcprobe' >/dev/null 2>&1
+dev_run 'sudo service stop svcprobe' >/dev/null 2>&1
 stopped=$(svc_wait_for_state svcprobe stopped |
           awk '/svcprobe/ {print $4; exit}')
 assert_eq "a stopped unit stays stopped" "stopped" "$stopped"
