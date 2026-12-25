@@ -391,11 +391,11 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 - **`/dev/factory` does not exist on the 16 MB table**: `/dev/ota0` and
   `/dev/ota1` take its place, and `upgrade --slots` says which is running.
-- **The S31's rootfs has no room for a second kernel** (3.9 MB): `upgrade`
-  refuses with "no room", and `flash-ota` removes the known-good copy, and with
-  it the rollback, and says so. Rollback works where there is room, as on the
-  S3. A rootfs on a disk would give it room
-  ([ROADMAP](ROADMAP.md#packages-and-storage)).
+- **The S31's rootfs holds two kernels, not three.** `upgrade` downloads beside
+  the good and the previous one, so with both in `/boot` it refuses with "no
+  room" until the previous is deleted. `flash-ota` deletes it, and where even two
+  do not fit, the good one too, and with it the rollback, and says so. A rootfs
+  on a disk would give it room ([ROADMAP](ROADMAP.md#packages-and-storage)).
 - **The update cache is root's to write**: `upgrade --check` as a user reports
   without recording; `sudo upgrade --check` records it.
 - **A same-version rebuild counts as an update**: a newer semver, or the same

@@ -48,14 +48,15 @@ unordered.
 - **An app centre** on the desktop: what is installed and what the registry
   offers, with install and remove, once `pkg` exists.
 - **A root filesystem on a USB disk or an SD card.** The S31's flash rootfs has
-  about 1.5 MB to spare, and `/bin` and `/lib` are most of what fills it, so
-  they move with it. That also gives the S31 room for a second kernel, which
-  `upgrade` and rollback need. One option beside it: `/etc` kept on flash
-  (littlefs), since it decides what starts at boot and how espix behaves, which
-  should hold with the disk unplugged; a missing or damaged disk still boots, to a
-  shell that can repair it. ext4 can carry it now: listings report
-  failures, crashes and pulls replay with nothing lost, and a USB stick reads at
-  11 MB/s and writes at 1.6 MB/s. FAT has no owners or modes to give a rootfs.
+  about 4 MB to spare, one kernel's worth, and `/bin` and `/lib` are most of
+  what fills it, so they move with it. That also gives the S31 room for a third
+  kernel, which `upgrade` needs beside the good and the previous one. One
+  option beside it: `/etc` kept on flash (littlefs), since it decides what
+  starts at boot and how espix behaves, which should hold with the disk
+  unplugged; a missing or damaged disk still boots, to a shell that can repair
+  it. ext4 can carry it now: listings report failures, crashes and pulls replay
+  with nothing lost, and a USB stick reads at 11 MB/s and writes at 1.6 MB/s.
+  FAT has no owners or modes to give a rootfs.
 
 ## Apps and ports
 
