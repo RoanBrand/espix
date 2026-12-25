@@ -28,6 +28,8 @@ assert_contains "/etc/group is Linux's too" "root:x:0:" "$(dev_run 'cat /etc/gro
 # Changing another account's password is root's alone.
 assert_contains "passwd refuses another account without root" "only root" \
     "$(dev_run 'passwd root somepassword')"
+assert_contains "so are the SMB passwords" "only root" "$(dev_run "smbpasswd $ESPIX_USER somepassword")"
+assert_contains "which are for accounts there are" "no such user" "$(dev_run 'sudo smbpasswd -a nosuch somepassword')"
 
 # The same identity, asked from the app side. geteuid() and getegid() are published
 # to apps because their absence is not a failed call but a failed *load*: testapp

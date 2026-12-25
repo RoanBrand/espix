@@ -1,11 +1,10 @@
 /*
  * smbd -- the SMB2/3 file server.
  *
- * One share and, by default, guest-only. /etc/smb.conf may name a `user` and
- * `password`; with those the daemon authenticates NTLMv2 and turns signing
- * on, which is what Windows needs, and guest access still works alongside.
- * The root is `path` (default /home). Each request's file calls are made as
- * the connection's user, a guest's as `guest account` (default nobody).
+ * One share, whose root is `path` in /etc/smb.conf (default /home). An account
+ * logs in with the password in /etc/smbpasswd, and its session signs, which is
+ * what Windows needs. `guest ok=yes` lets others in as `guest account` (default
+ * nobody). Each request's file calls are made as the connection's user.
  *
  * libsmb2's server engine is a bare SMB2/3 state machine with a handler
  * table; it does not touch a filesystem. These handlers are the other half:
@@ -28,6 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <utime.h>
@@ -46,7 +46,9 @@
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_net.h"
+#include "espix_proc.h"
 #include "espix_smbd.h"
+#include "smbd_priv.h"
 #include "smbd_srvsvc.h"
 
 static const char *TAG = "espix:smbd";
@@ -90,7 +92,6 @@ typedef struct {
 } smbd_open_t;
 
 typedef struct {
-    bool                 used;
     struct smb2_context *smb2;
     uint64_t             next_id;
     uint64_t             last_id;   /* most recent create, for related compounds */
@@ -98,6 +99,7 @@ typedef struct {
     bool                 authed;
     char                 user[64];
     espix_fs_subject_t   who;       /* whose files these are */
+    espix_fs_subject_t   claims;    /* who it will be, once it has proved the password */
     char                 last[80];  /* the last request a handler saw, for the close line */
     /* The trees connected, and whether each is IPC$: a create there names a
      * pipe, not a path. */
@@ -108,7 +110,8 @@ typedef struct {
     smbd_open_t          opens[SMBD_MAX_OPEN];
 } smbd_conn_t;
 
-static smbd_conn_t       *s_conns;      /* PSRAM, allocated in smbd_run */
+static smbd_conn_t       *s_conns[SMBD_MAX_CONNS];
+static size_t             s_nconns;
 static struct smb2_server s_server;
 
 static bool (*s_keep_going)(void);
@@ -116,24 +119,14 @@ static char  s_path[SMBD_PATH_MAX] = SMBD_DEFAULT_PATH;
 static char  s_share[256]          = SMBD_DEFAULT_SHARE;
 static uint32_t s_max_io = SMBD_DEFAULT_IO;
 
-/*
- * Optional credentials from /etc/smb.conf. With them, a client that asks for
- * signing -- Windows 10/11, and every Windows 11 24H2 -- can be given a
- * session key to sign with, which a guest session cannot produce. Without
- * them the daemon stays guest-only, as before.
- */
-static char  s_user[64];
-static char  s_pass[128];
+static bool               s_guest_ok;
+static espix_fs_subject_t s_guest_who;
 
-static espix_fs_subject_t s_user_who, s_guest_who;
-
-/* Reply scratch, allocated once: the handlers fill them and the library
- * encodes out of them before returning, so one pair serves every connection.
+/* Reply scratch, there while anybody is connected: the handlers fill them and
+ * the library encodes out of them before returning, so one pair serves all.
  * Kept off the stack because a client may ask for a full 64K listing. */
 static uint8_t *s_dents;      /* array of struct ...directoryinformation, fixed stride */
 static uint8_t *s_dnames;     /* the entry names those structs point at */
-static size_t   s_dents_len;
-static size_t   s_dnames_len;
 
 /* ------------------------------------------------------------------- log */
 
@@ -223,18 +216,10 @@ static void conf_str(const char *key, char *out, size_t outlen)
     }
 }
 
-/* The account a connection's files are made as; nobody, for a name that has none. */
-static espix_fs_subject_t account(const char *name)
+static espix_fs_subject_t subject_of(const espix_user_t *u)
 {
-    espix_user_t u;
-    if (espix_auth_lookup(name, &u) != ESP_OK) {
-        if (strcmp(name, "nobody") != 0) {
-            espix_klog(ESPIX_KLOG_WARN, TAG, "no account '%s': its files are nobody's", name);
-        }
-        return (espix_fs_subject_t){ .uid = ESPIX_UID_NOBODY, .gid = ESPIX_UID_NOBODY };
-    }
-    espix_fs_subject_t who = { .uid = u.uid, .gid = u.gid };
-    who.ngroups = (uint8_t)espix_auth_groups(name, who.groups, ESPIX_NGROUPS_MAX);
+    espix_fs_subject_t who = { .uid = u->uid, .gid = u->gid };
+    who.ngroups = (uint8_t)espix_auth_groups(u->name, who.groups, ESPIX_NGROUPS_MAX);
     return who;
 }
 
@@ -245,24 +230,24 @@ static void smbd_load_config(void)
     /* The last run's settings are still here. */
     strlcpy(s_path, SMBD_DEFAULT_PATH, sizeof(s_path));
     strlcpy(s_share, SMBD_DEFAULT_SHARE, sizeof(s_share));
-    s_user[0] = 0;
-    s_pass[0] = 0;
-    s_max_io  = SMBD_DEFAULT_IO;
+    s_max_io    = SMBD_DEFAULT_IO;
+    s_guest_who = (espix_fs_subject_t){ .uid = ESPIX_UID_NOBODY, .gid = ESPIX_UID_NOBODY };
 
+    espix_user_t u;
     conf_str("guest account", v, sizeof(v));
-    s_guest_who = account(v);
+    if (espix_auth_lookup(v, &u) == ESP_OK) {
+        s_guest_who = subject_of(&u);
+    } else if (strcmp(v, "nobody") != 0) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "no account '%s': a guest's files are nobody's", v);
+    }
+    s_guest_ok = espix_fs_conf_get(SMBD_CONF_PATH, "guest ok", v, sizeof(v)) && strcasecmp(v, "yes") == 0;
+    if (espix_fs_conf_get(SMBD_CONF_PATH, "password", v, sizeof(v))) {
+        memset(v, 0, sizeof(v));
+        espix_klog(ESPIX_KLOG_WARN, TAG, "password= in %s is not read: 'smbpasswd <user>' sets it", SMBD_CONF_PATH);
+    }
 
     conf_str("path", s_path, sizeof(s_path));
     conf_str("share", s_share, sizeof(s_share));
-    conf_str("user", s_user, sizeof(s_user));
-    conf_str("password", s_pass, sizeof(s_pass));
-    if (s_user[0] != 0 && s_pass[0] == 0) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "user '%s' has no password= and cannot log in", s_user);
-        s_user[0] = 0;
-    }
-    if (s_user[0] != 0) {
-        s_user_who = account(s_user);
-    }
 
     /* No trailing slash: the resolver appends /name to it. */
     size_t n = strlen(s_path);
@@ -284,33 +269,52 @@ static void smbd_load_config(void)
 static smbd_conn_t *conn_of(struct smb2_context *smb2)
 {
     espix_fs_act_as(&s_guest_who);
-    for (size_t i = 0; s_conns != NULL && i < SMBD_MAX_CONNS; i++) {
-        if (s_conns[i].used && s_conns[i].smb2 == smb2) {
-            espix_fs_act_as(&s_conns[i].who);
-            return &s_conns[i];
+    for (size_t i = 0; i < SMBD_MAX_CONNS; i++) {
+        if (s_conns[i] != NULL && s_conns[i]->smb2 == smb2) {
+            espix_fs_act_as(&s_conns[i]->who);
+            return s_conns[i];
         }
     }
     return NULL;
 }
 
+/* Most of what serving needs, so that a server nobody uses costs little. */
+static bool scratch_ready(void)
+{
+    if (s_dents == NULL) {
+        s_dents  = heap_caps_malloc(s_max_io, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_dnames = heap_caps_malloc(s_max_io, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    return s_dents != NULL && s_dnames != NULL;
+}
+
+static void scratch_free(void)
+{
+    free(s_dents);
+    free(s_dnames);
+    s_dents  = NULL;
+    s_dnames = NULL;
+}
+
 static smbd_conn_t *conn_new(struct smb2_context *smb2)
 {
-    if (s_conns == NULL) {
+    size_t at = 0;
+    while (at < SMBD_MAX_CONNS && s_conns[at] != NULL) {
+        at++;
+    }
+    smbd_conn_t *const c = (at < SMBD_MAX_CONNS && scratch_ready())
+                         ? heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+    if (c == NULL) {
         return NULL;
     }
-    for (size_t i = 0; i < SMBD_MAX_CONNS; i++) {
-        if (!s_conns[i].used) {
-            memset(&s_conns[i], 0, sizeof(s_conns[i]));
-            s_conns[i].used = true;
-            s_conns[i].smb2 = smb2;
-            s_conns[i].who = s_guest_who;
-            for (size_t j = 0; j < SMBD_MAX_OPEN; j++) {
-                s_conns[i].opens[j].fd = -1;
-            }
-            return &s_conns[i];
-        }
+    c->smb2 = smb2;
+    c->who  = s_guest_who;
+    for (size_t j = 0; j < SMBD_MAX_OPEN; j++) {
+        c->opens[j].fd = -1;
     }
-    return NULL;
+    s_conns[at] = c;
+    s_nconns++;
+    return c;
 }
 
 static void open_clear(smbd_open_t *o)
@@ -379,8 +383,14 @@ static void conn_free(smbd_conn_t *c)
             open_clear(&c->opens[i]);
         }
     }
-    c->used = false;
-    c->smb2 = NULL;
+    for (size_t i = 0; i < SMBD_MAX_CONNS; i++) {
+        s_conns[i] = (s_conns[i] == c) ? NULL : s_conns[i];
+    }
+    espix_fs_act_as(NULL);              /* it was this connection's */
+    free(c);
+    if (--s_nconns == 0) {
+        scratch_free();
+    }
 }
 
 static bool id_is_compound(const smb2_file_id file_id);
@@ -572,7 +582,7 @@ static int h_session(struct smb2_server *srvr, struct smb2_context *smb2)
     smbd_conn_t *c = conn_of(smb2);
     if (c != NULL) {
         c->in_session = true;
-        c->who = c->authed ? s_user_who : s_guest_who;
+        c->who = c->authed ? c->claims : s_guest_who;
         snprintf(c->user, sizeof(c->user), "%s", user_or_none(smb2));
     }
     log_quiet(&s_quiet_session, ESPIX_KLOG_INFO, "session '%s' %s, dialect %04x", user_or_none(smb2),
@@ -591,40 +601,43 @@ static int h_authorize(struct smb2_server *srvr, struct smb2_context *smb2,
                user ? user : "", domain ? domain : "");
 
     smbd_conn_t *c = conn_of(smb2);
-    if (c != NULL) {
-        c->authed = false;
-    }
-    if (s_user[0] != 0) {
-        if (user == NULL || user[0] == 0 || strcasecmp(user, "guest") == 0) {
-            /* Anonymous, which allow_anonymous permits. */
-            return 0;
-        }
-        if (strcasecmp(user, s_user) == 0) {
-            /*
-             * libsmb2 asks this handler for the password, then verifies the
-             * client's NTLMv2 proof against it and exports the session key,
-             * which is what makes signing possible. It wipes the password
-             * from the context once it has been used.
-             */
-            smb2_set_password(smb2, s_pass);
-            if (c != NULL) {
-                c->authed = true;
-            }
-            return 0;
-        }
-        /*
-         * A name we do not hold. Answering success would tell the client its
-         * logon worked, so it would never ask for a password and would carry
-         * on in a guest session; refusing is what raises the credential
-         * dialog. Windows retries a refusal many times before it asks.
-         */
-        log_quiet(&s_quiet_logon, ESPIX_KLOG_WARN,
-                  "logon refused for '%s': not the configured user", user);
+    if (c == NULL) {
         return -1;
     }
+    c->authed = false;
 
-    /* No credential configured: the guest server this started as. */
-    return 0;
+    /* The passwords are root's to read, which is what the server is itself. */
+    espix_fs_act_as(NULL);
+    const bool   named = user != NULL && user[0] != 0 && strcasecmp(user, "guest") != 0;
+    char         secret[SMBD_SECRET_LEN];
+    espix_user_t u;
+    const bool   known = named && smbd_passwd_find(user, &u, secret);
+    /*
+     * A name without a password is a guest only while nobody has one. Windows
+     * offers its own user's name first, and being refused is what makes it ask
+     * for another.
+     */
+    const bool   guest = !known && s_guest_ok && (!named || !smbd_passwd_any());
+    espix_fs_act_as(&c->who);
+
+    if (known) {
+        /*
+         * libsmb2 verifies the client's NTLMv2 proof against this and exports
+         * the session key, which is what makes signing possible. It wipes it
+         * from the context once it has been used.
+         */
+        smb2_set_password(smb2, secret);
+        memset(secret, 0, sizeof(secret));
+        c->claims = subject_of(&u);
+        c->authed = true;
+        return 0;
+    }
+    if (guest) {
+        return 0;
+    }
+    log_quiet(&s_quiet_logon, ESPIX_KLOG_WARN, "logon refused for '%s': %s", named ? user : "guest",
+              named ? "it has no SMB password (smbpasswd)" : "no guests (guest ok=)");
+    return -1;
 }
 
 static int h_logoff(struct smb2_server *srvr, struct smb2_context *smb2)
@@ -725,7 +738,8 @@ static uint32_t status_of_errno(int err)
     switch (err) {
     case ENOENT:  return SMB2_STATUS_OBJECT_NAME_NOT_FOUND;
     case EACCES:
-    case EPERM:   return SMB2_STATUS_ACCESS_DENIED;
+    case EPERM:
+    case EBADF:   return SMB2_STATUS_ACCESS_DENIED;     /* EBADF: a write to a file opened to be read */
     case EEXIST:  return SMB2_STATUS_OBJECT_NAME_COLLISION;
     case ENOTDIR: return SMB2_STATUS_NOT_A_DIRECTORY;
     case EISDIR:  return SMB2_STATUS_FILE_IS_A_DIRECTORY;
@@ -885,18 +899,18 @@ static int h_create(struct smb2_server *srvr, struct smb2_context *smb2,
         case SMB2_FILE_OPEN:
         default:                     flags = 0;                 break;
         }
-        if (req->desired_access & (SMB2_FILE_WRITE_DATA | SMB2_FILE_APPEND_DATA)) {
-            flags |= O_RDWR;
-        } else {
-            flags |= O_RDONLY;
-        }
+        const bool writes = (req->desired_access & (SMB2_FILE_WRITE_DATA | SMB2_FILE_APPEND_DATA | SMB2_GENERIC_WRITE |
+                                                    SMB2_GENERIC_ALL)) != 0 ||
+                            ((req->desired_access & SMB2_MAXIMUM_ALLOWED) != 0 &&
+                             (!exists || access(path, W_OK) == 0));
+        flags |= writes ? O_RDWR : O_RDONLY;
         errno = 0;
         const int fd = open(path, flags, 0666);
         if (fd < 0) {
             return create_failed(smb2, o, req->name, errno);
         }
         o->fd = fd;
-        rep->create_action = (req->create_disposition == SMB2_FILE_CREATE) ? 2u : 1u;
+        rep->create_action = !exists ? 2u : (flags & O_TRUNC) != 0 ? 3u : 1u;       /* created, overwritten, opened */
     }
 
     o->delete_on_close = remove;
@@ -1377,7 +1391,7 @@ static int h_query_directory(struct smb2_server *srvr, struct smb2_context *smb2
     }
 
     const size_t stride = PAD64(sizeof(struct smb2_fileidbothdirectoryinformation));
-    const size_t cap = s_dents_len;
+    const size_t cap = s_max_io;
     const size_t client_cap = req->output_buffer_length;
     size_t used = 0;         /* bytes of s_dents */
     size_t nnames = 0;
@@ -1427,7 +1441,7 @@ static int h_query_directory(struct smb2_server *srvr, struct smb2_context *smb2
 
         const size_t name_len = strlen(entry);
         const size_t enc = PAD64(fixed + 2 * name_len);
-        if (used + stride > cap || nnames + name_len + 1 > s_dnames_len ||
+        if (used + stride > cap || nnames + name_len + 1 > s_max_io ||
             (client_cap != 0 && encoded_used + enc > client_cap)) {
             /* Does not fit: carry it to the next call rather than lose it.
              * readdir cannot be rewound by one entry, so dropping it here
@@ -1710,9 +1724,21 @@ static int h_query_info(struct smb2_server *srvr, struct smb2_context *smb2,
         fs->standard.directory = S_ISDIR(st.st_mode) ? 1 : 0;
         fs->index_number = file_id(path);
         fs->access_flags = 0x001f01ff;
-        fs->name = (const uint8_t *)"";
+        /* Its path from the share's root, "\\" at the least: Linux takes no reply without one. */
+        const size_t root = (s_path[1] != 0) ? strlen(s_path) : 0;
+        char *const  name = (char *)(fs + 1);
+        const char  *rel  = path + root;
+        size_t       n    = 0;
+        do {
+            name[n++] = (*rel == '/' || *rel == 0) ? '\\' : *rel;
+        } while (*rel != 0 && *++rel != 0);
+        name[n] = 0;
+        if (100 + 2 * n > req->output_buffer_length) {
+            name[0] = 0;                /* no room for it */
+        }
+        fs->name = (const uint8_t *)name;
         rep->output_buffer = fs;
-        rep->output_buffer_length = sizeof(*fs);
+        rep->output_buffer_length = MAX(sizeof(*fs), 100 + 2 * n);
         return 0;
     }
     case SMB2_FILE_ATTRIBUTE_TAG_INFORMATION: {
@@ -1972,16 +1998,48 @@ static void on_new_client(struct smb2_context *smb2, void *cb_data)
      * then gives up still leaves a trace of having connected. */
     espix_klog(ESPIX_KLOG_DEBUG, TAG, "client connected");
     if (conn_new(smb2) == NULL) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "connection table full");
+        espix_klog(ESPIX_KLOG_WARN, TAG, "no room for another connection");
+        smb2_close_context(smb2);
         return;
     }
     smb2_set_version(smb2, SMB2_VERSION_ANY);      /* 2.0.2 to 3.1.1: phones offer nothing newer than 2.1 */
     smb2_register_error_callback(smb2, on_error);
 }
 
+static void extra_fdset(struct smb2_server *server, fd_set *rfds, fd_set *wfds, int *maxfd)
+{
+    (void)server;
+    (void)wfds;
+    const bool soon = smbd_wsd_fds(rfds, maxfd);
+    if (s_nconns > 0) {
+        return;
+    }
+    /* libsmb2 looks every 100 ms, for its clients' timeouts. With none, wait here until something comes. */
+    const int      wake    = espix_proc_select_begin(NULL);
+    fd_set         any     = *rfds;
+    struct timeval seconds = { .tv_sec = 2 };
+    if (wake >= 0) {
+        FD_SET(wake, &any);
+    }
+    const int ready = select(MAX(*maxfd, wake) + 1, &any, NULL, NULL, soon ? &seconds : NULL);
+    espix_proc_select_end();
+    if (ready > 0 && wake >= 0 && FD_ISSET(wake, &any)) {
+        (void)espix_fs_wake_drain(wake);
+    }
+}
+
 static void extra_service(struct smb2_server *server, fd_set *rfds, fd_set *wfds)
 {
-    (void)rfds; (void)wfds;
+    (void)wfds;
+    /* libsmb2 lets go of one closed connection after each event, so several that end together would stay. */
+    for (size_t i = 0; i < SMBD_MAX_CONNS; i++) {
+        struct smb2_context *const smb2 = (s_conns[i] != NULL) ? s_conns[i]->smb2 : NULL;
+        if (smb2 != NULL && smb2_get_fd(smb2) < 0) {
+            (void)h_destruction(server, smb2);
+            smb2_destroy_context(smb2);
+        }
+    }
+    smbd_wsd_serve(rfds);
     if (s_keep_going && !s_keep_going()) {
         server->stop_requested = 1;
     }
@@ -2025,42 +2083,16 @@ esp_err_t espix_smbd_run(bool (*keep_going)(void))
     s_keep_going = keep_going;
     smbd_load_config();
 
-    const size_t scratch = s_max_io;
-    const size_t conns_bytes = SMBD_MAX_CONNS * sizeof(smbd_conn_t);
-
-    /* All in PSRAM. The connection table is the largest of them at a
-     * few opens per connection each carrying a path, and none of it is
-     * touched often enough to want internal RAM. */
-    s_dents = heap_caps_malloc(scratch, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_dnames = heap_caps_malloc(scratch, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    s_conns = heap_caps_malloc(conns_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (s_dents == NULL || s_dnames == NULL || s_conns == NULL) {
-        free(s_dents);
-        free(s_dnames);
-        free(s_conns);
-        s_dents = NULL;
-        s_dnames = NULL;
-        s_conns = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-    s_dents_len = scratch;
-    s_dnames_len = scratch;
-    memset(s_conns, 0, conns_bytes);
-
     memset(&s_server, 0, sizeof(s_server));
 
     s_server.handlers = &s_handlers;
     s_server.port = 445;
-    s_server.allow_anonymous = 1;
-    /*
-     * Signing only when there is a credential to hand the client a session
-     * key. Guest stays unsigned, exactly as before, so clients that never
-     * asked for signing are unaffected.
-     */
-    s_server.signing_enabled = (s_user[0] != 0) ? 1 : 0;
+    s_server.allow_anonymous = s_guest_ok;
+    s_server.signing_enabled = 1;       /* a guest's session, which has no key, stays unsigned */
     s_server.max_transact_size = s_max_io;
     s_server.max_read_size = s_max_io;
     s_server.max_write_size = s_max_io;
+    s_server.extra_fdset = extra_fdset;
     s_server.extra_service = extra_service;
 
     const char *host = espix_net_hostname();
@@ -2071,29 +2103,24 @@ esp_err_t espix_smbd_run(bool (*keep_going)(void))
     smbd_srvsvc_config(s_server.hostname, s_share, s_path);
 
     espix_klog(ESPIX_KLOG_INFO, TAG,
-               "serving \\\\%s\\%s over %s, guest%s%s, %u KiB buffers",
-               s_server.hostname, s_share, s_path,
-               s_server.signing_enabled ? " and user " : "",
-               s_server.signing_enabled ? s_user : "",
-               (unsigned)(s_max_io / 1024));
+               "serving \\\\%s\\%s over %s, %s, %u KiB buffers", s_server.hostname, s_share, s_path,
+               s_guest_ok ? "guests too" : "no guests", (unsigned)(s_max_io / 1024));
+
+    espix_net_announce("_smb", s_server.port);
+    smbd_wsd_start(s_server.hostname);
 
     /* smb2_serve_port() returns when stop_requested is set or on a fatal
      * error; a stopped request is a clean stop, not a failure. */
     (void)smb2_serve_port(&s_server, SMBD_MAX_CONNS, on_new_client, NULL);
 
+    smbd_wsd_stop();
+    espix_net_announce("_smb", 0);
     for (size_t i = 0; i < SMBD_MAX_CONNS; i++) {
-        if (s_conns[i].used) {
-            espix_fs_act_as(&s_conns[i].who);
-            conn_free(&s_conns[i]);
+        if (s_conns[i] != NULL) {
+            espix_fs_act_as(&s_conns[i]->who);
+            conn_free(s_conns[i]);
         }
     }
-    espix_fs_act_as(NULL);
-    free(s_dents);
-    free(s_dnames);
-    free(s_conns);
-    s_dents = NULL;
-    s_dnames = NULL;
-    s_conns = NULL;
     espix_klog(ESPIX_KLOG_INFO, TAG, "stopped");
     return ESP_OK;
 }

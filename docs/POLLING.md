@@ -30,6 +30,7 @@ What still wakes with nothing to do:
 | `espix:vnc` | 500 ms, or 250 with a viewer | its `accept()` or read looks for a stop; a change to the screen wakes it |
 | `espix:desktop` | 1 s | backstop |
 | `usb:dev` | 5 s | backstop for a missed attach |
+| `smbd` | 100 ms while a client is connected, else never | libsmb2's timeouts |
 | the update check | 15 min | the daily check, and a route that was already up |
 
 ## Waits that look again
