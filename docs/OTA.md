@@ -288,8 +288,7 @@ PSRAM mode is sized at run time.
 
 ### The loader
 
-- Built with `-Os`, asserts off, nano printf and no error names; the kernel
-  stays on `-Og`. `-flto` does not link (IDF's asm stubs lose
+- Built with `-Os`, asserts off, nano printf and no error names. `-flto` does not link (IDF's asm stubs lose
   `xt_unhandled_exception`).
 - It logs at INFO, a banner and a line per decision. It runs for about a second
   and reboots, so only someone watching UART sees them, which is exactly when

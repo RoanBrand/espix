@@ -64,6 +64,9 @@ endif()
 
 project(espix)
 
+# A name cut to its buffer is what snprintf() is for here.
+idf_build_set_property(COMPILE_OPTIONS "-Wno-format-truncation" APPEND)
+
 # Make off_t 64 bits, for every translation unit in the firmware. Before the
 # patch hooks below only in the sense of order in this file; what matters is that
 # it is after project(), because that is when IDF's build properties exist.
@@ -361,6 +364,10 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME}.elf POST_BUILD
 idf_component_get_property(espix_coredump_lib espcoredump COMPONENT_LIB)
 target_compile_definitions(${espix_coredump_lib} PRIVATE
     LOG_LOCAL_LEVEL=${CONFIG_LOG_DEFAULT_LEVEL})
+
+# Its addresses are set wherever the range is good, which -Os does not see.
+idf_component_get_property(espix_lwext4_lib esp_lwext4 COMPONENT_LIB)
+target_compile_options(${espix_lwext4_lib} PRIVATE -Wno-maybe-uninitialized)
 
 # Bluedroid too: its tracing below INFO is a hundred kilobytes that nothing prints.
 if(CONFIG_BT_ENABLED)

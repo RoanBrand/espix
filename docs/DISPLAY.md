@@ -344,7 +344,7 @@ do over SSH.
 | Files 642x468 | 18.9 | **17.0** | 103.8 | **37.8** | 90.6 |
 | About 322x178 | 3.1 | **3.1** | 9.3 | **6.8** | 10.3 |
 
-- **LVGL is built at `-O2`**, the rest of the firmware at IDF's `-Og`: 4-13% off
+- **LVGL is built at `-O2`**, the rest of the firmware at `-Os`: 4-13% off
   a window on the S31, 1-3% on the S3, for 12 KB of code.
 - **The PPA takes large fills on the S31** (`draw_ppa.c`): opaque,
   square-cornered fills in a display's own surface, through espix's arbitrated

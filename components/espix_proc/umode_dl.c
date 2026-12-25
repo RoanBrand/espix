@@ -902,7 +902,7 @@ static bool needed_path(const char *name, char *path, size_t len)
 }
 
 /* A message formatted on the stack, kept in the process for the exec's failure to print. */
-static const char *keep_why(espix_um_proc_t *p, const char *why, const char *msg)
+__attribute__((noinline)) static const char *keep_why(espix_um_proc_t *p, const char *why, const char *msg)
 {
     if (why != msg) {
         return why;

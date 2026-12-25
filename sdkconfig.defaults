@@ -181,6 +181,13 @@ CONFIG_LWIP_DNS_MAX_HOST_IP=4
 CONFIG_LWIP_MAX_ACTIVE_TCP=32
 
 #
+# For size, which is as fast as -O2 here: a smaller kernel misses the I-cache less
+# often (docs/PROFILING.md), and leaves more of the internal RAM, the flash slot
+# and, where the kernel is copied to it, the PSRAM.
+#
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+#
 # Execute from PSRAM instead of flash.
 #
 # Not a performance option, though it turns out to be one. It closes a crash.

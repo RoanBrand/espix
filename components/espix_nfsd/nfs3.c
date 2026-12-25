@@ -896,11 +896,9 @@ static size_t proc_fsinfo(rpc_call_t *c, xdrw_t *w, size_t iocap)
     }
 
     const uint32_t rt = (uint32_t)iocap;
-    struct stat    st;
     xdrw_u32(w, NFS3_OK);
     /* Also without attributes, as nfsd sends it: 80 bytes, not 164. */
-    put_post_attr(w, false, exp, path, &st);
-    (void)st;
+    put_post_attr(w, false, exp, path, NULL);
     /*
      * A write is what an export is for now, so the write sizes are the read
      * sizes: at 4096 a 2 MiB copy is 512 round trips where 8192 makes it 256,
