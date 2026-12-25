@@ -227,8 +227,9 @@ Defects the code allows, with nothing yet observed.
 - **`ps` keeps the last eight exits** (`ESPIX_PROC_DONE_MAX`).
 - **Starting a small program takes 30-40 ms**, and BusyBox's shell 120, once its
   name has been looked up: reading the image is most of it, at 4 MB/s from flash.
-- **An SSH key exchange starves apps** for its ~200 ms of CPU: connections run at
-  priority 4, apps at 3.
+- **An SSH login by password starves apps** for its ~250 ms of CPU, which is the
+  password's hash: connections run at priority 4, apps at 3. By key it is about 50 on
+  the S31 and 100 on the S3.
 - **Descriptors are a system-wide budget.** IDF's table holds 128: 40 kept for
   sockets, the other 88 shared by every process's open files, pipe ends and
   terminals. Within that, 32 pipes, 96 open files (5 on a FAT volume), 32 open

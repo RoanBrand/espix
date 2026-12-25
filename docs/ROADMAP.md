@@ -291,15 +291,17 @@ picolibc stays the kernel's libc.
 
 ## SSH
 
-- **Public-key authentication.**
 - **More than one channel per connection**: a channel table keyed by recipient
-  id, a window and a task each.
+  id, a window and a task each. OpenSSH's `ControlMaster` and `ssh-copy-id -s`
+  need it.
 - **`ssh -R` and `ssh -D`**: a listener for `tcpip-forward`, and SOCKS over
   `direct-tcpip`.
 - **Rekeying**: keep the client's KEXINIT past the first exchange, and honour
   strict KEX's sequence reset again.
-- **An ed25519 host key**, before an OpenSSH release drops ECDSA and locks every
-  user out.
+- **Options in `authorized_keys`** (`command=`, `from=`, `restrict`): a key with
+  any is refused today.
+- **Post-quantum key exchange** (`mlkem768x25519-sha256`), which OpenSSH clients
+  prefer and warn about when a server has none.
 
 ## Networking and time
 

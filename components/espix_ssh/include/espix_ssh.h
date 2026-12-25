@@ -1,8 +1,8 @@
 /*
  * espix SSH server.
  *
- * A minimal RFC 4251-4254 server built on PSA Crypto, offering exactly one
- * algorithm per role. Written rather than imported because the only SSH
+ * A minimal RFC 4251-4254 server on PSA Crypto and Monocypher, offering one
+ * algorithm for each role but the keys, the host's and its users'. Written rather than imported because the only SSH
  * component on the ESP registry (wolfSSH) is GPL-or-commercial, which would
  * force every distributed espix image to be GPL.
  *
@@ -26,10 +26,6 @@ extern "C" {
  * sshd unit. Each connection gets a task of its own and outlives a stop.
  */
 esp_err_t espix_ssh_run(bool (*keep_going)(void));
-
-/* Host key fingerprint in OpenSSH's SHA256:base64 form, for comparing against
- * what a client shows on first connect. Empty until the key exists. */
-const char *espix_ssh_fingerprint(void);
 
 typedef struct {
     bool     running;

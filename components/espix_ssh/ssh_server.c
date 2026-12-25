@@ -107,7 +107,6 @@ static const char *const KEX_ALGS      = "curve25519-sha256,"
                                          "kex-strict-s-v00@openssh.com";
 #define KEX_ALG_PRIMARY  "curve25519-sha256"
 #define KEX_STRICT_CLIENT "kex-strict-c-v00@openssh.com"
-static const char *const HOSTKEY_ALGS  = "ecdsa-sha2-nistp256";
 static const char *const CIPHER_ALGS   = "aes256-ctr";
 static const char *const MAC_ALGS      = "hmac-sha2-256-etm@openssh.com";
 static const char *const COMP_ALGS     = "none";
@@ -125,7 +124,7 @@ static esp_err_t send_kexinit(ssh_conn_t *c)
     ssh_put_u8(&b, SSH_MSG_KEXINIT);
     ssh_put_raw(&b, cookie, sizeof(cookie));
     ssh_put_cstr(&b, KEX_ALGS);
-    ssh_put_cstr(&b, HOSTKEY_ALGS);
+    ssh_put_cstr(&b, ssh_hostkey_algs);
     ssh_put_cstr(&b, CIPHER_ALGS);      /* client to server */
     ssh_put_cstr(&b, CIPHER_ALGS);      /* server to client */
     ssh_put_cstr(&b, MAC_ALGS);
@@ -145,6 +144,19 @@ static esp_err_t send_kexinit(ssh_conn_t *c)
     memcpy(c->kexinit_s, b.buf, b.len);
     c->kexinit_s_len = b.len;
 
+    return ssh_packet_write(c, &b);
+}
+
+/* Which signatures a user's key may make (RFC 8308): without it a client does not try an RSA key. It has to
+ * be the first packet after NEWKEYS. */
+static esp_err_t send_ext_info(ssh_conn_t *c)
+{
+    ssh_buf_t b;
+    ssh_buf_init(&b, c->out_buf, sizeof(c->out_buf));
+    ssh_put_u8(&b, SSH_MSG_EXT_INFO);
+    ssh_put_u32(&b, 1);
+    ssh_put_cstr(&b, "server-sig-algs");
+    ssh_put_cstr(&b, ssh_pubkey_algs);
     return ssh_packet_write(c, &b);
 }
 
@@ -239,7 +251,7 @@ static esp_err_t recv_kexinit(ssh_conn_t *c)
 
     struct { const char *what; const char *need; } checks[] = {
         { "kex",      KEX_ALG_PRIMARY },
-        { "host key", HOSTKEY_ALGS },
+        { "host key", NULL },            /* the client's first that is ours */
         { "cipher",   CIPHER_ALGS },
         { "cipher",   CIPHER_ALGS },
         { "mac",      MAC_ALGS },
@@ -255,10 +267,22 @@ static esp_err_t recv_kexinit(ssh_conn_t *c)
         if (i == 0 && name_list_has(list, len, KEX_STRICT_CLIENT)) {
             c->strict_kex = true;
         }
-        if (!name_list_has(list, len, checks[i].need)) {
+        if (i == 0 && name_list_has(list, len, "ext-info-c")) {
+            c->ext_info = true;
+        }
+        if (checks[i].need == NULL) {
+            c->hostkey = -1;
+            for (size_t at = 0; at < len && c->hostkey < 0; ) {
+                const uint8_t *const comma = memchr(list + at, ',', len - at);
+                const size_t         n     = (comma != NULL) ? (size_t)(comma - list) - at : len - at;
+                c->hostkey = ssh_hostkey_find(list + at, n);
+                at += n + 1;
+            }
+        }
+        if (checks[i].need == NULL ? c->hostkey < 0 : !name_list_has(list, len, checks[i].need)) {
             espix_klog(ESPIX_KLOG_WARN, TAG,
                        "client offers no %s we support (need %s)",
-                       checks[i].what, checks[i].need);
+                       checks[i].what, checks[i].need != NULL ? checks[i].need : ssh_hostkey_algs);
             return ESP_ERR_NOT_SUPPORTED;
         }
     }
@@ -539,6 +563,10 @@ static void connection_task(void *arg)
         if (ssh_kex_run(c) != ESP_OK) {
             ssh_send_disconnect(c, SSH_DISCONNECT_KEY_EXCHANGE_FAILED,
                                 "key exchange failed");
+            break;
+        }
+
+        if (c->ext_info && send_ext_info(c) != ESP_OK) {
             break;
         }
 

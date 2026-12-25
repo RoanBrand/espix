@@ -80,6 +80,7 @@ enum {
     SSH_MSG_DEBUG                     = 4,
     SSH_MSG_SERVICE_REQUEST           = 5,
     SSH_MSG_SERVICE_ACCEPT            = 6,
+    SSH_MSG_EXT_INFO                  = 7,
     SSH_MSG_KEXINIT                   = 20,
     SSH_MSG_NEWKEYS                   = 21,
     SSH_MSG_KEX_ECDH_INIT             = 30,
@@ -87,6 +88,7 @@ enum {
     SSH_MSG_USERAUTH_REQUEST          = 50,
     SSH_MSG_USERAUTH_FAILURE          = 51,
     SSH_MSG_USERAUTH_SUCCESS          = 52,
+    SSH_MSG_USERAUTH_PK_OK            = 60,
     SSH_MSG_GLOBAL_REQUEST            = 80,
     SSH_MSG_REQUEST_FAILURE           = 82,
     SSH_MSG_CHANNEL_OPEN              = 90,
@@ -209,6 +211,8 @@ typedef struct {
 
     /* Terrapin (CVE-2023-48795) mitigation, when the client offers it. */
     bool     strict_kex;
+    bool     ext_info;       /* the client takes SSH_MSG_EXT_INFO */
+    int      hostkey;        /* the one agreed on */
 
     uint8_t  session_id[SSH_HASH_LEN];
     bool     have_session_id;
@@ -347,16 +351,17 @@ extern const char *const ssh_server_version;
 /* Host key (ssh_hostkey.c)                                            */
 /* ------------------------------------------------------------------ */
 
-/* Load /etc/ssh/host_ecdsa_key, generating it on first call. */
+/* Load the keys in /etc/ssh, making the ones there are not. */
 esp_err_t ssh_hostkey_init(void);
 
-/* SSH-encoded public host key: string("ecdsa-sha2-nistp256"),
- * string("nistp256"), string(point). */
-esp_err_t ssh_hostkey_blob(uint8_t *out, size_t cap, size_t *out_len);
+/* The types there are, best first; and the key of one, or -1. */
+extern const char *const ssh_hostkey_algs;
+int ssh_hostkey_find(const uint8_t *type, size_t len);
 
-/* ecdsa-sha2-nistp256 signature blob over `hash`. */
-esp_err_t ssh_hostkey_sign(const uint8_t *hash, size_t hash_len,
-                           uint8_t *out, size_t cap, size_t *out_len);
+/* A key's public half as SSH encodes it, and its signature over `hash`. */
+const uint8_t *ssh_hostkey_blob(int key, size_t *len);
+esp_err_t      ssh_hostkey_sign(int key, const uint8_t *hash, size_t hash_len,
+                                uint8_t *out, size_t cap, size_t *out_len);
 
 /* ------------------------------------------------------------------ */
 /* Key exchange (ssh_kex.c)                                            */
@@ -389,6 +394,14 @@ void ssh_kex_release_keys(ssh_conn_t *c);
  * close the connection.
  */
 esp_err_t ssh_auth_run(ssh_conn_t *c);
+
+/* ssh_pubkey.c: a key as the wire has it, `blob`, and the algorithm it signs with. Whether they go together
+ * and are ones there is code for; whether `user` accepts the key; whether `sig` over `msg` is its. */
+extern const char *const ssh_pubkey_algs;
+bool ssh_pubkey_usable(const uint8_t *alg, size_t alg_len, const uint8_t *blob, size_t blob_len);
+bool ssh_pubkey_authorized(const char *user, const uint8_t *blob, size_t blob_len);
+bool ssh_pubkey_verify(const uint8_t *alg, size_t alg_len, const uint8_t *blob, size_t blob_len,
+                       const uint8_t *sig, size_t sig_len, const uint8_t *msg, size_t msg_len);
 
 /* Session channel: open, pty-req, shell or sftp, then the session. */
 esp_err_t ssh_channel_run(ssh_conn_t *c);

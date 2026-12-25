@@ -5,6 +5,7 @@ idf_component_register(
         "ssh_hostkey.c"
         "ssh_kex.c"
         "ssh_auth.c"
+        "ssh_pubkey.c"
         "ssh_channel.c"
         "sftp.c"
     INCLUDE_DIRS
@@ -24,6 +25,7 @@ idf_component_register(
         espix_net
         lwip
         mbedtls
+        monocypher
         esp_hw_support
         freertos
 )

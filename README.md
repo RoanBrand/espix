@@ -121,7 +121,7 @@ which is also where the one build option hardware decides today is explained.
 | System | `reboot`, `poweroff` | **yes** | one sequence for both: the services stop in order, every other process is signalled and waited for, every volume is flushed and unmounted, and then the reset. `poweroff` is deep sleep with a 10-minute timer, because the chip cannot cut its own power; both are root only — [POSIX.md](docs/POSIX.md#processes) |
 | Networking | WiFi, DHCP, NTP | **yes** | comes up as `wlan0`, reconnects on boot |
 | Networking | WiFi access point | **yes** | `wifi ap start` brings up `wlan1` beside the station and NATs clients out the uplink; one radio, one AP, shared channel |
-| Networking | SSH server, `scp`/`sftp` | **yes** | permission-checked like the shell |
+| Networking | SSH server, `scp`/`sftp` | **yes** | by password or public key; permission-checked like the shell |
 | Networking | SSH port forwarding, `ssh -L` | **yes** | `direct-tcpip`, so `ssh -N -L 5900:127.0.0.1:5900 esp@<board>` reaches a service on the board over an encrypted, authenticated connection; destinations default to the device itself, and `ssh -R` is not implemented |
 | Networking | mDNS/DNS-SD: <hostname>.local | **yes** | advertises the hostname and _ssh/_sftp-ssh, so ssh esp@esp32s31-d0762a.local works without knowing the address; on by default like a Raspberry Pi image, and enabled=no in /etc/mdns.conf turns the announcement off without a rebuild (CONFIG_ESPIX_MDNS=n leaves it out of the image) |
 | Networking | WireGuard VPN server | **yes** | the lwip port as a server for the house: `vpn setup` then `up`/`down`/`status`, peers added by name with a QR code for a phone, clients reach the LAN and the internet through `wg0`, `vpn dns router` hands them the home resolver, and a `vpn` unit brings it all back at boot |
@@ -331,11 +331,24 @@ ssh esp@esp32s3-cb5d74          # or the IP; .lan works if your router adds it
 until you change it with `passwd esp <new-password>`. Passwords are stored
 hashed, never in plaintext.
 
-The host key is generated on first boot and its fingerprint printed on the
-serial console, so you can compare it against what your client shows:
+To log in with a key instead, add its public half to the account's
+`authorized_keys`, as on any system (`ssh-copy-id` needs more of a shell than
+espix has):
+
+```bash
+ssh esp@esp32s3-cb5d74 'mkdir -p .ssh; cat >> .ssh/authorized_keys' < ~/.ssh/id_ed25519.pub
+```
+
+Ed25519, ECDSA (nistp256) and RSA keys work. The file and the directories it is in
+must be writable by nobody else. `/etc/ssh/sshd_config` understands two of OpenSSH's
+settings: `PasswordAuthentication no` leaves only keys, and `PermitRootLogin`, by
+default `prohibit-password`, says how root may log in.
+
+The host's keys are generated on first boot and their fingerprints printed on the
+serial console, so you can compare them against what your client shows:
 
 ```
-espix: sshkey: host key SHA256:Sts8sx9+JuATlAMgo/iW1qYjBTbel+wXeXb7E2V2xhg
+sshkey: ssh-ed25519 host key SHA256:Sts8sx9+JuATlAMgo/iW1qYjBTbel+wXeXb7E2V2xhg
 ```
 
 `exit` ends an SSH session and takes an optional status; on the console it
@@ -368,11 +381,13 @@ reassembled in memory, and reads and writes take 64-bit offsets.
 espix implements SSH itself rather than linking an existing one. The only SSH
 server on the ESP component registry is GPL-or-commercial, which would have
 forced the licence of any firmware image built on espix; mbed TLS was already
-linked and its PSA Crypto API covers everything the protocol needs.
+linked, and its PSA Crypto API covers most of what the protocol needs;
+[Monocypher](https://monocypher.org) covers the rest, X25519 and Ed25519.
 
-What that buys is one algorithm per role — `curve25519-sha256`,
-`ecdsa-sha2-nistp256`, `aes256-ctr`, `hmac-sha2-256-etm@openssh.com` — with the
-Terrapin (CVE-2023-48795) mitigation, and no negotiation logic to get wrong.
+What that buys is one algorithm per role — `curve25519-sha256`, `aes256-ctr`,
+`hmac-sha2-256-etm@openssh.com`, and an `ssh-ed25519` host key beside the
+`ecdsa-sha2-nistp256` one — with the Terrapin (CVE-2023-48795) mitigation, and
+little negotiation to get wrong.
 
 What it costs is stated plainly: **this is a hand-rolled implementation of a
 security protocol and it has not been audited.** That is a reasonable trade on a

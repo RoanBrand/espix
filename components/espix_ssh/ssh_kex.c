@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "esp_timer.h"
+#include "monocypher.h"
 #include "psa/crypto.h"
 
 #include "espix_kernel.h"
@@ -233,67 +234,34 @@ esp_err_t ssh_kex_run(ssh_conn_t *c)
     uint8_t qc_copy[SSH_X25519_LEN];
     memcpy(qc_copy, qc, sizeof(qc_copy));
 
-    /* Ephemeral X25519 keypair. */
-    psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
-    psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_DERIVE);
-    psa_set_key_algorithm(&attr, PSA_ALG_ECDH);
-    psa_set_key_type(&attr,
-                     PSA_KEY_TYPE_ECC_KEY_PAIR(PSA_ECC_FAMILY_MONTGOMERY));
-    psa_set_key_bits(&attr, 255);
-
-    mbedtls_svc_key_id_t eph = MBEDTLS_SVC_KEY_ID_INIT;
-    /*
-     * Phase timings, DEBUG. The key exchange spends ~350ms of CPU here, and the
-     * S3 has no ECC accelerator (no SOC_ECC_SUPPORTED), so all of X25519 and
-     * the P-256 signature are software with only the MPI peripheral assisting.
-     * MBEDTLS_ECP_FIXED_POINT_OPTIM -- the optimisation for base-point
-     * multiplication, on in this build -- is why the signature is ~60ms;
-     * verifying it costs two variable-point multiplications and is done once at
-     * key load, not per connection. What remains here is X25519, which no such
-     * option can help.
-     */
+    /* Phase timings, DEBUG: all of this is CPU, and it holds up everything of a lower priority. */
     const int64_t t_kex0 = esp_timer_get_time();
     int64_t       t_mark = t_kex0;
 
-    const psa_status_t gen = psa_generate_key(&attr, &eph);
-    psa_reset_key_attributes(&attr);
-    if (gen != PSA_SUCCESS) {
-        espix_klog(ESPIX_KLOG_ERROR, TAG, "ephemeral keygen failed (%d)",
-                   (int)gen);
-        return ESP_FAIL;
-    }
-
     esp_err_t ret = ESP_FAIL;
+    uint8_t   eph[SSH_X25519_LEN];
     uint8_t   qs[SSH_X25519_LEN];
     uint8_t   secret[SSH_X25519_LEN];
     uint8_t   h[SSH_HASH_LEN];
-    size_t    n = 0;
+    static const uint8_t zero[SSH_X25519_LEN];
 
-    if (psa_export_public_key(eph, qs, sizeof(qs), &n) != PSA_SUCCESS ||
-        n != SSH_X25519_LEN) {
+    if (psa_generate_random(eph, sizeof(eph)) != PSA_SUCCESS) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "no random numbers");
+        return ESP_FAIL;
+    }
+    crypto_x25519_public_key(qs, eph);
+    crypto_x25519(secret, eph, qc_copy);
+    if (crypto_verify32(secret, zero) == 0) {       /* RFC 8731: the client's key was no key */
+        espix_klog(ESPIX_KLOG_WARN, TAG, "the client's X25519 key is invalid");
         goto out;
     }
-    espix_klog(ESPIX_KLOG_DEBUG, TAG, "timing: x25519 keygen %lld ms",
+
+    espix_klog(ESPIX_KLOG_DEBUG, TAG, "timing: x25519 %lld ms",
                (long long)((esp_timer_get_time() - t_mark) / 1000));
     t_mark = esp_timer_get_time();
 
-    if (psa_raw_key_agreement(PSA_ALG_ECDH, eph, qc_copy, sizeof(qc_copy),
-                              secret, sizeof(secret), &n) != PSA_SUCCESS ||
-        n != SSH_X25519_LEN) {
-        espix_klog(ESPIX_KLOG_ERROR, TAG, "X25519 agreement failed");
-        goto out;
-    }
-
-    espix_klog(ESPIX_KLOG_DEBUG, TAG, "timing: x25519 agreement %lld ms",
-               (long long)((esp_timer_get_time() - t_mark) / 1000));
-    t_mark = esp_timer_get_time();
-
-    uint8_t host_blob[128];
-    size_t  host_blob_len = 0;
-    if (ssh_hostkey_blob(host_blob, sizeof(host_blob),
-                         &host_blob_len) != ESP_OK) {
-        goto out;
-    }
+    size_t               host_blob_len = 0;
+    const uint8_t *const host_blob     = ssh_hostkey_blob(c->hostkey, &host_blob_len);
 
     if (exchange_hash(c, host_blob, host_blob_len, qc_copy, qs,
                       secret, sizeof(secret), h) != ESP_OK) {
@@ -321,13 +289,13 @@ esp_err_t ssh_kex_run(ssh_conn_t *c)
 
     uint8_t sig[128];
     size_t  sig_len = 0;
-    if (ssh_hostkey_sign(h, SSH_HASH_LEN, sig, sizeof(sig),
+    if (ssh_hostkey_sign(c->hostkey, h, SSH_HASH_LEN, sig, sizeof(sig),
                          &sig_len) != ESP_OK) {
         goto out;
     }
 
     espix_klog(ESPIX_KLOG_DEBUG, TAG,
-               "timing: ecdsa sign %lld ms, kex compute %lld ms total",
+               "timing: sign %lld ms, kex compute %lld ms total",
                (long long)((esp_timer_get_time() - t_mark) / 1000),
                (long long)((esp_timer_get_time() - t_kex0) / 1000));
 
@@ -422,8 +390,8 @@ esp_err_t ssh_kex_run(ssh_conn_t *c)
 out:
     /* The ephemeral key has served its purpose either way; forward secrecy
      * depends on it not outliving the exchange. */
-    psa_destroy_key(eph);
-    mbedtls_platform_zeroize(secret, sizeof(secret));
+    crypto_wipe(eph, sizeof(eph));
+    crypto_wipe(secret, sizeof(secret));
     return ret;
 }
 

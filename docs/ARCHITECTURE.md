@@ -365,9 +365,8 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   `psa_destroy_key()` it on every exit path.
 - `psa_hash_setup()` and `psa_hash_clone()` allocate internal DMA memory on
   every call, so espix's PBKDF2 drives the SHA peripheral itself.
-- The S3 has no ECC accelerator; X25519 takes ~140 ms a multiply on mbedtls's
-  generic path. Its faster Everest is compiled but unreachable without patching
-  mbedtls's config.
+- mbedtls's X25519 takes 70 to 140 ms a multiply, and it has no Ed25519; sshd has
+  both from Monocypher (`components/monocypher`), at 10 to 18 ms.
 
 ### Build and configuration
 

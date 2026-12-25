@@ -47,6 +47,19 @@ if(NOT espix_libsmb2_fetch_result EQUAL 0)
     message(FATAL_ERROR "tools/fetch-libsmb2.py failed; see the message above")
 endif()
 
+# An upstream tree at a commit, in external/, for the component of the same name to build.
+function(espix_fetch name repo commit)
+    execute_process(
+        COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-git.py" "${name}" "${repo}" "${commit}"
+        RESULT_VARIABLE result)
+    if(NOT result EQUAL 0)
+        message(FATAL_ERROR "tools/fetch-git.py ${name} failed; see the message above")
+    endif()
+endfunction()
+
+espix_fetch(monocypher https://github.com/LoupVaillant/Monocypher.git
+            ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f)   # 4.0.3
+
 # Fetch libvterm (tools/fetch-libvterm.py) for components/libvterm: the desktop terminal's emulator.
 execute_process(
     COMMAND "${PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/fetch-libvterm.py"
