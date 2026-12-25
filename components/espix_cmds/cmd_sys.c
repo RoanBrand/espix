@@ -39,9 +39,7 @@
 
 typedef struct {
     espix_session_t *s;
-    const char      *want;      /* NULL = list everything */
-    bool             found;
-    bool             shell;     /* listing: the shell builtins, or the rest */
+    bool             shell;     /* the shell's builtins, or the rest */
 } help_ctx_t;
 
 /* An app's threads are all "pthread", so one is named for its process, as
@@ -53,19 +51,9 @@ static const char *thread_label(const char *task_name, const char *proc_name)
 
 static bool help_visit(void *ctx, const espix_cmd_t *cmd)
 {
-    help_ctx_t *h = ctx;
+    const help_ctx_t *const h = ctx;
 
-    if (h->want != NULL) {
-        if (strcmp(cmd->name, h->want) != 0) {
-            return true;
-        }
-        h->found = true;
-        espix_printf(h->s, "%s\n  %s\n", cmd->usage ? cmd->usage : cmd->name,
-                     cmd->help ? cmd->help : "");
-        return false;
-    }
-
-    if (cmd->shell == h->shell) {
+    if (cmd->shell == h->shell && !cmd->service) {
         espix_printf(h->s, "  %-8s %s\n", cmd->name, cmd->help ? cmd->help : "");
     }
     return true;
@@ -73,24 +61,24 @@ static bool help_visit(void *ctx, const espix_cmd_t *cmd)
 
 static int cmd_help(espix_session_t *s, int argc, char **argv)
 {
-    help_ctx_t ctx = {
-        .s    = s,
-        .want = (argc > 1) ? argv[1] : NULL,
-    };
-
-    if (ctx.want == NULL) {
-        espix_printf(s, "shell builtins:\n");
-        ctx.shell = true;
-        espix_shell_foreach(help_visit, &ctx);
-        espix_printf(s, "commands, each a process of its own:\n");
-        ctx.shell = false;
+    if (argc > 1) {
+        const espix_cmd_t *const cmd = espix_shell_find(argv[1]);
+        if (cmd == NULL || cmd->service) {
+            espix_eprintf(s, "help: nothing on '%s'; try '%s --help'\n", argv[1], argv[1]);
+            return 1;
+        }
+        espix_cmd_describe(cmd, s);
+        return 0;
     }
+
+    help_ctx_t ctx = { .s = s, .shell = true };
+    espix_printf(s, "shell builtins:\n");
     espix_shell_foreach(help_visit, &ctx);
-
-    if (ctx.want != NULL && !ctx.found) {
-        espix_eprintf(s, "help: %s: no such command\n", ctx.want);
-        return 1;
-    }
+    ctx.shell = false;
+    espix_printf(s, "commands, each a process of its own:\n");
+    espix_shell_foreach(help_visit, &ctx);
+    espix_printf(s, "'<command> --help' says more, 'ls /bin' lists all there are, and\n"
+                    "'systemctl list-unit-files' the services.\n");
     return 0;
 }
 

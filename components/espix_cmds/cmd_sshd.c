@@ -34,7 +34,10 @@ static int cmd_sshd(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_sshd_cmds[] = {
     { .name = "sshd", .fn = cmd_sshd,
-      .help = "serve SSH logins; run it as a unit",
+      .service = true,
+      .help = "The SSH server: logins, commands, scp and sftp.\n\n"
+              "Its settings are in /etc/ssh/sshd_config, and a user's keys in\n"
+              "~/.ssh/authorized_keys. It runs as sshd.service, from boot.",
       .usage = "sshd" },
 };
 

@@ -221,8 +221,8 @@ network the first time — and generates `sdkconfig.<target>` from the
 `sdkconfig.defaults*` files. No `menuconfig` required.
 
 Boot prints kernel messages, then the greeting at the top of this README, with
-`Network` reading `not connected` until you join one. `help` lists every
-command; `motd` reprints the greeting.
+`Network` reading `not connected` until you join one. `help` lists the
+commands; `motd` reprints the greeting.
 
 ### Updating later
 

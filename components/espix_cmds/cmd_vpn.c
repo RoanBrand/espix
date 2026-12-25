@@ -566,7 +566,15 @@ static int cmd_vpn(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_vpn_cmds[] = {
     { .name = "vpn", .fn = cmd_vpn,
-      .help = "the WireGuard server",
+      .service = true,
+      .help = "The WireGuard server.\n\n"
+              "  setup     make its keys and its network, once\n"
+              "  add, qr   a new client, and its settings as a code to scan\n"
+              "  list, remove, status\n"
+              "  endpoint  the name or address clients call\n"
+              "  dns       what clients resolve names with\n\n"
+              "Run it as a service:\n"
+              "  sudo systemctl enable --now vpn",
       .usage = "vpn [setup|up|down|status|list|remove <name>|add <name> [access]|qr <name>|endpoint [host]|dns [public|router|list]]" },
 };
 

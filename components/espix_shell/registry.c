@@ -105,11 +105,20 @@ static bool wants_help(const espix_cmd_t *cmd, int argc, char **argv)
     return argc == 2 && strcmp(argv[1], "--help") == 0 && !cmd->shell;
 }
 
+void espix_cmd_describe(const espix_cmd_t *cmd, espix_session_t *s)
+{
+    /* A piece at a time: espix_printf() stops at 256 bytes. */
+    espix_puts(s, "usage: ");
+    espix_puts(s, (cmd->usage != NULL) ? cmd->usage : cmd->name);
+    espix_puts(s, "\n");
+    espix_puts(s, (cmd->help != NULL) ? cmd->help : "");
+    espix_puts(s, "\n");
+}
+
 int espix_cmd_run(const espix_cmd_t *cmd, espix_session_t *s, int argc, char **argv)
 {
     if (wants_help(cmd, argc, argv)) {
-        espix_printf(s, "usage: %s\n", (cmd->usage != NULL) ? cmd->usage : cmd->name);
-        espix_printf(s, "%s\n", (cmd->help != NULL) ? cmd->help : "");
+        espix_cmd_describe(cmd, s);
         return 0;
     }
     return cmd->fn(s, argc, argv);
@@ -125,8 +134,9 @@ static size_t bin_text(char *buf, size_t cap, int32_t key)
     if (c == NULL) {
         return 0;
     }
-    const int n = snprintf(buf, cap, "%s: %s\nPart of the kernel. A file at /bin/%s is used instead of it.\n",
-                           c->name, (c->help != NULL) ? c->help : "", c->name);
+    const char *const help = (c->help != NULL) ? c->help : "";
+    const int n = snprintf(buf, cap, "%s: %.*s\nPart of the kernel. A file at /bin/%s is used instead of it.\n",
+                           c->name, (int)strcspn(help, "\n"), help, c->name);
     return (n < 0) ? 0 : ((size_t)n < cap) ? (size_t)n : cap - 1;
 }
 

@@ -20,6 +20,11 @@ static bool keep_going(void)
 
 static int cmd_nfsd(espix_session_t *s, int argc, char **argv)
 {
+    if (s->uid != 0 && !(argc > 1 && strcmp(argv[1], "exports") == 0)) {
+        espix_eprintf(s, "nfsd: only root may serve files\n");
+        return 1;
+    }
+
     if (argc > 1 && strcmp(argv[1], "trace") == 0) {
         if (argc > 2 && strcmp(argv[2], "on") == 0) {
             espix_nfsd_trace(true);
@@ -57,7 +62,7 @@ static int cmd_nfsd(espix_session_t *s, int argc, char **argv)
     }
 
     if (argc > 1 && (strcmp(argv[1], "start") != 0)) {
-        espix_eprintf(s, "usage: nfsd [start|exports|reload]\n");
+        espix_eprintf(s, "usage: nfsd [exports | reload | trace [on|off]]\n");
         return 1;
     }
 
@@ -72,8 +77,14 @@ static int cmd_nfsd(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_nfsd_cmds[] = {
     { .name = "nfsd", .fn = cmd_nfsd,
-      .help = "serve /etc/exports over NFSv3",
-      .usage = "nfsd [start|exports|reload|trace [on|off]]" },
+      .service = true,
+      .help = "The NFSv3 server. With no word it serves until it is stopped.\n\n"
+              "  exports   what it made of /etc/exports, options and all\n"
+              "  reload    read /etc/exports again\n"
+              "  trace     append every request to /tmp/nfsd.trace\n\n"
+              "Folders to share go in /etc/exports. Run it as a service:\n"
+              "  sudo systemctl enable --now nfsd",
+      .usage = "nfsd [exports | reload | trace [on|off]]" },
 };
 
 void espix_cmds_register_nfsd(void)

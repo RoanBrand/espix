@@ -27,7 +27,12 @@ static int cmd_smbd(espix_session_t *s, int argc, char **argv)
     }
 
     if (argc > 1 && strcmp(argv[1], "start") != 0) {
-        espix_eprintf(s, "usage: smbd [start|exports]\n");
+        espix_eprintf(s, "usage: smbd [exports]\n");
+        return 1;
+    }
+
+    if (s->uid != 0) {
+        espix_eprintf(s, "smbd: only root may serve files\n");
         return 1;
     }
 
@@ -42,8 +47,16 @@ static int cmd_smbd(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_smbd_cmds[] = {
     { .name = "smbd", .fn = cmd_smbd,
-      .help = "serve one share over SMB2/3 (see /etc/smb.conf)",
-      .usage = "smbd [start|exports]" },
+      .service = true,
+      .help = "The SMB server, for Windows, macOS, Linux and phones. With no word it serves\n"
+              "until it is stopped; 'exports' prints the share.\n\n"
+              "/etc/smb.conf, a key=value to a line, read at the start:\n"
+              "  share, path     the share's name (home) and its folder (/home)\n"
+              "  user, password  who may log in; their files are their account's\n"
+              "  guest account   whose files a guest's are (nobody)\n\n"
+              "Run it as a service:\n"
+              "  sudo systemctl enable --now smbd",
+      .usage = "smbd [exports]" },
 };
 
 void espix_cmds_register_smbd(void)

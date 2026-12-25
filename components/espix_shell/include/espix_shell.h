@@ -326,7 +326,7 @@ typedef int (*espix_cmd_fn)(espix_session_t *s, int argc, char **argv);
 
 typedef struct espix_cmd {
     const char      *name;
-    const char      *help;                 /* one-line summary, for `help` */
+    const char      *help;                 /* one-line summary, for `help` and --help */
     const char      *usage;                /* e.g. "rm [-r] <path>..." */
     espix_cmd_fn     fn;
 
@@ -372,6 +372,10 @@ typedef struct espix_cmd {
      * command that is not `shell` is there. */
     bool             bin;
 
+    /* A service's daemon or its control. `help` leaves it out, as a shell knows nothing of
+     * services, and its own --help, the text in `help`, says all there is to say. */
+    bool             service;
+
     struct espix_cmd *next;                /* registry-owned; do not set */
 } espix_cmd_t;
 
@@ -383,6 +387,7 @@ const espix_cmd_t *espix_shell_find_bin(const char *name);
 bool espix_shell_replaced(const espix_cmd_t *cmd);
 /* Runs it, answering --help from its entry in the registry. */
 int espix_cmd_run(const espix_cmd_t *cmd, espix_session_t *s, int argc, char **argv);
+void espix_cmd_describe(const espix_cmd_t *cmd, espix_session_t *s);
 /* Puts the registered commands in /bin; once, at boot, after they are all there. */
 void espix_shell_publish_bin(void);
 

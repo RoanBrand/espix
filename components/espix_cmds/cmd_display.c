@@ -557,14 +557,24 @@ static int cmd_desktop(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_display_cmds[] = {
     { .name = "vnc", .fn = cmd_vnc,
-      .help = "serve the desktop over RFB, so any VNC client is the monitor",
+      .service = true,
+      .help = "The VNC server: any VNC viewer is the monitor, keyboard and mouse.\n\n"
+              "Run it as a service, with the desktop on it:\n"
+              "  sudo systemctl enable --now vnc desktop",
       .usage = "vnc [start [port] | stop | status | password <pw> | nopassword]" },
     { .name = "display", .fn = cmd_display,
-      .help = "the desktop on its own: the canvas a panel or local input uses",
+      .service = true,
+      .help = "The screen without VNC: the canvas a panel or local input uses.",
       .usage = "display [start | stop | status | size <w>x<h> | bench [jpeg]]" },
 #if CONFIG_ESPIX_DESKTOP
     { .name = "desktop", .fn = cmd_desktop,
-      .help = "the desktop: windows, a taskbar and the apps it ships with",
+      .service = true,
+      .help = "The desktop: windows, a taskbar and the apps it ships with.\n\n"
+              "  open      start an app in a window\n"
+              "  ls        the windows, and where they are\n"
+              "  redraw    paint everything again\n\n"
+              "Run it as a service:\n"
+              "  sudo systemctl enable --now vnc desktop",
       .usage = "desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]" },
 #endif
 };
