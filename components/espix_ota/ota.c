@@ -30,6 +30,7 @@
 #include "sdkconfig.h"
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "espix_fs.h"
@@ -362,7 +363,18 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
     return ESP_OK;
 }
 
-void espix_ota_confirm_boot(void)
+/* Given once this boot's image is confirmed and archived; before that, /boot is still being tidied. */
+static SemaphoreHandle_t s_settled;
+
+static void settled_wait(void)
+{
+    if (s_settled != NULL) {
+        xSemaphoreTake(s_settled, portMAX_DELAY);
+        xSemaphoreGive(s_settled);
+    }
+}
+
+static void confirm(void)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
@@ -392,16 +404,6 @@ void espix_ota_confirm_boot(void)
         nvs_close(h);
     }
 
-    /* The prune may have made the room the archive at boot did not have. */
-    if (espix_fs_root_state() == ESPIX_FS_ROOT_RW) {
-        char path[320];
-        struct stat sb;
-        snprintf(path, sizeof(path), ESPIX_OTA_BOOT_DIR "/%s", self);
-        if (stat(path, &sb) != 0) {
-            (void)espix_ota_archive_self(self, sizeof(self));
-        }
-    }
-
     if (st == ESP_OTA_IMG_PENDING_VERIFY || st == ESP_OTA_IMG_NEW) {
         const esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
         espix_klog(e == ESP_OK ? ESPIX_KLOG_INFO : ESPIX_KLOG_ERROR, TAG,
@@ -409,6 +411,29 @@ void espix_ota_confirm_boot(void)
                    (e == ESP_OK) ? "confirmed; rollback cancelled"
                                  : esp_err_to_name(e));
     }
+}
+
+void espix_ota_confirm_boot(void)
+{
+    if (s_settled == NULL) {
+        return;                         /* one slot: nothing to confirm or restore */
+    }
+    confirm();
+
+    /* After the prune, which may have made the room. */
+    char self[ESPIX_OTA_NAME_MAX];
+    if (espix_fs_root_state() != ESPIX_FS_ROOT_RW) {
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "no writable rootfs; this image is not archived in /boot");
+    } else if (espix_ota_archive_self(self, sizeof(self)) == ESP_OK) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "running %s, archived as /boot/%s",
+                   espix_ota_running_slot_name(), self);
+    } else {
+        espix_klog(ESPIX_KLOG_WARN, TAG,
+                   "this image is not archived in /boot; rollback will not "
+                   "have it");
+    }
+    xSemaphoreGive(s_settled);
 }
 
 /* ------------------------------------------------------------------ */
@@ -433,6 +458,7 @@ esp_err_t espix_ota_download(const char *url, const char *name,
         }
         return ESP_ERR_NOT_FOUND;
     }
+    settled_wait();
 
     /*
      * The transfer is espix_net_fetch(): the same code the shell's `fetch` and
@@ -501,6 +527,7 @@ esp_err_t espix_ota_adopt(const char *path, char *name, size_t len,
     if (path == NULL || name == NULL || len == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    settled_wait();
 
     const char *base = strrchr(path, '/');
     base = (base != NULL) ? base + 1 : path;
@@ -588,6 +615,7 @@ esp_err_t espix_ota_queue(const char *name, char *err, size_t err_len)
     if (name == NULL || name[0] == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    settled_wait();
 
     const esp_partition_t *loader = esp_partition_find_first(
         ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
@@ -1263,21 +1291,9 @@ esp_err_t espix_ota_init(void)
         return ESP_OK;
     }
 
-    char self[ESPIX_OTA_NAME_MAX];
-    const bool writable = espix_fs_root_state() == ESPIX_FS_ROOT_RW;
-    if (writable) {
+    s_settled = xSemaphoreCreateBinary();
+    if (espix_fs_root_state() == ESPIX_FS_ROOT_RW) {
         mkdir(ESPIX_OTA_BOOT_DIR, 0755);
-    }
-    if (!writable) {
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "no writable rootfs; this image is not archived in /boot");
-    } else if (espix_ota_archive_self(self, sizeof(self)) == ESP_OK) {
-        espix_klog(ESPIX_KLOG_INFO, TAG, "running %s, archived as /boot/%s",
-                   espix_ota_running_slot_name(), self);
-    } else {
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "this image is not archived in /boot; rollback will not "
-                   "have it");
     }
 
 #if CONFIG_ESPIX_OTA_AUTO_CHECK

@@ -121,7 +121,8 @@ esp_err_t espix_ota_check(const char *url, espix_ota_manifest_t *m,
                           char *err, size_t err_len);
 bool espix_ota_known_update(char *version, size_t len);
 
-/* Confirm this image: roll the NVS triad, prune /boot, cancel rollback. */
+/* Confirm this image: roll the NVS triad, prune /boot, cancel rollback, and
+ * archive the image if /boot has no copy. An upgrade waits for this. */
 void espix_ota_confirm_boot(void);
 
 #ifdef __cplusplus

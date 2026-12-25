@@ -216,11 +216,11 @@ repairs it by archiving itself at the next boot.
 - **The loader must have rollback enabled.** IDF writes `NEW` only when the app
   doing the writing has it. Without it the kernel is left `UNDEFINED`, never
   becomes `PENDING_VERIFY`, and is never rolled back.
-- **The kernel confirms in `espix_main.c`** (`espix_ota_confirm_boot()`), once
-  init is complete and the console is up: the point where a human can ask it
-  anything. It does not wait for a login, which would break a headless boot.
-  Until then the kernel cannot begin another OTA
-  (`ESP_ERR_OTA_ROLLBACK_INVALID_STATE`).
+- **The kernel confirms at the end of `espix_main.c`**
+  (`espix_ota_confirm_boot()`), once every component has started and the network
+  has come up or failed, or after 15 seconds. It does not wait for a login, which
+  would break a headless boot. It then archives itself if `/boot` has no copy;
+  `upgrade` waits for both.
 - **A manual rollback** is `upgrade --rollback`: it queues `previous`.
   Confirming it swaps the pair again. The automatic path never uses `previous`;
   a failed boot always restores `good`.
@@ -260,9 +260,8 @@ is two files, `good` and `previous`.
 
 - A download refuses when it would leave less than 64 KiB free on `/`
   (`no room: N bytes free on /`). Nothing is deleted to make room.
-- The boot-time archive deletes everything but `good` and `previous`, then
-  copies only if 5% of `/` stays free. Otherwise it warns and skips; confirming
-  tries again once the pair has moved on.
+- Confirming deletes everything but `good` and `previous`; the archive after it
+  copies only if 5% of `/` stays free. Otherwise it warns and skips.
 - `tools/flash-ota.sh` deletes every kernel but the running one before it pushes.
 
 This is where the loader design is weaker than A/B: two fixed slots always have

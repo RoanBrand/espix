@@ -100,7 +100,8 @@
 #define SUDO_GROUP      "sudo"
 #define SUDO_GID        27
 
-static bool s_is_default;
+/* Whether the seeded password is still in place; asking costs a password's hash, so it is asked once. */
+static enum { DEFAULT_UNKNOWN, DEFAULT_YES, DEFAULT_NO } s_default;
 
 /*
  * Two caches over /etc/passwd, both cleared by any write to it.
@@ -888,7 +889,7 @@ esp_err_t espix_auth_set_password(const char *user, const char *password)
     if (err == ESP_OK) {
         espix_klog(ESPIX_KLOG_INFO, TAG, "password changed for %s", user);
         if (strcmp(user, DEFAULT_USER) == 0) {
-            s_is_default = false;
+            s_default = DEFAULT_NO;
         }
     }
     return err;
@@ -919,7 +920,7 @@ esp_err_t espix_auth_lock(const char *user)
     if (err == ESP_OK) {
         espix_klog(ESPIX_KLOG_INFO, TAG, "locked account '%s'", user);
         if (strcmp(user, DEFAULT_USER) == 0) {
-            s_is_default = false;
+            s_default = DEFAULT_NO;
         }
     }
     return err;
@@ -940,7 +941,10 @@ esp_err_t espix_auth_lookup(const char *user, espix_user_t *out)
 
 bool espix_auth_is_default(void)
 {
-    return s_is_default;
+    if (s_default == DEFAULT_UNKNOWN) {
+        s_default = espix_auth_verify(DEFAULT_USER, DEFAULT_PASS) ? DEFAULT_YES : DEFAULT_NO;
+    }
+    return s_default == DEFAULT_YES;
 }
 
 bool espix_auth_is_locked(const char *user)
@@ -1867,14 +1871,11 @@ esp_err_t espix_auth_init(void)
     /* Nothing is written to a root that cannot take it; boot goes on without. */
     const bool writable = espix_fs_root_state() == ESPIX_FS_ROOT_RW;
 
-    if (find_record(DEFAULT_USER, &rec, false)) {
-        /* Detect the shipped password so we can nag, without storing a marker:
-         * verifying it is cheap and cannot be wrong. */
-        s_is_default = espix_auth_verify(DEFAULT_USER, DEFAULT_PASS);
-    } else if (!writable) {
+    const bool have = find_record(DEFAULT_USER, &rec, false);
+    if (!have && !writable) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "no writable rootfs: no accounts, only the serial console");
-    } else {
+    } else if (!have) {
         const esp_err_t err = write_record(DEFAULT_USER, DEFAULT_PASS,
                                            ESPIX_UID_FIRST, ESPIX_UID_FIRST,
                                            DEFAULT_HOME);
@@ -1882,7 +1883,6 @@ esp_err_t espix_auth_init(void)
             espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot create %s: %s",
                        PASSWD_PATH, strerror(errno));
         } else {
-            s_is_default = true;
             espix_klog(ESPIX_KLOG_INFO, TAG, "created %s with user '%s'",
                        PASSWD_PATH, DEFAULT_USER);
         }
@@ -1929,12 +1929,6 @@ esp_err_t espix_auth_init(void)
      * finished reading yet.
      */
     espix_fs_set_owner_rule(owner_rule);
-
-    if (s_is_default) {
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "user '%s' still has the default password; run 'passwd'",
-                   DEFAULT_USER);
-    }
 
     return ESP_OK;
 }
