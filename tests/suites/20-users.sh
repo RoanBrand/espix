@@ -64,6 +64,15 @@ if dev_testapp_present; then
     assert_contains "capget of a process that is gone is ESRCH" "pid 99999 rc -1 errno 3" \
         "$(dev_run "$CAPS 99999")"
 
+    # access(), utime() and opendir() by Linux's rules. 1 is EPERM, 2 ENOENT, 13 EACCES, 20 ENOTDIR.
+    MAY="/home/$ESPIX_USER/testapp may"
+    assert_contains "a root-only file is nothing to a user but there" "may f=0 r=13 w=13 x=13 now=13 then=1 dir=20" \
+        "$(dev_run "$MAY /etc/shadow")"
+    assert_contains "a readable one is only read" "may f=0 r=0 w=13 x=13 now=13 then=1 dir=20" "$(dev_run "$MAY /etc/passwd")"
+    assert_contains "their own file is theirs" "may f=0 r=0 w=0 x=13 now=0 then=0 dir=20" \
+        "$(dev_run "echo x > /tmp/may.$$; $MAY /tmp/may.$$; rm /tmp/may.$$")"
+    assert_contains "a missing file is missing" "may f=2 r=2 w=2 x=2 now=2 then=2 dir=2" "$(dev_run "$MAY /tmp/none.$$")"
+
     # getgroups() agrees with id's groups, the same list by another road.
     want=$(dev_run 'id' | sed -n 's/.*groups=//p' | tr ',' '\n' | sed 's/(.*//' | sort -n | tr '\n' ' ')
     got=$(printf '%s\n' "$out" | sed -n 's/^caps: groups [0-9]* (count [0-9]*)://p' | tr ' ' '\n' | sed '/^$/d' |

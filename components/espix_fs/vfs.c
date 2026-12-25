@@ -49,6 +49,7 @@
  * #ifdefs here and being wrong later.
  */
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -213,6 +214,7 @@ static struct {
     DIR             *dirp;
     espix_bin_dir_t *bin;          /* /bin's, to list the kernel's programs after its files */
     uint8_t          mount;        /* index + 1 */
+    uint32_t         hash;         /* of its path, for its entries' numbers: ino_of() */
 } s_dir_map[ESPIX_FS_DIRS];
 
 /*
@@ -587,7 +589,24 @@ static const lower_t *mount_by_dir(DIR *pdir)
     return l;
 }
 
-static void dir_map_set(DIR *pdir, const lower_t *mount, espix_bin_dir_t *bin)
+#define HASH_START 2166136261u
+
+static uint32_t hash_more(uint32_t h, const char *s, bool fold)
+{
+    for (; *s != '\0'; s++) {
+        h = (h ^ (uint8_t)(fold ? tolower((unsigned char)*s) : *s)) * 16777619u;
+    }
+    return h;
+}
+
+/* An inode number for a file of a filesystem that has none, from its path: programs compare two files' to know them apart. */
+static ino_t ino_of(uint32_t hash)
+{
+    const ino_t ino = (ino_t)((sizeof(ino_t) < sizeof(hash)) ? hash ^ (hash >> 16) : hash);
+    return (ino != 0) ? ino : 1;
+}
+
+static void dir_map_set(DIR *pdir, const lower_t *mount, espix_bin_dir_t *bin, uint32_t hash)
 {
     portENTER_CRITICAL(&s_mount_lock);
     for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
@@ -595,6 +614,7 @@ static void dir_map_set(DIR *pdir, const lower_t *mount, espix_bin_dir_t *bin)
             s_dir_map[i].dirp  = pdir;
             s_dir_map[i].mount = mount->id;
             s_dir_map[i].bin   = bin;
+            s_dir_map[i].hash  = hash;
             bin = NULL;
             break;
         }
@@ -618,6 +638,20 @@ static void dir_map_clear(DIR *pdir)
     }
     portEXIT_CRITICAL(&s_mount_lock);
     free(bin);
+}
+
+static uint32_t dir_map_hash(DIR *pdir)
+{
+    uint32_t hash = 0;
+    portENTER_CRITICAL(&s_mount_lock);
+    for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
+        if (s_dir_map[i].dirp == pdir) {
+            hash = s_dir_map[i].hash;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_mount_lock);
+    return hash;
 }
 
 /* An open directory's own, so only its reader uses it. */
@@ -1072,13 +1106,20 @@ static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
 }
 
 /* What a filesystem below leaves at 0: one link, and st_blocks, in 512-byte units, from the size in whole 4 KB blocks. */
-static void stat_fill(struct stat *st)
+static void stat_fill(const lower_t *l, const char *path, struct stat *st)
 {
+    if (st->st_ino == 0) {
+        st->st_ino = ino_of(hash_more(HASH_START, path, espix_names_fold(l)));
+    }
     if (st->st_nlink == 0) {
         st->st_nlink = 1;
     }
     if (st->st_blocks == 0 && st->st_size > 0) {
         st->st_blocks = (blkcnt_t)(((uint64_t)st->st_size + 4095) / 4096 * 8);
+    }
+    /* littlefs's "no time kept": every folder, and the files of the flashed image. */
+    if (st->st_mtime == (time_t)-1) {
+        st->st_mtime = 0;
     }
 }
 
@@ -1135,7 +1176,7 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
         st->st_blksize = 4096;
     }
     if (r == 0) {
-        stat_fill(st);
+        stat_fill(u.l, path, st);
         if (unlinked) {
             st->st_nlink = 0;
         }
@@ -1380,7 +1421,7 @@ static int stat_below(const lower_t *l, const char *p, struct stat *st)
     if (mode_fill(p, st) != 0) {
         return -1;
     }
-    stat_fill(st);
+    stat_fill(l, p, st);
     return 0;
 }
 
@@ -1565,9 +1606,18 @@ static DIR *vfs_opendir(void *ctx, const char *name)
      */
     DIR *pdir = LOWER(l->dir->opendir_p(l->ctx, p));
     if (pdir != NULL) {
-        dir_map_set(pdir, l, espix_bin_dir_open(p));
+        dir_map_set(pdir, l, espix_bin_dir_open(p), hash_more(HASH_START, (p[1] == '\0') ? "" : p, espix_names_fold(l)));
     }
     return pdir;
+}
+
+/* The number stat() has for the entry, or will. */
+static void entry_fill(const lower_t *l, DIR *pdir, struct dirent *de)
+{
+    if (de != NULL && de->d_ino == 0) {
+        const bool fold = espix_names_fold(l);
+        de->d_ino = ino_of(hash_more(hash_more(dir_map_hash(pdir), "/", fold), de->d_name, fold));
+    }
 }
 
 static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
@@ -1586,7 +1636,9 @@ static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
     }
     espix_bin_dir_t *const bin = dir_map_bin(pdir);
     if (bin == NULL) {
-        return LOWER(l->dir->readdir_p(l->ctx, pdir));
+        struct dirent *const de = LOWER(l->dir->readdir_p(l->ctx, pdir));
+        entry_fill(l, pdir, de);
+        return de;
     }
     if (!espix_bin_dir_files_done(bin)) {
         const int why = errno;
@@ -1594,6 +1646,7 @@ static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
         struct dirent *const de = LOWER(l->dir->readdir_p(l->ctx, pdir));
         if (de != NULL) {
             espix_bin_dir_seen(bin, de->d_name);
+            entry_fill(l, pdir, de);
         }
         if (de != NULL || errno != 0) {
             return de;
@@ -1622,8 +1675,14 @@ static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
         *out = (de != NULL) ? entry : NULL;
         return (de != NULL) ? 0 : errno;
     }
-    return NO_LOWER(l->dir->readdir_r_p)
-               ? espix_vfs_nolower(l) : LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
+    if (NO_LOWER(l->dir->readdir_r_p)) {
+        return espix_vfs_nolower(l);
+    }
+    const int r = LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
+    if (r == 0) {
+        entry_fill(l, pdir, *out);
+    }
+    return r;
 }
 
 static long vfs_telldir(void *ctx, DIR *pdir)
@@ -1811,10 +1870,33 @@ static int vfs_ftruncate(void *ctx, int fd, off_t length)
     return ok ? 0 : -1;
 }
 
+static int vfs_access(void *ctx, const char *path, int want)
+{
+    RESOLVE_OR_FAIL(path, -1);
+
+    const int err = espix_fs_may(p, want);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    return ((want & W_OK) && !espix_synth_under(p) && espix_vfs_refuse_ro(mount_by_path(p))) ? -1 : 0;
+}
+
 static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
 {
     RESOLVE_OR_FAIL(path, -1);
     CHANGES(p);
+
+    /* The owner may set any time; "now" is for whoever may write, too. */
+    int err = espix_fs_admin_check(p, false);
+    if (err == EPERM) {
+        const int may = espix_fs_may(p, (times == NULL) ? W_OK : F_OK);
+        err = (times == NULL || may != 0) ? may : EPERM;
+    }
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         errno = EROFS;
@@ -1845,12 +1927,7 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
 /* ------------------------------------------------------------------ */
 
 /*
- * `link_p` and `access_p` stay NULL, mirroring the port. Symlinks are a
- * documented no (LittleFS has no link type). `access` could now be answered
- * from the mode espix already knows -- but the port never provided it, so
- * anything relying on it failing today (the SFTP server's O_EXCL check, for
- * one) would change behaviour. That is an improvement to make deliberately,
- * not a side effect of moving layers.
+ * `link_p` stays NULL: LittleFS has no link type.
  *
  * No termios or select: this is a filesystem, not a device.
  */
@@ -1867,7 +1944,7 @@ static const esp_vfs_dir_ops_t s_espix_vfs_dir = {
     .closedir_p  = &vfs_closedir,
     .mkdir_p     = &vfs_mkdir,
     .rmdir_p     = &vfs_rmdir,
-    .access_p    = NULL,
+    .access_p    = &vfs_access,
     .truncate_p  = &vfs_truncate,
     .ftruncate_p = &vfs_ftruncate,
     .utime_p     = &vfs_utime,

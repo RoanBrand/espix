@@ -36,6 +36,9 @@ typedef enum {
  */
 int espix_fs_access_check(const char *abs_path, espix_fs_access_t op, int flags);
 
+/* access(2) for the caller: R_OK, W_OK and X_OK, or F_OK. 0 or an errno. */
+int espix_fs_may(const char *abs_path, int want);
+
 /*
  * May the caller change `abs_path`'s mode or owner?
  *

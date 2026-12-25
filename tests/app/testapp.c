@@ -17,6 +17,7 @@
 
 #include <assert.h>
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -120,6 +121,25 @@ static int cmd_chmod(const char *path, const char *octal)
     }
     printf("chmod %s %s\n", path, errno_name(errno));
     return 1;
+}
+
+/* access(2) for each right, utime() to now and to a time of its own, and opendir(): 0 or an errno each. */
+static int cmd_may(const char *path)
+{
+    static const struct { const char *name; int want; } k[] = { { "f", F_OK }, { "r", R_OK }, { "w", W_OK }, { "x", X_OK } };
+    printf("may");
+    for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        printf(" %s=%d", k[i].name, (access(path, k[i].want) == 0) ? 0 : errno);
+    }
+    const struct utimbuf then = { .actime = 1000000000, .modtime = 1000000000 };
+    printf(" now=%d", (utime(path, NULL) == 0) ? 0 : errno);
+    printf(" then=%d", (utime(path, &then) == 0) ? 0 : errno);
+    DIR *const d = opendir(path);
+    printf(" dir=%d\n", (d != NULL) ? 0 : errno);
+    if (d != NULL) {
+        closedir(d);
+    }
+    return 0;
 }
 
 /*
@@ -1626,6 +1646,19 @@ static bool file_holds(const char *path, const char *want)
 #define EXPECT(what, cond) \
     do { if (!(cond)) { printf("openfile: %s: failed, last error %s\n", what, errno_name(errno)); return 1; } } while (0)
 
+static ino_t listed_ino(const char *dir, const char *name)
+{
+    DIR *const d = opendir(dir);
+    ino_t ino = 0;
+    for (const struct dirent *e; d != NULL && (e = readdir(d)) != NULL; ) {
+        ino = (strcmp(e->d_name, name) == 0) ? e->d_ino : ino;
+    }
+    if (d != NULL) {
+        closedir(d);
+    }
+    return ino;
+}
+
 /* What Linux promises about files that are open, in a directory of the caller's choosing. */
 static int cmd_openfile(const char *dir)
 {
@@ -1672,6 +1705,9 @@ static int cmd_openfile(const char *dir)
 
     int t = open(a, O_WRONLY | O_CREAT, 0644);
     EXPECT("a file to replace it", put(t, "newer") && close(t) == 0);
+    EXPECT("an inode number each", stat(a, &st) == 0 && stat(b, &named) == 0 && st.st_ino != 0 && st.st_ino != named.st_ino);
+    EXPECT("the same in a listing", listed_ino(dir, "of-a") == st.st_ino && listed_ino(dir, "of-b") == named.st_ino);
+    EXPECT("and by descriptor", fstat(n, &st) == 0 && st.st_ino == named.st_ino);
     EXPECT("a rename over it", rename(a, b) == 0 && holds(n, "new") && file_holds(b, "newer"));
     close(n);
 
@@ -3495,6 +3531,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "probe") == 0 && argc > 2) {
         return cmd_probe(argc - 2, argv + 2);
+    }
+    if (strcmp(cmd, "may") == 0 && argc > 2) {
+        return cmd_may(argv[2]);
     }
     if (strcmp(cmd, "chmod") == 0 && argc > 3) {
         return cmd_chmod(argv[2], argv[3]);

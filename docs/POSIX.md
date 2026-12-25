@@ -56,7 +56,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | LittleFS mounted as the real `/` | **yes** | survives reboot and firmware reflash |
 | `ls` `cd` `pwd` `cat` `cp` `mv` `rm` `rmdir` `mkdir` `touch` `chmod` `df` | **yes** | |
 | `ls -1adhiltr` | **yes** | sorted by name, or by mtime with `-t`; `-d` describes an entry instead of listing it; `-R` is not implemented |
-| `ls -i`, inode numbers | **no** | esp_littlefs reports `d_ino = 0` for every entry, and LittleFS exposes no file id |
+| Inode numbers | **partial** | ext4's own; LittleFS and FAT have none, so a file's is made from its path: it tells two files apart, and a rename changes it. 16 bits, as the toolchain's `ino_t` has |
 | Per-session working directory | **yes** | your `cd` is not someone else's |
 | File timestamps | **yes** | `ls -l` and `sftp ls -l` show mtime; files from the flashed image have none; a FAT volume reports the time it stores — two-second resolution, no access time — and an NFS client's SETATTR sets a file's time |
 | `/proc` and `/sys` | **yes** | Linux's formats where Linux has the file: `stat`, `loadavg`, `meminfo`, `cpuinfo`, `uptime`, `version`, and per process (and `self`) `stat`, `statm`, `status`, `comm`, `cmdline`, an `exe` link and `task/<tid>/`; `/sys/devices/system/cpu/` and a thermal zone. Generated on read from one snapshot shared for 200 ms, and stored nowhere |

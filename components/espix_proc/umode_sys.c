@@ -1003,29 +1003,11 @@ static int32_t um_sys_fchown(um_call_t *c)
     return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[1], c->a[2]));
 }
 
-/* Against the owner's, the group's or everyone's bits; root may do all but run what nobody may. */
 static int32_t um_sys_faccessat(um_call_t *c)
 {
-    const uint32_t want = c->a[2];
     char path[ESPIX_PATH_MAX];
-    struct stat st;
-    int32_t r = (want & ~7u) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], path);
-    if (r == 0) {
-        r = um_kret(stat(path, &st));
-    }
-    if (r != 0) {
-        return r;
-    }
-    const espix_proc_info_t *const in = &c->t->slot->info;
-    if (in->uid == 0) {
-        return ((want & 1) && S_ISREG(st.st_mode) && !(st.st_mode & 0111)) ? -EACCES : 0;
-    }
-    bool group = st.st_gid == in->gid;
-    for (int i = 0; i < in->ngroups; i++) {
-        group |= st.st_gid == in->groups[i];
-    }
-    const uint32_t have = (st.st_uid == in->uid) ? st.st_mode >> 6 : group ? st.st_mode >> 3 : st.st_mode;
-    return (want & ~have) ? -EACCES : 0;
+    const int32_t r = (c->a[2] & ~7u) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], path);
+    return (r != 0) ? r : um_kret(access(path, (int)c->a[2]));
 }
 
 #define FS_BLOCK 4096u

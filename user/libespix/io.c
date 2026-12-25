@@ -233,19 +233,19 @@ int isatty(int fd)
     return ioctl(fd, TIOCGWINSZ, &ws) == 0;
 }
 
-/* espix's filesystems have no access(); answered from stat() and the owner's bits. */
+/* The effective ids are the real ones, so AT_EACCESS changes nothing. */
+int faccessat(int dirfd, const char *path, int how, int flags)
+{
+    if (flags & ~AT_EACCESS) {
+        errno = EINVAL;
+        return -1;
+    }
+    return espix_ret(espix_sys3(ESPIX_SYS_FACCESSAT, dirfd, path, how));
+}
+
 int access(const char *path, int how)
 {
-    struct stat st;
-    if (stat(path, &st) != 0) {
-        return -1;
-    }
-    const mode_t bits = (st.st_uid == geteuid()) ? (st.st_mode >> 6) : (st.st_gid == getegid()) ? (st.st_mode >> 3) : st.st_mode;
-    if (((how & R_OK) && !(bits & 4)) || ((how & W_OK) && !(bits & 2)) || ((how & X_OK) && !(bits & 1))) {
-        errno = EACCES;
-        return -1;
-    }
-    return 0;
+    return faccessat(AT_FDCWD, path, how, 0);
 }
 
 static int set_times(int dirfd, const char *path, const struct timespec ts[2], int flags)

@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -263,6 +264,30 @@ static bool may(const char *abs_path, const subject_t *who, mode_t want)
     return permitted(f_mode, f_uid, f_gid, who, want);
 }
 
+/* access(2): 0, or an errno. Root may do all but run what nobody may. */
+int espix_fs_may(const char *abs_path, int want)
+{
+    struct stat st;
+    if (stat(abs_path, &st) != 0) {
+        return errno;
+    }
+
+    subject_t who;
+    if (privileged() || !subject(&who)) {
+        return 0;
+    }
+
+    mode_t   f_mode = 0;
+    uint16_t f_uid  = 0;
+    uint16_t f_gid  = 0;
+    mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
+
+    if (who.uid == 0) {
+        return ((want & X_OK) && S_ISREG(st.st_mode) && !(f_mode & 0111)) ? EACCES : 0;
+    }
+    return permitted(f_mode, f_uid, f_gid, &who, (mode_t)(want & (R_OK | W_OK | X_OK)) << 6) ? 0 : EACCES;
+}
+
 /*
  * The extra rule a sticky directory adds: write permission on it lets you add
  * names, but you may only remove one whose file you own.
@@ -438,9 +463,14 @@ int espix_fs_access_check(const char *abs_path, espix_fs_access_t op, int flags)
         }
         break;
 
-    case ESPIX_FS_ACCESS_OPENDIR:
+    case ESPIX_FS_ACCESS_OPENDIR: {
+        struct stat st;
+        if (stat(abs_path, &st) == 0 && !S_ISDIR(st.st_mode)) {
+            return 0;           /* ENOTDIR, whoever asks: the open says so */
+        }
         want = S_IRUSR | S_IXUSR;
         break;
+    }
 
     case ESPIX_FS_ACCESS_TRUNCATE:
         want = S_IWUSR;

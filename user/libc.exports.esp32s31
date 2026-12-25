@@ -591,6 +591,7 @@ expm1l
 fabs
 fabsf
 fabsl
+faccessat
 fchmod
 fchmodat
 fchown
