@@ -24,6 +24,8 @@
  * care; espix does, because its crypto DMA is what faults when it happens. */
 #include "esp_private/flash_mmap.h"
 
+#include "mbedtls/platform_util.h"
+
 #include "espix_auth.h"
 #include "espix_tty.h"
 #if CONFIG_HEAP_TASK_TRACKING
@@ -1607,14 +1609,8 @@ static int cmd_kstack(espix_session_t *s, int argc, char **argv)
 
 static int cmd_passwd(espix_session_t *s, int argc, char **argv)
 {
-    const char *user = (argc > 1) ? argv[1] : "esp";
+    const char *const user = (argc > 1) ? argv[1] : s->user;
 
-    /*
-     * Taken as an argument rather than prompted for. Reading a password without
-     * echo needs terminal control the session abstraction does not expose yet,
-     * and prompting *with* echo would be worse than being honest about it.
-     * Revisit when the reentrant line editor lands.
-     */
     /*
      * `passwd -l <user>` takes a password away rather than setting one, which
      * is how root goes back to being unreachable after somebody gave it one.
@@ -1622,7 +1618,7 @@ static int cmd_passwd(espix_session_t *s, int argc, char **argv)
      * locking your own would be a way to shut yourself out with one typo.
      */
     if (argc == 3 && strcmp(argv[1], "-l") == 0) {
-        if (s == NULL || s->uid != 0) {
+        if (s->uid != 0) {
             espix_eprintf(s, "passwd: only root can lock an account\n");
             return 1;
         }
@@ -1638,17 +1634,10 @@ static int cmd_passwd(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    if (argc < 3) {
-        espix_eprintf(s, "usage: passwd [user] <new-password>\n");
-        espix_eprintf(s, "       passwd -l <user>    take the password away\n");
-        espix_eprintf(s, "note: the password is echoed and enters shell "
-                         "history; no-echo input needs the new line editor\n");
+    if (argc > 3 || user[0] == '-') {
+        espix_eprintf(s, "usage: passwd [user [new-password]]\n"
+                         "       passwd -l <user>    take the password away\n");
         return 1;
-    }
-
-    const char *password = argv[argc - 1];
-    if (argc == 2) {
-        user = "esp";
     }
 
     /*
@@ -1661,13 +1650,18 @@ static int cmd_passwd(espix_session_t *s, int argc, char **argv)
      * hunter2` would have handed out the superuser, undoing the whole branch in
      * one command.
      */
-    if (s != NULL && s->uid != 0 && strcmp(user, s->user) != 0) {
+    if (s->uid != 0 && strcmp(user, s->user) != 0) {
         espix_eprintf(s, "passwd: only root can change another user's "
                         "password\n");
         return 1;
     }
 
-    const esp_err_t err = espix_auth_set_password(user, password);
+    char typed[ESPIX_PASSWORD_MAX + 1];      /* and the end of its line */
+    if (argc < 3 && !espix_cmd_new_password(s, "passwd", typed, sizeof(typed))) {
+        return 1;
+    }
+    const esp_err_t err = espix_auth_set_password(user, (argc == 3) ? argv[2] : typed);
+    mbedtls_platform_zeroize(typed, sizeof(typed));
     if (err != ESP_OK) {
         espix_eprintf(s, "passwd: %s: %s\n", user,
                      (err == ESP_ERR_NOT_FOUND) ? "no such user"
@@ -2527,8 +2521,8 @@ static espix_cmd_t s_sys_cmds[] = {
        */
       .stack = 8192, .internal_stack = true },
     { .name = "passwd", .fn = cmd_passwd,
-      .help = "set a user's password",
-      .usage = "passwd [user] <new-password> | passwd -l <user>" },
+      .help = "set a user's password; asks for it unless given",
+      .usage = "passwd [user [new-password]] | passwd -l <user>" },
     { .name = "whoami", .fn = cmd_whoami,
       .help = "print the current user",
       .usage = "whoami" },

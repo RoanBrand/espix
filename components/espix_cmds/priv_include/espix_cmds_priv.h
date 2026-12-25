@@ -71,6 +71,9 @@ bool espix_cmd_path(espix_session_t *s, const char *arg,
 FILE *espix_cmd_stdin(espix_session_t *s, bool *owned);
 void espix_cmd_stdin_done(FILE *f, bool owned);
 
+/* A new password, typed twice and not shown, or a line from a pipe; says why not as `name` when false. */
+bool espix_cmd_new_password(espix_session_t *s, const char *name, char *out, size_t len);
+
 /* A byte count as a size column: plain, or -h for "1.4K"/"21K"/"28.7G"/"3.1T". */
 void espix_cmd_size(char *out, size_t len, uint64_t bytes, bool human);
 

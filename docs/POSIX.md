@@ -141,7 +141,7 @@ replace it. The same caveat applies to setuid, which is implemented because the
 S31 makes it a real boundary rather than because it is one on the S3.
 
 Root follows the model Debian uses: the account exists but is locked, so nothing
-can log in as it, and `sudo` is how you reach it. `sudo passwd root <pw>` gives
+can log in as it, and `sudo` is how you reach it. `sudo passwd root` gives
 it a password if you want one, and `passwd -l root` takes it away again.
 `/etc/sudoers` is seeded with `%sudo`, so membership of that group is what
 grants it — the arrangement Debian ships, where RHEL would say `%wheel`.

@@ -3,12 +3,17 @@
  */
 
 #include <string.h>
+#include <termios.h>
 
+#include "mbedtls/platform_util.h"
+
+#include "espix_auth.h"
 #include "espix_cmds.h"
 #include "espix_cmds_priv.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_proc.h"
+#include "espix_tty.h"
 #include "sdkconfig.h"
 
 #define TAG "cmds"
@@ -32,6 +37,61 @@ void espix_cmd_stdin_done(FILE *f, bool owned)
     if (owned && f != NULL) {
         fclose(f);
     }
+}
+
+static bool at_terminal(const espix_session_t *s)
+{
+    return s->redirect_in == NULL && s->tty != NULL && !espix_tty_is_pipe(s->tty);
+}
+
+/* One line into `out`, unseen as it is typed. False for none, or one too long. */
+static bool ask_line(espix_session_t *s, const char *prompt, char *out, size_t len)
+{
+    bool        owned;
+    FILE *const in = espix_cmd_stdin(s, &owned);
+    if (in == NULL) {
+        return false;
+    }
+    const bool     asks = at_terminal(s);
+    struct termios saved;
+    if (asks) {
+        espix_tty_getattr(s->tty, &saved);
+        struct termios quiet = saved;
+        quiet.c_lflag &= ~(tcflag_t)ECHO;
+        espix_tty_setattr(s->tty, TCSAFLUSH, &quiet);
+        espix_puts(s, prompt);
+    }
+    bool got = fgets(out, (int)len, in) != NULL;
+    if (asks) {
+        espix_tty_setattr(s->tty, TCSAFLUSH, &saved);
+        espix_puts(s, "\n");
+    }
+    espix_cmd_stdin_done(in, owned);
+    if (got) {
+        const size_t n = strcspn(out, "\r\n");
+        got    = out[n] != '\0' || n + 1 < len;
+        out[n] = '\0';
+    }
+    return got;
+}
+
+bool espix_cmd_new_password(espix_session_t *s, const char *name, char *out, size_t len)
+{
+    char again[ESPIX_PASSWORD_MAX + 1] = "";
+    bool ok = ask_line(s, "New password: ", out, len) && out[0] != '\0';
+    if (!ok) {
+        espix_eprintf(s, "%s: no password, or one of more than %d characters: nothing changed\n", name, (int)len - 2);
+    } else if (at_terminal(s)) {
+        ok = ask_line(s, "Retype new password: ", again, sizeof(again)) && strcmp(out, again) == 0;
+        if (!ok) {
+            espix_eprintf(s, "%s: they do not match: nothing changed\n", name);
+        }
+    }
+    mbedtls_platform_zeroize(again, sizeof(again));
+    if (!ok) {
+        mbedtls_platform_zeroize(out, len);
+    }
+    return ok;
 }
 
 bool espix_cmd_path(espix_session_t *s, const char *arg,
