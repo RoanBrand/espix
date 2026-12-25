@@ -14,6 +14,10 @@
 #include "esp_idf_version.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#if CONFIG_IDF_TARGET_ESP32S31
+#include "soc/hp_system_reg.h"
+#include "soc/soc.h"
+#endif
 
 #include "espix_kernel.h"
 #include "espix_kernel_priv.h"
@@ -320,6 +324,12 @@ void espix_kernel_early_init(void)
     espix_klog_install_esp_log_hook();
     espix_klog(ESPIX_KLOG_INFO, TAG, "espix %s starting on %s",
                s_version, CONFIG_IDF_TARGET);
+
+#if CONFIG_IDF_TARGET_ESP32S31 && CONFIG_SPI_FLASH_AUTO_SUSPEND
+    /* An access to PSRAM can queue behind a flash erase for longer than the cores' bus timeouts allow. */
+    REG_CLR_BIT(HP_SYSTEM_CORE_IBUS_TIMEOUT_CONF_REG, HP_SYSTEM_CORE_IBUS_TIMEOUT_PROTECT_EN);
+    REG_CLR_BIT(HP_SYSTEM_CORE_DBUS_TIMEOUT_CONF_REG, HP_SYSTEM_CORE_DBUS_TIMEOUT_PROTECT_EN);
+#endif
 
     /* Hand the console to a flusher now that there is a scheduler, so no log
      * call in the tree blocks on the UART from here on. */

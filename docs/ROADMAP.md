@@ -321,9 +321,6 @@ picolibc stays the kernel's libc.
 - **NFS**: handles as (offset, length) into a path pool (~72 KB for 2,000 paths,
   against 264 KB now), NLM locking into the kernel's own locks, more than one
   request at a time, then NFSv4 (weeks: COMPOUND, a pseudo-filesystem, leases).
-- **SMB logins for every account**: Samba's `smbpasswd`, whose file holds each
-  user's NT hash, which libsmb2 takes in place of a password. `/etc/smb.conf`
-  then has no password in it, and SMB could be on by default without guests.
 - **SMB**: named streams, so macOS stops writing `._` files; CHANGE_NOTIFY;
   locks in the kernel's table (`espix_fs_lock()`), where every one is granted
   today; NT ACLs from espix's owners and modes; encryption.
@@ -456,12 +453,31 @@ and permission chapters are still unpublished.
 
 - **IDF past v6.1.1**: bisect the S31 heap regression on `release/v6.1`
   ([README](../README.md)) before espix follows the branch again.
-- **Flash auto-suspend where the chip can**: a `tools/flash-caps.sh` that reads
-  the flash ID and matches it against IDF's own `get_caps` tables. The S31
-  board's XMC `464018` qualifies, and suspend would run the kernel from flash and
-  give its 3.2 MB of PSRAM back; an S31 Linux port running it had to turn off
-  the core bus timeouts. A Kconfig dependency cannot do this, since builds run
-  with no board attached.
+- **The S31's kernel run from flash** instead of from a copy in PSRAM, with
+  `CONFIG_SPI_FLASH_AUTO_SUSPEND`: an erase is suspended whenever the cache has
+  to read the flash, so nothing stops. `profiles/xipflash.conf` builds it, and it
+  runs: 16.3 MB of PSRAM instead of 12.6, 15 KB more internal RAM, and no longer
+  stalls during an erase.
+
+  | | from PSRAM | from flash |
+  |---|---|---|
+  | an empty system call | 3.5 us | 3.5 us |
+  | `stat` | 33 us | 46 us |
+  | a byte through two pipes and back | 96 us | 110 us |
+  | open, read, close | 4.4 ms | 5.3 ms |
+  | seven different calls in turn | 1.0 ms | 1.9 ms |
+  | 256 KB over the loopback | 79 ms | 122 ms |
+  | SMB, up and down | 57, 114 KB/s | 56, 116 KB/s |
+
+  - The flash runs in DIO at 80 MHz, 20 MB/s, a twenty-fifth of the PSRAM's
+    bandwidth. QIO doubles it, but needs the second-stage bootloader flashed over
+    serial, and IDF past v6.1.1 has 120 MHz. Then move what is hot to IRAM.
+  - Not measured: the desktop, audio, video and Bluetooth.
+  - Only for a flash chip that can suspend, by its ID: the S31 board's XMC
+    (`464018`) can.
+- **The S3 stays with its copy**: its board's Boya flash cannot suspend, and with
+  the kernel in flash each 4 KB erase would stop both cores for tens of ms. What
+  helps there is a smaller image: fonts and certificates are 200 KB.
 - **A test runner that respects memory.** Suites declare what they need
   (`RESOURCES:` already exists) so the runner never schedules together the
   suites that exhaust internal RAM; a full S31 run at `-j 4` falls to 27 KB
