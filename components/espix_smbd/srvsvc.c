@@ -350,7 +350,7 @@ static size_t server_fields(uint32_t level, field_t *f)
 
 /* --------------------------------------------------------- procedures */
 
-#define MAX_FIELDS 12
+#define MAX_FIELDS 13      /* server information, level 102 */
 #define N_SHARES   (sizeof(s_shares) / sizeof(s_shares[0]))
 
 /* NetrShareEnum: every share at the level asked for. */
