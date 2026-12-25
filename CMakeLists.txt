@@ -362,6 +362,12 @@ idf_component_get_property(espix_coredump_lib espcoredump COMPONENT_LIB)
 target_compile_definitions(${espix_coredump_lib} PRIVATE
     LOG_LOCAL_LEVEL=${CONFIG_LOG_DEFAULT_LEVEL})
 
+# Bluedroid too: its tracing below INFO is a hundred kilobytes that nothing prints.
+if(CONFIG_BT_ENABLED)
+    idf_component_get_property(espix_bt_lib bt COMPONENT_LIB)
+    target_compile_definitions(${espix_bt_lib} PRIVATE LOG_LOCAL_LEVEL=${CONFIG_LOG_DEFAULT_LEVEL})
+endif()
+
 # And vfs's select(), which is under every poll(): it checks the level some 25 times a
 # call to trace nothing.
 idf_component_get_property(espix_vfs_lib vfs COMPONENT_LIB)
