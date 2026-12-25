@@ -711,15 +711,14 @@ static esp_err_t a2d_pick_pref_mcc(const esp_a2d_mcc_t *caps, esp_a2d_mcc_t *out
     return ESP_OK;
 }
 
-static volatile bool s_a2d_deinited;
+static volatile bool s_a2d_inited, s_a2d_deinited;     /* the BTC task has done it */
 
 static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
 {
     switch (event) {
     case ESP_A2D_PROF_STATE_EVT:
-        if (param->a2d_prof_stat.init_state == ESP_A2D_DEINIT_SUCCESS) {
-            s_a2d_deinited = true;
-        }
+        s_a2d_inited   = s_a2d_inited || param->a2d_prof_stat.init_state == ESP_A2D_INIT_SUCCESS;
+        s_a2d_deinited = s_a2d_deinited || param->a2d_prof_stat.init_state == ESP_A2D_DEINIT_SUCCESS;
         break;
     case ESP_A2D_CONNECTION_STATE_EVT: {
         const esp_a2d_connection_state_t st = param->conn_stat.state;
@@ -840,7 +839,13 @@ const char *espix_bt_last_error(void) { return s_last_error; }
 enum { BT_UP_CTRL = 1, BT_UP_ENABLED, BT_UP_BLUEDROID, BT_UP_BD_ENABLED,
        BT_UP_PCM, BT_UP_TIMER, BT_UP_AVRC_CT, BT_UP_AVRC_TG, BT_UP_A2D };
 
-static void bt_unwind(int stage)
+/* What A2DP is given to end. A connection it is still trying for ends first, 5 s when nothing answers, and a stack
+ * taken away before that refuses to start again. A shutdown has no such time, nor the need. */
+#define A2D_DEINIT_MS          8000
+#define A2D_DEINIT_SHUTDOWN_MS 1000
+#define A2D_INIT_MS            2000    /* it takes a few; a connect before it is refused */
+
+static void bt_unwind(int stage, int a2d_ms)
 {
     /* AVRCP before A2DP: Bluedroid asks for that order, not the reverse of init. */
     if (stage >= BT_UP_AVRC_TG)    { (void)esp_avrc_tg_deinit(); }
@@ -849,11 +854,11 @@ static void bt_unwind(int stage)
         /* Deinit finishes on the BTC task; the stack must stay up until it does. */
         s_a2d_deinited = false;
         if (esp_a2d_source_deinit() == ESP_OK) {
-            for (int i = 0; i < 100 && !s_a2d_deinited; i++) {
+            for (int ms = 0; ms < a2d_ms && !s_a2d_deinited; ms += 10) {
                 vTaskDelay(pdMS_TO_TICKS(10));
             }
             if (!s_a2d_deinited) {
-                espix_klog(ESPIX_KLOG_WARN, TAG, "a2dp deinit not confirmed after 1 s");
+                espix_klog(ESPIX_KLOG_WARN, TAG, "a2dp did not end in %d ms", a2d_ms);
             }
         }
     }
@@ -872,11 +877,7 @@ static void bt_unwind(int stage)
     if (stage >= BT_UP_CTRL)       { (void)esp_bt_controller_deinit(); }
 }
 
-static void bt_shutdown_step(int64_t deadline_us)
-{
-    (void)deadline_us;
-    (void)espix_bt_shutdown();
-}
+static void bt_shutdown_step(int64_t deadline_us);
 
 esp_err_t espix_bt_init(void)
 {
@@ -993,11 +994,18 @@ esp_err_t espix_bt_init(void)
     stage = BT_UP_AVRC_TG;
     (void)esp_avrc_tg_register_callback(avrc_tg_cb);
 
+    s_a2d_inited = false;
+    (void)esp_a2d_register_callback(a2d_cb);
     err = esp_a2d_source_init();
+    for (int ms = 0; err == ESP_OK && !s_a2d_inited; ms += 10) {
+        if (ms >= A2D_INIT_MS) {
+            err = ESP_ERR_TIMEOUT;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
     if (err != ESP_OK) {
         goto fail;
     }
-    (void)esp_a2d_register_callback(a2d_cb);
     (void)esp_a2d_source_register_data_callback(a2d_data_cb);
 
     s_inited = true;
@@ -1031,7 +1039,7 @@ fail:
     espix_klog(ESPIX_KLOG_ERROR, TAG, "init failed at stage %d: %s; unwinding",
                stage, esp_err_to_name(err));
     snprintf(s_last_error, sizeof(s_last_error), "failed: %s", esp_err_to_name(err));
-    bt_unwind(stage);
+    bt_unwind(stage, A2D_DEINIT_MS);
     return err;
 }
 
@@ -1041,7 +1049,7 @@ fail:
  * -- the SBC quality only applies to a new negotiation, and a plain A2DP
  * disconnect leaves the sink free to re-establish with the old config.
  */
-esp_err_t espix_bt_shutdown(void)
+static esp_err_t bt_down(int a2d_ms)
 {
     if (!s_inited) {
         return ESP_OK;
@@ -1076,13 +1084,24 @@ esp_err_t espix_bt_shutdown(void)
         vTaskDelay(pdMS_TO_TICKS(300));
     }
 
-    bt_unwind(BT_UP_A2D);
+    bt_unwind(BT_UP_A2D, a2d_ms);
 
     s_inited = false;
     s_a2d_connected = false;
 
     espix_klog(ESPIX_KLOG_INFO, TAG, "powered off");
     return ESP_OK;
+}
+
+esp_err_t espix_bt_shutdown(void)
+{
+    return bt_down(A2D_DEINIT_MS);
+}
+
+static void bt_shutdown_step(int64_t deadline_us)
+{
+    (void)deadline_us;
+    (void)bt_down(A2D_DEINIT_SHUTDOWN_MS);
 }
 
 bool espix_bt_ready(void)         { return s_inited; }
