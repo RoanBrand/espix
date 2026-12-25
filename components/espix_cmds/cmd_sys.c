@@ -203,11 +203,17 @@ static int cmd_clear(espix_session_t *s, int argc, char **argv)
     return 0;
 }
 
+/* The sequence runs on its own task; its SIGTERM ends this wait, or the reset does. */
+static void shutdown_wait(void)
+{
+    while (!espix_proc_sleep(60 * 60 * 1000)) {
+    }
+}
+
 /*
- * Both of these go through the kernel's shutdown sequence, and neither returns:
- * the sequence runs and the caller is parked until the reset takes it. The
- * privilege check is here rather than in the kernel because a session is what
- * has a uid, and the kernel below has no notion of a caller.
+ * Both of these go through the kernel's shutdown sequence. The privilege check
+ * is here rather than in the kernel because a session is what has a uid, and the
+ * kernel below has no notion of a caller.
  */
 static int cmd_reboot(espix_session_t *s, int argc, char **argv)
 {
@@ -223,10 +229,8 @@ static int cmd_reboot(espix_session_t *s, int argc, char **argv)
     espix_klog(ESPIX_KLOG_WARN, "sys", "reboot requested by %s",
                (s != NULL && s->name != NULL) ? s->name : "?");
     espix_shutdown_reboot();
-
-    /* The sequence runs on its own task; this one waits for the reset. */
-    vTaskDelay(portMAX_DELAY);
-    return 0;   /* not reached */
+    shutdown_wait();
+    return 0;
 }
 
 /*
@@ -273,10 +277,8 @@ static int cmd_poweroff(espix_session_t *s, int argc, char **argv)
     espix_klog(ESPIX_KLOG_WARN, "sys", "poweroff (%u min) requested by %s",
                minutes, (s != NULL && s->name != NULL) ? s->name : "?");
     espix_shutdown_poweroff(minutes);
-
-    /* The sequence runs on its own task; this one waits for the sleep. */
-    vTaskDelay(portMAX_DELAY);
-    return 0;   /* not reached */
+    shutdown_wait();
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
