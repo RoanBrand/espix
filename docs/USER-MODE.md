@@ -134,12 +134,17 @@ someone. Data is each instance's own.
 and values (`user/include/sys/mman.h`), placed top-down below `0x7B000000` with a
 guard page between mappings.
 
-- **A file's pages are read in as touched**, through a descriptor of the
-  mapping's own, so the app may close its own. Past the file's end a page is zero.
-- **A private page keeps its writes**; a shared writable one is written back by
-  `msync`, `munmap` and the process's end. Two processes mapping one file each
-  see their own pages until then, so nothing can be shared through one but by
-  `fork()`.
+- **A file's page is one frame**, read in when first touched and mapped by every
+  process that maps the file (`components/espix_fs/pages.c`). What one writes the
+  others see at once, and `read()`, `write()` and `ftruncate()` keep to the same
+  frames. The mapping has a descriptor of its own, so the app may close its own.
+  Past the file's end a page is zero.
+- **What a shared mapping changed is written back** when the page's last mapping
+  goes, and by `msync()`, `fsync()` and `sync()`: each page is compared with the
+  file, and only those that differ are written. A removed file's pages stay in
+  memory until its last close, up to 256 KB of them, so a file used only to share
+  memory costs the flash nothing.
+- **A private page is the file's own frame until it is written**, then a copy.
 - **`mprotect`** changes a range's permissions; `PROT_NONE` keeps the frame for
   when the range is opened again (a PTE software bit with V clear).
 - **`MAP_FIXED`** replaces what is there and `MAP_FIXED_NOREPLACE` refuses to, in
@@ -158,12 +163,13 @@ take the same path. Doom's 6 MiB zone holds about 3.5 MB while it plays.
 
 **`fork()` copies the table, not the memory.** Each page the parent maps is
 mapped in the child too, read-only where it was writable, so whichever writes
-first gets its own copy. A shared mapping is filled first and mapped writable in
-both. The child gets a copy of each descriptor (a file's shares its offset, a
-socket or pipe is the same one), the signal actions and the calling thread's
-mask, one thread (the caller's, returning 0 with the caller's registers and FP
-state), and the parent's session streams. A surface, an audio stream, the screen
-and a directory stream stay the parent's.
+first gets its own copy. Shared memory is filled first and mapped writable in
+both; a shared file's pages are found by either when it touches them. The child
+gets a copy of each descriptor (a file's shares its offset, a socket or pipe is
+the same one), the signal actions and the calling thread's mask, one thread (the
+caller's, returning 0 with the caller's registers and FP state), and the
+parent's session streams. A surface, an audio stream, the screen and a directory
+stream stay the parent's.
 
 **`vfork()` lends the parent's address space.** The child runs on the parent's
 table until it calls `exec` or ends; meanwhile the parent's calling thread waits
@@ -583,7 +589,7 @@ The S3 has no MMU, so there it runs as Linux runs a program without one:
 | user pointers | range-checked and used as they are (`posix_uaccess.c`) | walked through the table |
 | libc | its state in the app, its code in `/lib/libc.so`, bound by name at load | all of it in `/lib/libc.so`, bound by name at `exec`, its data each process's own |
 | `malloc`, threads, signals, the screen and audio | the kernel's, per process | `malloc` in the app; threads, signals and surfaces by syscall |
-| `mmap` | a block of the process's own memory, the size asked; no `MAP_FIXED` | pages, mapped on touch |
+| `mmap` | a block of the process's own memory, the size asked, or one that all who map a file shared use; no `MAP_FIXED` | pages, mapped on touch |
 | `fork` | ENOSYS, as on a Linux without an MMU | copy-on-write |
 | `vfork` | the child runs on the parent's task until it execs or exits | the child borrows the address space |
 | `exec` | the new program loads on the process's own task, in place | the same, in a fresh address space |

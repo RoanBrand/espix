@@ -87,6 +87,8 @@ typedef struct {
     bool     failed;        /* a write failed, so the open below may hold less than was accepted */
     bool     unlinked;      /* removed, and kept out of sight until its last close */
     struct espix_file_lock *locks;
+    struct espix_file_part *parts;      /* its pages, while it is mapped (pages.c) */
+    int      nparts, capparts;
 } node_t;
 
 /* Refuse rather than crash when the layer below does not implement something. */
@@ -107,9 +109,11 @@ node_t *espix_node_open(const lower_t *l, const char *path, int flags, int mode,
 int     espix_node_close(const lower_t *l, node_t *n, bool writer);
 void    espix_node_drop(node_t *n);             /* one open fewer on a mount whose device has gone */
 ssize_t espix_node_read(const lower_t *l, node_t *n, void *dst, size_t size, off_t from);
+ssize_t espix_node_get(const lower_t *l, node_t *n, void *dst, size_t size, off_t from);    /* whatever its mapped pages say */
 ssize_t espix_node_write(const lower_t *l, node_t *n, const void *src, size_t size, off_t at);
 bool    espix_node_truncate(const lower_t *l, node_t *n, off_t len);
 int     espix_node_sync(const lower_t *l, node_t *n);
+int     espix_node_commit(const lower_t *l, node_t *n);     /* only what was written below */
 void    espix_node_sync_all(const lower_t *l);
 int     espix_node_unlink(const lower_t *l, node_t *n);
 int     espix_node_rename(const lower_t *l, const char *src, const char *dst);
@@ -123,3 +127,14 @@ void espix_locks_unwait(TaskHandle_t task);
 void espix_locks_test(const node_t *n, espix_fs_lock_t *l, const void *owner, int64_t start, int64_t end);
 void espix_locks_drop(node_t *n, const void *owner);    /* NULL: everyone's */
 int  espix_locks_count(void);
+
+/* A mapped file's pages (pages.c), with its mount entered. Errors are in errno. */
+void    *espix_pages_get(const lower_t *l, node_t *n, uint64_t off, size_t len, bool write);    /* see espix_fs_page() */
+void     espix_pages_put(const lower_t *l, node_t *n, uint64_t off);
+void     espix_pages_trim(const lower_t *l, node_t *n);     /* those no mapping holds, written back and freed */
+void     espix_pages_drop(node_t *n);                       /* all, as they are */
+bool     espix_pages_flush(const lower_t *l, node_t *n, uint64_t off, uint64_t len);
+/* What is mapped at `at`, or NULL; *run is cut to where the answer changes. */
+uint8_t *espix_pages_at(const node_t *n, off_t at, size_t *run);
+void     espix_pages_wrote(node_t *n, const void *src, size_t size, off_t at);
+void     espix_pages_cut(node_t *n, off_t len);             /* zero past the file's new end */

@@ -1,8 +1,8 @@
 /*
  * U-mode address spaces: one Sv32 table per process, frames from PSRAM, and
  * the kernel's access to user memory (docs/USER-MODE.md). A frame is counted:
- * one table maps it, or several share it (an image's text). Every range is a
- * region: zero pages mapped as touched, a file's pages read in as touched, or
+ * one table maps it, or several share it (an image's text, a mapped file's
+ * pages). Every range is a region: zero pages or a file's mapped as touched, or
  * kernel memory lent whole. A page read before it is written is the one zero
  * frame, read-only; a write to a page its region allows but its PTE does not
  * is copy-on-write. A process's threads share the table, so every change to it
@@ -17,7 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include "esp_attr.h"
@@ -46,7 +45,7 @@ typedef struct {
     uint32_t start, end;
     uint32_t flags;     /* PTE_R, PTE_W, PTE_X; none is PROT_NONE */
     uint8_t  kind;
-    bool     shared;    /* MAP_SHARED: a file's pages are written back to it */
+    bool     shared;    /* MAP_SHARED */
     int      kfd;       /* R_FILE: a kernel descriptor of its own */
     uint64_t off;       /* R_FILE: the file offset at start */
 } region_t;
@@ -100,7 +99,7 @@ typedef struct {
     uint64_t  free;                 /* a bit per frame */
     uint64_t  text;                 /* a bit per frame a shared text keeps: never written in place */
     uint8_t   n;                    /* its frames */
-    uint8_t   refs[CHUNK_FRAMES];   /* the tables mapping each */
+    uint8_t   refs[CHUNK_FRAMES];   /* the tables mapping each, and the file it is a page of */
 } chunk_t;
 
 static EXT_RAM_BSS_ATTR chunk_t s_chunks[CHUNKS];     /* by base */
@@ -212,8 +211,13 @@ static void *frame_alloc(const char *why)
     return f;
 }
 
+void *espix_um_frame_new(void)
+{
+    return frame_alloc(__func__);
+}
+
 /* Another table maps it; false when its count is full. */
-static bool frame_get(void *frame)
+bool espix_um_frame_get(void *frame)
 {
     int at;
     bool ok = false;
@@ -232,7 +236,7 @@ static bool frame_get(void *frame)
 }
 
 /* How many tables map it, for copy-on-write: the zero frame counts as many, and a shared text's frame as one more. */
-static unsigned frame_refs(void *frame)
+unsigned espix_um_frame_refs(void *frame)
 {
     int at;
     if (frame == s_zero) {
@@ -262,7 +266,7 @@ void espix_um_frame_text(void *frame, bool on)
 }
 
 /* One table fewer maps it; freed with the last. */
-static void frame_free(void *frame)
+void espix_um_frame_put(void *frame)
 {
     void *empty = NULL;
     int at;
@@ -315,11 +319,6 @@ void espix_proc_user_mem(uint32_t *pages, uint32_t *shared)
     *shared = many;
 }
 
-void espix_um_frame_put(void *frame)
-{
-    frame_free(frame);
-}
-
 /* ------------------------------------------------------------------ */
 /* Tables                                                              */
 /* ------------------------------------------------------------------ */
@@ -356,7 +355,7 @@ espix_um_as_t *espix_um_as_new(uint32_t asid)
     as->root = frame_alloc(__func__);
     as->lock = xSemaphoreCreateMutex();
     if (as->root == NULL || as->lock == NULL) {
-        frame_free(as->root);
+        espix_um_frame_put(as->root);
         if (as->lock != NULL) {
             vSemaphoreDelete(as->lock);
         }
@@ -412,10 +411,20 @@ static void frames_free(dead_t *d)
         if (d->release != NULL) {
             d->release(d->frame);
         } else {
-            frame_free(d->frame);
+            espix_um_frame_put(d->frame);
         }
         free(d);
         d = next;
+    }
+}
+
+/* A region's file let go, after its pages. */
+static void file_close(region_t *r)
+{
+    if (r->kind == R_FILE && r->kfd >= 0) {
+        espix_fs_pages_trim(r->kfd);
+        close(r->kfd);
+        r->kfd = -1;
     }
 }
 
@@ -431,18 +440,16 @@ void espix_um_as_free(espix_um_as_t *as)
         uint32_t *l2 = pte_frame(as->root[i]);
         for (int j = 0; j < 1024; j++) {
             if ((l2[j] & (PTE_V | PTE_HELD)) && !(l2[j] & PTE_LENT)) {
-                frame_free(pte_frame(l2[j]));
+                espix_um_frame_put(pte_frame(l2[j]));
             }
         }
-        frame_free(l2);
+        espix_um_frame_put(l2);
     }
-    frame_free(as->root);
+    espix_um_frame_put(as->root);
     frames_free(as->dead);
     __atomic_store_n(as->pages, 0, __ATOMIC_RELAXED);
     for (int i = 0; i < as->nmaps; i++) {
-        if (as->maps[i].kind == R_FILE && as->maps[i].kfd >= 0) {
-            close(as->maps[i].kfd);
-        }
+        file_close(&as->maps[i]);
     }
     heap_caps_free(as->maps);
     vSemaphoreDelete(as->lock);
@@ -494,7 +501,7 @@ void *espix_um_map_new(espix_um_as_t *as, uint32_t va, uint32_t pte_flags)
 bool espix_um_map_frame(espix_um_as_t *as, uint32_t va, void *frame, uint32_t pte_flags)
 {
     uint32_t *pte = leaf(as, va, true);
-    if (pte == NULL || (*pte & PTE_V) || !frame_get(frame)) {
+    if (pte == NULL || (*pte & PTE_V) || !espix_um_frame_get(frame)) {
         return false;
     }
     __atomic_store_n(pte, pte_of(frame, leaf_flags(pte_flags)), __ATOMIC_RELEASE);
@@ -557,9 +564,7 @@ static bool map_insert(espix_um_as_t *as, const region_t *r)
 
 static void map_remove(espix_um_as_t *as, int i)
 {
-    if (as->maps[i].kind == R_FILE && as->maps[i].kfd >= 0) {
-        close(as->maps[i].kfd);
-    }
+    file_close(&as->maps[i]);
     memmove(&as->maps[i], &as->maps[i + 1], (size_t)(as->nmaps - i - 1) * sizeof(region_t));
     as->nmaps--;
 }
@@ -788,44 +793,40 @@ bool espix_um_unmap_lent(espix_um_as_t *as, uint32_t va, void (*release)(void *)
 /* mmap                                                                */
 /* ------------------------------------------------------------------ */
 
-/*
- * A shared file region's mapped pages in [start, end) written back, up to the file's end, and synced.
- * Under the lock.
- */
-static void writeback(espix_um_as_t *as, const region_t *r, uint32_t start, uint32_t end)
+static uint64_t file_off(const region_t *r, uint32_t va)
 {
-    struct stat st;
-    if (r->kind != R_FILE || !r->shared || !(r->flags & PTE_W) || fstat(r->kfd, &st) != 0) {
-        return;
-    }
-    for (uint32_t va = MAX(start, r->start); va < MIN(end, r->end); va += PG) {
-        const uint64_t pos = r->off + (va - r->start);
-        if (pos >= (uint64_t)st.st_size) {
-            break;
-        }
-        const uint32_t *pte = leaf(as, va, false);
-        if (pte != NULL && (*pte & (PTE_V | PTE_HELD))) {
-            (void)pwrite(r->kfd, pte_frame(*pte), (size_t)MIN((uint64_t)PG, (uint64_t)st.st_size - pos), (off_t)pos);
-        }
-    }
-    (void)fsync(r->kfd);
+    return r->off + (va - r->start);
 }
 
-/* A frame for va, filled as its region says, then mapped. Under the lock. */
-static uint8_t *fill(espix_um_as_t *as, uint32_t va, const region_t *r)
+/*
+ * A frame for va, as its region says, mapped. The file's own is writable only from the first write, which
+ * tells the file of it; a private mapping that starts with one takes a copy. Under the lock.
+ */
+static uint8_t *fill(espix_um_as_t *as, uint32_t va, const region_t *r, bool write)
 {
     uint32_t *pte = leaf(as, va, true);
-    uint8_t *frame = (pte != NULL) ? frame_alloc(__func__) : NULL;
+    if (pte == NULL) {
+        return NULL;
+    }
+    uint32_t flags = r->flags;
+    uint8_t *frame;
+    if (r->kind == R_FILE && (r->shared || !write)) {
+        frame  = espix_fs_page(r->kfd, file_off(r, va), PG, write);
+        flags &= write ? ~0u : ~PTE_W;
+    } else {
+        frame = frame_alloc(__func__);
+        if (frame != NULL && r->kind == R_FILE && pread(r->kfd, frame, PG, (off_t)file_off(r, va)) < 0) {
+            espix_um_frame_put(frame);
+            frame = NULL;
+        }
+    }
     if (frame == NULL) {
         return NULL;
     }
-    if (r->kind == R_FILE) {
-        (void)pread(r->kfd, frame, PG, (off_t)(r->off + (va - r->start)));     /* past the end stays zero */
-    }
-    if (r->flags & PTE_X) {
+    if (flags & PTE_X) {
         make_exec(frame);
     }
-    __atomic_store_n(pte, pte_of(frame, leaf_flags(r->flags)), __ATOMIC_RELEASE);
+    __atomic_store_n(pte, pte_of(frame, leaf_flags(flags)), __ATOMIC_RELEASE);
     resident(as, 1);
     return frame;
 }
@@ -845,14 +846,21 @@ static uint8_t *map_zero(espix_um_as_t *as, uint32_t va, const region_t *r)
 static uint8_t *cow(espix_um_as_t *as, uint32_t va, uint32_t *pte, const region_t *r)
 {
     uint8_t *const old = pte_frame(*pte);
-    if (frame_refs(old) == 1 || (r->shared && old != s_zero)) {
+    if (r->kind == R_FILE && r->shared) {
+        void *const page = espix_fs_page(r->kfd, file_off(r, va), PG, true);
+        if (page == NULL) {
+            return NULL;
+        }
+        espix_um_frame_put(page);       /* the count this call took: old, which the table has one of */
+    }
+    if (espix_um_frame_refs(old) == 1 || (r->shared && old != s_zero)) {
         __atomic_store_n(pte, *pte | PTE_W | PTE_D, __ATOMIC_SEQ_CST);
         return old;
     }
     uint8_t *const copy = frame_alloc(__func__);
     dead_t *const d = (old != s_zero) ? malloc(sizeof(*d)) : NULL;
     if (copy == NULL || (old != s_zero && d == NULL)) {
-        frame_free(copy);
+        espix_um_frame_put(copy);
         free(d);
         return NULL;
     }
@@ -888,7 +896,7 @@ static uint8_t *page_of(espix_um_as_t *as, uint32_t va, uint32_t need)
         }
         /* A shared page is the same frame in every process mapping it, so never the zero frame. */
         uint8_t *frame = (r.kind == R_ANON && !r.shared && !(need & PTE_W)) ? map_zero(as, va & ~(PG - 1), &r)
-                                                                          : fill(as, va & ~(PG - 1), &r);
+                                                                          : fill(as, va & ~(PG - 1), &r, need & PTE_W);
         if (frame == NULL) {
             return NULL;
         }
@@ -922,20 +930,21 @@ static bool map_ours(const espix_um_as_t *as, uint32_t start, uint32_t end)
     return true;
 }
 
-/* [start, end) out of every region, written back and unmapped onto *dead. Under the lock. */
-static int32_t map_cut(espix_um_as_t *as, uint32_t start, uint32_t end, dead_t **dead)
+/* [start, end) out of every region. Under the lock. */
+static int32_t map_cut(espix_um_as_t *as, uint32_t start, uint32_t end)
 {
+    dead_t *dead = NULL;
     if (!map_ours(as, start, end)) {
         return -EINVAL;
     }
     if (!map_bound(as, start, end)) {
         return -ENOMEM;
     }
+    unmap_range(as, start, end, &dead);
+    unmapped(as, dead);
     for (int i = map_lower(as, start); i < as->nmaps && as->maps[i].start < end;) {
-        writeback(as, &as->maps[i], start, end);
         map_remove(as, i);
     }
-    unmap_range(as, start, end, dead);
     return 0;
 }
 
@@ -947,7 +956,6 @@ int32_t espix_um_mmap(espix_um_as_t *as, uint32_t addr, uint32_t len, uint32_t p
     if (len == 0 || (fixed && (addr < MAP_LOW || addr > MAP_HIGH || len > MAP_HIGH - addr))) {
         return -EINVAL;
     }
-    dead_t *dead = NULL;
     int32_t r = 0;
     xSemaphoreTake(as->lock, portMAX_DELAY);
     uint32_t va = addr;
@@ -958,14 +966,13 @@ int32_t espix_um_mmap(espix_um_as_t *as, uint32_t addr, uint32_t len, uint32_t p
         const int i = map_lower(as, va);
         r = (i < as->nmaps && as->maps[i].start < va + len) ? -EEXIST : 0;
     } else {
-        r = map_cut(as, va, va + len, &dead);
+        r = map_cut(as, va, va + len);
     }
     const region_t reg = { va, va + len, pte_flags, (kfd >= 0) ? R_FILE : R_ANON,
                            (how & ESPIX_MAP_SHARED) != 0, kfd, off };
     if (r == 0 && !map_insert(as, &reg)) {
         r = -ENOMEM;
     }
-    unmapped(as, dead);
     if (r == 0 && (how & ESPIX_MAP_POPULATE) && pte_flags != 0) {
         for (uint32_t p = va; p < va + len && page_of(as, p, pte_flags & PTE_W) != NULL; p += PG) {
         }
@@ -980,10 +987,8 @@ int32_t espix_um_munmap(espix_um_as_t *as, uint32_t start, uint32_t len)
     if (len == 0 || end <= start || end > ESPIX_UM_STACK_TOP) {
         return -EINVAL;
     }
-    dead_t *dead = NULL;
     xSemaphoreTake(as->lock, portMAX_DELAY);
-    const int32_t r = map_cut(as, start, end, &dead);
-    unmapped(as, dead);
+    const int32_t r = map_cut(as, start, end);
     xSemaphoreGive(as->lock);
     return r;
 }
@@ -1014,6 +1019,12 @@ int32_t espix_um_mprotect(espix_um_as_t *as, uint32_t start, uint32_t len, uint3
     } else if (!map_bound(as, start, end)) {
         r = -ENOMEM;
     }
+    for (int i = map_lower(as, start); r == 0 && (pte_flags & PTE_W) && i < as->nmaps && as->maps[i].start < end; i++) {
+        const region_t *const m = &as->maps[i];
+        if (m->kind == R_FILE && m->shared && (fcntl(m->kfd, F_GETFL) & O_ACCMODE) != O_RDWR) {
+            r = -EACCES;
+        }
+    }
     for (int i = map_lower(as, start); r == 0 && i < as->nmaps && as->maps[i].start < end; i++) {
         as->maps[i].flags = pte_flags;
     }
@@ -1026,10 +1037,14 @@ int32_t espix_um_mprotect(espix_um_as_t *as, uint32_t start, uint32_t len, uint3
         if ((pte_flags & PTE_X) && !(*pte & PTE_X)) {
             make_exec(frame);
         }
-        /* A frame other tables map stays read-only here, to be copied when written; a shared mapping's is shared. */
+        /*
+         * A frame other tables map stays read-only here, to be copied when written; a shared mapping's is
+         * shared, and a shared file's stays read-only until its next write tells the file.
+         */
         const int m = map_find(as, va);
         const bool shared = m >= 0 && as->maps[m].shared;
-        const uint32_t f = (frame_refs(frame) > 1 && !shared) ? (pte_flags & ~PTE_W) : pte_flags;
+        const bool wait   = shared ? as->maps[m].kind == R_FILE && !(*pte & PTE_W) : espix_um_frame_refs(frame) > 1;
+        const uint32_t f  = wait ? (pte_flags & ~PTE_W) : pte_flags;
         __atomic_store_n(pte, f ? pte_of(frame, leaf_flags(f)) : (pte_of(frame, 0) | PTE_HELD), __ATOMIC_SEQ_CST);
     }
     espix_um_asid_shoot(as->asid);
@@ -1058,10 +1073,14 @@ int32_t espix_um_madvise(espix_um_as_t *as, uint32_t start, uint32_t len, bool d
         if (m->shared && m->kind == R_ANON) {
             continue;       /* its pages are its contents, as shared memory's are on Linux */
         }
-        writeback(as, m, start, end);
         unmap_range(as, MAX(start, m->start), MIN(end, m->end), &dead);
     }
     unmapped(as, dead);
+    for (int i = map_lower(as, start); r == 0 && drop && i < as->nmaps && as->maps[i].start < end; i++) {
+        if (as->maps[i].kind == R_FILE) {
+            espix_fs_pages_trim(as->maps[i].kfd);
+        }
+    }
     xSemaphoreGive(as->lock);
     return r;
 }
@@ -1073,12 +1092,16 @@ int32_t espix_um_msync(espix_um_as_t *as, uint32_t start, uint32_t len)
         return -EINVAL;
     }
     xSemaphoreTake(as->lock, portMAX_DELAY);
-    const bool covered = map_covered(as, start, end);
-    for (int i = map_lower(as, start); covered && i < as->nmaps && as->maps[i].start < end; i++) {
-        writeback(as, &as->maps[i], start, end);
+    int32_t r = map_covered(as, start, end) ? 0 : -ENOMEM;
+    for (int i = map_lower(as, start); r == 0 && i < as->nmaps && as->maps[i].start < end; i++) {
+        const region_t *const m = &as->maps[i];
+        if (m->kind == R_FILE && m->shared) {
+            const uint32_t from = MAX(start, m->start);
+            r = espix_fs_msync(m->kfd, file_off(m, from), MIN(end, m->end) - from);
+        }
     }
     xSemaphoreGive(as->lock);
-    return covered ? 0 : -ENOMEM;
+    return r;
 }
 
 int32_t espix_um_mincore(espix_um_as_t *as, uint32_t start, uint32_t npages, uint8_t *vec)
@@ -1102,14 +1125,16 @@ int32_t espix_um_mincore(espix_um_as_t *as, uint32_t start, uint32_t npages, uin
 
 void espix_um_unmap_files(espix_um_as_t *as)
 {
+    dead_t *dead = NULL;
     xSemaphoreTake(as->lock, portMAX_DELAY);
     for (int i = 0; i < as->nmaps; i++) {
-        region_t *m = &as->maps[i];
-        if (m->kind == R_FILE && m->kfd >= 0) {
-            writeback(as, m, m->start, m->end);
-            close(m->kfd);
-            m->kfd = -1;
+        if (as->maps[i].kind == R_FILE) {
+            unmap_range(as, as->maps[i].start, as->maps[i].end, &dead);
         }
+    }
+    unmapped(as, dead);
+    for (int i = 0; i < as->nmaps; i++) {
+        file_close(&as->maps[i]);
     }
     xSemaphoreGive(as->lock);
 }
@@ -1155,8 +1180,8 @@ espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid)
             continue;       /* a surface stays its holder's */
         }
         ok = region_copy(as, m);
-        /* Every page of a shared mapping is a frame of its own before both map it. */
-        for (uint32_t va = m->start; ok && m->shared && m->flags != 0 && va < m->end; va += PG) {
+        /* Every page of shared memory is a frame of its own before both map it; a file has its own to give. */
+        for (uint32_t va = m->start; ok && m->shared && m->kind != R_FILE && m->flags != 0 && va < m->end; va += PG) {
             const uint32_t *pte = leaf(src, va, false);
             if (pte == NULL || (!(*pte & (PTE_V | PTE_HELD))) || ((*pte & PTE_V) && pte_frame(*pte) == s_zero)) {
                 ok = page_of(src, va, (m->flags & PTE_W) ? PTE_W : PTE_R) != NULL;
@@ -1186,7 +1211,7 @@ espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid)
             }
             uint8_t *frame = pte_frame(pte);
             uint32_t cpte = pte;
-            if (!frame_get(frame)) {
+            if (!espix_um_frame_get(frame)) {
                 /* Counted as far as it goes: this one is the child's own copy. */
                 uint8_t *const copy = frame_alloc(__func__);
                 ok = copy != NULL;
@@ -1202,7 +1227,7 @@ espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid)
             uint32_t *const c = ok ? leaf(as, va, true) : NULL;
             if (c == NULL) {
                 if (ok) {
-                    frame_free(frame);
+                    espix_um_frame_put(frame);
                 }
                 ok = false;
                 break;

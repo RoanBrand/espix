@@ -1274,6 +1274,60 @@ void espix_fs_lock_gone(int fd, const void *process)
     }
 }
 
+/* What a mapping asks of the file behind its descriptor. */
+static bool map_begin(int fd, use_t *u)
+{
+    return use_begin(get_local_fd(get_vfs_for_fd(fd), fd), -1, u);
+}
+
+void *espix_fs_page(int fd, uint64_t off, size_t len, bool write)
+{
+    use_t u;
+    if (!map_begin(fd, &u)) {
+        return NULL;
+    }
+    void *mem = NULL;
+    if (write && (u.f->flags & O_ACCMODE) != O_RDWR) {
+        errno = EACCES;
+    } else {
+        mem = espix_pages_get(u.l, u.n, off, len, write);
+    }
+    use_end(&u);
+    return mem;
+}
+
+void espix_fs_page_put(int fd, uint64_t off)
+{
+    use_t u;
+    if (map_begin(fd, &u)) {
+        espix_pages_put(u.l, u.n, off);
+        use_end(&u);
+    }
+}
+
+void espix_fs_pages_trim(int fd)
+{
+    use_t u;
+    if (map_begin(fd, &u)) {
+        espix_pages_trim(u.l, u.n);
+        use_end(&u);
+    }
+}
+
+int espix_fs_msync(int fd, uint64_t off, size_t len)
+{
+    use_t u;
+    if (!map_begin(fd, &u)) {
+        return -errno;
+    }
+    int r = espix_pages_flush(u.l, u.n, off, len) ? 0 : -errno;
+    if (r == 0 && u.n->dirty && espix_node_commit(u.l, u.n) != 0) {
+        r = -errno;
+    }
+    use_end(&u);
+    return r;
+}
+
 bool espix_fs_fd_path(int fd, char *out, size_t len)
 {
     use_t u;

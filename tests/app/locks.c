@@ -1,15 +1,12 @@
 /*
- * File locks between two processes: testapp locks <file>. The other process is this program again, told what to
- * do a line at a time. Nothing here is espix's, so Linux can be asked what the answers are:
+ * File locks between two processes: testapp locks <file>. Nothing here is espix's, so Linux can be asked what the answers are:
  *
  *   cc -DLOCKS_MAIN -o locks tests/app/locks.c && ./locks /tmp/f
  */
 #define _GNU_SOURCE     /* F_OFD_SETLK */
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,21 +15,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-static const char *s_self, *s_file;
-static int s_done, s_bad;
-static struct {
-    pid_t pid;
-    int   to, from;
-} s_peer;
-
-static void check(const char *what, bool ok)
-{
-    s_done++;
-    if (!ok) {
-        s_bad++;
-        printf("locks: not as Linux: %s\n", what);
-    }
-}
+#include "peer.h"
 
 /* ------------------------------------------------------------------ */
 
@@ -96,74 +79,6 @@ int locks_peer(const char *file)
 
 /* ------------------------------------------------------------------ */
 
-static bool peer_start(void)
-{
-    int to[2], from[2];
-    char *av[] = { (char *)s_self, (char *)"locks-peer", (char *)s_file, NULL };
-    posix_spawn_file_actions_t fa;
-
-    if (pipe(to) != 0 || pipe(from) != 0) {
-        return false;
-    }
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, to[0], 0);
-    posix_spawn_file_actions_adddup2(&fa, from[1], 1);
-    posix_spawn_file_actions_addclose(&fa, to[1]);
-    posix_spawn_file_actions_addclose(&fa, from[0]);
-    const int r = posix_spawn(&s_peer.pid, s_self, &fa, NULL, av, NULL);
-    posix_spawn_file_actions_destroy(&fa);
-    close(to[0]);
-    close(from[1]);
-    s_peer.to   = to[1];
-    s_peer.from = from[0];
-    return r == 0;
-}
-
-static int peer_end(int sig)
-{
-    int st = 0;
-    if (sig != 0) {
-        kill(s_peer.pid, sig);
-    } else {
-        (void)!write(s_peer.to, "q\n", 2);
-    }
-    waitpid(s_peer.pid, &st, 0);
-    close(s_peer.to);
-    close(s_peer.from);
-    return st;
-}
-
-static void tell(const char *cmd)
-{
-    char line[80];
-    const int n = snprintf(line, sizeof(line), "%s\n", cmd);
-    (void)!write(s_peer.to, line, (size_t)n);
-}
-
-/* Its answer, or "" when there is none within ms. */
-static const char *answer(int ms)
-{
-    static char line[80];
-    size_t n = 0;
-    struct pollfd p = { .fd = s_peer.from, .events = POLLIN };
-    while (n < sizeof(line) - 1 && poll(&p, 1, ms) > 0 && read(s_peer.from, &line[n], 1) == 1 && line[n] != '\n') {
-        n++;
-    }
-    line[n] = '\0';
-    return line;
-}
-
-static bool says(const char *cmd, const char *want)
-{
-    tell(cmd);
-    const char *const got = answer(5000);
-    if (strcmp(got, want) != 0) {
-        printf("locks: %s: \"%s\", wanted \"%s\"\n", cmd, got, want);
-        return false;
-    }
-    return true;
-}
-
 static void on_alarm(int sig)
 {
     (void)sig;
@@ -206,9 +121,9 @@ static void owners(int fd)
     check("the other's go when it closes", says("s w 0 10", "ok") && set(fd, F_WRLCK, 0, 1) < 0 && says("c", "ok") && set(fd, F_WRLCK, 0, 1) == 0);
     check("when it ends", set(fd, F_UNLCK, 0, 0) == 0 && says("o", "ok") && says("s w 0 10", "ok") && set(fd, F_WRLCK, 0, 1) < 0 && peer_end(0) == 0 && set(fd, F_WRLCK, 0, 1) == 0);
     set(fd, F_UNLCK, 0, 0);
-    check("and when it is killed", peer_start() && says("s w 0 10", "ok") && set(fd, F_WRLCK, 0, 1) < 0 && WIFSIGNALED(peer_end(SIGKILL)) && set(fd, F_WRLCK, 0, 1) == 0);
+    check("and when it is killed", peer_start("locks-peer") && says("s w 0 10", "ok") && set(fd, F_WRLCK, 0, 1) < 0 && WIFSIGNALED(peer_end(SIGKILL)) && set(fd, F_WRLCK, 0, 1) == 0);
     set(fd, F_UNLCK, 0, 0);
-    check("another starts", peer_start());
+    check("another starts", peer_start("locks-peer"));
 }
 
 static void waits(int fd)
@@ -275,10 +190,9 @@ static void open_files(int fd)
 int cmd_locks(const char *self, const char *file)
 {
     static char fill[1000];
-    s_self = self;
-    s_file = file;
+    check_start("locks", self, file);
     int fd = open(file, O_RDWR | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0 || write(fd, fill, sizeof(fill)) != (ssize_t)sizeof(fill) || !peer_start()) {
+    if (fd < 0 || write(fd, fill, sizeof(fill)) != (ssize_t)sizeof(fill) || !peer_start("locks-peer")) {
         printf("locks: could not start: %s\n", strerror(errno));
         return 1;
     }
@@ -296,8 +210,7 @@ int cmd_locks(const char *self, const char *file)
     check("and outlives the name", unlink(to) == 0 && says("s w 0 1", "busy") && set(fd, F_UNLCK, 0, 0) == 0 && says("s w 0 1", "ok"));
     peer_end(0);
     close(fd);
-    printf("locks: %d of %d as Linux\n", s_done - s_bad, s_done);
-    return s_bad != 0;
+    return check_end();
 }
 
 #ifdef LOCKS_MAIN

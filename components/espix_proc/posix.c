@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <setjmp.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "esp_heap_caps.h"
 
 #include "espix_fs.h"
 #include "espix_posix.h"
@@ -26,11 +28,11 @@
 #include "espix_umode.h"
 #endif
 
-/* A mapping without an MMU: a block of the process's arena; a shared file's is written back to it. */
+/* A mapping without an MMU: a block of the process's arena, or of a shared file's pages. */
 typedef struct {
     uint32_t addr, len;
-    bool     shared, writable, anon;
-    int      kfd;           /* a shared writable file's own descriptor, else -1 */
+    bool     shared, anon;
+    int      kfd;           /* a shared file's own descriptor, else -1 */
     uint64_t off;
 } nmap_t;
 
@@ -191,19 +193,76 @@ void espix_posix_release(espix_proc_slot_t *slot)
 /* mmap without an MMU                                                 */
 /* ------------------------------------------------------------------ */
 
-/* A shared file's bytes written back from the block, up to the file's end. */
-static void writeback(const nmap_t *m)
+#define PG_UP(n) (((n) + 4095u) & ~4095u)
+
+/* A block of a file's pages, for every process that maps it. */
+typedef struct {
+    unsigned refs;
+    uint32_t pages[] __attribute__((aligned(16)));
+} block_t;
+
+static block_t *block_of(void *page)
 {
-    struct stat st;
-    if (m->kfd < 0 || fstat(m->kfd, &st) != 0 || m->off >= (uint64_t)st.st_size) {
-        return;
-    }
-    const size_t n = (size_t)MIN((uint64_t)m->len, (uint64_t)st.st_size - m->off);
-    (void)pwrite(m->kfd, (const void *)m->addr, n, (off_t)m->off);
-    (void)fsync(m->kfd);
+    return (block_t *)((uint8_t *)page - offsetof(block_t, pages));
 }
 
-#define PG_UP(n) (((n) + 4095u) & ~4095u)
+/* With an MMU a page alone is a frame, for a table to map. */
+#if CONFIG_ESPIX_UMODE
+#define IS_FRAME(size) ((size) == 4096)
+#else
+#define IS_FRAME(size) false
+#define espix_um_frame_new()    NULL
+#define espix_um_frame_get(p)   false
+#define espix_um_frame_put(p)   ((void)0)
+#define espix_um_frame_refs(p)  0
+#endif
+
+void *espix_proc_page_new(size_t size)
+{
+    if (IS_FRAME(size)) {
+        return espix_um_frame_new();
+    }
+    block_t *const b = heap_caps_calloc(1, sizeof(*b) + size, MALLOC_CAP_SPIRAM);
+    if (b == NULL) {
+        return NULL;
+    }
+    b->refs = 1;
+    return b->pages;
+}
+
+bool espix_proc_page_get(void *page, size_t size)
+{
+    if (IS_FRAME(size)) {
+        return espix_um_frame_get(page);
+    }
+    __atomic_add_fetch(&block_of(page)->refs, 1, __ATOMIC_RELAXED);
+    return true;
+}
+
+void espix_proc_page_put(void *page, size_t size)
+{
+    if (IS_FRAME(size)) {
+        espix_um_frame_put(page);
+    } else if (__atomic_sub_fetch(&block_of(page)->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        heap_caps_free(block_of(page));
+    }
+}
+
+unsigned espix_proc_page_refs(void *page, size_t size)
+{
+    return IS_FRAME(size) ? espix_um_frame_refs(page) : __atomic_load_n(&block_of(page)->refs, __ATOMIC_ACQUIRE);
+}
+
+/* A mapping's memory and descriptor given back. */
+static void map_drop(const nmap_t *m)
+{
+    if (m->kfd >= 0) {
+        espix_fs_page_put(m->kfd, m->off);
+        close(m->kfd);
+    } else {
+        espix_abi_free((void *)m->addr);
+    }
+}
 
 /* The mapping holding [addr, addr + len), or -1; a block counts to its last page's end, as lengths are rounded. Under the lock. */
 static int map_holding(const posix_t *x, uint32_t addr, uint32_t len)
@@ -220,47 +279,45 @@ static int map_holding(const posix_t *x, uint32_t addr, uint32_t len)
 
 int32_t espix_posix_mmap(espix_um_thread_t *t, uint32_t len, bool shared, bool writable, int kfd, uint64_t off)
 {
-    const bool anon = kfd < 0;
     posix_t *const x = (posix_t *)t;
-    uint8_t *const block = espix_abi_calloc(1, len);
+    nmap_t m = { .len = len, .shared = shared, .anon = kfd < 0, .kfd = kfd, .off = off };
+    uint8_t *const block = (kfd >= 0 && shared) ? espix_fs_page(kfd, off, len, writable) : espix_abi_calloc(1, len);
     if (block == NULL) {
+        const int why = (kfd >= 0 && shared) ? errno : ENOMEM;
         if (kfd >= 0) {
             close(kfd);
         }
-        return -ENOMEM;
+        return -why;
     }
-    for (uint32_t done = 0; kfd >= 0 && done < len;) {
-        const ssize_t n = pread(kfd, block + done, len - done, (off_t)(off + done));
-        if (n <= 0) {
-            break;      /* past the end stays zero */
+    m.addr = (uint32_t)block;
+    if (kfd >= 0 && !shared) {
+        for (uint32_t done = 0; done < len;) {
+            const ssize_t n = pread(kfd, block + done, len - done, (off_t)(off + done));
+            if (n <= 0) {
+                break;      /* past the end stays zero */
+            }
+            done += (uint32_t)n;
         }
-        done += (uint32_t)n;
-    }
-    /* Only a shared writable file is written back; the others need their descriptor no more. */
-    if (kfd >= 0 && !(shared && writable)) {
         close(kfd);
-        kfd = -1;
+        m.kfd = -1;
     }
     bool room = true;
     xSemaphoreTake(t->proc->lock, portMAX_DELAY);
     if (x->nmaps == x->capmaps) {
         const int cap = x->capmaps ? x->capmaps * 2 : 8;
-        nmap_t *const m = realloc(x->maps, (size_t)cap * sizeof(*m));
-        room = m != NULL;
+        nmap_t *const maps = realloc(x->maps, (size_t)cap * sizeof(*maps));
+        room = maps != NULL;
         if (room) {
-            x->maps    = m;
+            x->maps    = maps;
             x->capmaps = cap;
         }
     }
     if (room) {
-        x->maps[x->nmaps++] = (nmap_t){ (uint32_t)block, len, shared, writable, anon, kfd, off };
+        x->maps[x->nmaps++] = m;
     }
     xSemaphoreGive(t->proc->lock);
     if (!room) {
-        espix_abi_free(block);
-        if (kfd >= 0) {
-            close(kfd);
-        }
+        map_drop(&m);
         return -ENOMEM;
     }
     return (int32_t)(uint32_t)block;
@@ -271,9 +328,12 @@ int32_t espix_posix_munmap(espix_um_thread_t *t, uint32_t addr, uint32_t len)
     posix_t *const x = (posix_t *)t;
     nmap_t m = { .kfd = -1 };
     xSemaphoreTake(t->proc->lock, portMAX_DELAY);
-    const int i = map_holding(x, addr, len);
-    /* A block goes whole: there are no pages to give back a part of. */
-    const bool whole = i >= 0 && x->maps[i].addr == addr && PG_UP(len) == PG_UP(x->maps[i].len);
+    /* A block goes whole: there are no pages to give back a part of. Two mappings of a file may lie one in the other. */
+    int i = 0;
+    while (i < x->nmaps && !(x->maps[i].addr == addr && PG_UP(x->maps[i].len) == PG_UP(len))) {
+        i++;
+    }
+    const bool whole = i < x->nmaps;
     if (whole) {
         m = x->maps[i];
         x->maps[i] = x->maps[--x->nmaps];
@@ -282,11 +342,7 @@ int32_t espix_posix_munmap(espix_um_thread_t *t, uint32_t addr, uint32_t len)
     if (!whole) {
         return -EINVAL;
     }
-    writeback(&m);
-    if (m.kfd >= 0) {
-        close(m.kfd);
-    }
-    espix_abi_free((void *)m.addr);
+    map_drop(&m);
     return 0;
 }
 
@@ -301,8 +357,8 @@ int32_t espix_posix_mrange(espix_um_thread_t *t, uint32_t addr, uint32_t len, bo
     if (i < 0) {
         return -ENOMEM;
     }
-    if (sync) {
-        writeback(&m);
+    if (sync && m.kfd >= 0) {
+        return espix_fs_msync(m.kfd, m.off + (addr - m.addr), len);
     }
     if (drop && !m.shared && m.anon && addr - m.addr < m.len) {
         memset((void *)addr, 0, MIN(len, m.len - (addr - m.addr)));
@@ -314,9 +370,8 @@ void espix_posix_unmap_all(espix_um_thread_t *t)
 {
     posix_t *const x = (posix_t *)t;
     for (int i = 0; i < x->nmaps; i++) {
-        writeback(&x->maps[i]);
         if (x->maps[i].kfd >= 0) {
-            close(x->maps[i].kfd);
+            map_drop(&x->maps[i]);
         }
     }
     x->nmaps = 0;

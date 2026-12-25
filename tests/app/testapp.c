@@ -3378,6 +3378,7 @@ static void usage(void)
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
            "  locks <file>        file locks between two processes (locks.c)\n"
+           "  mapped <file>       a file two processes map shared (mapped.c)\n"
            "  shared              the main thread beside two that only compute\n"
            "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
@@ -3401,6 +3402,8 @@ static void usage(void)
 int cmd_linuxabi(const char *dir);      /* linuxabi.c */
 int cmd_locks(const char *self, const char *file);    /* locks.c */
 int locks_peer(const char *file);
+int cmd_mapped(const char *self, const char *file);   /* mapped.c */
+int mapped_peer(const char *file);
 
 int main(int argc, char **argv)
 {
@@ -3446,6 +3449,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "locks-peer") == 0 && argc > 2) {
         return locks_peer(argv[2]);
+    }
+    if (strcmp(cmd, "mapped") == 0 && argc > 2) {
+        return cmd_mapped(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "mapped-peer") == 0 && argc > 2) {
+        return mapped_peer(argv[2]);
     }
     if (strcmp(cmd, "shared") == 0) {
         return cmd_shared();

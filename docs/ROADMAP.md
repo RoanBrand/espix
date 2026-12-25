@@ -139,10 +139,8 @@ unordered.
   has PIE, yet today's apps contain no PIE instruction. Find what the old
   migration fault was, run the suite unpinned, and build apps without
   `xespv`/`xesploop`.
-- **One page for a file two processes map shared (S31).** Each has a copy of its
-  own until it is written back, so SQLite's write-ahead log, whose index is such a
-  mapping, loses updates and is left out of the app. A fault would look for the
-  frame by file and offset before it reads one in; `shm_open` comes with it.
+- **`shm_open()`**: a mapped file's pages are shared already, so it needs only a
+  directory that is memory, as `/dev/shm` is.
 - **Process-shared mutexes, condition variables and semaphores** across
   `fork()`: a shared futex keyed by the frame rather than the address.
 - **espix's own commands and daemons as U-mode processes (S31)**, linked into
@@ -242,15 +240,11 @@ picolibc stays the kernel's libc.
   PSRAM only, sized from the free pool and given back under pressure (the
   reclaimable-cache registry in [Memory](#memory)). The audio read-ahead in
   [Audio](#audio) becomes a user of it.
-- **A page cache, and file mappings that share it (S31).** Each process reads a
-  mapped file into frames of its own, so two processes mapping one file each
-  see their own pages; only a program's text is shared, matched by CRC
-  ([USER-MODE.md](USER-MODE.md#mappings)). Instead, one cached copy of each file
-  page, mapped by every process: `MAP_SHARED` coherent with `read()` and
-  `write()`, text shared by file, and clean pages dropped under pressure. Needs
-  a stable file ID from each filesystem, a fault path that looks there first,
-  and write-back; built on the block cache above. The S3, with no MMU, keeps
-  copying.
+- **A page cache (S31).** A file's pages are kept only while it is mapped
+  ([USER-MODE.md](USER-MODE.md#mappings)). Kept after that, and filled by `read()`
+  too, they would save reading it again; a program's text, matched by CRC today,
+  would be shared by file. Needs clean pages dropped under pressure, and a file
+  known by its ID once it is closed; built on the block cache above.
 - **ext4 extended attributes**, once espix has `getxattr()` and its family:
   FreeBSD's `ext2_extattr.c` (BSD-2-Clause, about 1,000 lines) ported behind
   lwext4's xattr API, as the extent code was; upstream's `ext4_xattr.c` is GPL.

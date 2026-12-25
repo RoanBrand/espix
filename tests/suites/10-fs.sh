@@ -176,6 +176,7 @@ if dev_testapp_present; then
     assert_contains "stat() follows every change on the rootfs" "every one followed" \
         "$(dev_run "$DEV_TESTAPP names /tmp 150 $RANDOM")"
     assert_contains "file locks between two processes are as Linux's" "locks: 41 of 41" "$(dev_run "$DEV_TESTAPP locks /tmp/locks-$ESPIX_WORKER")"
+    assert_contains "a file two processes map shared is one" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped /tmp/mapped-$ESPIX_WORKER")"
 fi
 
 # ------------------------------------------------------- a stick's volume ---
@@ -212,6 +213,7 @@ else
         assert_contains "stat() follows every change on $vol_type" "every one followed" \
             "$(dev_run "$DEV_TESTAPP names $vol_mnt/espix-names 150 $RANDOM")"
         assert_contains "and its files take locks" "locks: 41 of 41" "$(dev_run "$DEV_TESTAPP locks $vol_mnt/espix-names/locks")"
+        assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped $vol_mnt/espix-names/mapped")"
         dev_run "sudo rmdir $vol_mnt/espix-names" >/dev/null 2>&1
         dev_run "sudo rm $vol_file" >/dev/null 2>&1
         assert_status "and the file is gone again" 1 dev_status "ls $vol_file"

@@ -146,8 +146,11 @@ bool        espix_um_dl_amo(espix_um_proc_t *p, uint32_t pc, uint32_t *insn);
 void           espix_um_frames_init(void);
 /* Frames carved and not in use, which the heap counts as taken. */
 uint32_t       espix_um_frames_spare(void);
-/* One table fewer maps frame; it is freed with the last. */
+/* A zeroed frame, counted once; each count is a table that maps it or whoever else keeps it, and it is freed with the last. */
+void          *espix_um_frame_new(void);
+bool           espix_um_frame_get(void *frame);
 void           espix_um_frame_put(void *frame);
+unsigned       espix_um_frame_refs(void *frame);
 /* A frame a shared text keeps, or no longer: copied before it is written, whoever maps it. */
 void           espix_um_frame_text(void *frame, bool on);
 espix_um_as_t *espix_um_as_new(uint32_t asid);
@@ -178,8 +181,8 @@ bool     espix_um_region_add(espix_um_as_t *as, uint32_t start, uint32_t end, ui
 
 /*
  * mmap's work, on PTE permissions: how holds ESPIX_MAP_* flags; kfd, the region's own descriptor, or
- * -1 for zero pages. The address, or -errno. A file's pages are read in as touched, and a shared
- * writable one's written back by msync, munmap and the process's end.
+ * -1 for zero pages. The address, or -errno. A file's pages are the ones all its mappings share
+ * (espix_fs_page()), mapped as touched; a private mapping's are copied when written.
  */
 int32_t espix_um_mmap(espix_um_as_t *as, uint32_t addr, uint32_t len, uint32_t pte_flags, uint32_t how,
                       int kfd, uint64_t off);
@@ -190,7 +193,7 @@ int32_t espix_um_madvise(espix_um_as_t *as, uint32_t start, uint32_t len, bool d
 int32_t espix_um_msync(espix_um_as_t *as, uint32_t start, uint32_t len);
 /* vec[i] 1 for each of npages from start a frame backs; -ENOMEM at a page nothing reserves. */
 int32_t espix_um_mincore(espix_um_as_t *as, uint32_t start, uint32_t npages, uint8_t *vec);
-/* At the process's end, before the owned-fd sweep: shared files written back, their descriptors closed. */
+/* At the process's end, before the owned-fd sweep: files unmapped, their descriptors closed. */
 void    espix_um_unmap_files(espix_um_as_t *as);
 void     espix_um_brk_init(espix_um_as_t *as, uint32_t base);
 /* Moves the break to want if it can; the break either way, as Linux's brk returns it. */

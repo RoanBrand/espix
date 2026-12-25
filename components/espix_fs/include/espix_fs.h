@@ -495,6 +495,19 @@ int  espix_fs_lock_test(int fd, espix_fs_lock_t *l);
 /* A process closes one of its descriptors of the file: every lock it holds there goes, whichever it was made by. */
 void espix_fs_lock_gone(int fd, const void *process);
 
+/*
+ * A mapped file's pages (pages.c): one copy in memory, which every mapping shares and read() and write()
+ * keep to. fd is a descriptor the mapping keeps open, and must be one for writing where `write` is set.
+ */
+/* The memory of `len` bytes from `off`, whole pages, counted for the caller (espix_proc_page_put()). NULL with errno. */
+void *espix_fs_page(int fd, uint64_t off, size_t len, bool write);
+/* The caller's count of it given back, by where it is in the file. */
+void  espix_fs_page_put(int fd, uint64_t off);
+/* Pages no mapping holds any more go, after what they changed is written to the file. */
+void  espix_fs_pages_trim(int fd);
+/* What the mappings changed there, on the disk. 0 or -errno. */
+int   espix_fs_msync(int fd, uint64_t off, size_t len);
+
 /* The name of the file behind fd now, whatever it was opened by. False with errno for anything else. */
 bool espix_fs_fd_path(int fd, char *out, size_t len);
 

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/param.h>
 #include <unistd.h>
 
 #include "esp_attr.h"
@@ -190,7 +191,7 @@ static bool node_seek(const lower_t *l, node_t *n, off_t to)
     return n->pos == to;
 }
 
-ssize_t espix_node_read(const lower_t *l, node_t *n, void *dst, size_t size, off_t from)
+ssize_t espix_node_get(const lower_t *l, node_t *n, void *dst, size_t size, off_t from)
 {
     if (from >= n->size || size == 0) {
         return 0;
@@ -206,6 +207,28 @@ ssize_t espix_node_read(const lower_t *l, node_t *n, void *dst, size_t size, off
     return got;
 }
 
+ssize_t espix_node_read(const lower_t *l, node_t *n, void *dst, size_t size, off_t from)
+{
+    if (from >= n->size || size == 0) {
+        return 0;
+    }
+    size = (size_t)MIN((off_t)size, n->size - from);
+    for (size_t done = 0; done < size;) {
+        size_t run = size - done;
+        const uint8_t *const mem = espix_pages_at(n, from + (off_t)done, &run);
+        if (mem != NULL) {
+            memmove((uint8_t *)dst + done, mem, run);
+        } else {
+            const ssize_t got = espix_node_get(l, n, (uint8_t *)dst + done, run, from + (off_t)done);
+            if (got < (ssize_t)run) {
+                return (got < 0 && done == 0) ? -1 : (ssize_t)done + MAX(got, 0);
+            }
+        }
+        done += run;
+    }
+    return (ssize_t)size;
+}
+
 static ssize_t node_put_at(const lower_t *l, node_t *n, const void *src, size_t size, off_t at)
 {
     if (!node_seek(l, n, at)) {
@@ -218,6 +241,7 @@ static ssize_t node_put_at(const lower_t *l, node_t *n, const void *src, size_t 
         if (n->pos > n->size) {
             n->size = n->pos;
         }
+        espix_pages_wrote(n, src, (size_t)put, at);
         espix_names_forget_file(n->path);
         return put;
     }
@@ -280,11 +304,12 @@ bool espix_node_truncate(const lower_t *l, node_t *n, off_t len)
     n->size  = len;
     n->pos   = -1;
     n->dirty = true;
+    espix_pages_cut(n, len);
     espix_names_forget_file(n->path);
     return true;
 }
 
-int espix_node_sync(const lower_t *l, node_t *n)
+int espix_node_commit(const lower_t *l, node_t *n)
 {
     if (NO_LOWER(l->ops->fsync_p)) {
         return espix_vfs_nolower(l);
@@ -295,6 +320,17 @@ int espix_node_sync(const lower_t *l, node_t *n)
     }
     espix_names_forget_file(n->path);
     return r;
+}
+
+int espix_node_sync(const lower_t *l, node_t *n)
+{
+    const bool flushed = espix_pages_flush(l, n, 0, INT64_MAX);
+    const int  why     = errno;
+    const int  r       = espix_node_commit(l, n);
+    if (!flushed) {
+        errno = why;
+    }
+    return flushed ? r : -1;
 }
 
 /* An open of a node somebody already has. */
@@ -327,6 +363,7 @@ static node_t *node_join(const lower_t *l, node_t *n, int flags)
 static void node_free(node_t *n)
 {
     espix_locks_drop(n, NULL);
+    espix_pages_drop(n);
     free(n->path);
     n->path = NULL;
     n->refs = 0;
@@ -410,6 +447,9 @@ int espix_node_close(const lower_t *l, node_t *n, bool writer)
 {
     int r = 0;
     if (--n->refs == 0) {
+        if (!n->unlinked) {
+            espix_pages_trim(l, n);
+        }
         r = node_shut(l, n);
         if (n->unlinked) {
             lower_quiet(l->dir->unlink_p, l, n->path);
@@ -611,8 +651,11 @@ void espix_node_sync_all(const lower_t *l)
 {
     for (int i = 0; i < NODES; i++) {
         node_t *const n = &s_nodes[i];
-        if (node_on(l, n) && n->lower_fd >= 0 && n->dirty) {
-            (void)espix_node_sync(l, n);
+        if (node_on(l, n) && n->lower_fd >= 0) {
+            (void)espix_pages_flush(l, n, 0, INT64_MAX);
+            if (n->dirty) {
+                (void)espix_node_commit(l, n);
+            }
         }
     }
 }

@@ -260,9 +260,9 @@ An app built with `tools/espix-cc` runs in U-mode in an address space of its own
   and a U-mode `exec` of an M-mode program fails with ENOEXEC.
 - **`system()` and `popen()` run a command's words directly** when there is no
   `/bin/sh`, and an image has none: BusyBox (`apps/busybox`) is a trial.
-- **A file mapped shared is written back, not shared**: two processes mapping
-  one file see their own pages until `msync`, `munmap` or exit. `MAP_FIXED`
-  works only above the heap's limit.
+- **`MAP_FIXED` works only above the heap's limit.**
+- **No SIGBUS from a mapped file**: past its end a page reads as zero, and one that
+  cannot be read, its disk pulled, ends the app as out of memory.
 - **An app's AMOs cost a trap each**, about 1,150 cycles: a U-mode AMO can lose an
   update against the other core, so the loader replaces them and the kernel does
   them as LR/SC. Code an app generates at run time is not rewritten.
@@ -289,8 +289,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   `vfork()`'s child may `exec` from any thread.
 - **A process is not killed at once during a `vfork()`**: parent and child share
   a task, so each ends at its next syscall.
-- **A shared file mapping is a copy**, written back by `msync`, `munmap` and the
-  end.
+- **A shared file mapping is one block for all who map it**, so a piece that is not
+  inside one already mapped, but overlaps it, is refused with EINVAL, as Linux
+  without an MMU refuses it. A private one is a copy.
 
 ## Filesystem
 

@@ -527,6 +527,12 @@ mode_t espix_proc_umask(void);
 /* U-mode apps' memory, in pages: what their tables map, and of it what more than one maps (S31). */
 void espix_proc_user_mem(uint32_t *pages, uint32_t *shared);
 
+/* Memory for a file's pages that processes map: whole pages, zeroed, and freed with its last count. */
+void    *espix_proc_page_new(size_t size);      /* counted once */
+bool     espix_proc_page_get(void *page, size_t size);
+void     espix_proc_page_put(void *page, size_t size);
+unsigned espix_proc_page_refs(void *page, size_t size);
+
 /*
  * A process about to block in select(): arms the wake path and returns the
  * wake fd to fold into the read set, or -1 for a caller with none. The pair
