@@ -28,8 +28,8 @@ APP="/home/$ESPIX_USER/testapp"
 KB="/tmp/vc-kb-$ESPIX_WORKER"
 MARK="vc-$ESPIX_WORKER-ok"
 
-out=$("$PY" "$VK" "$ESPIX_HOST" "pump:1.5" "type:echo $MARK" "type:motd" "type:ls -l /bin" check \
-    "say:== shell" screen \
+out=$("$PY" "$VK" "$ESPIX_HOST" "pump:1.5" "type:ls -l /bin" "pump:3" check \
+    "type:echo $MARK" "type:motd" "say:== shell" screen \
     "type:$APP keyburst app $KB" "key:0xFF52" "pump:1" \
     "type:$APP altscreen" "pump:1" "say:== alt" screen \
     "key:0x71" "pump:2" "say:== after" screen 2>&1)
