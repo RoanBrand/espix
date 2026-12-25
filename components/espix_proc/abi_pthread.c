@@ -325,7 +325,7 @@ static int espix_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
 
     /*
      * A thread has its process's priority, as on Linux, unless the app has given IDF one: IDF's default is
-     * above it, and a busy thread then kept the main one, which stays on core 1, from running for seconds.
+     * above it, and busy threads would keep the main one from running.
      */
     pthread_attr_t    a;
     esp_pthread_cfg_t was;

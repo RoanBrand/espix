@@ -27,6 +27,7 @@
 #include "esp_elf.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
+#include "soc/soc_caps.h"
 
 #include "espix_audio.h"
 #include "espix_display.h"
@@ -1289,17 +1290,7 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
     slot->info.exit_code  = 0;
 
     /*
-     * An M-mode app pinned to core 1, with a PSRAM stack.
-     *
-     * Core 1 because of PIE: on the S31 the coprocessor exists only on core 1,
-     * and the toolchain builds every translation unit with the vector extension,
-     * so an app's very first vectorised memcpy on core 0 takes an illegal
-     * instruction trap. FreeRTOS migrates the task when that happens, but the
-     * migration path itself faulted here (coredump: mcause 0x2 in
-     * rtos_pie_used_cpu0). Starting on the core that has the coprocessor avoids
-     * the trap rather than recovering from it.
-     *
-     * PSRAM because an app can need far more stack than internal RAM holds --
+     * A PSRAM stack, because an app can need far more than internal RAM holds --
      * the Quake 2 port wants a quarter of a megabyte -- and a stack is the one
      * thing that cannot spill. Deleted with the matching vTaskDeleteWithCaps()
      * on both the self-exit and kill paths.
@@ -1375,6 +1366,13 @@ static uint32_t elf_stack_size(const char *path)
     return size;
 }
 
+/* PIE exists only on the S31's core 1, and moving an app there at its first PIE instruction faulted. */
+#if SOC_CPU_HAS_PIE
+#define MMODE_CORE 1
+#else
+#define MMODE_CORE tskNO_AFFINITY
+#endif
+
 static task_shape_t app_task_shape(const char *abs_path, const espix_cmd_t *cmd)
 {
     if (cmd != NULL) {
@@ -1389,12 +1387,11 @@ static task_shape_t app_task_shape(const char *abs_path, const espix_cmd_t *cmd)
         return (task_shape_t){ .stack = CONFIG_ESPIX_UM_KSTACK, .core = tskNO_AFFINITY };
     }
 #endif
-    /* Without an MMU the stack cannot grow, and a syscall runs on it too: the default, or more if the app asks.
-     * Core 1; see espix_proc_spawn_elf(). */
+    /* Without an MMU the stack cannot grow, and a syscall runs on it too: the default, or more if the app asks. */
     const uint32_t asked = elf_stack_size(abs_path);
     return (task_shape_t){ .stack = (asked > CONFIG_ESPIX_PROC_STACK_SIZE) ? (asked + 15u) & ~15u
                                                                           : CONFIG_ESPIX_PROC_STACK_SIZE,
-                           .core = 1 };
+                           .core = MMODE_CORE };
 }
 
 /* A task of that shape for the process, which slot->info.task then names. Under the lock, which proc_task() waits for. */
