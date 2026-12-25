@@ -82,6 +82,9 @@ static const espix_fs_text_t s_builtin[] = {
     { "smbd.service",
       "[Unit]\n"
       "Description=SMB server for the share in /etc/smb.conf\n"
+      "# Either: somebody may log in (smbpasswd), or it is set up for guests.\n"
+      "ConditionPathExists=|/etc/smbpasswd\n"
+      "ConditionPathExists=|/etc/smb.conf\n"
       "\n"
       "[Service]\n"
       "ExecStart=/bin/smbd\n"
@@ -133,7 +136,7 @@ static const espix_fs_text_t s_builtin[] = {
 #define BUILTINS (sizeof(s_builtin) / sizeof(s_builtin[0]))
 
 /* What a new system runs. */
-static const char *const s_default[] = { "sshd.service", "autoupdate.timer" };
+static const char *const s_default[] = { "sshd.service", "smbd.service", "autoupdate.timer" };
 
 static const char *builtin_text(const char *name)
 {
@@ -273,6 +276,7 @@ static const struct {
     { "Unit",    "Before",                K_NAMES,    OFF(before) },
     { "Unit",    "Requires",              K_NAMES,    OFF(requires) },
     { "Unit",    "Wants",                 K_NAMES,    OFF(wants) },
+    { "Unit",    "ConditionPathExists",   K_COMMANDS, OFF(paths) },
     { "Unit",    "StartLimitIntervalSec", K_SPAN,     OFF(limit_us) },
     { "Unit",    "StartLimitBurst",       K_COUNT,    OFF(limit_burst) },
     { "Service", "Type",                  K_TYPE,     0 },
@@ -436,7 +440,7 @@ static void parse(const char *name, char *text, unit_conf_t *c)
 
 void unit_conf_free(unit_conf_t *c)
 {
-    char *const strings[] = { c->description, c->after, c->before, c->requires, c->wants, c->exec_pre,
+    char *const strings[] = { c->description, c->after, c->before, c->requires, c->wants, c->paths, c->exec_pre,
                               c->exec_start, c->exec_stop, c->user, c->group, c->dir, c->state, c->env,
                               c->timer_unit };
     for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
@@ -507,6 +511,28 @@ bool unit_conf_load(const char *name, unit_conf_t *c)
     c->etc = etc;
     free(text);
     return true;
+}
+
+bool unit_condition_met(const unit_conf_t *c)
+{
+    bool either = false, one = false;
+    for (const char *p = c->paths, *end; p != NULL; p = (*end != '\0') ? end + 1 : NULL) {
+        end = p + strcspn(p, "\n");
+        const bool any = *p == '|';
+        p += any;
+        const bool no = *p == '!';
+        p += no;
+        char        path[ESPIX_PATH_MAX];
+        struct stat st;
+        snprintf(path, sizeof(path), "%.*s", (int)(end - p), p);
+        const bool met = (stat(path, &st) == 0) != no;
+        if (!any && !met) {
+            return false;
+        }
+        either = either || any;
+        one    = one || (any && met);
+    }
+    return one || !either;
 }
 
 static bool unit_name_ok(const char *name)

@@ -26,6 +26,7 @@ typedef struct {
 
     char *description;
     char *after, *before, *requires, *wants;
+    char *paths;                /* ConditionPathExists=, a line for each */
 
     bool           oneshot;
     bool           remain;      /* RemainAfterExit= */
@@ -49,6 +50,9 @@ typedef struct {
 /* Read `name` from /etc, or the kernel's own text of it. False when there is no such unit. */
 bool unit_conf_load(const char *name, unit_conf_t *c);
 void unit_conf_free(unit_conf_t *c);
+
+/* Every ConditionPathExists= holds, and of those marked '|' at least one; '!' turns one round. */
+bool unit_condition_met(const unit_conf_t *c);
 
 /* Every unit there is a file for, once each, NUL after NUL and an empty one last; free() it. */
 char *unit_names(void);

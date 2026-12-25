@@ -47,6 +47,7 @@
 #define COMMAND_STACK 8192      /* a kernel command's that does not say */
 #define SVC_WAITERS   8
 #define KILLED_US     1000000LL /* what SIGKILL is given to work */
+#define SVC_UNMET     "condition"       /* the result of a start that was skipped, which is no failure */
 #define ONLINE        "network-online.target"
 #define ONLINE_US     30000000LL        /* since boot: a unit after it then starts without a network */
 
@@ -425,6 +426,12 @@ static void start(unit_t *u)
         set_state(u, ESPIX_SVC_ACTIVE);
         return;
     }
+    if (!unit_condition_met(&u->conf)) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "%s: not started: its ConditionPathExists= is not met", u->name);
+        u->result = SVC_UNMET;
+        set_state(u, ESPIX_SVC_INACTIVE);
+        return;
+    }
     if (limited(u, now)) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: started too often, leaving it stopped", u->name);
         u->result = "start-limit-hit";
@@ -663,7 +670,8 @@ static ready_t may_start(unit_t *u)
             continue;                           /* espix has none, and boots as if it had */
         }
         const unit_t *const x = unit_find(name);
-        if (x == NULL || x->state == ESPIX_SVC_FAILED || (!is_active(x) && x->job == JOB_NONE && !x->ran)) {
+        if (x == NULL || x->state == ESPIX_SVC_FAILED || (!is_active(x) && x->job == JOB_NONE && !x->ran &&
+                                                            strcmp(x->result, SVC_UNMET) != 0)) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "%s: not started, as it requires %s, which %s", u->name, name,
                        (x == NULL) ? "is not a unit" : "failed");
             return CANNOT;

@@ -39,7 +39,7 @@ typedef struct {
     espix_svc_state_t state;
     bool              queued;           /* is to start, once what it waits for has */
     char              waiting[ESPIX_SVC_NAME_MAX];
-    const char       *result;           /* "success", or why it failed, in systemd's words */
+    const char       *result;           /* "success", "condition", or why it failed, in systemd's words */
     int64_t           since_us;         /* when it came into this state; 0 for never */
     espix_pid_t       pid;              /* its process, or ESPIX_PID_NONE */
     bool              ran;              /* a process of its has ended: */

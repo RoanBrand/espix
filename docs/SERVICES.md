@@ -8,7 +8,7 @@ systemd's too.
 systemctl                               # what is running; --all for everything
 systemctl status mosquitto              # one unit, how it last ended, its last log lines
 sudo systemctl start mosquitto          # also stop and restart
-sudo systemctl enable --now smbd        # start it at every boot, and now
+sudo systemctl enable --now nfsd        # start it at every boot, and now
 systemctl cat sshd                      # its file
 systemctl list-timers                   # what runs on a schedule, and when next
 sudo systemctl daemon-reload            # after editing a file
@@ -29,8 +29,10 @@ kernel log under its name (`dmesg`, or `systemctl status`).
   files where Linux has symbolic links, as the root filesystem has none yet, and
   every unit's is here, whichever target its `WantedBy=` names.
 
-A new system enables `sshd.service` and `autoupdate.timer`. An `/etc/units` from
-an older espix is converted at the first boot, and kept as `/etc/units-`.
+A new system enables `sshd.service`, `smbd.service` and `autoupdate.timer`. `smbd`
+starts only once there is an `/etc/smbpasswd` or an `/etc/smb.conf`. An
+`/etc/units` from an older espix is converted at the first boot, and kept as
+`/etc/units-`.
 
 ## A service
 
@@ -58,7 +60,7 @@ The keys mean what they mean in
 
 | Section | Keys |
 |---|---|
-| `[Unit]` | `Description`, `After`, `Before`, `Requires`, `Wants`, `StartLimitIntervalSec`, `StartLimitBurst` |
+| `[Unit]` | `Description`, `After`, `Before`, `Requires`, `Wants`, `ConditionPathExists`, `StartLimitIntervalSec`, `StartLimitBurst` |
 | `[Service]` | `Type` (`simple`, `exec`, `oneshot`), `ExecStartPre`, `ExecStart`, `ExecStop`, `RemainAfterExit`, `Restart`, `RestartSec`, `RestartMaxDelaySec`, `SuccessExitStatus`, `TimeoutStopSec`, `User`, `Group`, `DynamicUser`, `StateDirectory`, `WorkingDirectory`, `Environment` |
 | `[Timer]` | `OnBootSec`, `OnUnitActiveSec`, `OnUnitInactiveSec`, `Unit` |
 | `[Install]` | any, which makes the unit one that can be enabled |

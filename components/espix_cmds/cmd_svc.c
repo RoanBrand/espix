@@ -216,6 +216,9 @@ static int status(espix_session_t *s, const char *name)
         espix_printf(s, "%s ago", text);
     }
     espix_printf(s, "\n");
+    if (strcmp(u.result, "condition") == 0) {
+        espix_printf(s, "  Condition: not met; see ConditionPathExists= in 'systemctl cat %s'\n", u.name);
+    }
     if (is_queued(&u) && u.waiting[0] != '\0') {
         espix_printf(s, "    Waiting: for %s\n", u.waiting);
     }
@@ -281,6 +284,9 @@ static int change(espix_session_t *s, const char *verb, const char *name)
     if (u.state == ESPIX_SVC_FAILED && strcmp(verb, "stop") != 0) {
         espix_eprintf(s, "Job for %s failed: %s.\nSee \"systemctl status %s\" for details.\n", name, u.result, name);
         return 1;
+    }
+    if (u.state == ESPIX_SVC_INACTIVE && strcmp(u.result, "condition") == 0) {
+        espix_eprintf(s, "%s was not started, as its condition is not met. See \"systemctl status %s\".\n", name, name);
     }
     return 0;
 }

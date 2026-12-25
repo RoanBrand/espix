@@ -67,6 +67,9 @@ unit t-second.service "[Unit]" "Requires=t-first.service" "After=t-first.service
     "ExecStart=/bin/sleep 600"
 unit t-needsbad.service "[Unit]" "Requires=t-bad.service" "After=t-bad.service" "" "[Service]" "ExecStart=/bin/sleep 600"
 unit t-needsnone.service "[Unit]" "Requires=nosuch.service" "" "[Service]" "ExecStart=/bin/sleep 600"
+unit t-if.service "[Unit]" "ConditionPathExists=/nosuch" "" "[Service]" "Type=oneshot" "ExecStart=/bin/echo ran"
+unit t-ifany.service "[Unit]" "ConditionPathExists=|/nosuch" "ConditionPathExists=|/etc" "ConditionPathExists=!/nosuch" "" \
+    "[Service]" "Type=oneshot" "ExecStart=/bin/echo ran"
 unit t-loop1.service "[Unit]" "After=t-loop2.service" "Wants=t-loop2.service" "" "[Service]" "Type=oneshot" "ExecStart=/bin/true"
 unit t-loop2.service "[Unit]" "After=t-loop1.service" "" "[Service]" "Type=oneshot" "ExecStart=/bin/true"
 service t-deaf  "ExecStart=$APP sig ignore" "TimeoutStopSec=1"
@@ -170,6 +173,11 @@ assert_eq "a requirement that fails fails the unit" 1 "$(rc_of 'sudo systemctl s
 assert_contains "for that reason" "failed (dependency)" "$(dev_run 'systemctl status t-needsbad')"
 assert_eq "so does one that does not exist" 1 "$(rc_of 'sudo systemctl start t-needsnone')"
 assert_eq "units that wait for each other start all the same" 0 "$(rc_of 'sudo systemctl start t-loop1')"
+assert_eq "a unit whose condition is not met is skipped, which is no failure" 0 "$(rc_of 'sudo systemctl start t-if')"
+assert_contains "and says so" "Condition: not met" "$(dev_run 'systemctl status t-if')"
+dev_run "sudo systemctl start t-ifany" >/dev/null 2>&1
+assert_contains "of the conditions marked |, one is enough" "t-ifany: ran" "$(dev_run dmesg)"
+assert_not_contains "and the skipped one never ran" "t-if: ran" "$(dev_run dmesg)"
 
 # --- time --------------------------------------------------------------------------------
 
