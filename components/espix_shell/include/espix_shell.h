@@ -630,6 +630,10 @@ int espix_printf(espix_session_t *s, const char *fmt, ...)
 int espix_eprintf(espix_session_t *s, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 
+/* The shell's own words, to the terminal whatever a command's redirect: up to 95 characters, and none of the
+ * session's buffer, which a command may be mid-way through. */
+void espix_shell_say(espix_session_t *s, bool err, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+
 /*
  * Raw write to one of the session's two output paths, resolving `>`, `2>` and
  * `2>&1` exactly as espix_printf()/espix_eprintf() do.

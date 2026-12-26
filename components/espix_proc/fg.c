@@ -26,22 +26,6 @@
 /* After a time limit's SIGTERM, how long before SIGKILL. */
 #define FG_KILL_GRACE_MS 2000
 
-/* Not espix_printf(): the job may be mid-way through the session's buffer. */
-static void say(espix_session_t *s, bool err, const char *fmt, ...)
-{
-    char    buf[96];
-    va_list ap;
-
-    va_start(ap, fmt);
-    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-
-    if (n > 0) {
-        const size_t len = ((size_t)n < sizeof(buf)) ? (size_t)n : sizeof(buf) - 1;
-        (void)espix_session_write(s, buf, len, err);
-    }
-}
-
 /* A stopped job into the session's jobs, unless `fg` brought it from there, and said as bash says it. */
 static void stopped_job(espix_session_t *s, espix_pid_t pid)
 {
@@ -53,7 +37,7 @@ static void stopped_job(espix_session_t *s, espix_pid_t pid)
         listed = listed || s->jobs[i].pid == pid;
     }
     if (!listed && !espix_shell_job_add(s, pid, name)) {
-        say(s, true, "espix: %d: no job slot; it stays stopped, untracked\n", (int)pid);
+        espix_shell_say(s, true, "espix: %d: no job slot; it stays stopped, untracked\n", (int)pid);
         return;
     }
     int n = 0;
@@ -63,7 +47,7 @@ static void stopped_job(espix_session_t *s, espix_pid_t pid)
             break;
         }
     }
-    say(s, false, "[%d]+  Stopped  %s\n", n, name);
+    espix_shell_say(s, false, "[%d]+  Stopped  %s\n", n, name);
 }
 
 void espix_proc_set_fg(espix_session_t *s, espix_pid_t pgid)
@@ -126,13 +110,13 @@ int espix_proc_wait_fg(espix_session_t *s, espix_pid_t pid, espix_proc_fg_t *fg)
         const int64_t now = esp_timer_get_time();
 
         if (deadline > 0 && !fg->timed_out && now >= deadline) {
-            say(s, true, "%s: pid %d: time limit reached\n", who, (int)pid);
+            espix_shell_say(s, true, "%s: pid %d: time limit reached\n", who, (int)pid);
             (void)espix_proc_signal_group(pgid, SIGTERM);
             fg->timed_out = true;
             term_at       = now;
         } else if (fg->timed_out && !killed &&
                    now >= term_at + (int64_t)FG_KILL_GRACE_MS * 1000) {
-            say(s, true, "%s: pid %d: did not stop; killing it\n", who, (int)pid);
+            espix_shell_say(s, true, "%s: pid %d: did not stop; killing it\n", who, (int)pid);
             (void)espix_proc_signal_group(pgid, SIGKILL);
             killed = true;
         }
@@ -184,7 +168,7 @@ int espix_proc_wait_fg(espix_session_t *s, espix_pid_t pid, espix_proc_fg_t *fg)
     }
     /* After a stop or a signal's end -- ^C, ^Z, a third ^C's SIGKILL, all echoed -- the next line is the shell's. */
     if (shell && s->tty != NULL && (fg->stopped || exit_code > 128)) {
-        say(s, false, "\n");
+        espix_shell_say(s, false, "\n");
     }
     if (fg->stopped) {
         stopped_job(s, pid);
@@ -192,7 +176,7 @@ int espix_proc_wait_fg(espix_session_t *s, espix_pid_t pid, espix_proc_fg_t *fg)
     }
 
     if (err != ESP_OK) {
-        say(s, true, "%s: pid %d: %s\n", who, (int)pid, esp_err_to_name(err));
+        espix_shell_say(s, true, "%s: pid %d: %s\n", who, (int)pid, esp_err_to_name(err));
         return -1;
     }
     return exit_code;

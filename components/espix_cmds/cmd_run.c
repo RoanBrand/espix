@@ -134,7 +134,7 @@ static int run_program(espix_session_t *s, const char *abs, int argc,
         return 1;
     }
     if (status != 0 && !fg.stopped) {
-        espix_printf(s, "[exit %d]\n", status);
+        espix_shell_say(s, false, "[exit %d]\n", status);
     }
     return status;
 }
@@ -424,7 +424,7 @@ static int cmd_timeout(espix_session_t *s, int argc, char **argv)
         return 125;
     }
     if (status != 0 && !fg.stopped) {
-        espix_printf(s, "[exit %d]\n", status);
+        espix_shell_say(s, false, "[exit %d]\n", status);
     }
     return status;
 }
@@ -756,7 +756,7 @@ static int cmd_fg(espix_session_t *s, int argc, char **argv)
         return 1;
     }
     if (code != 0) {
-        espix_printf(s, "[exit %d]\n", code);
+        espix_shell_say(s, false, "[exit %d]\n", code);
     }
     return code;
 }

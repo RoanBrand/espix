@@ -46,7 +46,13 @@ if dev_testapp_present; then
     assert_contains "so does a program" "tty: isatty 1 0" "$(dev_run "cat $T/bg")"
     dev_run "/home/$ESPIX_USER/testapp tty < /etc/hostname > $T/fg" >/dev/null
     assert_contains "to which a file is not a terminal" "tty: isatty 0 0" "$(dev_run "cat $T/fg")"
+    out=$(dev_run "/home/$ESPIX_USER/testapp nosuch > $T/fg")
+    assert_contains "the shell says how a program ended" "[exit 2]" "$out"
+    assert_not_contains "and not in its file" "[exit" "$(dev_run "cat $T/fg")"
 fi
+dev_run "<<<INTR 1>>> sleep 20 > $T/cut" >/dev/null
+assert_eq "nor the line it ends after Ctrl-C" "0" "$(dev_run "wc -c $T/cut" | sed 's/[^0-9]*\([0-9][0-9]*\).*/\1/')"
+
 
 # ---------------------------------------------------------------------------
 # `2>` captures diagnostics and leaves output alone.

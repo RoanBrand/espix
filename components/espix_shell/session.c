@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -48,11 +49,8 @@ int espix_shell_term_size(int *cols, int *rows)
 
 static bool proc_stopping(void);
 
-static int session_out(espix_session_t *s, const char *data, size_t len)
+static int terminal_out(espix_session_t *s, const char *data, size_t len)
 {
-    if (s != NULL && s->redirect != NULL) {
-        return (int)fwrite(data, 1, len, s->redirect);
-    }
     if (s == NULL || s->write == NULL) {
         return (int)fwrite(data, 1, len, stdout);
     }
@@ -60,6 +58,27 @@ static int session_out(espix_session_t *s, const char *data, size_t len)
      * write into a transport that may be gone. */
     if (proc_stopping()) {
         return -1;
+    }
+    return s->write(s, data, len);
+}
+
+static int session_out(espix_session_t *s, const char *data, size_t len)
+{
+    return (s != NULL && s->redirect != NULL) ? (int)fwrite(data, 1, len, s->redirect) : terminal_out(s, data, len);
+}
+
+static int terminal_err(espix_session_t *s, const char *data, size_t len)
+{
+    if (proc_stopping()) {
+        return -1;
+    }
+    if (s->write_err != NULL) {
+        return s->write_err(s, data, len);
+    }
+    /* No separate error path: the console has one descriptor and both streams
+     * belong on it, which is what a real terminal does too. */
+    if (s->write == NULL) {
+        return (int)fwrite(data, 1, len, stderr);
     }
     return s->write(s, data, len);
 }
@@ -83,21 +102,20 @@ static int session_err(espix_session_t *s, const char *data, size_t len)
     if (s->err_to_out) {
         return session_out(s, data, len);
     }
-    if (s->redirect_err != NULL) {
-        return (int)fwrite(data, 1, len, s->redirect_err);
+    return (s->redirect_err != NULL) ? (int)fwrite(data, 1, len, s->redirect_err) : terminal_err(s, data, len);
+}
+
+void espix_shell_say(espix_session_t *s, bool err, const char *fmt, ...)
+{
+    char    buf[96];
+    va_list ap;
+
+    va_start(ap, fmt);
+    const int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        (void)(err ? terminal_err : terminal_out)(s, buf, MIN((size_t)n, sizeof(buf) - 1));
     }
-    if (proc_stopping()) {
-        return -1;
-    }
-    if (s->write_err != NULL) {
-        return s->write_err(s, data, len);
-    }
-    /* No separate error path: the console has one descriptor and both streams
-     * belong on it, which is what a real terminal does too. */
-    if (s->write == NULL) {
-        return (int)fwrite(data, 1, len, stderr);
-    }
-    return s->write(s, data, len);
 }
 
 int espix_puts(espix_session_t *s, const char *str)
@@ -656,18 +674,10 @@ bool espix_shell_job_add(espix_session_t *s, espix_pid_t pid, const char *name)
 
 void espix_shell_job_started(espix_session_t *s, espix_pid_t pid, const char *shown, const char *name)
 {
-    FILE *const out = s->redirect, *const err = s->redirect_err;
-    const bool  both = s->err_to_out;
-
-    s->redirect = s->redirect_err = NULL;       /* the shell's words, not the job's */
-    s->err_to_out = false;
-    espix_printf(s, "[%d] %s\n", (int)pid, shown);
+    espix_shell_say(s, false, "[%d] %s\n", (int)pid, shown);
     if (!espix_shell_job_add(s, pid, name)) {
-        espix_eprintf(s, "espix: %d: no job slot; it runs untracked\n", (int)pid);
+        espix_shell_say(s, true, "espix: %d: no job slot; it runs untracked\n", (int)pid);
     }
-    s->redirect     = out;
-    s->redirect_err = err;
-    s->err_to_out   = both;
 }
 
 void espix_shell_job_clear(espix_session_t *s, int slot)
