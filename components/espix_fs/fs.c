@@ -18,6 +18,7 @@
 #include "espix_kernel.h"
 
 #include "espix_fs_priv.h"
+#include "espix_vfs_priv.h"
 
 #define TAG "fs"
 
@@ -84,7 +85,7 @@ static void remove_tree(const char *path)
         char child[320];
         snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
         struct stat st;
-        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+        if (espix_fs_lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
             remove_tree(child);
         } else {
             unlink(child);
@@ -120,12 +121,12 @@ static void clear_tmp(void)
             char child[320];
             snprintf(child, sizeof(child), "/tmp/%s", names[i]);
             struct stat st;
-            if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+            if (espix_fs_lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
                 remove_tree(child);
             } else {
                 unlink(child);
             }
-            removed += (stat(child, &st) != 0);
+            removed += (espix_fs_lstat(child, &st) != 0);
         }
         if (n < 32 || removed == 0) {
             return;
@@ -547,7 +548,15 @@ esp_err_t espix_fs_resolve(const char *cwd, const char *path,
         return ESP_ERR_INVALID_SIZE;
     }
 
+    /* A link counts here where a `..` leaves it, or a slash says it is a directory. */
+    const size_t len = (path != NULL) ? strlen(path) : 0;
+    if (len > 0 && strstr(path, "/..") != NULL && espix_links_walk(cwd, path, out, out_len)) {
+        return ESP_OK;
+    }
     normalise(out);
+    if (len > 1 && path[len - 1] == '/') {
+        (void)espix_links_follow(out, out_len);
+    }
     return ESP_OK;
 }
 
@@ -574,7 +583,7 @@ esp_err_t espix_fs_rm_rf(const char *abs_path)
     }
 
     struct stat st;
-    if (stat(abs_path, &st) != 0) {
+    if (espix_fs_lstat(abs_path, &st) != 0) {
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -654,9 +663,7 @@ esp_err_t espix_fs_replace_close(FILE *f, const char *tmp, const char *path)
         /* The replacement keeps the mode and owner of the file it replaces. */
         struct stat st;
         if (stat(path, &st) == 0) {
-            uint16_t uid = 0, gid = 0;
-            espix_fs_owner(path, &st, &uid, &gid);
-            (void)espix_fs_stamp(tmp, espix_fs_mode(path, &st), uid, gid);
+            (void)espix_fs_stamp(tmp, st.st_mode & ESPIX_MODE_BITS, (uint16_t)st.st_uid, (uint16_t)st.st_gid);
         }
         if (rename(tmp, path) != 0) {
             why = errno;

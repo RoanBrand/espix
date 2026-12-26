@@ -306,8 +306,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **Replacing a file that is open is two steps**: `rename` moves the old one
   aside for its holders, then puts the new one in place. A power cut between
   them leaves the new file under its first name and none under the second.
-- **No symbolic links, device nodes or FIFOs**: `symlink` and `mknod` answer
-  EPERM. `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
+- **No hard links, device nodes or FIFOs**: `link` and `mknod` answer EPERM.
+  `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
   caller's own descriptor, as Linux's links do, but are not listed.
 - **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`
   too asks it to stop, and it ends at its next check.

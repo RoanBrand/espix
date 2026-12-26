@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/stat.h>
+#include <utime.h>
 
 #include "esp_blockdev.h"
 #include "esp_err.h"
@@ -279,9 +280,24 @@ void espix_dev_unregister_block(const char *name);
  * Resolve `path` against `cwd` into `out` (absolute, no "." or ".." segments,
  * no trailing slash except for "/" itself). Used by every shell command that
  * takes a path, so relative paths behave the same everywhere.
+ *
+ * Symbolic links stay as they are, but for one that a ".." leaves, or that a
+ * slash ends: those name what the link leads to.
  */
 esp_err_t espix_fs_resolve(const char *cwd, const char *path,
                            char *out, size_t out_len);
+
+/*
+ * Symbolic links. Every call that takes a path follows them, 40 at most; one
+ * that makes, removes or renames a name takes the last part of it as it is, and
+ * so do these. 0 or a length, or -1 with errno.
+ */
+int     espix_fs_lstat(const char *path, struct stat *st);
+int     espix_fs_symlink(const char *target, const char *path);
+ssize_t espix_fs_readlink(const char *path, char *buf, size_t len);     /* ended with a NUL */
+int     espix_fs_lutime(const char *path, const struct utimbuf *times);
+/* The path without links that `path` leads to, there or not. */
+int     espix_fs_real(const char *path, char *out, size_t len);
 
 /*
  * True if `abs_path` is `dir` or something underneath it. Both must already be
@@ -406,6 +422,7 @@ bool espix_fs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid);
 #define ESPIX_FS_KEEP_ID ((uint16_t)0xFFFF)
 
 esp_err_t espix_fs_chown(const char *abs_path, uint16_t uid, uint16_t gid);
+esp_err_t espix_fs_lchown(const char *abs_path, uint16_t uid, uint16_t gid);     /* a link's own */
 
 /*
  * Who owns a path that carries no stored attribute.

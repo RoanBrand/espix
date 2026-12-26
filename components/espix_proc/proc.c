@@ -2458,11 +2458,13 @@ esp_err_t espix_proc_chdir(const char *abs_path)
         return ESP_ERR_INVALID_STATE;
     }
 
+    /* Kept without links: a `..` from it is then its own parent. */
+    char        real[ESPIX_PATH_MAX];
     struct stat st;
-    if (stat(abs_path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    if (stat(abs_path, &st) != 0 || !S_ISDIR(st.st_mode) || espix_fs_real(abs_path, real, sizeof(real)) != 0) {
         return ESP_ERR_NOT_FOUND;
     }
 
-    strlcpy(slot->app->cwd, abs_path, sizeof(slot->app->cwd));
+    strlcpy(slot->app->cwd, real, sizeof(slot->app->cwd));
     return ESP_OK;
 }

@@ -95,7 +95,7 @@ int espix_abi_chmod(const char *path, mode_t mode)
     }
 }
 
-int espix_abi_chown(const char *path, uint32_t uid, uint32_t gid)
+int espix_abi_chown(const char *path, uint32_t uid, uint32_t gid, bool follow)
 {
     char abs[ESPIX_PATH_MAX];
     if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
@@ -106,8 +106,9 @@ int espix_abi_chown(const char *path, uint32_t uid, uint32_t gid)
         errno = EINVAL;
         return -1;
     }
-    switch (espix_fs_chown(abs, (uid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)uid,
-                           (gid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)gid)) {
+    const uint16_t to_uid = (uid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)uid;
+    const uint16_t to_gid = (gid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)gid;
+    switch (follow ? espix_fs_chown(abs, to_uid, to_gid) : espix_fs_lchown(abs, to_uid, to_gid)) {
     case ESP_OK:
         return 0;
     case ESP_ERR_NOT_FOUND:

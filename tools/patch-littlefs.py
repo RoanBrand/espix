@@ -521,6 +521,47 @@ esp_err_t esp_littlefs_remount(const char *partition_label)
 
 ''' + MOUNT_ANCHOR),
 
+    # A symbolic link is a file whose mode attribute says so: the listing reads it from the
+    # block it has at hand.
+    ("dir attr", "lfs", '''int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {''',
+     '''/* espix: an attribute of the entry lfs_dir_read() returned last */
+lfs_ssize_t lfs_dir_readattr(lfs_t *lfs, lfs_dir_t *dir, uint8_t type, void *buffer, lfs_size_t size) {
+    if (dir->id == 0) {
+        return LFS_ERR_NOATTR;
+    }
+    const lfs_stag_t tag = lfs_dir_get(lfs, &dir->m, LFS_MKTAG(0x7ff, 0x3ff, 0),
+            LFS_MKTAG(LFS_TYPE_USERATTR + type, dir->id - 1, size), buffer);
+    return (tag < 0) ? tag : lfs_tag_size(tag);
+}
+
+int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {'''),
+
+    ("dir attr use", "src", '''static int vfs_littlefs_readdir_r(void* ctx, DIR* pdir,
+        struct dirent* entry, struct dirent** out_dirent) {''',
+     '''lfs_ssize_t lfs_dir_readattr(lfs_t *lfs, lfs_dir_t *dir, uint8_t type, void *buffer, lfs_size_t size);   /* espix: patched in */
+
+static int vfs_littlefs_readdir_r(void* ctx, DIR* pdir,
+        struct dirent* entry, struct dirent** out_dirent) {'''),
+
+    ("dirent link", "src", '''    }while( res>0 && (strcmp(info.name, ".") == 0 || strcmp(info.name, "..") == 0));
+    sem_give(efs);
+    if (res < 0) {
+        errno = lfs_errno_remap(res);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to readdir \\"%s\\". Error %s (%d)",''',
+     '''    }while( res>0 && (strcmp(info.name, ".") == 0 || strcmp(info.name, "..") == 0));
+    uint8_t posix[6] = { 0 };   /* espix: ESPIX_FS_ATTR_POSIX, its mode first */
+    const bool link = res > 0 && info.type == LFS_TYPE_REG &&
+                      lfs_dir_readattr(efs->fs, &dir->d, 0x70, posix, sizeof(posix)) >= 2 && (posix[1] & 0xf0) == 0xa0;
+    sem_give(efs);
+    if (res < 0) {
+        errno = lfs_errno_remap(res);
+#ifndef CONFIG_LITTLEFS_USE_ONLY_HASH
+        ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to readdir \\"%s\\". Error %s (%d)",'''),
+
+    ("dirent type", "src", '''        entry->d_type = info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;''',
+     '''        entry->d_type = link ? DT_LNK : info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;   /* espix: links */'''),
+
     ("info error", "src", '''    err = esp_littlefs_by_label(partition_label, &index);
     if(err != ESP_OK) return err;
     get_total_and_used_bytes(_efs[index], total_bytes, used_bytes);

@@ -120,6 +120,18 @@ int     espix_node_rename(const lower_t *l, const char *src, const char *dst);
 bool    espix_node_any(const lower_t *l);
 void    espix_node_clear_unlinked(const lower_t *l);
 
+/* The mount a path is on, and what stat says of the path itself: resolved, with no link followed. */
+const lower_t *espix_vfs_mount_of(const char *p);
+int     espix_vfs_lstat(const char *p, struct stat *st);
+
+/* Symbolic links (links.c). A path is absolute and normalised, and followed in place. Errors are in errno. */
+bool    espix_links_follow(char *p, size_t len);
+bool    espix_links_follow_parent(char *p, size_t len);     /* all but the last name */
+bool    espix_links_walk(const char *from, const char *path, char *out, size_t len);
+bool    espix_links_is(const char *p);
+int     espix_links_make(const lower_t *l, const char *target, const char *p);
+ssize_t espix_links_read(const char *p, char *buf, size_t len);
+
 /* The locks on a file in use (locks.c), with its mount entered: `start` to `end`, the last byte, for `owner`. */
 int  espix_locks_set(node_t *n, const espix_fs_lock_t *l, const void *owner, int64_t start, int64_t end,
                      TaskHandle_t waiter);      /* -EAGAIN with a waiter: it will be notified, or calls the next */

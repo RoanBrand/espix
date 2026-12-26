@@ -134,10 +134,14 @@ char *getcwd(char *buf, size_t size)
     return buf != NULL ? buf : own;
 }
 
-/* flags is AT_SYMLINK_NOFOLLOW's, and nothing is a link. */
+/* A link has no mode of its own to change: Linux's EOPNOTSUPP. */
 int fchmodat(int dirfd, const char *path, mode_t mode, int flags)
 {
-    (void)flags;
+    struct stat st;
+    if ((flags & AT_SYMLINK_NOFOLLOW) && fstatat(dirfd, path, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode)) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
     return espix_ret(espix_sys3(ESPIX_SYS_FCHMODAT, dirfd, path, mode));
 }
 
@@ -146,62 +150,76 @@ int chmod(const char *path, mode_t mode)
     return fchmodat(AT_FDCWD, path, mode, 0);
 }
 
-/* realpath(): espix has no symlinks, so the path joined to the cwd and normalised is the real one, if it exists. */
+/* realpath(): by component, `out` followed so far and `rest` to come. */
 char *realpath(const char *path, char *resolved)
 {
-    if (path == NULL) {
-        errno = EINVAL;
+    if (path == NULL || path[0] == '\0') {
+        errno = (path == NULL) ? EINVAL : ENOENT;
         return NULL;
     }
-    if (path[0] == '\0') {
-        errno = ENOENT;
-        return NULL;
-    }
-    char in[PATH_MAX], out[PATH_MAX];
+    char out[PATH_MAX], rest[PATH_MAX], target[PATH_MAX];
     if (path[0] == '/') {
-        in[0] = '\0';
-    } else if (getcwd(in, sizeof(in)) == NULL) {
+        out[0] = '\0';
+    } else if (getcwd(out, sizeof(out)) == NULL) {
         return NULL;
     }
-    if (strlcat(in, "/", sizeof(in)) >= sizeof(in) || strlcat(in, path, sizeof(in)) >= sizeof(in)) {
+    if (strcmp(out, "/") == 0) {
+        out[0] = '\0';
+    }
+    if (strlcpy(rest, path, sizeof(rest)) >= sizeof(rest)) {
         errno = ENAMETOOLONG;
         return NULL;
     }
-    size_t n = 0;               /* out is "/a/b", without a trailing slash; empty is the root */
-    for (const char *seg = in; *seg != '\0';) {
-        while (*seg == '/') {
-            seg++;
+    int left = 40;
+    for (char *p = rest; *(p += strspn(p, "/")) != '\0'; ) {
+        const size_t len = strcspn(p, "/");
+        const size_t at  = strlen(out);
+        const char *const name = p;
+        p += len;
+        if (len == 1 && name[0] == '.') {
+            continue;
         }
-        const char *end = seg;
-        while (*end != '\0' && *end != '/') {
-            end++;
-        }
-        const size_t len = (size_t)(end - seg);
-        if (len == 2 && seg[0] == '.' && seg[1] == '.') {
-            while (n > 0 && out[--n] != '/') {
+        if (len == 2 && name[0] == '.' && name[1] == '.') {
+            char *const slash = strrchr(out, '/');
+            if (slash != NULL) {
+                *slash = '\0';
             }
-        } else if (len > 0 && !(len == 1 && seg[0] == '.')) {
-            if (n + 1 + len >= sizeof(out)) {
-                errno = ENAMETOOLONG;
+            continue;
+        }
+        if (at + 1 + len >= sizeof(out)) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        out[at] = '/';
+        memcpy(out + at + 1, name, len);
+        out[at + 1 + len] = '\0';
+
+        struct stat st;
+        if (lstat(out, &st) != 0) {
+            return NULL;
+        }
+        if (!S_ISLNK(st.st_mode)) {
+            if (*p != '\0' && !S_ISDIR(st.st_mode)) {
+                errno = ENOTDIR;
                 return NULL;
             }
-            out[n++] = '/';
-            memcpy(out + n, seg, len);
-            n += len;
+            continue;
         }
-        seg = end;
+        const ssize_t n = (left-- > 0) ? readlink(out, target, sizeof(target)) : (errno = ELOOP, -1);
+        if (n < 0) {
+            return NULL;
+        }
+        if ((size_t)n + strlen(p) >= sizeof(rest)) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        memmove(rest + n, p, strlen(p) + 1);
+        memcpy(rest, target, (size_t)n);
+        p = rest;
+        out[(target[0] == '/') ? 0 : at] = '\0';
     }
-    if (n == 0) {
-        out[n++] = '/';
+    if (out[0] == '\0') {
+        strcpy(out, "/");
     }
-    out[n] = '\0';
-    struct stat st;
-    if (stat(out, &st) != 0) {
-        return NULL;
-    }
-    if (resolved == NULL) {
-        return strdup(out);
-    }
-    memcpy(resolved, out, n + 1);
-    return resolved;
+    return (resolved != NULL) ? strcpy(resolved, out) : strdup(out);
 }

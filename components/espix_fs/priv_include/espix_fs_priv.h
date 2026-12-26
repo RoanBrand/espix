@@ -67,16 +67,26 @@ int espix_fs_admin_check(const char *abs_path, bool changing_owner);
  */
 void espix_fs_claim(const char *abs_path, mode_t mode);
 
+/* Who owns what the caller makes. */
+void espix_fs_creator(uint16_t *uid, uint16_t *gid);
+
+/* 0, or EACCES for a link in a shared folder such as /tmp that neither the caller nor the folder's owner
+ * made: Linux's fs.protected_symlinks. `st` is the link's own. */
+int espix_fs_link_check(const char *link, const struct stat *st);
+
 /* What stat() last said of a path (names.c). A miss gives the count to hand back with the answer. */
 void espix_names_init(void);
 bool espix_names_get(const char *path, struct stat *st, int *err, uint32_t *gen);
 void espix_names_put(const char *path, const struct stat *st, int err, uint32_t gen);
+/* The same for a link's target, kept with what stat() said of the link. */
+bool espix_names_link_get(const char *path, char *target, size_t len, uint32_t *gen);
+void espix_names_link_put(const char *path, const char *target, uint32_t gen);
 /* After a change: to a file itself; and to a name, which is its directory's as well. */
 void espix_names_forget_file(const char *path);
 void espix_names_forget(const char *path);
 
 /* A path's mode and owner from one lookup: stat and the permission check want both, and a
- * lookup can cost the rule's open of the file. `st` as for espix_fs_mode(). Negative errno
+ * lookup can cost the rule's open of the file. The mode has S_IFLNK too, for a link. `st` as for espix_fs_mode(). Negative errno
  * when the mode cannot be decided, out of memory say. */
 int espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mode,
                         uint16_t *uid, uint16_t *gid);
@@ -148,6 +158,9 @@ void espix_fs_ext_sync_all(void);
 typedef struct {
     int  (*setattr)(void *ctx, const char *abs_path, mode_t mode,
                     uint16_t uid, uint16_t gid);
+    /* Symbolic links, or NULL for a filesystem without them; readlink answers the target's length. */
+    int     (*symlink)(void *ctx, const char *target, const char *abs_path, uint16_t uid, uint16_t gid);
+    ssize_t (*readlink)(void *ctx, const char *abs_path, char *buf, size_t len);
     void  *ctx;
 } espix_fs_meta_ops_t;
 

@@ -63,7 +63,10 @@ static int cmd_cd(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    strlcpy(s->cwd, abs, sizeof(s->cwd));
+    /* The directory itself, as a process has it, not the link that led there. */
+    if (espix_fs_real(abs, abs, sizeof(abs)) == 0) {
+        strlcpy(s->cwd, abs, sizeof(s->cwd));
+    }
     return 0;
 }
 
@@ -308,7 +311,7 @@ static bool ls_push(ls_entry_t **ents, size_t *count, size_t *cap,
     (*count)++;
 
     struct stat st;
-    if (need_stat && stat(path, &st) == 0) {
+    if (need_stat && espix_fs_lstat(path, &st) == 0) {
         e->statted = true;
         e->mtime   = st.st_mtime;
         e->size    = st.st_size;
@@ -320,15 +323,27 @@ static bool ls_push(ls_entry_t **ents, size_t *count, size_t *cap,
     return true;
 }
 
-static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
+/* " -> target" for a link, "" for anything else. */
+static const char *ls_target(const char *path, mode_t mode, char *buf, size_t len)
+{
+    char to[ESPIX_PATH_MAX];
+    buf[0] = '\0';
+    if (S_ISLNK(mode) && espix_fs_readlink(path, to, sizeof(to)) >= 0) {
+        snprintf(buf, len, " -> %s", to);
+    }
+    return buf;
+}
+
+static int ls_one(espix_session_t *s, ls_flags_t f, const char *target_arg)
 {
     char abs[ESPIX_PATH_MAX];
-    if (!espix_cmd_path(s, target, abs, sizeof(abs))) {
+    if (!espix_cmd_path(s, target_arg, abs, sizeof(abs))) {
         return 1;
     }
 
+    /* A link is listed as itself in the long form, or when it leads nowhere. */
     struct stat st;
-    if (stat(abs, &st) != 0) {
+    if ((f.long_form || f.dir_itself || stat(abs, &st) != 0) && espix_fs_lstat(abs, &st) != 0) {
         espix_eprintf(s, "ls: %s: no such file or directory\n", abs);
         return 1;
     }
@@ -347,6 +362,7 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
             char size[16];
             char owner[ESPIX_USER_MAX];
             char group[ESPIX_USER_MAX];
+            char target[ESPIX_PATH_MAX + 4];
             uint16_t uid = 0;
             uint16_t gid = 0;
 
@@ -366,8 +382,8 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
              * for it -- but this path *has* the stat, and passing false drew every
              * directory as an ordinary file. `ls -ld /tmp` said `-rwxrwxrwt`. */
             espix_fs_mode_str(st.st_mode, S_ISDIR(st.st_mode), perms, sizeof(perms));
-            espix_printf(s, "%s %s %s %s %s %s\n",
-                         perms, owner, group, size, when, abs);
+            espix_printf(s, "%s %s %s %s %s %s%s\n",
+                         perms, owner, group, size, when, abs, ls_target(abs, st.st_mode, target, sizeof(target)));
         } else {
             espix_printf(s, "%s\n", abs);
         }
@@ -469,7 +485,7 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
         if (snprintf(child, sizeof(child), "%s/%s",
                      (strcmp(abs, "/") == 0) ? "" : abs, ent->d_name)
                 < (int)sizeof(child)
-            && stat(child, &cst) == 0) {
+            && espix_fs_lstat(child, &cst) == 0) {
             e->statted = true;
             e->mtime   = cst.st_mtime;
             e->size    = cst.st_size;
@@ -571,10 +587,12 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target)
             strlcpy(perms, "??????????", sizeof(perms));
         }
 
+        char path[ESPIX_PATH_MAX], target[ESPIX_PATH_MAX + 4];
+        snprintf(path, sizeof(path), "%s/%s", (strcmp(abs, "/") == 0) ? "" : abs, e->name);
         espix_printf(s, "%s %-*s %-*s %*s %*s %s%s\n",
                      perms, w_owner, owner, w_group, group,
                      w_size, size, w_when, when,
-                     e->name, (e->statted && e->is_dir) ? "/" : "");
+                     e->name, (e->statted && e->is_dir) ? "/" : ls_target(path, e->mode, target, sizeof(target)));
     }
 
     for (size_t i = 0; i < count; i++) {
@@ -1090,6 +1108,75 @@ static int cmd_mv(espix_session_t *s, int argc, char **argv)
     }
 
     return 0;
+}
+
+/* ln -s [-f] <target> <link>: into <link> when that is a directory, as ln(1) does. */
+static int cmd_ln(espix_session_t *s, int argc, char **argv)
+{
+    bool symbolic = false, force = false;
+    int  i = 1;
+    for (; i < argc && argv[i][0] == '-' && argv[i][1] != '\0'; i++) {
+        for (const char *p = argv[i] + 1; *p != '\0'; p++) {
+            symbolic = symbolic || *p == 's';
+            force    = force || *p == 'f';
+            if (*p != 's' && *p != 'f') {
+                espix_eprintf(s, "ln: unknown option -%c\n", *p);
+                return 1;
+            }
+        }
+    }
+    if (argc - i != 2) {
+        espix_eprintf(s, "usage: ln -s [-f] <target> <link>\n");
+        return 1;
+    }
+    if (!symbolic) {
+        espix_eprintf(s, "ln: only symbolic links: ln -s\n");
+        return 1;
+    }
+
+    const char *const target = argv[i];
+    char abs[ESPIX_PATH_MAX];
+    if (!espix_cmd_path(s, argv[i + 1], abs, sizeof(abs))) {
+        return 1;
+    }
+    struct stat st;
+    if (stat(abs, &st) == 0 && S_ISDIR(st.st_mode)) {
+        const char *const base = strrchr(target, '/');
+        if (strlcat(abs, "/", sizeof(abs)) >= sizeof(abs) ||
+            strlcat(abs, (base != NULL) ? base + 1 : target, sizeof(abs)) >= sizeof(abs)) {
+            espix_eprintf(s, "ln: %s: %s\n", target, strerror(ENAMETOOLONG));
+            return 1;
+        }
+    }
+    if (force) {
+        (void)unlink(abs);
+    }
+    if (espix_fs_symlink(target, abs) != 0) {
+        espix_eprintf(s, "ln: %s: %s\n", abs, strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
+/* readlink [-f] <path>...: a link's target, or with -f the path without links that it leads to. */
+static int cmd_readlink(espix_session_t *s, int argc, char **argv)
+{
+    const bool real = argc > 1 && strcmp(argv[1], "-f") == 0;
+    if (argc < 2 + real) {
+        espix_eprintf(s, "usage: readlink [-f] <path>...\n");
+        return 1;
+    }
+    int status = 0;
+    for (int i = 1 + real; i < argc; i++) {
+        char abs[ESPIX_PATH_MAX], to[ESPIX_PATH_MAX];
+        if (!espix_cmd_path(s, argv[i], abs, sizeof(abs)) ||
+            (real ? espix_fs_real(abs, to, sizeof(to)) : (int)espix_fs_readlink(abs, to, sizeof(to))) < 0) {
+            status = 1;
+            continue;
+        }
+        espix_printf(s, "%s\n", to);
+    }
+    return status;
 }
 
 static int cmd_touch(espix_session_t *s, int argc, char **argv)
@@ -1644,6 +1731,12 @@ static espix_cmd_t s_fs_cmds[] = {
       .stack = 8192 },
     { .name = "mv",    .fn = cmd_mv,
       .help = "move or rename a file",           .usage = "mv <src> <dst>",
+      .stack = 8192 },
+    { .name = "ln",    .fn = cmd_ln,
+      .help = "make a symbolic link",           .usage = "ln -s [-f] <target> <link>",
+      .stack = 8192 },
+    { .name = "readlink", .fn = cmd_readlink,
+      .help = "print where a symbolic link leads", .usage = "readlink [-f] <path>...",
       .stack = 8192 },
     { .name = "touch", .fn = cmd_touch,
       .help = "create empty files",              .usage = "touch <file>...",

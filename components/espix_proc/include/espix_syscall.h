@@ -28,6 +28,7 @@
     X(FLOCK,                  flock,                     32)  /* (fd, LOCK_*) */ \
     X(FTRUNCATE,              ftruncate,                 46)  /* (fd, len_lo, len_hi); Linux's ftruncate64 */ \
     X(CHDIR,                  chdir,                     49)  /* (path) */ \
+    X(SYMLINKAT,              symlinkat,                 36)  /* (target, dirfd or AT_FDCWD, path) */ \
     X(FACCESSAT,              faccessat,                 48)  /* (dirfd or AT_FDCWD, path, R_OK | W_OK | X_OK or 0) */ \
     X(FCHMOD,                 fchmod,                    52)  /* (fd, mode) */ \
     X(FCHMODAT,               fchmodat,                  53)  /* (dirfd or AT_FDCWD, path, mode) */ \

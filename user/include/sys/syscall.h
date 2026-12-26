@@ -10,6 +10,7 @@
 #define SYS_flock 32
 #define SYS_mkdirat 34
 #define SYS_unlinkat 35
+#define SYS_symlinkat 36
 #define SYS_statfs64 43
 #define SYS_fstatfs64 44
 #define SYS_truncate64 45

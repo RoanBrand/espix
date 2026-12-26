@@ -415,7 +415,8 @@ int espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mod
         st = &own;
     }
     (void)attr_effective(abs_path, st, &attr, &probe_err);
-    *mode = espix_synth_mode(abs_path, &dev_mode) ? dev_mode : (mode_t)(attr.mode & ESPIX_MODE_BITS);
+    *mode = espix_synth_mode(abs_path, &dev_mode) ? dev_mode
+          : (mode_t)(attr.mode & ESPIX_MODE_BITS) | (S_ISLNK(attr.mode) ? S_IFLNK : 0);
     *uid  = attr.uid;
     *gid  = attr.gid;
     return probe_err;
@@ -439,12 +440,16 @@ bool espix_fs_is_executable(const char *abs_path)
     return (st.st_mode & S_IXUSR) != 0;
 }
 
-esp_err_t espix_fs_chmod(const char *abs_path, mode_t mode)
+esp_err_t espix_fs_chmod(const char *path, mode_t mode)
 {
     struct stat st;
+    char        abs_path[ESPIX_PATH_MAX];
 
-    if (abs_path == NULL || (mode & ~(mode_t)ESPIX_MODE_BITS) != 0) {
+    if (path == NULL || (mode & ~(mode_t)ESPIX_MODE_BITS) != 0) {
         return ESP_ERR_INVALID_ARG;
+    }
+    if (espix_fs_real(path, abs_path, sizeof(abs_path)) != 0) {
+        return ESP_ERR_NOT_FOUND;
     }
     /*
      * A device's mode is declared by espix, not stored, and there is no inode
@@ -562,7 +567,8 @@ esp_err_t espix_fs_ensure_mode(const char *abs_path, mode_t mode)
     return espix_fs_chmod(abs_path, mode);
 }
 
-esp_err_t espix_fs_chown(const char *abs_path, uint16_t uid, uint16_t gid)
+/* `abs_path` as it is: a link's own owner. */
+esp_err_t espix_fs_lchown(const char *abs_path, uint16_t uid, uint16_t gid)
 {
     struct stat st;
 
@@ -580,7 +586,7 @@ esp_err_t espix_fs_chown(const char *abs_path, uint16_t uid, uint16_t gid)
     if (admin != 0) {
         return ESP_ERR_NOT_ALLOWED;
     }
-    if (stat(abs_path, &st) != 0) {
+    if (espix_fs_lstat(abs_path, &st) != 0) {
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -607,6 +613,17 @@ esp_err_t espix_fs_chown(const char *abs_path, uint16_t uid, uint16_t gid)
     return attr_store(abs_path, &st, &attr);
 }
 
+esp_err_t espix_fs_chown(const char *path, uint16_t uid, uint16_t gid)
+{
+    char abs_path[ESPIX_PATH_MAX];
+
+    if (path == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return (espix_fs_real(path, abs_path, sizeof(abs_path)) == 0) ? espix_fs_lchown(abs_path, uid, gid)
+                                                                   : ESP_ERR_NOT_FOUND;
+}
+
 /*
  * "-rwxr-xr-x", or "drwxrwxrwt", the way ls writes it.
  *
@@ -631,7 +648,7 @@ void espix_fs_mode_str(mode_t mode, bool is_dir, char *out, size_t len)
      * ordinary file, which is a small lie in the one place people look to find
      * out what something is.
      */
-    s[0] = is_dir ? 'd' : (S_ISCHR(mode) ? 'c' : '-');
+    s[0] = is_dir ? 'd' : S_ISLNK(mode) ? 'l' : S_ISCHR(mode) ? 'c' : '-';
     for (int i = 0; i < 9; i++) {
         /* Bit 8 is owner-read, bit 0 is other-execute. */
         s[1 + i] = (mode & (mode_t)(1u << (8 - i))) ? "rwx"[i % 3] : '-';

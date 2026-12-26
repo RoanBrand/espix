@@ -49,6 +49,7 @@
 #include "espix_shell.h"
 
 #include "espix_fs_priv.h"
+#include "espix_vfs_priv.h"
 
 #define TAG "fs"
 
@@ -288,7 +289,7 @@ static bool sticky_permits(const char *parent, const char *abs_path,
     }
 
     struct stat st;
-    if (stat(abs_path, &st) != 0) {
+    if (espix_vfs_lstat(abs_path, &st) != 0) {
         return true;            /* nothing there; let it fail on its own terms */
     }
 
@@ -345,6 +346,30 @@ int espix_fs_admin_check(const char *abs_path, bool changing_owner)
     espix_fs_owner(abs_path, NULL, &f_uid, &f_gid);
 
     return (who.uid == f_uid) ? 0 : EPERM;
+}
+
+void espix_fs_creator(uint16_t *uid, uint16_t *gid)
+{
+    subject_t who;
+    const bool someone = !privileged() && subject(&who);
+
+    *uid = someone ? who.uid : 0;
+    *gid = someone ? who.gid : 0;
+}
+
+int espix_fs_link_check(const char *link, const struct stat *st)
+{
+    char parent[ESPIX_PATH_MAX];
+    struct stat dir;
+    uint16_t uid, gid;
+
+    espix_fs_creator(&uid, &gid);
+    if (st->st_uid == uid) {
+        return 0;
+    }
+    parent_of(link, parent, sizeof(parent));
+    return (espix_vfs_lstat(parent, &dir) != 0 || dir.st_uid == st->st_uid ||
+            (dir.st_mode & (S_ISVTX | S_IWOTH)) != (S_ISVTX | S_IWOTH)) ? 0 : EACCES;
 }
 
 void espix_fs_claim(const char *abs_path, mode_t mode)

@@ -163,8 +163,7 @@ and everything else `0644`. It is not the whole of Unix, and the gaps are
 stated: search permission is checked on the final
 component and on the parent of anything that creates or removes a name, not on
 every intermediate directory ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)); a volume that
-keeps no metadata refuses `chmod`; and there are no symlinks, LittleFS having no
-link type. `root` on the console and `esp` over SSH are the two identities, and
+keeps no metadata refuses `chmod`. `root` on the console and `esp` over SSH are the two identities, and
 all nine mode bits are stored and shown, with setuid a guardrail on the S3 and a
 boundary only where an MMU exists.
 

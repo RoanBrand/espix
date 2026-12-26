@@ -177,7 +177,25 @@ if dev_testapp_present; then
         "$(dev_run "$DEV_TESTAPP names /tmp 150 $RANDOM")"
     assert_contains "file locks between two processes are as Linux's" "locks: 41 of 41" "$(dev_run "$DEV_TESTAPP locks /tmp/locks-$ESPIX_WORKER")"
     assert_contains "a file two processes map shared is one" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped /tmp/mapped-$ESPIX_WORKER")"
+    links=/tmp/links-$ESPIX_WORKER
+    dev_run "rm -r $links; mkdir $links" >/dev/null 2>&1
+    assert_contains "symbolic links are Linux's" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links $links")"
+    dev_run "rm -r $links" >/dev/null 2>&1
 fi
+
+# ------------------------------------------------------- links, in the shell ---
+links=/tmp/lnsh-$ESPIX_WORKER
+dev_run "rm -r $links; mkdir $links; mkdir $links/keep; echo kept > $links/keep/file; mkdir $links/go" >/dev/null 2>&1
+dev_run "ln -s ../keep $links/go/dir; ln -s ../keep/file $links/go/file" >/dev/null 2>&1
+assert_contains "ls -l says where a link leads" "dir -> ../keep" "$(dev_run "ls -l $links/go")"
+assert_eq "cat goes through two of them" "kept" "$(dev_run "cat $links/go/dir/file")"
+assert_eq "readlink -f gives the file itself" "$links/keep/file" "$(dev_run "readlink -f $links/go/dir/file")"
+assert_not_contains "find does not walk through one" "go/dir/file" "$(dev_run "find $links/go")"
+assert_eq "cd to a link is to the directory" "$links/keep" "$(dev_run "cd $links/go/dir; pwd; cd" | head -1)"
+dev_run "rm -r $links/go" >/dev/null 2>&1
+assert_eq "rm -r takes the links and leaves what they lead to" "kept" "$(dev_run "cat $links/keep/file")"
+assert_status "and the directory of links is gone" 1 dev_status "ls $links/go"
+dev_run "rm -r $links" >/dev/null 2>&1
 
 # ------------------------------------------------------- a stick's volume ---
 #
@@ -214,6 +232,11 @@ else
             "$(dev_run "$DEV_TESTAPP names $vol_mnt/espix-names 150 $RANDOM")"
         assert_contains "and its files take locks" "locks: 41 of 41" "$(dev_run "$DEV_TESTAPP locks $vol_mnt/espix-names/locks")"
         assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped $vol_mnt/espix-names/mapped")"
+        case "$vol_type" in ext*)
+            dev_run "mkdir $vol_mnt/espix-names/links" >/dev/null 2>&1
+            assert_contains "and its links are Linux's" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links $vol_mnt/espix-names/links")"
+            dev_run "rm -r $vol_mnt/espix-names/links" >/dev/null 2>&1 ;;
+        esac
         dev_run "sudo rmdir $vol_mnt/espix-names" >/dev/null 2>&1
         dev_run "sudo rm $vol_file" >/dev/null 2>&1
         assert_status "and the file is gone again" 1 dev_status "ls $vol_file"

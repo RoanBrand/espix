@@ -743,7 +743,12 @@ static int32_t at_resolve(um_call_t *c, int dirfd, const char *path, char *abs)
         }
         from = base;
     }
-    return (espix_fs_resolve(from, path, abs, ESPIX_PATH_MAX) == ESP_OK) ? 0 : -ENAMETOOLONG;
+    if (espix_fs_resolve(from, path, abs, ESPIX_PATH_MAX) != ESP_OK) {
+        return -ENAMETOOLONG;
+    }
+    /* A slash after a name says it is a directory. */
+    struct stat st;
+    return (path[strlen(path) - 1] == '/' && stat(abs, &st) == 0 && !S_ISDIR(st.st_mode)) ? -ENOTDIR : 0;
 }
 
 static int32_t at_path(um_call_t *c, int dirfd, uint32_t uva, char *abs)
@@ -790,6 +795,14 @@ static int32_t um_sys_openat(um_call_t *c)
     }
     espix_um_fd_t e = { .cloexec = cloexec };
     if (flags & LX_O_DIRECTORY) {
+        struct stat own;
+        if ((flags & LX_O_NOFOLLOW) && espix_fs_lstat(path, &own) == 0 && S_ISLNK(own.st_mode)) {
+            return -ENOTDIR;
+        }
+        /* What names under it are resolved from, so without links. */
+        if (espix_fs_real(path, path, sizeof(path)) != 0) {
+            return -errno;
+        }
         e.kind = ESPIX_UM_FD_DIR;
         e.dir  = opendir(path);
         if (e.dir == NULL) {
@@ -831,7 +844,7 @@ static espix_pid_t proc_exe_pid(const char *path)
     return ESPIX_PID_NONE;
 }
 
-/* readlinkat(): espix has no symlinks; the one link it has is /proc's exe, to the program a process runs. */
+/* readlinkat(): a symbolic link, or /proc's exe, to the program a process runs. */
 static int32_t um_sys_readlinkat(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];
@@ -840,15 +853,13 @@ static int32_t um_sys_readlinkat(um_call_t *c)
         return r;
     }
     const espix_pid_t pid = proc_exe_pid(path);
-    if (pid == ESPIX_PID_NONE) {
-        return -EINVAL;
-    }
     char target[ESPIX_PATH_MAX];
-    const size_t len = espix_proc_exe(pid, target, sizeof(target));
-    if (len == 0) {
-        return -ENOENT;
+    const ssize_t len = (pid != ESPIX_PID_NONE) ? (ssize_t)espix_proc_exe(pid, target, sizeof(target))
+                                                : espix_fs_readlink(path, target, sizeof(target));
+    if (len <= 0) {
+        return (len < 0) ? -errno : -ENOENT;
     }
-    const size_t n = MIN(len, (size_t)c->a[3]);
+    const size_t n = MIN((size_t)len, (size_t)c->a[3]);
     return (espix_um_copyout(c->p->as, c->a[2], target, n) < 0) ? -EFAULT : (int32_t)n;
 }
 
@@ -930,7 +941,7 @@ static int32_t um_sys_statx(um_call_t *c)
         r = (dirfd == LX_AT_FDCWD) ? um_kret(stat(espix_proc_cwd(), &st)) : fd_stat(c, (uint32_t)dirfd, &st);
     } else if (r == 0) {
         r = at_resolve(c, dirfd, path, abs);
-        r = (r == 0) ? um_kret(stat(abs, &st)) : r;
+        r = (r != 0) ? r : um_kret((c->a[2] & LX_AT_NOFOLLOW) ? espix_fs_lstat(abs, &st) : stat(abs, &st));
     }
     if (r != 0) {
         return r;
@@ -965,7 +976,7 @@ static int32_t um_sys_statx(um_call_t *c)
 AT_CALL(unlinkat, (c->a[2] & LX_AT_REMOVEDIR) ? rmdir(path) : unlink(path))
 AT_CALL(mkdirat,  mkdir(path, (mode_t)c->a[2]))
 AT_CALL(fchmodat, espix_abi_chmod(path, (mode_t)c->a[2]))
-AT_CALL(fchownat, espix_abi_chown(path, c->a[2], c->a[3]))
+AT_CALL(fchownat, espix_abi_chown(path, c->a[2], c->a[3], !(c->a[4] & LX_AT_NOFOLLOW)))
 PATH_CALL(chdir,  espix_abi_chdir(path))
 PATH_CALL(truncate, truncate(path, (off_t)(((uint64_t)c->a[2] << 32) | c->a[1])))
 
@@ -1000,7 +1011,15 @@ static int32_t um_sys_fchown(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];
     const int32_t r = fd_path(c, c->a[0], path);
-    return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[1], c->a[2]));
+    return (r < 0) ? r : um_kret(espix_abi_chown(path, c->a[1], c->a[2], true));
+}
+
+static int32_t um_sys_symlinkat(um_call_t *c)
+{
+    char target[ESPIX_PATH_MAX], path[ESPIX_PATH_MAX];
+    int32_t r = path_in(c, c->a[0], target);
+    r = (r == 0) ? at_path(c, (int)c->a[1], c->a[2], path) : r;
+    return (r < 0) ? r : um_kret(espix_fs_symlink(target, path));
 }
 
 static int32_t um_sys_faccessat(um_call_t *c)
@@ -1052,6 +1071,7 @@ static int32_t um_sys_statfs(um_call_t *c)
     struct stat st;
     int32_t r = at_path(c, LX_AT_FDCWD, c->a[0], path);
     r = (r == 0) ? um_kret(stat(path, &st)) : r;
+    r = (r == 0) ? um_kret(espix_fs_real(path, path, sizeof(path))) : r;
     return (r != 0) ? r : statfs_out(c, path, c->a[1], c->a[2]);
 }
 
@@ -1109,13 +1129,15 @@ static int32_t um_sys_utimensat(um_call_t *c)
     if (r < 0) {
         return r;
     }
+    int (*const set)(const char *, const struct utimbuf *) = (c->a[3] & LX_AT_NOFOLLOW) ? espix_fs_lutime : utime;
     if (c->a[2] == 0) {
-        return um_kret(utime(path, NULL));
+        return um_kret(set(path, NULL));
     }
     struct espix_timespec ts[2];
     r = espix_um_copyin(c->p->as, ts, c->a[2], sizeof(ts));
     struct stat st = { 0 };
-    if (r == 0 && (ts[0].nsec == ESPIX_UTIME_OMIT || ts[1].nsec == ESPIX_UTIME_OMIT) && stat(path, &st) != 0) {
+    if (r == 0 && (ts[0].nsec == ESPIX_UTIME_OMIT || ts[1].nsec == ESPIX_UTIME_OMIT) &&
+        ((c->a[3] & LX_AT_NOFOLLOW) ? espix_fs_lstat(path, &st) : stat(path, &st)) != 0) {
         r = -errno;
     }
     if (r < 0) {
@@ -1128,7 +1150,7 @@ static int32_t um_sys_utimensat(um_call_t *c)
         to[i] = (ts[i].nsec == ESPIX_UTIME_NOW) ? now : (ts[i].nsec == ESPIX_UTIME_OMIT) ? was[i] : (time_t)ts[i].sec;
     }
     const struct utimbuf k = { .actime = to[0], .modtime = to[1] };
-    return um_kret(utime(path, &k));
+    return um_kret(set(path, &k));
 }
 
 static int32_t um_sys_getcwd(um_call_t *c)

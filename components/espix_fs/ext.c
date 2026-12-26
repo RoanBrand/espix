@@ -1147,6 +1147,48 @@ static int ext_setattr(void *ctx, const char *abs_path, mode_t mode,
     return 0;
 }
 
+static int ext_symlink(void *ctx, const char *target, const char *abs_path, uint16_t uid, uint16_t gid)
+{
+    (void)ctx;
+    ext_route_t r;
+    const int   err = ext_resolve(abs_path, &r);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    if (r.m->read_only) {
+        return refusero();
+    }
+    ext_lock();
+    int rc = ext4_fsymlink(target, r.path);
+    if (rc == EOK) {
+        rc = ext4_mode_set(r.path, 0777);
+    }
+    if (rc == EOK) {
+        rc = ext4_owner_set(r.path, uid, gid);
+    }
+    ext_unlock();
+    errno = rc;
+    return (rc == EOK) ? 0 : -1;
+}
+
+static ssize_t ext_readlink(void *ctx, const char *abs_path, char *buf, size_t len)
+{
+    (void)ctx;
+    ext_route_t r;
+    const int   err = ext_resolve(abs_path, &r);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    size_t n = 0;
+    ext_lock();
+    const int rc = ext4_readlink(r.path, buf, len, &n);
+    ext_unlock();
+    errno = rc;
+    return (rc == EOK) ? (ssize_t)n : -1;
+}
+
 /* ------------------------------------------------------------------ */
 /* The VFS ops                                                         */
 /* ------------------------------------------------------------------ */
@@ -1154,8 +1196,8 @@ static int ext_setattr(void *ctx, const char *abs_path, mode_t mode,
 static const esp_vfs_dir_ops_t s_ext_dir_ops = {
     .stat_p      = ext_stat,
     /*
-     * NULL, as in espix's own root ops: symlinks and the access check are
-     * espix's, not a lower filesystem's. espix's VFS guards every op with
+     * NULL, as in espix's own root ops: hard links are not there yet, and the access
+     * check is espix's, not a lower filesystem's. espix's VFS guards every op with
      * NO_LOWER, so these answer ENOSYS rather than being called.
      */
     .link_p      = NULL,
@@ -1714,7 +1756,9 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
      * somewhere to put them, but writing an inode needs a writable mount. See
      * docs/ROADMAP.md for what that milestone takes.
      */
-    m->meta.setattr = ext_setattr;
+    m->meta.setattr  = ext_setattr;
+    m->meta.symlink  = ext_symlink;
+    m->meta.readlink = ext_readlink;
     m->meta.ctx     = m;
 
     err = espix_vfs_add_mount(path, &s_ext_ops, m, ESPIX_FS_META_LOWER, &m->meta,

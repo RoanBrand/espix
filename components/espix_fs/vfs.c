@@ -729,9 +729,15 @@ static int ebadf(void)
  * is already "/etc" when it is asked about -- a confined process cannot climb
  * out by spelling its way there, and there is no second syntax to get wrong.
  *
- * Sets errno itself, because it now has two reasons to fail.
+ * Links are followed next (links.c): all of them, or all but the last name for a
+ * call that makes, removes or renames it. The root test comes after that, so a
+ * link does not lead out either.
+ *
+ * Sets errno itself, because it has several reasons to fail.
  */
-static const char *resolve(const char *path, char *buf, size_t len)
+typedef enum { FOLLOW, FOLLOW_PARENT, AS_IT_IS } follow_t;
+
+static const char *resolve(const char *path, char *buf, size_t len, follow_t how)
 {
     if (path == NULL) {
         errno = ENAMETOOLONG;
@@ -754,6 +760,10 @@ static const char *resolve(const char *path, char *buf, size_t len)
         errno = ENAMETOOLONG;
         return NULL;
     }
+    if ((how == FOLLOW && !espix_links_follow(buf, len)) ||
+        (how == FOLLOW_PARENT && !espix_links_follow_parent(buf, len))) {
+        return NULL;
+    }
 
     /*
      * ENOENT rather than EACCES on purpose. "Permission denied" confirms the
@@ -773,12 +783,14 @@ static const char *resolve(const char *path, char *buf, size_t len)
 
 /* The path ops all start the same way; this keeps that from being eleven
  * copies of five lines. resolve() has set errno. */
-#define RESOLVE_OR_FAIL(path, fail)                                           \
+#define RESOLVE_AS(path, how, fail)                                           \
     char        resolved__[ESPIX_PATH_MAX];                                   \
-    const char *p = resolve((path), resolved__, sizeof(resolved__));          \
+    const char *p = resolve((path), resolved__, sizeof(resolved__), (how));   \
     if (p == NULL) {                                                          \
         return (fail);                                                        \
     }
+#define RESOLVE_OR_FAIL(path, fail)      RESOLVE_AS(path, FOLLOW, fail)
+#define RESOLVE_NAME_OR_FAIL(path, fail) RESOLVE_AS(path, FOLLOW_PARENT, fail)
 
 /* ------------------------------------------------------------------ */
 /* File operations                                                     */
@@ -909,7 +921,13 @@ static void use_end(const use_t *u)
 
 static int vfs_open(void *ctx, const char *path, int flags, int mode)
 {
-    RESOLVE_OR_FAIL(path, -1);
+    const bool as_named = (flags & O_NOFOLLOW) || (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
+    RESOLVE_AS(path, as_named ? FOLLOW_PARENT : FOLLOW, -1);
+
+    if (as_named && espix_links_is(p)) {
+        errno = (flags & O_EXCL) ? EEXIST : ELOOP;
+        return -1;
+    }
 
     const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_OPEN, flags);
     if (err != 0) {
@@ -1138,7 +1156,7 @@ static int mode_fill(const char *path, struct stat *st)
         errno = -err;
         return -1;
     }
-    st->st_mode = (st->st_mode & ~(mode_t)ESPIX_MODE_BITS) | (mode & ESPIX_MODE_BITS);
+    st->st_mode = (S_ISLNK(mode) ? S_IFLNK : (st->st_mode & ~(mode_t)ESPIX_MODE_BITS)) | (mode & ESPIX_MODE_BITS);
     st->st_uid  = uid;
     st->st_gid  = gid;
     return 0;
@@ -1444,10 +1462,8 @@ static int stat_below(const lower_t *l, const char *p, struct stat *st)
  * while calling a filesystem op, and nothing here is holding one either. It
  * cannot recurse back into stat().
  */
-static int vfs_stat(void *ctx, const char *path, struct stat *st)
+int espix_vfs_lstat(const char *p, struct stat *st)
 {
-    RESOLVE_OR_FAIL(path, -1);
-
     if (espix_synth_stat_path(p, st)) {
         return 0;
     }
@@ -1485,9 +1501,72 @@ static int vfs_stat(void *ctx, const char *path, struct stat *st)
     return 0;
 }
 
+const lower_t *espix_vfs_mount_of(const char *p)
+{
+    return mount_by_path(p);
+}
+
+static int vfs_stat(void *ctx, const char *path, struct stat *st)
+{
+    char buf[ESPIX_PATH_MAX];
+
+    /* Its own stat first: for a path that is there and is no link, all there is to do. */
+    if (resolve(path, buf, sizeof(buf), AS_IT_IS) == NULL) {
+        return -1;
+    }
+    if (espix_vfs_lstat(buf, st) == 0 && !S_ISLNK(st->st_mode)) {
+        return 0;
+    }
+    return (resolve(path, buf, sizeof(buf), FOLLOW) != NULL) ? espix_vfs_lstat(buf, st) : -1;
+}
+
+int espix_fs_lstat(const char *path, struct stat *st)
+{
+    RESOLVE_NAME_OR_FAIL(path, -1);
+    return espix_vfs_lstat(p, st);
+}
+
+ssize_t espix_fs_readlink(const char *path, char *buf, size_t len)
+{
+    RESOLVE_NAME_OR_FAIL(path, -1);
+    return espix_links_read(p, buf, len);
+}
+
+int espix_fs_real(const char *path, char *out, size_t len)
+{
+    return (resolve(path, out, len, FOLLOW) != NULL) ? 0 : -1;
+}
+
+int espix_fs_symlink(const char *target, const char *path)
+{
+    RESOLVE_NAME_OR_FAIL(path, -1);
+    CHANGES(p);
+
+    if (target[0] == '\0' || strlen(target) >= ESPIX_PATH_MAX) {
+        errno = (target[0] == '\0') ? ENOENT : ENAMETOOLONG;
+        return -1;
+    }
+    struct stat st;
+    if (espix_vfs_lstat(p, &st) == 0) {
+        errno = EEXIST;
+        return -1;
+    }
+    if (espix_synth_isdir(p) || espix_synth_under(p)) {
+        errno = EROFS;
+        return -1;
+    }
+    const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_MKDIR, 0);
+    if (err != 0) {
+        errno = err;
+        return -1;
+    }
+    const lower_t *const l = mount_by_path(p);
+    return espix_vfs_refuse_ro(l) ? -1 : espix_links_make(l, target, p);
+}
+
 static int vfs_unlink(void *ctx, const char *path)
 {
-    RESOLVE_OR_FAIL(path, -1);
+    RESOLVE_NAME_OR_FAIL(path, -1);
     CHANGES(p);
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
@@ -1524,8 +1603,8 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
 
     /* No errno of its own: resolve() has set the right one, and overwriting it
      * here would report a path outside the root as merely too long. */
-    if (resolve(src, abs_src, sizeof(abs_src)) == NULL ||
-        resolve(dst, abs_dst, sizeof(abs_dst)) == NULL) {
+    if (resolve(src, abs_src, sizeof(abs_src), FOLLOW_PARENT) == NULL ||
+        resolve(dst, abs_dst, sizeof(abs_dst), FOLLOW_PARENT) == NULL) {
         return -1;
     }
 
@@ -1738,7 +1817,7 @@ static int vfs_closedir(void *ctx, DIR *pdir)
 
 static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 {
-    RESOLVE_OR_FAIL(name, -1);
+    RESOLVE_NAME_OR_FAIL(name, -1);
     CHANGES(p);
 
     /*
@@ -1759,19 +1838,21 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
         /* A name that is taken says so first, as on Linux: mkdir -p relies on it. */
         const int why = (err != 0) ? err : errno;
         struct stat st;
-        errno = (vfs_stat(ctx, p, &st) == 0) ? EEXIST : why;
+        errno = (espix_vfs_lstat(p, &st) == 0) ? EEXIST : why;
         return -1;
     }
     if (NO_LOWER(l->dir->mkdir_p)) {
         return espix_vfs_nolower(l);
     }
-    if (bin_showing(l, p) != NULL) {
+    struct stat st;
+    if (espix_vfs_lstat(p, &st) == 0) {
         errno = EEXIST;
         return -1;
     }
 
     const int rc = LOWER(l->dir->mkdir_p(l->ctx, p, mode));
     if (rc == 0) {
+        espix_names_forget(p);
         espix_fs_claim(p, mode);
     }
     return rc;
@@ -1779,7 +1860,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
 
 static int vfs_rmdir(void *ctx, const char *name)
 {
-    RESOLVE_OR_FAIL(name, -1);
+    RESOLVE_NAME_OR_FAIL(name, -1);
     CHANGES(p);
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
@@ -1795,6 +1876,11 @@ static int vfs_rmdir(void *ctx, const char *name)
     }
     const lower_t *l = mount_by_path(p);
     if (espix_vfs_refuse_ro(l)) {
+        return -1;
+    }
+    struct stat st;
+    if (espix_vfs_lstat(p, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
         return -1;
     }
     return NO_LOWER(l->dir->rmdir_p) ? espix_vfs_nolower(l) : LOWER(l->dir->rmdir_p(l->ctx, p));
@@ -1882,9 +1968,9 @@ static int vfs_access(void *ctx, const char *path, int want)
     return ((want & W_OK) && !espix_synth_under(p) && espix_vfs_refuse_ro(mount_by_path(p))) ? -1 : 0;
 }
 
-static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
+static int set_time(const char *path, const struct utimbuf *times, follow_t how)
 {
-    RESOLVE_OR_FAIL(path, -1);
+    RESOLVE_AS(path, how, -1);
     CHANGES(p);
 
     /* The owner may set any time; "now" is for whoever may write, too. */
@@ -1920,6 +2006,16 @@ static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
     const int r = l->dir->utime_p(l->ctx, p, times);
     espix_mount_leave(l);
     return bin_kept(p, r);
+}
+
+static int vfs_utime(void *ctx, const char *path, const struct utimbuf *times)
+{
+    return set_time(path, times, FOLLOW);
+}
+
+int espix_fs_lutime(const char *path, const struct utimbuf *times)
+{
+    return set_time(path, times, FOLLOW_PARENT);
 }
 
 /* ------------------------------------------------------------------ */

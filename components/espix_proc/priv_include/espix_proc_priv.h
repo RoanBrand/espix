@@ -736,7 +736,7 @@ int   espix_abi_chdir(const char *path);
 char *espix_abi_getcwd(char *buf, size_t size);
 int   espix_abi_chmod(const char *path, mode_t mode);
 /* chown(2): -1 keeps an id. */
-int   espix_abi_chown(const char *path, uint32_t uid, uint32_t gid);
+int   espix_abi_chown(const char *path, uint32_t uid, uint32_t gid, bool follow);
 int   espix_abi_dup(int fd);
 int   espix_abi_kill(pid_t pid, int sig);
 pid_t espix_abi_getpid(void);

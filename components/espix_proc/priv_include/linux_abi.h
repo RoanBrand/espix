@@ -26,9 +26,11 @@
 #define LX_O_NONBLOCK  0x800
 #define LX_O_DSYNC     0x1000
 #define LX_O_DIRECTORY 0x10000
+#define LX_O_NOFOLLOW  0x20000
 #define LX_O_CLOEXEC   0x80000
 
 #define LX_AT_FDCWD      (-100)
+#define LX_AT_NOFOLLOW   0x100
 #define LX_AT_REMOVEDIR  0x200
 #define LX_AT_EMPTY_PATH 0x1000
 

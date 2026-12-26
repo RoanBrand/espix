@@ -17,11 +17,13 @@
 
 #define NAMES    256        /* one entry a slot; two paths that share one take turns */
 #define NAME_LEN 80         /* a longer path is not kept */
+#define LINK_LEN 48         /* nor a longer target */
 
 typedef struct {
     char        path[NAME_LEN];     /* "" while free */
     int         err;                /* 0, or ENOENT */
     struct stat st;
+    char        link[LINK_LEN];     /* a symbolic link's target, "" until it is read */
 } name_t;
 
 static name_t      *s_names;
@@ -74,10 +76,44 @@ void espix_names_put(const char *path, const struct stat *st, int err, uint32_t 
     portENTER_CRITICAL(&s_mux);
     if (s_gen == gen) {
         memcpy(n->path, path, len + 1);
-        n->err = err;
+        n->err     = err;
+        n->link[0] = '\0';
         if (err == 0) {
             n->st = *st;
         }
+    }
+    portEXIT_CRITICAL(&s_mux);
+}
+
+bool espix_names_link_get(const char *path, char *target, size_t len, uint32_t *gen)
+{
+    const size_t n = strlen(path);
+    bool hit = false;
+
+    *gen = __atomic_load_n(&s_gen, __ATOMIC_ACQUIRE);
+    if (s_names == NULL || n >= NAME_LEN) {
+        return false;
+    }
+    const name_t *const e = slot_of(path, n);
+    portENTER_CRITICAL(&s_mux);
+    if (strcmp(e->path, path) == 0 && e->link[0] != '\0') {
+        hit = strlcpy(target, e->link, len) < len;
+    }
+    portEXIT_CRITICAL(&s_mux);
+    return hit;
+}
+
+void espix_names_link_put(const char *path, const char *target, uint32_t gen)
+{
+    const size_t n = strlen(path);
+
+    if (s_names == NULL || n >= NAME_LEN || strlen(target) >= LINK_LEN) {
+        return;
+    }
+    name_t *const e = slot_of(path, n);
+    portENTER_CRITICAL(&s_mux);
+    if (s_gen == gen && strcmp(e->path, path) == 0) {
+        strlcpy(e->link, target, sizeof(e->link));
     }
     portEXIT_CRITICAL(&s_mux);
 }

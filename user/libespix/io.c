@@ -118,10 +118,9 @@ int stat(const char *path, struct stat *st)
     return fstatat(AT_FDCWD, path, st, 0);
 }
 
-/* No symlinks in espix; lstat is stat, and readlinkat answers /proc's exe links. */
 int lstat(const char *path, struct stat *st)
 {
-    return stat(path, st);
+    return fstatat(AT_FDCWD, path, st, AT_SYMLINK_NOFOLLOW);
 }
 
 ssize_t readlinkat(int dirfd, const char *path, char *buf, size_t len)
@@ -290,7 +289,11 @@ int utimes(const char *path, const struct timeval tv[2])
 
 int lutimes(const char *path, const struct timeval tv[2])
 {
-    return utimes(path, tv);
+    if (tv == NULL) {
+        return set_times(AT_FDCWD, path, NULL, AT_SYMLINK_NOFOLLOW);
+    }
+    const struct timespec ts[2] = { { tv[0].tv_sec, tv[0].tv_usec * 1000 }, { tv[1].tv_sec, tv[1].tv_usec * 1000 } };
+    return set_times(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW);
 }
 
 int fchmod(int fd, mode_t mode)
@@ -311,14 +314,17 @@ int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)
 int chown(const char *path, uid_t uid, gid_t gid)  { return fchownat(AT_FDCWD, path, uid, gid, 0); }
 int lchown(const char *path, uid_t uid, gid_t gid) { return fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW); }
 
-/* espix's filesystems hold no symbolic links, device nodes or FIFOs. */
+int symlinkat(const char *target, int dirfd, const char *path)
+{
+    return espix_ret(espix_sys3(ESPIX_SYS_SYMLINKAT, target, dirfd, path));
+}
+
 int symlink(const char *target, const char *path)
 {
-    (void)target;
-    (void)path;
-    errno = EPERM;
-    return -1;
+    return symlinkat(target, AT_FDCWD, path);
 }
+
+/* espix's filesystems hold no device nodes or FIFOs. */
 
 int mknod(const char *path, mode_t mode, dev_t dev)
 {

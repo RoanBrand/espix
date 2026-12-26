@@ -69,10 +69,11 @@ static uint32_t bits_out(uint32_t v, const pair_t *t, size_t n)
 
 _Static_assert(O_ACCMODE == LX_O_ACCMODE && O_WRONLY == 1 && O_RDWR == 2, "the access modes are Linux's");
 
-/* O_NOFOLLOW and O_DIRECT have nothing to do here, and are dropped. */
+/* O_DIRECT has nothing to do here, and is dropped. */
 static const pair_t s_open[] = {
     { LX_O_CREAT, O_CREAT }, { LX_O_EXCL, O_EXCL }, { LX_O_NOCTTY, O_NOCTTY }, { LX_O_TRUNC, O_TRUNC },
     { LX_O_APPEND, O_APPEND }, { LX_O_NONBLOCK, O_NONBLOCK }, { LX_O_DSYNC, O_SYNC },
+    { LX_O_NOFOLLOW, O_NOFOLLOW },
 };
 
 int lx_open_in(uint32_t flags)
@@ -109,6 +110,7 @@ uint8_t lx_dirent_type(uint8_t type)
     case DT_REG: return 8;
     case DT_DIR: return 4;
     case DT_CHR: return 2;
+    case DT_LNK: return 10;
     default:     return 0;
     }
 }

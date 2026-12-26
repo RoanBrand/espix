@@ -225,12 +225,8 @@ picolibc stays the kernel's libc.
   write that fails once on a device that stays, then `statvfs` for every
   filesystem. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
-- **Symbolic links**, on both. The VFS follows them as it resolves a path, 40 at
-  most, and not at all on a mount that has none, so other paths cost what they do
-  now. ext4 has them, and lwext4 the calls. On LittleFS a link is a small file
-  holding its target, inline in its directory's metadata, with `S_IFLNK` in the
-  mode attribute espix keeps already.
-- **Hard links on ext4** (`ext4_flink()`). LittleFS cannot have them: a file is
+- **Hard links on ext4** (`ext4_flink()`), with an open file known by its inode rather
+  than its path, or two names would give it two sizes. LittleFS cannot have them: a file is
   its directory entry, with no inode for two names to share.
 - **Named pipes**: `S_IFIFO` in the same attribute (`mknod` on ext4), the pipe
   itself on the one node an open file has.
@@ -292,8 +288,7 @@ picolibc stays the kernel's libc.
   coreutils, procps and bash.
 - **More of systemd's keys** ([SERVICES.md](SERVICES.md)): a filesystem view
   (`ProtectSystem=`, `ReadWritePaths=`, over Landlock), `OnCalendar=`,
-  `ExecReload=`, `Type=notify` once there are Unix sockets, and enabling by
-  symbolic links once there are those.
+  `ExecReload=`, and `Type=notify` once there are Unix sockets.
 - **A terminfo database, then ncurses as a system library** (`-lncurses`), so
   htop stops building its own.
 - **A password prompt**, then `sudo` re-asking and `su`.

@@ -26,6 +26,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "espix_fs.h"
 #include "espix_cmds_priv.h"
 #include "espix_proc.h"
 
@@ -561,6 +562,9 @@ static void find_walk(espix_session_t *s, const char *path, int depth, bool *err
 
     if (depth >= FIND_DEPTH_MAX) { return; }
 
+    struct stat own;
+    if (espix_fs_lstat(path, &own) == 0 && S_ISLNK(own.st_mode)) { return; }
+
     DIR *d = opendir(path);
     if (d == NULL) {
         /* Not a directory, which is the common case, or one that cannot be
@@ -621,6 +625,7 @@ static bool test_unary(const char *op, const char *arg)
 
     if (strcmp(op, "-e") == 0) { return stat(arg, &st) == 0; }
     if (strcmp(op, "-f") == 0) { return stat(arg, &st) == 0 && S_ISREG(st.st_mode); }
+    if (strcmp(op, "-L") == 0 || strcmp(op, "-h") == 0) { return espix_fs_lstat(arg, &st) == 0 && S_ISLNK(st.st_mode); }
     if (strcmp(op, "-d") == 0) { return stat(arg, &st) == 0 && S_ISDIR(st.st_mode); }
     if (strcmp(op, "-n") == 0) { return arg[0] != '\0'; }
     if (strcmp(op, "-z") == 0) { return arg[0] == '\0'; }
