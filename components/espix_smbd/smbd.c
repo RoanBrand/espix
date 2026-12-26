@@ -1782,6 +1782,8 @@ static int h_query_info(struct smb2_server *srvr, struct smb2_context *smb2,
         rep->output_buffer_length = sizeof(*fs);
         return 0;
     }
+    case SMB2_FILE_FULL_EA_INFORMATION:
+        return fail(smb2, SMB2_STATUS_NO_EAS_ON_FILE, "query_info extended attributes");
     case SMB2_FILE_STREAM_INFORMATION: {
         if (S_ISDIR(st.st_mode)) {
             return fail(smb2, SMB2_STATUS_INVALID_INFO_CLASS,
@@ -1912,6 +1914,10 @@ static int h_set_info(struct smb2_server *srvr, struct smb2_context *smb2,
         }
         o->delete_on_close = gone;
         return 0;
+    }
+
+    if (req->file_info_class == SMB2_FILE_FULL_EA_INFORMATION) {
+        return fail(smb2, SMB2_STATUS_EAS_NOT_SUPPORTED, "set_info extended attributes");
     }
 
     if (req->file_info_class == SMB2_FILE_RENAME_INFORMATION) {
