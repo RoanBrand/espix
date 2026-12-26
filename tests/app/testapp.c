@@ -3571,6 +3571,7 @@ static void usage(void)
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
            "  hardlinks <dir>     and files with more than one name\n"
            "  fifo <dir>          named pipes, in an empty directory (fifo.c)\n"
+           "  procfd <dir>        /proc/<pid>/fd, in an empty directory (procfd.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
            "  sync                locks between threads and between processes (sync.c)\n"
@@ -3605,6 +3606,7 @@ int mapped_peer(const char *file);
 int cmd_hardlinks(const char *self, const char *dir);
 int cmd_fifo(const char *self, const char *dir);      /* fifo.c */
 int fifo_peer(const char *path);
+int cmd_procfd(const char *self, const char *dir);    /* procfd.c */
 int cmd_links(const char *self, const char *dir);     /* links.c */
 int cmd_unixsock(const char *self, const char *dir);  /* unixsock.c */
 int cmd_unixpeer(const char *dir);
@@ -3693,6 +3695,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "fifo") == 0 && argc > 2) {
         return cmd_fifo(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "procfd") == 0 && argc > 2) {
+        return cmd_procfd(argv[0], argv[2]);
     }
     if (strcmp(cmd, "fifo-peer") == 0 && argc > 2) {
         return fifo_peer(argv[2]);

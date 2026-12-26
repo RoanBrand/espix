@@ -1440,6 +1440,23 @@ bool espix_fs_fd_path(int fd, char *out, size_t len)
     return fits;
 }
 
+bool espix_fs_fd_name(int fd, char *out, size_t len)
+{
+    const int   local = get_local_fd(get_vfs_for_fd(fd), fd);
+    const char *made  = espix_synth_fd(local) ? espix_synth_fd_name(local) : NULL;
+    if (made != NULL) {
+        return strlcpy(out, made, len) < len;
+    }
+    use_t u;
+    if (!use_begin(local, -1, &u)) {
+        return false;
+    }
+    const bool gone = u.n->unlinked;
+    const int  n    = snprintf(out, len, "%s%s", (gone && u.n->was != NULL) ? u.n->was : u.n->path, gone ? " (deleted)" : "");
+    use_end(&u);
+    return n < (int)len;
+}
+
 /* ------------------------------------------------------------------ */
 /* Directory and path operations                                       */
 /* ------------------------------------------------------------------ */

@@ -75,6 +75,7 @@ int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len);
 int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len);
 int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg);
 int     um_sock_close(espix_um_sock_t *s);
+uint32_t um_sock_no(void);              /* the next socket's number */
 /* A descriptor for s, or s closed. */
 int32_t um_sock_install(um_call_t *c, espix_um_sock_t *s, bool cloexec);
 /* readv() and writev() on a socket whose messages have to stay whole, or a Unix one; -ENOTSOCK for others. */

@@ -33,14 +33,13 @@ libespix's and the kernel's; nothing of BusyBox is patched.
 BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`, but not their
 `z_slow` groups), run one at a time on the boards with the desktop stopped:
 
-- **S31, ash**: 346 of 366 pass, with at least 31 KB of internal RAM free
+- **S31, ash**: 352 of 366 pass, with at least 31 KB of internal RAM free
   throughout.
 - **S3, hush**: 370 of 395 pass, with at least 38 KB free.
 
 Most failures share a few causes:
 
-- No `/proc/<pid>/fd` or `SigIgn` in `/proc/<pid>/status`, and no `mkfifo`
-  (KNOWN-ISSUES: Filesystem).
+- No `SigIgn` in `/proc/<pid>/status` (KNOWN-ISSUES: Filesystem).
 - Tests that need a `printf` or `memleak` program, which this configuration
   leaves out.
 - The configuration has no Unicode.

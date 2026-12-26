@@ -87,6 +87,7 @@ struct espix_pipe {
     sel_t            *selects;
     uint64_t          name;             /* the number of a named pipe's file, 0 without one */
     struct stat       st;
+    char              path[ESPIX_PATH_MAX];     /* it was first opened by */
     uint8_t           buf[PIPE_SIZE];
 };
 
@@ -385,6 +386,21 @@ int espix_pipe_dup(int fd)
     return fd_for(local);
 }
 
+void espix_pipe_name(int fd, char *out, size_t len)
+{
+    open_t o;
+    pipe_t *const p = pipe_ref(local_of(fd), &o);
+    out[0] = '\0';
+    if (p != NULL) {
+        if (p->path[0] != '\0') {
+            strlcpy(out, p->path, len);
+        } else {
+            snprintf(out, len, "pipe:[%u]", (unsigned)espix_fs_ino(&p->st));
+        }
+        pipe_unref(p);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Named pipes                                                         */
 /* ------------------------------------------------------------------ */
@@ -419,6 +435,7 @@ static int fifo_open(const char *path, int flags, int how)
     }
     p->name = name;
     p->st   = st;
+    strlcpy(p->path, path, sizeof(p->path));
     const int     acc  = flags & O_ACCMODE;
     const uint8_t ends = (acc == O_RDWR) ? (1u << RD) | (1u << WR) : (acc == O_WRONLY) ? 1u << WR : 1u << RD;
     const int     fd   = pipe_open(p, ends, how);

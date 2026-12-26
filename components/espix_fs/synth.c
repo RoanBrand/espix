@@ -209,6 +209,18 @@ const synth_node_t *espix_synth_link(const char *abs_path)
             return n;
         }
     }
+    /* A generated one, at the path or above it. */
+    char at[ESPIX_PATH_MAX];
+    if (tr == NULL || tr->dyn_lookup == NULL || strlcpy(at, abs_path, sizeof(at)) >= sizeof(at)) {
+        return NULL;
+    }
+    for (char *end = at + strlen(at); end != NULL && end > at + tr->prefix_len; end = strrchr(at, '/')) {
+        *end = '\0';
+        const synth_node_t *const n = tr->dyn_lookup(at);
+        if (n != NULL) {
+            return (n->kind == SYNTH_LINK) ? n : NULL;
+        }
+    }
     return NULL;
 }
 
@@ -311,6 +323,11 @@ int espix_synth_open(const void *handle, int flags)
     return -1;
 }
 
+size_t espix_synth_text(const synth_node_t *n, char *buf, size_t cap)
+{
+    return (n->gen_key != NULL) ? n->gen_key(buf, cap, n->key) : (n->gen != NULL) ? n->gen(buf, cap) : 0;
+}
+
 static synth_slot_t *slot_of(int fd)
 {
     const int i = fd - ESPIX_SYNTH_FD_BASE;
@@ -319,6 +336,12 @@ static synth_slot_t *slot_of(int fd)
         return NULL;
     }
     return &s_slots[i];
+}
+
+const char *espix_synth_fd_name(int fd)
+{
+    const synth_slot_t *const s = slot_of(fd);
+    return (s != NULL) ? s->node->path : NULL;
 }
 
 int espix_synth_ref(int fd)
@@ -371,9 +394,7 @@ static ssize_t read_at(const synth_node_t *n, void *dst, size_t size, off_t off)
 
     if (n->kind == SYNTH_TEXT) {
         char         buf[SYNTH_TEXT_MAX];
-        const size_t len = (n->gen_key != NULL) ? n->gen_key(buf, sizeof(buf), n->key)
-                         : (n->gen != NULL)     ? n->gen(buf, sizeof(buf))
-                                                : 0;
+        const size_t len = espix_synth_text(n, buf, sizeof(buf));
 
         if (off < 0 || off >= (off_t)len) {
             return 0;

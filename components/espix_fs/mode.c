@@ -415,6 +415,13 @@ int espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mod
         }
         st = &own;
     }
+    /* A process's folder in /proc: its stat() has who may look. */
+    if (espix_synth_under(abs_path) && espix_synth_isdir(abs_path)) {
+        *mode = st->st_mode & ESPIX_MODE_BITS;
+        *uid  = st->st_uid;
+        *gid  = st->st_gid;
+        return 0;
+    }
     (void)attr_effective(abs_path, st, &attr, &probe_err);
     *mode = espix_synth_mode(abs_path, &dev_mode) ? dev_mode
           : (mode_t)(attr.mode & ESPIX_MODE_BITS) | espix_fs_special(attr.mode);

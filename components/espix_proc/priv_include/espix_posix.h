@@ -41,6 +41,7 @@ typedef struct {
     bool     connecting;    /* a blocking connect a signal cut short, finished by the next */
     bool     connected;     /* once was, so lwIP's ENOTCONN means the peer has gone */
     int64_t  rcv_us, snd_us;    /* SO_RCVTIMEO, SO_SNDTIMEO; 0 waits for ever */
+    uint32_t no;                /* um_sock_no(): fstat()'s st_ino */
 } espix_um_sock_t;
 
 /* One of a process's descriptors: a number only it can name, behind which is a kernel object. */

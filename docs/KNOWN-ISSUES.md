@@ -305,7 +305,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   caller's own descriptor, as Linux's links do, but are not listed.
 - **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`
   too asks it to stop, and it ends at its next check.
-- **No `/proc/<pid>/fd`**, and a process's `status` has no signal masks.
+- **A process's `/proc` `status` has no signal masks.**
+- **Another process's pipe or socket cannot be opened through its `/proc/<pid>/fd`**: the
+  link says which it is, and leads nowhere. One's own can be.
 - **`/dev/uart` works but is not listed**: it is IDF's VFS, matched before
   espix's, with no `stat`. `chmod` and `chown` on a device are refused: its mode
   is in the table.

@@ -117,6 +117,9 @@ if dev_testapp_present; then
         espix_fail "openat() on a /proc descriptor reads the app's own stat" "got: $at"
     fi
     assert_contains "/proc/self/exe links to the program" "at: exe $APP" "$at"
+    dev_run "mkdir /tmp/procfd" >/dev/null 2>&1
+    assert_contains "/proc/<pid>/fd is as Linux's" "procfd: 14 of 14" "$(dev_run "$APP procfd /tmp/procfd")"
+    dev_run "rm -r /tmp/procfd" >/dev/null 2>&1
     assert_contains "realpath() resolves . and .. and checks it exists" "at: realpath /bin" "$at"
     case "$ESPIX_TARGET" in
         esp32s3) machine=xtensa ;;

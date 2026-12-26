@@ -570,6 +570,8 @@ int   espix_fs_msync(int fd, uint64_t off, size_t len);
 
 /* The name of the file behind fd now, whatever it was opened by. False with errno for anything else. */
 bool espix_fs_fd_path(int fd, char *out, size_t len);
+/* The same for a person to read, as Linux's /proc/<pid>/fd has it: a removed file by the name it had, " (deleted)" after it. */
+bool espix_fs_fd_name(int fd, char *out, size_t len);
 
 /*
  * dup(2) and dup2(2) for app descriptors.

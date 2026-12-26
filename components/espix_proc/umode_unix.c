@@ -130,7 +130,8 @@ static espix_um_sock_t *wrap(espix_unix_t *un, bool nonblock)
         espix_unix_close(un);
         return NULL;
     }
-    *s = (espix_um_sock_t){ .kfd = -1, .un = un, .refs = 1, .type = espix_unix_type(un), .nonblock = nonblock };
+    *s = (espix_um_sock_t){ .kfd = -1, .un = un, .refs = 1, .type = espix_unix_type(un), .nonblock = nonblock,
+                             .no = um_sock_no() };
     espix_unix_held_by(un, &s->refs);
     return s;
 }

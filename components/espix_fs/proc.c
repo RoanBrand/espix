@@ -11,6 +11,7 @@
  * disagree about what a figure means.
  */
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -820,15 +821,15 @@ static size_t pid_cmdline(char *buf, size_t cap, int32_t pid)
     return espix_proc_cmdline(pid, buf, cap);
 }
 
-/* The exe link's target as text; readlink() uses espix_proc_exe() directly. */
 static size_t pid_exe(char *buf, size_t cap, int32_t pid)
 {
-    size_t n = espix_proc_exe(pid, buf, cap > 1 ? cap - 1 : 0);
-    if (n > 0 && n + 1 < cap) {
-        buf[n++] = '\n';
-        buf[n]   = '\0';
-    }
-    return n;
+    return espix_proc_exe(pid, buf, cap);
+}
+
+/* What a descriptor is open on; the key is both numbers. */
+static size_t pid_fd(char *buf, size_t cap, int32_t key)
+{
+    return espix_proc_fd(key / ESPIX_OPEN_MAX, key % ESPIX_OPEN_MAX, buf, cap);
 }
 
 /*
@@ -871,13 +872,15 @@ static size_t tid_statm(char *buf, size_t cap, int32_t tid)
 }
 
 /*
- * A path below /proc, taken apart: /proc/<pid>[/status | /task[/<tid>[/status]]].
+ * A path below /proc, taken apart: /proc/<pid>[/status | /fd[/<n>] | /task[/<tid>[/status]]].
  * `what` is the part after the last number, "" for a directory itself.
  */
 typedef struct {
     espix_pid_t pid;
     espix_pid_t tid;            /* NONE above /task/<tid> */
     bool        task_dir;       /* /proc/<pid>/task */
+    bool        fd_dir;         /* /proc/<pid>/fd */
+    int         fd;             /* -1 but for /proc/<pid>/fd/<n> */
     const char *what;
 } proc_path_t;
 
@@ -896,7 +899,7 @@ static bool parse_num(const char **p, espix_pid_t *out)
 static bool parse(const char *abs_path, proc_path_t *pp)
 {
     const char *p = abs_path + 6;               /* past "/proc/" */
-    *pp = (proc_path_t){ .tid = ESPIX_PID_NONE, .what = "" };
+    *pp = (proc_path_t){ .tid = ESPIX_PID_NONE, .fd = -1, .what = "" };
 
     /* /proc/self: the reader's own process. */
     if (strncmp(p, "self", 4) == 0 && (p[4] == '\0' || p[4] == '/')) {
@@ -912,6 +915,12 @@ static bool parse(const char *abs_path, proc_path_t *pp)
         return true;
     }
     p++;
+    if (strncmp(p, "fd", 2) == 0 && (p[2] == '\0' || (p[2] == '/' && isdigit((unsigned char)p[3])))) {
+        char *end = NULL;
+        pp->fd     = (p[2] == '\0') ? -1 : (int)strtol(p + 3, &end, 10);
+        pp->fd_dir = p[2] == '\0';
+        return pp->fd_dir || (*end == '\0' && pp->fd < ESPIX_OPEN_MAX);
+    }
     if (strncmp(p, "task", 4) != 0 || (p[4] != '\0' && p[4] != '/')) {
         pp->what = p;
         return true;
@@ -1008,8 +1017,13 @@ static const synth_node_t *proc_dyn_lookup(const char *abs_path)
 {
     proc_path_t pp;
     espix_proc_info_t info;
-    if (!parse(abs_path, &pp) || pp.task_dir) {
+    if (!parse(abs_path, &pp) || pp.task_dir || pp.fd_dir) {
         return NULL;
+    }
+    if (pp.fd >= 0) {
+        char to[ESPIX_PATH_MAX];
+        return (espix_proc_fd(pp.pid, pp.fd, to, sizeof(to)) == 0) ? NULL
+               : pool_node(abs_path, SYNTH_LINK, S_IFLNK | 0700, pid_fd, pp.pid * ESPIX_OPEN_MAX + pp.fd);
     }
     for (int i = 0; i < PID_FILES; i++) {
         if (strcmp(pp.what, s_pid_files[i].name) != 0) {
@@ -1019,7 +1033,8 @@ static const synth_node_t *proc_dyn_lookup(const char *abs_path)
             return NULL;
         }
         const bool own = pp.tid != ESPIX_PID_NONE && pp.tid != pp.pid && s_pid_files[i].thread != NULL;
-        return pool_node(abs_path, SYNTH_TEXT, S_IFREG | 0444, own ? s_pid_files[i].thread : s_pid_files[i].process,
+        const bool link = s_pid_files[i].process == pid_exe;
+        return pool_node(abs_path, link ? SYNTH_LINK : SYNTH_TEXT, link ? S_IFLNK | 0777 : S_IFREG | 0444, own ? s_pid_files[i].thread : s_pid_files[i].process,
                          own ? pp.tid : pp.pid);
     }
     return NULL;
@@ -1028,7 +1043,7 @@ static const synth_node_t *proc_dyn_lookup(const char *abs_path)
 static bool proc_dyn_isdir(const char *abs_path)
 {
     proc_path_t pp;
-    if (!parse(abs_path, &pp) || pp.what[0] != '\0') {
+    if (!parse(abs_path, &pp) || pp.what[0] != '\0' || pp.fd >= 0) {
         return false;
     }
     if (pp.tid != ESPIX_PID_NONE) {
@@ -1075,11 +1090,23 @@ static const synth_node_t *proc_dyn_dir_at(const char *abs_path, int nth)
     if (!parse(abs_path, &pp)) {
         return NULL;
     }
+    if (pp.fd_dir) {
+        int fd = espix_proc_fd_next(pp.pid, 0);
+        for (; nth > 0 && fd >= 0; nth--) {
+            fd = espix_proc_fd_next(pp.pid, fd + 1);
+        }
+        char num[12];
+        snprintf(num, sizeof(num), "%d", fd);
+        return (fd >= 0) ? list_node(abs_path, num, SYNTH_LINK, S_IFLNK | 0700) : NULL;
+    }
     if (!pp.task_dir) {
         if (nth >= 0 && nth < PID_FILES) {
-            return list_node(abs_path, s_pid_files[nth].name, SYNTH_TEXT, S_IFREG | 0444);
+            const bool link = s_pid_files[nth].process == pid_exe;
+            return list_node(abs_path, s_pid_files[nth].name, link ? SYNTH_LINK : SYNTH_TEXT, link ? S_IFLNK | 0777 : S_IFREG | 0444);
         }
-        return (nth == PID_FILES && pp.tid == ESPIX_PID_NONE) ? list_node(abs_path, "task", SYNTH_DIR, S_IFDIR | 0555) : NULL;
+        nth -= PID_FILES;
+        return (pp.tid != ESPIX_PID_NONE || nth > 1) ? NULL
+               : list_node(abs_path, (nth == 0) ? "task" : "fd", SYNTH_DIR, S_IFDIR | ((nth == 0) ? 0555 : 0500));
     }
 
     espix_proc_info_t info;
@@ -1098,26 +1125,32 @@ static const synth_node_t *proc_dyn_dir_at(const char *abs_path, int nth)
 }
 
 /*
- * A process's directory is owned by the process, not by root. htop fills its
+ * What is a process's is owned by it, not by root. htop fills its
  * USER column by stat()ing /proc/<pid>, so this is the difference between a
  * truthful listing and every row saying root.
  */
 static bool proc_dyn_stat(const char *abs_path, struct stat *st)
 {
     proc_path_t pp;
-    if (!parse(abs_path, &pp) || pp.what[0] != '\0') {
+    espix_proc_info_t info;
+    if (!parse(abs_path, &pp) || !proc_info(pp.pid, &info)) {
         return false;
     }
-    espix_proc_info_t info;
-    if (!proc_info(pp.pid, &info)) {
-        return false;
+    if (pp.what[0] != '\0' || pp.fd >= 0) {
+        const synth_node_t *const n = proc_dyn_lookup(abs_path);
+        if (n != NULL) {
+            espix_synth_stat(n, st);
+            st->st_uid = info.uid;
+            st->st_gid = info.gid;
+        }
+        return n != NULL;
     }
     if (pp.tid != ESPIX_PID_NONE && !tid_of(pp.pid, pp.tid)) {
         return false;
     }
 
     memset(st, 0, sizeof(*st));
-    st->st_mode    = S_IFDIR | 0555;
+    st->st_mode    = S_IFDIR | (pp.fd_dir ? 0500 : 0555);
     st->st_nlink   = 2;
     st->st_blksize = 4096;
     st->st_uid     = info.uid;

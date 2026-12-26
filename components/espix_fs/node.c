@@ -388,7 +388,8 @@ static void node_free(node_t *n)
     espix_locks_drop(n, NULL);
     espix_pages_drop(n);
     free(n->path);
-    n->path = NULL;
+    free(n->was);
+    n->path = n->was = NULL;
     n->refs = 0;
     __atomic_store_n(&n->mount, 0, __ATOMIC_RELEASE);
 }
@@ -605,6 +606,10 @@ int espix_node_unlink(const lower_t *l, node_t *n)
         return -1;
     }
     n->unlinked = true;
+    n->was      = path_alloc(strlen(from) + 1);
+    if (n->was != NULL) {
+        strcpy(n->was, from);
+    }
     return 0;
 }
 
@@ -663,6 +668,8 @@ int espix_node_rename(const lower_t *l, const char *src, const char *dst)
         strlcpy(from, held->path, sizeof(from));
         if (node_move(l, from, dst) == 0) {
             held->unlinked = false;
+            free(held->was);
+            held->was = NULL;
         }
         errno = why;
     }

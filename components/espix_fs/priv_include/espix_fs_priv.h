@@ -340,6 +340,9 @@ bool        espix_synth_mode(const char *abs_path, mode_t *out);
 void        espix_synth_dir_stat(struct stat *st);
 
 DIR        *espix_synth_opendir(const char *abs_path);
+const char    *espix_synth_fd_name(int fd);
+/* What a generated file or link says now: its length. */
+size_t         espix_synth_text(const synth_node_t *n, char *buf, size_t cap);
 struct dirent *espix_synth_readdir(DIR *pdir);
 int         espix_synth_readdir_r(DIR *pdir, struct dirent *entry,
                                 struct dirent **out);

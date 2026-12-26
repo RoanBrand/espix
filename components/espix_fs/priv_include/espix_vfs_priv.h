@@ -78,6 +78,7 @@ typedef struct {
 typedef struct {
     char    *path;          /* as the namespace spells it; follows a rename */
     char    *moving;        /* the path it gets if the rename under way succeeds */
+    char    *was;           /* a removed one's last name, or NULL */
     off_t    size;
     off_t    pos;           /* where the open below stands, -1 when unknown */
     uint64_t ino;           /* 0 on a filesystem without inode numbers */

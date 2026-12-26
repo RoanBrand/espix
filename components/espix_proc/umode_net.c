@@ -54,6 +54,7 @@ static espix_um_sock_t *sock_new(int kfd, int type)
     s->kfd  = kfd;
     s->refs = 1;
     s->type = type;
+    s->no   = um_sock_no();
     return s;
 }
 

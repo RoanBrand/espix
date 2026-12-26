@@ -907,23 +907,6 @@ static int32_t um_sys_openat(um_call_t *c)
     return fd;
 }
 
-/* The process /proc/self/exe or /proc/<pid>/exe names, or ESPIX_PID_NONE for any other path. */
-static espix_pid_t proc_exe_pid(const char *path)
-{
-    if (strcmp(path, "/proc/self/exe") == 0) {
-        return espix_proc_self_pid();
-    }
-    if (strncmp(path, "/proc/", 6) == 0) {
-        char *end = NULL;
-        const long v = strtol(path + 6, &end, 10);
-        if (v > 0 && end != path + 6 && strcmp(end, "/exe") == 0) {
-            return (espix_pid_t)v;
-        }
-    }
-    return ESPIX_PID_NONE;
-}
-
-/* readlinkat(): a symbolic link, or /proc's exe, to the program a process runs. */
 static int32_t um_sys_readlinkat(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];
@@ -931,10 +914,8 @@ static int32_t um_sys_readlinkat(um_call_t *c)
     if (r < 0) {
         return r;
     }
-    const espix_pid_t pid = proc_exe_pid(path);
     char target[ESPIX_PATH_MAX];
-    const ssize_t len = (pid != ESPIX_PID_NONE) ? (ssize_t)espix_proc_exe(pid, target, sizeof(target))
-                                                : espix_fs_readlink(path, target, sizeof(target));
+    const ssize_t len = espix_fs_readlink(path, target, sizeof(target));
     if (len <= 0) {
         return (len < 0) ? -errno : -ENOENT;
     }
@@ -1000,6 +981,9 @@ static int32_t fd_stat(um_call_t *c, uint32_t fd, struct stat *st)
     st->st_mode = (e->kind == ESPIX_UM_FD_DIR)  ? (S_IFDIR | 0755)
                 : (e->kind == ESPIX_UM_FD_SOCK) ? (S_IFSOCK | 0777) : (S_IFCHR | 0620);
     st->st_nlink = 1;
+    if (e->kind == ESPIX_UM_FD_SOCK) {
+        espix_fs_set_ino(st, e->sock->no);
+    }
     return 0;
 }
 
@@ -1077,6 +1061,80 @@ static int32_t fd_path(um_call_t *c, uint32_t fd, char path[ESPIX_PATH_MAX])
         r = espix_fs_fd_path(kfd, path, ESPIX_PATH_MAX) ? 0 : -EINVAL;
     }
     return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* /proc/<pid>/fd                                                      */
+/* ------------------------------------------------------------------ */
+
+uint32_t um_sock_no(void)
+{
+    static uint32_t s_no;
+    return __atomic_add_fetch(&s_no, 1, __ATOMIC_RELAXED);
+}
+
+/* A process's table by its pid, with the process table's lock and its own held; NULL, and neither, without one. */
+static espix_um_proc_t *table_hold(espix_pid_t pid, espix_proc_slot_t **slot)
+{
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    *slot = espix_proc_find(pid);
+    espix_um_thread_t *const t = (*slot != NULL && !(*slot)->released) ? espix_posix_thread_of(*slot) : NULL;
+    /* Not for ever: a holder of the inner one may want the outer. */
+    if (t != NULL && xSemaphoreTake(t->proc->lock, pdMS_TO_TICKS(100))) {
+        return t->proc;
+    }
+    xSemaphoreGive(g_espix_proc_lock);
+    return NULL;
+}
+
+static void table_leave(espix_um_proc_t *p)
+{
+    xSemaphoreGive(p->lock);
+    xSemaphoreGive(g_espix_proc_lock);
+}
+
+int espix_proc_fd_next(espix_pid_t pid, int from)
+{
+    espix_proc_slot_t *slot;
+    espix_um_proc_t *const p = table_hold(pid, &slot);
+    int fd = from;
+    while (p != NULL && fd < ESPIX_UM_FDS && um_fd_get(p, (uint32_t)fd) == NULL) {
+        fd++;
+    }
+    if (p != NULL) {
+        table_leave(p);
+    }
+    return (p != NULL && fd < ESPIX_UM_FDS) ? fd : -1;
+}
+
+size_t espix_proc_fd(espix_pid_t pid, int fd, char *buf, size_t cap)
+{
+    espix_proc_slot_t *slot;
+    espix_um_proc_t *const p = table_hold(pid, &slot);
+    if (p == NULL) {
+        return 0;
+    }
+    int kfd = -1;
+    buf[0] = '\0';
+    const espix_um_fd_t *const e = um_fd_get(p, (uint32_t)fd);
+    if (e != NULL && e->kind == ESPIX_UM_FD_FILE) {
+        kfd = e->kfd;
+    } else if (e != NULL && e->kind == ESPIX_UM_FD_DIR) {
+        strlcpy(buf, e->dir_path, cap);
+    } else if (e != NULL && e->kind == ESPIX_UM_FD_SOCK) {
+        snprintf(buf, cap, "socket:[%u]", (unsigned)e->sock->no);
+    } else if (e != NULL) {
+        const espix_tty_t *const tty = um_fd_tty(slot, e);
+        strlcpy(buf, (tty != NULL && !espix_tty_is_pipe(tty)) ? "/dev/tty" : "pipe:[0]", cap);
+    }
+    table_leave(p);
+    /* Without the locks, which the filesystem's come before. Closed meanwhile, it has no name. */
+    if (kfd >= 0 && espix_pipe_is(kfd)) {
+        espix_pipe_name(kfd, buf, cap);
+    } else if (kfd >= 0 && !espix_fs_fd_name(kfd, buf, cap)) {
+        buf[0] = '\0';
+    }
+    return strlen(buf);
 }
 
 static int32_t um_sys_fchmod(um_call_t *c)
@@ -2027,14 +2085,9 @@ static int32_t um_sys_execve(um_call_t *c)
     if (r < 0) {
         return r;
     }
-    /* /proc/<pid>/exe is a link to the program, as on Linux: BusyBox runs its applets through it. */
-    const espix_pid_t exe = proc_exe_pid(path);
-    if (exe != ESPIX_PID_NONE) {
-        const size_t n = espix_proc_exe(exe, path, sizeof(path));
-        if (n == 0) {
-            return -ENOENT;
-        }
-        path[n] = '\0';
+    /* BusyBox runs its applets through /proc/self/exe: the process is the program's, not the link's. */
+    if (strncmp(path, "/proc/", 6) == 0 && espix_fs_real(path, path, sizeof(path)) != 0) {
+        return -errno;
     }
     char **argv = NULL, **envp = NULL;
     int argc = 0, envc = 0;

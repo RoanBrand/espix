@@ -462,6 +462,10 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
     }
     (void)espix_pthread_reap(slot, false);
 
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    slot->released = true;
+    xSemaphoreGive(g_espix_proc_lock);
+
     /*
      * First, whatever it left open. A process killed with files open never
      * runs its own close(), and the descriptors IDF allocated for them are a
@@ -675,7 +679,7 @@ size_t espix_proc_cmdline(espix_pid_t pid, char *buf, size_t cap)
     size_t n = 0;
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     const espix_proc_slot_t *const slot = espix_proc_find(pid);
-    if (slot != NULL && slot->app != NULL && slot->app->argv != NULL) {
+    if (slot != NULL && !slot->released && slot->app != NULL && slot->app->argv != NULL) {
         for (int i = 0; i < slot->app->argc && n < cap; i++) {
             const char *arg = slot->app->argv[i];
             if (arg == NULL) {
@@ -702,7 +706,7 @@ size_t espix_proc_exe(espix_pid_t pid, char *buf, size_t cap)
     size_t n = 0;
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     const espix_proc_slot_t *const slot = espix_proc_find(pid);
-    if (slot != NULL && slot->app != NULL) {
+    if (slot != NULL && !slot->released && slot->app != NULL) {
         n = strlen(slot->app->path);
         if (n >= cap) {
             n = cap - 1;

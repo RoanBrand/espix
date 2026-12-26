@@ -147,6 +147,10 @@ uint32_t espix_proc_generation(void);
  */
 size_t espix_proc_cmdline(espix_pid_t pid, char *buf, size_t cap);
 size_t espix_proc_exe(espix_pid_t pid, char *buf, size_t cap);
+/* What a process's descriptor is open on, as Linux's /proc/<pid>/fd has it: a path, pipe:[7] or socket:[7]. The length, or 0. */
+size_t espix_proc_fd(espix_pid_t pid, int fd, char *buf, size_t cap);
+/* Its first descriptor at or after `from`, or -1. */
+int    espix_proc_fd_next(espix_pid_t pid, int from);
 
 /* A kernel process's body. What it returns is the process's exit status. */
 typedef int (*espix_proc_fn_t)(void *arg);

@@ -96,7 +96,10 @@ static ssize_t target_of(const char *p, char *buf, size_t len)
     uint32_t gen;
     const synth_node_t *const dev = espix_synth_link(p);
     if (dev != NULL) {
-        return (ssize_t)dev->gen(buf, len);
+        const size_t n = espix_synth_text(dev, buf, len - 1);
+        buf[n] = '\0';
+        errno  = ENOENT;            /* a kernel process's exe */
+        return (n > 0) ? (ssize_t)n : -1;
     }
     if (espix_names_link_get(p, buf, len, &gen)) {
         return (ssize_t)strlen(buf);

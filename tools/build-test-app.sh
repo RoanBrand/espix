@@ -26,7 +26,7 @@ fi
 target="${target:-esp32s3}"
 
 mkdir -p "$stage_dir"
-set -- "$app/testapp.c" "$app/linuxabi.c" "$app/locks.c" "$app/mapped.c" "$app/links.c" "$app/fifo.c" "$app/unixsock.c" "$app/shm.c" "$app/sync.c"
+set -- "$app/testapp.c" "$app/linuxabi.c" "$app/locks.c" "$app/mapped.c" "$app/links.c" "$app/fifo.c" "$app/procfd.c" "$app/unixsock.c" "$app/shm.c" "$app/sync.c"
 
 # A POSIX app, as every app is: U-mode on the S31, libespix's syscalls without an MMU on the S3.
 "$root/tools/espix-cc" --target="$target" -Os -I"$root/components/espix_proc/include" -I"$root/components/espix_display/include" \

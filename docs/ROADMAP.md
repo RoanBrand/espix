@@ -115,8 +115,6 @@ unordered.
   Espressif's GCC has no `-mfdpic`; the Xtensa port's maintainer keeps a GCC and
   binutils that do, and a musl for it beside uClibc-ng's support. That build is
   for the `call0` ABI, so an app and the kernel would differ in theirs.
-- **`/proc/<pid>/fd`**: what a process has open, which `lsof`, `find` and shells
-  read.
 - **Landlock in place of `confine`.** Linux's own way for a process to give up
   all but some directories, for good and for its children, with paths unchanged:
   `landlock_create_ruleset()`, `landlock_add_rule()` and

@@ -390,6 +390,8 @@ typedef struct {
      * owns the slot and the task. Set at proc_task()'s done: and espix_proc_reap_self().
      */
     bool               exiting;
+    /* Its memory is being given back: for whoever looks at another's `app`, under the table's lock. */
+    bool               released;
 
     /* True from spawn until the program is loaded (espix_proc_loaded()): the loader holds filesystem
      * locks, so a kill marks the process and it leaves once the load is done, never deleted mid-load. */
@@ -832,6 +834,8 @@ bool      espix_pipe_is(int fd);
 short     espix_pipe_events(int fd);
 /* A second descriptor for the same open. */
 int       espix_pipe_dup(int fd);
+/* Its path, or pipe:[7]. */
+void      espix_pipe_name(int fd, char *out, size_t len);
 /* A named pipe's descriptor, where open() said ENXIO; and the wait of open(2) for somebody at its other end. */
 int       espix_fifo_open(const char *path, int flags);
 int       espix_fifo_wait(int fd);
