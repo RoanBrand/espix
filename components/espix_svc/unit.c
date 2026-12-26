@@ -3,8 +3,8 @@
  *
  * The kernel's own units are the texts below, shown read-only in
  * /lib/systemd/system. A file of the same name in /etc/systemd/system is used
- * instead. An enabled unit has an entry in multi-user.target.wants there: an
- * empty file, until the root filesystem has symbolic links.
+ * instead. An enabled unit has a link to it in multi-user.target.wants there; an
+ * empty file does as well.
  */
 
 #include <ctype.h>
@@ -578,7 +578,7 @@ bool unit_enabled(const char *name)
     char        path[sizeof(WANTS_DIR) + 1 + ESPIX_SVC_NAME_MAX];
     struct stat st;
     wants_path(path, sizeof(path), name);
-    if (stat(path, &st) == 0) {
+    if (espix_fs_lstat(path, &st) == 0) {
         return true;
     }
     /* No directory to say so: the defaults, or a root that cannot be written would have no sshd. */
@@ -605,7 +605,13 @@ esp_err_t unit_enable(const char *name, bool on)
     char path[sizeof(WANTS_DIR) + 1 + ESPIX_SVC_NAME_MAX];
     wants_path(path, sizeof(path), name);
     if (on) {
-        return write_file(path, "");
+        char        unit[sizeof(UNIT_LIB_DIR) + 1 + ESPIX_SVC_NAME_MAX];
+        struct stat st;
+        snprintf(unit, sizeof(unit), UNIT_ETC_DIR "/%s", name);
+        if (stat(unit, &st) != 0) {
+            snprintf(unit, sizeof(unit), UNIT_LIB_DIR "/%s", name);
+        }
+        return (espix_fs_symlink(unit, path) == 0 || errno == EEXIST) ? ESP_OK : ESP_FAIL;
     }
     return (unlink(path) == 0 || errno == ENOENT) ? ESP_OK : ESP_FAIL;
 }

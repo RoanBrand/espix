@@ -25,9 +25,9 @@ kernel log under its name (`dmesg`, or `systemctl status`).
 - `/etc/systemd/system` holds yours. A file there with the name of one of the
   kernel's is used instead of it, so copy one across to change it.
 - `/etc/systemd/system/multi-user.target.wants` has an entry for each unit that
-  starts at boot, which is all that `enable` and `disable` change. They are empty
-  files where Linux has symbolic links, as the root filesystem has none yet, and
-  every unit's is here, whichever target its `WantedBy=` names.
+  starts at boot, a symbolic link to it, which is all that `enable` and `disable`
+  change. Every unit's is here, whichever target its `WantedBy=` names. An empty file
+  there enables a unit too.
 
 A new system enables `sshd.service`, `smbd.service` and `autoupdate.timer`. `smbd`
 starts only once there is an `/etc/smbpasswd` or an `/etc/smb.conf`. An

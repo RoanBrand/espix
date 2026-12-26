@@ -326,7 +326,10 @@ static void open_clear(smbd_open_t *o)
         close(o->fd);
     }
     if (o->delete_on_close && o->path[0]) {
-        (void)(o->is_dir ? rmdir(o->path) : unlink(o->path));
+        /* A link to a folder is a folder to the client; what goes is the link. */
+        struct stat own;
+        const bool link = espix_fs_lstat(o->path, &own) == 0 && S_ISLNK(own.st_mode);
+        (void)((o->is_dir && !link) ? rmdir(o->path) : unlink(o->path));
     }
     if (o->pipe != NULL) {
         smbd_srvsvc_close(o->pipe);
@@ -450,6 +453,14 @@ static smbd_open_t *open_alloc(smbd_conn_t *c, smb2_file_id out_id)
 
 /* ------------------------------------------------------------------ paths */
 
+/* Links are followed here, not by the client, and not out of the share: Samba's `wide links = no`. */
+static bool in_share(const char *path)
+{
+    char real[ESPIX_PATH_MAX], root[ESPIX_PATH_MAX];
+    return espix_fs_real(path, real, sizeof(real)) != 0 || espix_fs_real(s_path, root, sizeof(root)) != 0 ||
+           espix_fs_within(real, root);
+}
+
 /*
  * Turn an SMB2 name (`dir\file`, "" for the share root) into a path under the
  * share. Absolute names and `..` are refused rather than clamped: a share must
@@ -488,7 +499,7 @@ static bool resolve_path(const char *name, char *out, size_t outlen)
         out[n++] = (*p == '\\') ? '/' : *p;
     }
     out[n] = 0;
-    return true;
+    return in_share(out);
 }
 
 static void win_time(const time_t t, struct smb2_timeval *out)
@@ -1432,7 +1443,8 @@ static int h_query_directory(struct smb2_server *srvr, struct smb2_context *smb2
         memcpy(path + plen + 1, entry, elen + 1);
 
         struct stat st;
-        if (stat(path, &st) != 0) {
+        if (espix_fs_lstat(path, &st) != 0 ||
+            (S_ISLNK(st.st_mode) && (!in_share(path) || stat(path, &st) != 0))) {
             /* Report the entry with unknown attributes rather than dropping it
              * from the listing: a name this VFS cannot stat is still a name
              * that is there, and skipping it shifts every later index. */

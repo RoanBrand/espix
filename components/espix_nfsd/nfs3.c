@@ -131,7 +131,7 @@ static int open_again(const char *path, int flags)
     struct stat st;
     int fd = open(path, flags);
     if (fd < 0 && errno == EACCES) {
-        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == s_who.uid) {
+        if (espix_fs_lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == s_who.uid) {
             espix_fs_act_as(NULL);
             fd = open(path, flags);
             espix_fs_act_as(&s_who);
@@ -445,7 +445,7 @@ static size_t proc_getattr(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (espix_fs_lstat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
         return w->len;
     }
@@ -486,10 +486,10 @@ static size_t proc_lookup(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (espix_fs_lstat(path, &st) != 0) {
         struct stat dst;
         xdrw_u32(w, nfserr(errno));
-        put_post_attr(w, stat(dir, &dst) == 0, exp, dir, &dst);
+        put_post_attr(w, espix_fs_lstat(dir, &dst) == 0, exp, dir, &dst);
         return w->len;
     }
 
@@ -505,7 +505,7 @@ static size_t proc_lookup(rpc_call_t *c, xdrw_t *w)
     put_post_attr(w, true, exp, path, &st);
 
     struct stat dst;
-    put_post_attr(w, stat(dir, &dst) == 0, exp, dir, &dst);
+    put_post_attr(w, espix_fs_lstat(dir, &dst) == 0, exp, dir, &dst);
     return w->len;
 }
 
@@ -529,7 +529,7 @@ static size_t proc_access(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (espix_fs_lstat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
         put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
@@ -574,17 +574,19 @@ static size_t proc_readlink(rpc_call_t *c, xdrw_t *w)
         return w->len;
     }
 
-    /* espix's VFS has no symlink, so a path that exists is not one -- which is
-     * INVAL, the answer a Linux server gives for readlink on anything else --
-     * and a path that is not there says so. */
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (espix_fs_lstat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
         put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
     }
-    xdrw_u32(w, NFS3ERR_INVAL);
+    char target[ESPIX_PATH_MAX];
+    const bool ok = espix_fs_readlink(path, target, sizeof(target)) >= 0;
+    xdrw_u32(w, ok ? NFS3_OK : nfserr(errno));
     put_post_attr(w, true, exp, path, &st);
+    if (ok) {
+        xdrw_string(w, target);
+    }
     return w->len;
 }
 
@@ -711,7 +713,7 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
 
     xdrw_u32(w, NFS3_OK);
     struct stat dst;
-    put_post_attr(w, stat(path, &dst) == 0, exp, path, &dst);
+    put_post_attr(w, espix_fs_lstat(path, &dst) == 0, exp, path, &dst);
     xdrw_u32(w, 0);                     /* cookie verifier */
     xdrw_u32(w, 0);
 
@@ -866,7 +868,7 @@ static size_t proc_fsstat(rpc_call_t *c, xdrw_t *w)
 
     struct stat st;
     xdrw_u32(w, NFS3_OK);
-    put_post_attr(w, stat(path, &st) == 0, exp, path, &st);
+    put_post_attr(w, espix_fs_lstat(path, &st) == 0, exp, path, &st);
     xdrw_u64(w, total);
     xdrw_u64(w, avail);
     xdrw_u64(w, avail);
@@ -936,7 +938,7 @@ static size_t proc_pathconf(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat st;
-    if (stat(path, &st) != 0) {
+    if (espix_fs_lstat(path, &st) != 0) {
         xdrw_u32(w, nfserr(errno));
         put_post_attr(w, false, exp, NULL, NULL);
         return w->len;
@@ -1048,7 +1050,7 @@ static void put_dir_wcc(xdrw_t *w, int exp, const char *dir,
                         bool have_before, const struct stat *before)
 {
     struct stat after;
-    const bool  have_after = (stat(dir, &after) == 0);
+    const bool  have_after = (espix_fs_lstat(dir, &after) == 0);
 
     put_wcc(w, exp, dir, have_before, before, have_after, &after);
 }
@@ -1205,7 +1207,7 @@ static int apply_sattr(const char *path, const sattr3_t *a)
          * leaving it to become "now", which is a change nobody requested. FAT
          * keeps no access time, so on a stick only the modification lands.
          */
-        if (stat(path, &st) == 0) {
+        if (espix_fs_lstat(path, &st) == 0) {
             ut.actime  = (a->atime_kind == 2) ? (time_t)a->atime_sec
                                               : st.st_atime;
             ut.modtime = (a->mtime_kind == 2) ? (time_t)a->mtime_sec
@@ -1259,7 +1261,7 @@ static size_t proc_setattr(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat before;
-    const bool  have_before = (stat(path, &before) == 0);
+    const bool  have_before = (espix_fs_lstat(path, &before) == 0);
 
     if (!may_write(exp)) {
         xdrw_u32(w, NFS3ERR_ROFS);
@@ -1287,7 +1289,7 @@ static size_t proc_setattr(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat after;
-    const bool  have_after = (stat(path, &after) == 0);
+    const bool  have_after = (espix_fs_lstat(path, &after) == 0);
 
     xdrw_u32(w, NFS3_OK);
     put_wcc(w, exp, path, true, &before, have_after, &after);
@@ -1435,7 +1437,7 @@ static size_t proc_create(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat dbefore;
-    const bool  have_dbefore = (stat(dir, &dbefore) == 0);
+    const bool  have_dbefore = (espix_fs_lstat(dir, &dbefore) == 0);
 
     /* UNCHECKED creates or truncates; GUARDED and EXCLUSIVE only create. */
     const int flags = O_WRONLY | O_CREAT |
@@ -1455,7 +1457,7 @@ static size_t proc_create(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat st;
-    const bool  have_st = (stat(path, &st) == 0);
+    const bool  have_st = (espix_fs_lstat(path, &st) == 0);
     uint8_t     cfh[FH_LEN];
     size_t      clen = 0;
     const bool  have_fh = fh_make(exp, path, cfh, &clen);
@@ -1471,16 +1473,17 @@ static size_t proc_create(rpc_call_t *c, xdrw_t *w)
     return w->len;
 }
 
-static size_t proc_mkdir(rpc_call_t *c, xdrw_t *w)
+/* MKDIR, and SYMLINK, whose arguments and answer differ only by the target. */
+static size_t proc_make(rpc_call_t *c, xdrw_t *w, bool link)
 {
     uint8_t  fh[64];
     size_t   fhlen = 0;
-    char     dir[PATH_CAP], name[256], path[PATH_CAP];
+    char     dir[PATH_CAP], name[256], path[PATH_CAP], target[2 * ESPIX_PATH_MAX];
     int      exp = 0;
     sattr3_t attr;
 
     if (!get_fh(c, fh, &fhlen) || !rpc_get_string(c, name, sizeof(name)) ||
-        !get_sattr(c, &attr)) {
+        !get_sattr(c, &attr) || (link && !rpc_get_string(c, target, sizeof(target)))) {
         xdrw_accept(w, RPC_GARBAGE_ARGS);
         return w->len;
     }
@@ -1503,20 +1506,20 @@ static size_t proc_mkdir(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat dbefore;
-    const bool  have_dbefore = (stat(dir, &dbefore) == 0);
+    const bool  have_dbefore = (espix_fs_lstat(dir, &dbefore) == 0);
 
-    if (mkdir(path, attr.set_mode ? (mode_t)attr.mode : 0755) != 0) {
+    if ((link ? espix_fs_symlink(target, path) : mkdir(path, attr.set_mode ? (mode_t)attr.mode : 0755)) != 0) {
         xdrw_u32(w, nfserr(errno));
         put_dir_wcc_fail(w, have_dbefore, &dbefore);
         return w->len;
     }
-    if (attr.set_uid || attr.set_gid || attr.atime_kind == 2 ||
-        attr.mtime_kind == 2) {
+    if (!link && (attr.set_uid || attr.set_gid || attr.atime_kind == 2 ||
+                  attr.mtime_kind == 2)) {
         (void)apply_sattr(path, &attr);
     }
 
     struct stat st;
-    const bool  have_st = (stat(path, &st) == 0);
+    const bool  have_st = (espix_fs_lstat(path, &st) == 0);
     uint8_t     cfh[FH_LEN];
     size_t      clen = 0;
     const bool  have_fh = fh_make(exp, path, cfh, &clen);
@@ -1582,7 +1585,7 @@ static size_t proc_remove(rpc_call_t *c, xdrw_t *w, bool is_dir)
     }
 
     struct stat dbefore;
-    const bool  have_dbefore = (stat(dir, &dbefore) == 0);
+    const bool  have_dbefore = (espix_fs_lstat(dir, &dbefore) == 0);
 
     /*
      * FatFs answers FR_DENIED for a directory that still has names in it, and
@@ -1648,8 +1651,8 @@ static size_t proc_rename(rpc_call_t *c, xdrw_t *w)
     }
 
     struct stat fbefore, tbefore;
-    const bool  have_f = (stat(fdir, &fbefore) == 0);
-    const bool  have_t = (stat(tdir, &tbefore) == 0);
+    const bool  have_f = (espix_fs_lstat(fdir, &fbefore) == 0);
+    const bool  have_t = (espix_fs_lstat(tdir, &tbefore) == 0);
 
     if (rename(fpath, tpath) != 0) {
         xdrw_u32(w, nfserr(errno));
@@ -1730,8 +1733,7 @@ static size_t proc_commit(rpc_call_t *c, xdrw_t *w)
 }
 
 /*
- * LINK, SYMLINK and MKNOD name things this filesystem has not got: FAT keeps no
- * hard links, and espix's VFS has no symlink to make. Each still answers in the
+ * LINK and MKNOD name things espix has not got. Each still answers in the
  * shape its own procedure defines, because the client decodes the arm its
  * status chose -- and a name that was to be created leaves its directory
  * unchanged, which is what the wcc says.
@@ -1818,9 +1820,9 @@ size_t nfs3_handle(const rpc_call_t *c, xdrw_t *w, uint8_t *io, size_t iocap)
     case 2:  return proc_setattr(&args, w);
     case 7:  return proc_write(&args, w);
     case 8:  return proc_create(&args, w);
-    case 9:  return proc_mkdir(&args, w);
-    case 10:                                    /* SYMLINK */
-    case 11: /* MKNOD */
+    case 9:  return proc_make(&args, w, false);
+    case 10: return proc_make(&args, w, true);
+    case 11:                                    /* MKNOD */
         return proc_notsupp(&args, w, false);
     case 12: return proc_remove(&args, w, false);
     case 13: return proc_remove(&args, w, true);

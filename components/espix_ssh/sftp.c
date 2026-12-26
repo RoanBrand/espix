@@ -49,6 +49,7 @@ enum {
     SSH_FXP_REMOVE   = 13,  SSH_FXP_MKDIR    = 14,
     SSH_FXP_RMDIR    = 15,  SSH_FXP_REALPATH = 16,
     SSH_FXP_STAT     = 17,  SSH_FXP_RENAME   = 18,
+    SSH_FXP_READLINK = 19,  SSH_FXP_SYMLINK  = 20,
     SSH_FXP_STATUS   = 101, SSH_FXP_HANDLE   = 102,
     SSH_FXP_DATA     = 103, SSH_FXP_NAME     = 104,
     SSH_FXP_ATTRS    = 105,
@@ -313,7 +314,7 @@ static void put_attrs(ssh_buf_t *b, const struct stat *st, mode_t mode)
      * which is why a file over 4 GiB reported a size of its low half. */
     ssh_put_u32(b, (uint32_t)((uint64_t)st->st_size >> 32));
     ssh_put_u32(b, (uint32_t)st->st_size);
-    ssh_put_u32(b, (S_ISDIR(st->st_mode) ? S_IFDIR : S_IFREG) |
+    ssh_put_u32(b, (S_ISDIR(st->st_mode) ? S_IFDIR : S_ISLNK(st->st_mode) ? S_IFLNK : S_IFREG) |
                    (mode & ESPIX_MODE_BITS));
 
     /* SFTP v3 times are 32-bit seconds; espix's time_t is 64-bit, so this is
@@ -370,6 +371,20 @@ static bool take_path(ssh_buf_t *in, char *out, size_t len)
 /* Requests                                                            */
 /* ------------------------------------------------------------------ */
 
+/* One path as a reply. */
+static esp_err_t send_name(sftp_t *s, uint32_t id, const char *name)
+{
+    ssh_buf_t b;
+    ssh_buf_init(&b, s->out, sizeof(s->out));
+    ssh_put_u8(&b, SSH_FXP_NAME);
+    ssh_put_u32(&b, id);
+    ssh_put_u32(&b, 1);             /* one name */
+    ssh_put_cstr(&b, name);
+    ssh_put_cstr(&b, name);         /* long name; clients accept the same */
+    ssh_put_u32(&b, 0);             /* no attributes */
+    return sftp_send(s, &b);
+}
+
 static esp_err_t do_realpath(sftp_t *s, uint32_t id, ssh_buf_t *in)
 {
     char given[ESPIX_PATH_MAX];
@@ -379,19 +394,44 @@ static esp_err_t do_realpath(sftp_t *s, uint32_t id, ssh_buf_t *in)
         !resolve(s, given, abs, sizeof(abs))) {
         return send_status(s, id, SSH_FX_FAILURE, "bad path");
     }
-
-    ssh_buf_t b;
-    ssh_buf_init(&b, s->out, sizeof(s->out));
-    ssh_put_u8(&b, SSH_FXP_NAME);
-    ssh_put_u32(&b, id);
-    ssh_put_u32(&b, 1);             /* one name */
-    ssh_put_cstr(&b, abs);
-    ssh_put_cstr(&b, abs);          /* long name; clients accept the same */
-    ssh_put_u32(&b, 0);             /* no attributes */
-    return sftp_send(s, &b);
+    (void)espix_fs_real(abs, abs, sizeof(abs));
+    return send_name(s, id, abs);
 }
 
-static esp_err_t do_stat(sftp_t *s, uint32_t id, ssh_buf_t *in)
+static esp_err_t do_readlink(sftp_t *s, uint32_t id, ssh_buf_t *in)
+{
+    char given[ESPIX_PATH_MAX];
+    char abs[ESPIX_PATH_MAX];
+    char target[ESPIX_PATH_MAX];
+
+    if (!take_path(in, given, sizeof(given)) ||
+        !resolve(s, given, abs, sizeof(abs))) {
+        return send_status(s, id, SSH_FX_FAILURE, "bad path");
+    }
+    if (espix_fs_readlink(abs, target, sizeof(target)) < 0) {
+        return send_status(s, id, status_for(errno), "not a link");
+    }
+    return send_name(s, id, target);
+}
+
+/* The target first and the link second, as OpenSSH sends them and every client followed. */
+static esp_err_t do_symlink(sftp_t *s, uint32_t id, ssh_buf_t *in)
+{
+    char target[ESPIX_PATH_MAX];
+    char given[ESPIX_PATH_MAX];
+    char abs[ESPIX_PATH_MAX];
+
+    if (!take_path(in, target, sizeof(target)) || !take_path(in, given, sizeof(given)) ||
+        !resolve(s, given, abs, sizeof(abs))) {
+        return send_status(s, id, SSH_FX_FAILURE, "bad path");
+    }
+    if (espix_fs_symlink(target, abs) != 0) {
+        return send_status(s, id, status_for(errno), "cannot make the link");
+    }
+    return send_status(s, id, SSH_FX_OK, "");
+}
+
+static esp_err_t do_stat(sftp_t *s, uint32_t id, ssh_buf_t *in, uint8_t type)
 {
     char given[ESPIX_PATH_MAX];
     char abs[ESPIX_PATH_MAX];
@@ -401,7 +441,7 @@ static esp_err_t do_stat(sftp_t *s, uint32_t id, ssh_buf_t *in)
         !resolve(s, given, abs, sizeof(abs))) {
         return send_status(s, id, SSH_FX_FAILURE, "bad path");
     }
-    if (stat(abs, &st) != 0) {
+    if ((type == SSH_FXP_LSTAT ? espix_fs_lstat(abs, &st) : stat(abs, &st)) != 0) {
         return send_status(s, id, SSH_FX_NO_SUCH_FILE, "no such file");
     }
 
@@ -552,7 +592,7 @@ static esp_err_t do_readdir(sftp_t *s, uint32_t id, ssh_buf_t *in)
     bool have_path = true;
 
     if (espix_fs_resolve(h->path, de->d_name, full, sizeof(full)) != ESP_OK ||
-        stat(full, &st) != 0) {
+        espix_fs_lstat(full, &st) != 0) {
         st.st_mode = (de->d_type == DT_DIR) ? S_IFDIR : S_IFREG;
         have_path  = false;
     }
@@ -983,7 +1023,7 @@ static esp_err_t dispatch(sftp_t *s, uint8_t *packet, size_t len)
     switch (type) {
     case SSH_FXP_REALPATH: return do_realpath(s, id, &in);
     case SSH_FXP_STAT:
-    case SSH_FXP_LSTAT:    return do_stat(s, id, &in);
+    case SSH_FXP_LSTAT:    return do_stat(s, id, &in, type);
     case SSH_FXP_FSTAT:    return do_fstat(s, id, &in);
     case SSH_FXP_OPEN:     return do_open(s, id, &in);
     case SSH_FXP_OPENDIR:  return do_opendir(s, id, &in);
@@ -991,6 +1031,8 @@ static esp_err_t dispatch(sftp_t *s, uint8_t *packet, size_t len)
     case SSH_FXP_READ:     return do_read(s, id, &in);
     case SSH_FXP_CLOSE:    return do_close(s, id, &in);
     case SSH_FXP_RENAME:   return do_rename(s, id, &in);
+    case SSH_FXP_READLINK: return do_readlink(s, id, &in);
+    case SSH_FXP_SYMLINK:  return do_symlink(s, id, &in);
     case SSH_FXP_REMOVE:
     case SSH_FXP_MKDIR:
     case SSH_FXP_RMDIR:    return do_path_op(s, id, &in, type);

@@ -200,8 +200,9 @@ Three things are worth knowing before trusting it with something:
   DATA_SYNC are flushed before the reply. An ordinary `cp`, `dd` or editor does
   commit, and a file written that way survives a reboot -- which is how it was
   checked, by writing 2 MiB, rebooting the board and reading it back.
-- **Hard links and symlinks are refused** with `NFS3ERR_NOTSUPP`, which is what
-  they are: this filesystem has not got them.
+- **Symbolic links are the client's to follow**: the server hands out a link's target
+  and never goes through one. Hard links are refused with `NFS3ERR_NOTSUPP`, as espix
+  has none.
 
 Measured, 4 MiB written over WiFi from a Linux client in a container on the same
 LAN: 10 seconds, about 410 KB/s, with the sha256 of the copy identical to the

@@ -69,8 +69,15 @@ if [ "$MODE" = "rw" ]; then
     exec 5> "$d/open"; echo one >&5; mv "$d/open" "$d/moved"; echo two >&5; exec 5>&-
     [ "$(cat "$d/moved" | tr '\n' ' ')" = "one two " ] && echo "  ok" || echo "  WRONG: $(cat "$d/moved")"
 
-    echo "--- links, which this filesystem has not got"
-    ln -s target "$d/sym" 2>&1 && echo "  symlink created (unexpected)" || echo "  symlink refused"
+    echo "--- symbolic links: refused on FAT, which has none"
+    if ln -s copy.bin "$d/sym" 2>&1; then
+        [ "$(readlink "$d/sym")" = copy.bin ] && cmp -s "$d/sym" "$d/copy.bin" && echo "  followed" || echo "  WRONG target"
+        ln -sfn /nowhere "$d/sym" && [ -L "$d/sym" ] && [ ! -e "$d/sym" ] && echo "  replaced, dangling" || echo "  WRONG replace"
+        mkdir "$d/real.d" && ln -s real.d "$d/dirlink" && echo in > "$d/dirlink/f" && [ "$(cat "$d/real.d/f")" = in ] &&
+            echo "  a folder's link leads into it" || echo "  WRONG folder link"
+        rm -r "$d/dirlink" "$d/sym" && [ -f "$d/real.d/f" ] && [ -f "$d/copy.bin" ] && echo "  removed, targets kept" || echo "  WRONG remove"
+        rm -r "$d/real.d"
+    fi
     ln "$d/copy.bin" "$d/hard" 2>&1 && echo "  hard link created (unexpected)" || echo "  hard link refused"
 
     echo "--- a directory with something in it is not removable"
