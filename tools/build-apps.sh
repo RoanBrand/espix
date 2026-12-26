@@ -247,13 +247,13 @@ for name in "${names[@]}"; do
     echo "build-apps: staged $name ($(wc -c < "$staged" | tr -d ' ') bytes)"
 done
 
-# An app that left apps/ leaves the rootfs too, or the test run tries to install it.
+# An app that left apps/, or is `manual` now, leaves the rootfs too, or the test run installs it.
 for stamp in "$stage_dir"/.espix-target-*; do
     [ -f "$stamp" ] || continue
     gone=${stamp##*/.espix-target-}
-    if [ ! -d "$apps_dir/$gone" ]; then
-        rm -f "$stage_dir/$gone" "$stamp"
-        echo "build-apps: $gone: no longer in apps/, unstaged"
+    if [ ! -d "$apps_dir/$gone" ] || [ -f "$apps_dir/$gone/manual" ]; then
+        rm -f "$stage_dir/$gone" "$stamp" "$entry_dir/$gone.desktop"
+        echo "build-apps: $gone: not an app of the rootfs, unstaged"
     fi
 done
 
