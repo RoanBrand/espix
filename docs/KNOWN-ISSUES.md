@@ -391,10 +391,10 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 - **`/dev/factory` does not exist on the 16 MB table**: `/dev/ota0` and
   `/dev/ota1` take its place, and `upgrade --slots` says which is running.
-- **There is not always room for two kernels.** With 8 MB of flash, or a full
-  rootfs, `upgrade` asks before it deletes the running kernel's copy in `/boot`, and
-  `flash-ota` deletes it and says so; a new kernel that does not start then needs a
-  serial flash. Compressed kernels would fit
+- **There is not always room for two kernels.** With a full rootfs, `upgrade` asks
+  before it deletes the running kernel's copy in `/boot`, and `flash-ota` deletes
+  it and says so; a new kernel that does not start then needs a serial flash.
+  Compressed kernels would fit
   ([ROADMAP](ROADMAP.md#packages-and-storage)).
 - **The update cache is root's to write**: `upgrade --check` as a user reports
   without recording; `sudo upgrade --check` records it.
@@ -405,6 +405,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## Untested
 
+- **Flash other than 16 MB**: releases need 16 MB, and the builds for 8 MB have
+  never run on a board.
 - **Power loss on the rootfs** since espix took the root VFS. Crash safety is
   `lfs.c`'s and unchanged, but no power-pull test has run.
 - **An NTP server from DHCP option 42**: only the `pool.ntp.org` fallback has run.

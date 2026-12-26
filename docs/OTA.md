@@ -26,7 +26,7 @@ Nothing in `/etc` or `/home` is changed. Open issues are in
   - [Integrity](#integrity)
   - [Programs, libraries and the loader](#programs-libraries-and-the-loader)
   - [Space in `/boot`](#space-in-boot)
-  - [One image for every flash size](#one-image-for-every-flash-size)
+  - [The partition table and the flash size](#the-partition-table-and-the-flash-size)
   - [The loader](#the-loader)
   - [Versions, and what counts as an update](#versions-and-what-counts-as-an-update)
 - [Releases](#releases)
@@ -316,13 +316,16 @@ This is where the loader design is weaker than A/B: two fixed slots always have
 room for an image, and a full rootfs does not. With 8 MB of flash there is no room
 for two kernels and the programs on either chip.
 
-### One image for every flash size
+### The partition table and the flash size
 
-The kernel is built for the largest supported flash, so the whole chip is
-addressable, and flashed with the smallest (8 MB) table, which is valid on any
-larger chip. On first boot the loader reads `esp_flash_get_physical_size()` (not
-`esp_flash_get_size()`, which an 8 MB configuration clamps), writes the matching
-table at 0x8000, checks it with `esp_partition_table_verify()`, reads it back
+An image is built for 16 MB of flash. IDF refuses to start one on a smaller chip
+("Detected size smaller than the size in the binary image header"), so 8 MB
+needs a build of its own (`boards/`), and releases are for 16 MB only.
+
+The table is written by the loader, which carries one per size. An image is
+flashed with the smallest (8 MB). On first boot the loader reads
+`esp_flash_get_physical_size()` (not `esp_flash_get_size()`, which the image's own
+size clamps), writes the matching table at 0x8000, checks it with `esp_partition_table_verify()`, reads it back
 and restarts. The tables differ only in `storage`'s size, and they are carried
 as byte arrays generated from the CSVs, so the loader needs no table format
 knowledge.

@@ -42,6 +42,10 @@ unordered.
   later; a checksum detects corruption, not who published.
   A release's files have such an index already (`tools/ota-files.py`), which
   `upgrade` reads.
+- **`upgrade` through `pkg`.** `upgrade` itself keeps the kernel, the loader, libc
+  and the libraries espix ships; programs become packages, and it asks `pkg` for
+  versions that match the new kernel's ABI, before it installs that kernel. A
+  program with none is named, and the user decides.
 - **`pkg`**: `search`, `install` (by name or URL), `remove`, `list`, `update`.
   Each download goes to a temporary file, is verified, then renamed into place;
   a shared library another package needs is never replaced or removed under it.
@@ -479,10 +483,11 @@ and permission chapters are still unpublished.
 - **Real IRAM for a loaded app**: a section slot for `.iram1.*` in the loader, a
   link that keeps it, and a budget, since internal RAM is the heap.
 - **A board with 4 MB of flash.** The S3's layout has everything but `storage`
-  in the first 4 MB. Missing: a table without `storage`, a kernel that mounts `/`
-  from an SD card or a USB disk ([above](#packages-and-storage)), and a loader that
-  reads a kernel from the card.
-- **Updating the bootloader.** IDF's `esp_ota` writes one, and the S31's ROM can
+  in the first 4 MB. Missing: an image built for 4 MB, a table without `storage`, a
+  kernel that mounts `/` from an SD card or a USB disk
+  ([above](#packages-and-storage)), and a loader that reads a kernel from the card.
+- **Updating Espressif's bootloader**, the one that starts our loader; the loader
+  is updated already. IDF's `esp_ota` writes one, and the S31's ROM can
   fall back to a second copy, whose place an eFuse names, while the first is
   replaced. The S3's cannot, so
   there a power cut in that moment needs a cable.

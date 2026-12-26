@@ -282,14 +282,14 @@ from the tracked `sdkconfig.defaults*`, so deleting them loses nothing.
 
 ### S3 Board variants
 
-The default targets an **N16R8** module and covers every flash size of that
-PSRAM: the image is built for 16MB but flashed with the 8MB table, and the
-loader writes the table for the chip it finds. Only PSRAM needs its own build,
-and only the default has been run on hardware. Tested only on N16R8, others probably don't work yet.
+The default, and the only one released, targets an **N16R8** module. An image
+needs at least the flash it was built for: IDF stops at boot on a smaller chip.
+Smaller modules need their own build, and none has been run on hardware yet.
 
 | File | Module | Flash | PSRAM |
 |---|---|---|---|
-| *(none — the default)* | N16R8, N8R8 | 8-16MB | 8MB octal |
+| *(none — the default)* | N16R8 | 16MB | 8MB octal |
+| [boards/esp32s3-n8r8.conf](boards/esp32s3-n8r8.conf) | N8R8 | 8MB | 8MB octal |
 | [boards/esp32s3-n8r2.conf](boards/esp32s3-n8r2.conf) | N8R2 | 8MB | 2MB quad |
 | [boards/esp32s3-n8.conf](boards/esp32s3-n8.conf) | N8 | 8MB | none |
 
@@ -302,8 +302,8 @@ make flash
 make flash-fs
 ```
 
-The S31 has no board file: one PSRAM mode, its size read at runtime, and the
-loader provisions the table for the flash, so one build covers every module.
+The S31 has no board file: one PSRAM mode, its size read at runtime. Its build,
+too, is for 16 MB of flash.
 
 A board with **no PSRAM** builds and falls back to internal RAM, but WiFi, lwIP,
 SSH and the app image then compete for ~343K instead of 8MB. Expect small apps
