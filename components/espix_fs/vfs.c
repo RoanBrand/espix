@@ -1514,7 +1514,10 @@ int espix_vfs_lstat(const char *p, struct stat *st)
     }
     if (espix_synth_under(p)) {
         /* A name in /dev that is not a node is not there -- never littlefs. */
-        errno = ENOENT;
+        char dir[ESPIX_PATH_MAX];
+        strlcpy(dir, p, sizeof(dir));
+        *strrchr(dir, '/') = '\0';
+        errno = (espix_synth_lookup(dir) != NULL) ? ENOTDIR : ENOENT;
         return -1;
     }
 

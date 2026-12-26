@@ -43,10 +43,9 @@ desktop stopped; a range runs a part, as an SSH command has its time limit:
 
 On the S31:
 
-- **musl**: 113 of 138 pass. What fails is mostly the kernel's: SysV IPC, record locks
-  (`fcntl`), robust and priority-inheriting mutexes, resource limits, queued
-  real-time signals, hard links and `/dev/shm` for `sem_open` and `shm_open`, a
-  file's exact times. `strptime`, `strtold`, `wordexp` and two of the `regex` ones
-  are musl's own.
-- **picolibc**: 119 build and 80 of them pass. It has no UTF-8 in this build, no
+- **musl**: 116 of 138 pass. What fails is mostly the kernel's: SysV IPC,
+  priority-inheriting mutexes, resource limits, hard links, which its `sem_open`
+  needs, a removed file's exact times and a count of a filesystem's files.
+  `strptime`, `strtold`, `wordexp` and two of the `regex` ones are musl's own.
+- **picolibc**: 126 build and 85 of them pass. It has no UTF-8 in this build, no
   `pthread_cancel`, and rounds the smallest numbers to zero.
