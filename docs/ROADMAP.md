@@ -282,8 +282,8 @@ picolibc stays the kernel's libc.
   tables (`mount`, `lsblk`, `lsusb`, `ip`, `host`), accounts and `sudo`,
   `sha256sum` (the SHA hardware), `fetch`, `nano`, and everything that is espix's
   alone.
-- **Redirection and `VAR=x` with `&`**: open the target into the new process's
-  descriptors 0-2, as Linux does, so the process owns it.
+- **Programs in the shell's pipelines**, `&` after one, and `VAR=x` before a command
+  with `&`: the pipe's ends as a program's descriptors, as its redirected files are.
 - **Commands with Linux's options and output**: a sweep of every builtin against
   coreutils, procps and bash.
 - **More of systemd's keys** ([SERVICES.md](SERVICES.md)): a filesystem view

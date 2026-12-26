@@ -1228,6 +1228,7 @@ const char *espix_um_exec(espix_proc_slot_t *slot)
             p->lock    = lock;
             p->threads = 1;
             espix_um_fds_init(p);
+            espix_um_fds_redirect(p, app);
             t->proc = p;
             t->slot = slot;
             t->tid  = slot->info.pid;

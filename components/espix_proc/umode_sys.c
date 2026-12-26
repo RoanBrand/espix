@@ -101,6 +101,19 @@ static int32_t file_entry(int kfd, bool cloexec, espix_um_fd_t *e)
     return 0;
 }
 
+void espix_um_fds_redirect(espix_um_proc_t *p, espix_proc_app_t *app)
+{
+    for (int fd = 0; fd < 3; fd++) {
+        if (app->std_kfd[fd] != 0) {
+            (void)file_entry(app->std_kfd[fd] - 1, false, &p->fds[fd]);
+            app->std_kfd[fd] = 0;
+        }
+    }
+    if (app->err_to_out) {
+        p->fds[2].std = 1;
+    }
+}
+
 int um_fd_release(espix_um_fd_t *e)
 {
     int r = 0;

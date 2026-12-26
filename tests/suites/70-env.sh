@@ -289,8 +289,8 @@ assert_contains "and it shows as running" " run " \
 assert_contains "fg waits for a builtin job" "fg=0" \
     "$(dev_run 'sleep 1 & ; fg ; echo fg=$?')"
 
-assert_contains "a redirection with & is refused" "redirection with &" \
-    "$(dev_run 'cat /etc/hostname 2>&1 &' 2>&1)"
+assert_contains "a job may merge its streams" "$(dev_run 'cat /etc/hostname')" \
+    "$(dev_run 'cat /etc/hostname 2>&1 & ; sleep 1' 2>&1)"
 assert_contains "an assignment with & is refused" "assignments with &" \
     "$(dev_run 'FOO=bar cat /etc/hostname &' 2>&1)"
 

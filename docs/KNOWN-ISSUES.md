@@ -167,9 +167,6 @@ Defects the code allows, with nothing yet observed.
 
 ## Display
 
-- **A VNC viewer that dies without closing wedges the listener**: `vnc stop` and
-  `vnc start` fail with `ESP_FAIL` until a reboot. The listener should notice
-  the dead socket (a read of zero, a write error, or a heartbeat) and detach.
 - **The bottom row of a PPA-scaled surface is noise** (Doom's 320x200 on its
   320x240 canvas): the scale reads or writes past its last row.
 - **Doom cannot start twice in a row on the S3**: it sizes its zone as the
@@ -338,8 +335,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 ## Shell and console
 
 - **No globbing, scripts or control flow** ([POSIX.md](POSIX.md#shell)).
-- **A backgrounded command cannot redirect**: `cmd > f &` and `FOO=1 cmd &` are
-  refused, because the redirect belongs to the line and closes when it returns.
+- **`FOO=1 cmd &` is refused** for one of the shell's own commands; a program takes it.
 - **Kernel messages land on the console mid-typing**, as on Linux; the prompt is
   reissued underneath, and `dmesg -n` quiets the console.
 - **Appending past 4 GiB with `>>` is unverified**: the redirect writes through

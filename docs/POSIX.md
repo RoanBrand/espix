@@ -12,7 +12,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 |---|---|---|
 | Interactive shell over serial and SSH | **yes** | same dispatch, same output on both |
 | Line editing, history, TAB completion | **yes** | history follows the user, not the connection |
-| Output redirection `>` `>>` | **yes** | attached too: `>file`, `1>file` |
+| Output redirection `>` `>>` | **yes** | attached too: `>file`, `1>file`. A program has the file as its own descriptor, in the background too (`cmd > file &`) |
 | Error redirection `2>` `2>>` `2>&1` | **yes** | attached or separated (`2>file`); diagnostics are their own stream, and over SSH they arrive as `CHANNEL_EXTENDED_DATA`, so the client's `2>` separates them too |
 | Quoting and backslash escapes | **yes** | |
 | Exit status | **yes** | `exit 3` reaches an SSH client's `$?` |

@@ -153,6 +153,7 @@ espix_um_thread_t *espix_posix_self(void)
         state_free(x);
         return none;
     }
+    espix_um_fds_redirect(t->proc, slot->app);
     std_route(x, slot);
     return t;
 }

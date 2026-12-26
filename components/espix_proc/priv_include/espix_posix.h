@@ -138,6 +138,7 @@ void espix_um_close_fds(espix_proc_slot_t *slot);
 /* Its surfaces and audio streams, ended once its threads are gone (umode_gfx.c). */
 void espix_um_objs_release(espix_um_proc_t *p);
 void    espix_um_fds_init(espix_um_proc_t *p);
+void    espix_um_fds_redirect(espix_um_proc_t *p, espix_proc_app_t *app);   /* 0-2 as its command line has them */
 /* A fork's descriptors: each file its own kernel descriptor, sockets and pipes shared; 0 or -errno. */
 int32_t espix_um_fds_fork(espix_um_proc_t *from, espix_um_proc_t *to);
 /* Every descriptor of p closed; those marked close-on-exec. */

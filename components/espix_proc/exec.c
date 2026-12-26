@@ -356,14 +356,54 @@ static FILE *tty_stream(espix_tty_t *t, int fd)
     return f;
 }
 
-static FILE *redirected_stream(FILE *from)
+static void redirects_drop(int kfd[3])
 {
-    const int fd = espix_fs_dup_fd(fileno(from));
-    FILE *const f = (fd >= 0) ? fdopen(fd, "r") : NULL;
-    if (f == NULL && fd >= 0) {
-        close(fd);
+    for (int fd = 0; fd < 3; fd++) {
+        if (kfd[fd] != 0) {
+            close(kfd[fd] - 1);
+            kfd[fd] = 0;
+        }
     }
-    return f;
+}
+
+/*
+ * What a command line redirects, for the process to own: the shell closes its files as the line returns.
+ * A pipeline's end has no descriptor to share; the session's writes lead there while the stage runs.
+ */
+static bool redirects_take(const espix_session_t *s, int kfd[3])
+{
+    FILE *const from[3] = { s->redirect_in, s->redirect, s->err_to_out ? s->redirect : s->redirect_err };
+    for (int fd = 0; fd < 3; fd++) {
+        const int n = (from[fd] != NULL) ? espix_fs_dup_fd(fileno(from[fd])) : -1;
+        if (n >= 0) {
+            espix_fs_fd_disown(n);
+            kfd[fd] = n + 1;
+        } else if (from[fd] != NULL && errno != EBADF) {
+            redirects_drop(kfd);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The same for an app on IDF's libc, which has streams rather than a descriptor table. */
+static void redirects_to_streams(espix_proc_slot_t *slot)
+{
+    int *const kfd = slot->app->std_kfd;
+    for (int fd = 0; fd < 3; fd++) {
+        FILE *const f = (kfd[fd] != 0) ? fdopen(kfd[fd] - 1, (fd == 0) ? "r" : "w") : NULL;
+        if (f == NULL) {
+            continue;
+        }
+        kfd[fd] = 0;
+        if (slot->own_std[fd] != NULL) {
+            fclose(slot->own_std[fd]);
+        }
+        slot->std[fd] = slot->own_std[fd] = f;
+        if (fd == 0 && !slot->std_tty_ref) {
+            slot->std_tty = NULL;
+        }
+    }
 }
 
 /* fd's stream for a process that left its session: its terminal's, or /dev/null. */
@@ -609,23 +649,14 @@ static void proc_task(void *arg)
      * even when two of them landed in the same place: `done:` closes each one
      * it made, so one object behind two of them would be closed twice.
      *
-     * `>` and `2>` are honoured, and for a *foreground* process only -- but
-     * never by handing this task the shell's redirect FILE.
+     * What the line redirected to a file is not among them: those are
+     * descriptors of the process's own (redirects_take()), in its table from
+     * its start, or streams of an app's that has none.
      *
-     * That is not fastidiousness. It was written that way first, and for
-     * `app > f 2>&1` both stdout and stderr then pointed at one object owned
-     * by the shell, which the process's teardown and redirects_release() each
-     * closed -- the second close asserting on a lock the first had destroyed.
-     *
-     * So a foreground process gets funopen() streams of its own over
-     * espix_session_write(), which resolves the redirection per write. The
-     * shell's FILE is written *through* and never held, the two streams are
-     * always distinct objects, and `2>&1` needs no special case here because
-     * session_err() already implements it -- an app and a builtin cannot
-     * disagree about it.
-     *
-     * A backgrounded process outlives redirects_release(), so it must not
-     * consult the redirection at all: it keeps the transport's own streams.
+     * A foreground process's streams go through espix_session_write(), which
+     * leads a pipeline's stage to its pipe without the process holding the
+     * shell's FILE. A backgrounded one outlives the line, so it has the
+     * transport's own.
      *
      * All of it is gated on open_stream, which every transport with a terminal
      * has.
@@ -676,12 +707,10 @@ static void proc_task(void *arg)
             slot->std[2] = slot->own_std[2] = err;
         }
 
-        /* `prog < file`: the file the shell opened, by a descriptor of the process's own, and no terminal. */
-        FILE *const from = (slot->foreground && session->redirect_in != NULL) ? redirected_stream(session->redirect_in) : NULL;
-        FILE *const in = (from != NULL) ? from : session->open_stream(session, ESPIX_STREAM_IN);
+        FILE *const in = session->open_stream(session, ESPIX_STREAM_IN);
         if (in != NULL) {
             slot->std[0]   = slot->own_std[0] = in;
-            slot->std_tty  = (from != NULL) ? NULL : session->tty;
+            slot->std_tty  = session->tty;
         }
     }
 
@@ -834,6 +863,9 @@ umode:
         espix_eprintf(slot->info.session, "espix: %s: %s\n", slot->app->path, refused);
         goto done;
     }
+    if (slot->app->abi == 0) {
+        redirects_to_streams(slot);
+    }
     const bool wants_libc = memcmp(libc_id, k_no_libc, sizeof(libc_id)) != 0;
     espix_libc_app_init(slot);
 
@@ -958,6 +990,7 @@ done:
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     slot->exiting = true;
     xSemaphoreGive(g_espix_proc_lock);
+    redirects_drop(slot->app->std_kfd);     /* an image that never ran */
 
     /*
      * Close the session's streams here, while the session still exists.
@@ -1125,7 +1158,7 @@ static void spawn_abandon(espix_proc_slot_t *slot)
 }
 
 static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const char *root,
-                            bool foreground, espix_pid_t *out_pid)
+                            bool foreground, const int kfd[3], espix_pid_t *out_pid)
 {
     /*
      * Nothing starts once the system is leaving and its services have stopped.
@@ -1184,6 +1217,8 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
 
     strlcpy(slot->app->path, g->abs, sizeof(slot->app->path));
     slot->app->cmd = g->cmd;
+    memcpy(slot->app->std_kfd, kfd, sizeof(slot->app->std_kfd));
+    slot->app->err_to_out = session != NULL && session->err_to_out && kfd[2] == 0;
     strlcpy(slot->info.name, g->name, sizeof(slot->info.name));
     slot->info.pid        = espix_proc_next_pid();
 
@@ -1333,7 +1368,12 @@ esp_err_t espix_proc_spawn_elf(const char *abs_path, int argc, char **argv,
         return (r == -ENOENT) ? ESP_ERR_NOT_FOUND : (r == -EACCES) ? ESP_ERR_NOT_ALLOWED
              : (r == -ENOMEM) ? ESP_ERR_NO_MEM : ESP_ERR_NOT_SUPPORTED;
     }
-    const esp_err_t err = spawn_prog(g, session, root, foreground, out_pid);
+    int kfd[3] = { 0 };
+    const esp_err_t err = (session != NULL && !redirects_take(session, kfd))
+                              ? ESP_ERR_NO_MEM : spawn_prog(g, session, root, foreground, kfd, out_pid);
+    if (err != ESP_OK) {
+        redirects_drop(kfd);
+    }
     espix_prog_free(g);
     return err;
 }

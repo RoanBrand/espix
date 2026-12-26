@@ -123,17 +123,8 @@ static int run_program(espix_session_t *s, const char *abs, int argc,
     }
 
     if (background) {
-        espix_printf(s, "[%d] %s\n", (int)pid, abs);
-
-        const char *base = strrchr(abs, '/');
-        base = (base != NULL) ? base + 1 : abs;
-        if (!espix_shell_job_add(s, pid, base)) {
-            /* It is running either way; only the session's memory of it is
-             * lost, which is worth a line rather than a `jobs` that is quietly
-             * short. */
-            espix_eprintf(s, "espix: %d: no job slot; it runs untracked\n",
-                          (int)pid);
-        }
+        const char *const slash = strrchr(abs, '/');
+        espix_shell_job_started(s, pid, abs, (slash != NULL) ? slash + 1 : abs);
         return 0;
     }
 

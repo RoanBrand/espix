@@ -35,6 +35,19 @@ if dev_testapp_present; then
     assert_contains "nor one without a pty" "/dev/tty errno 6" "$(dev_once "/home/$ESPIX_USER/testapp tty")"
 fi
 
+# A job's redirects are its own, whatever the shell does next.
+out=$(dev_run "ls /etc > $T/job 2>&1 &")
+assert_contains "a command redirects with &, and its number is told" "] ls" "$out"
+sleep 1
+assert_contains "its output is in the file" "passwd" "$(dev_run "cat $T/job")"
+if dev_testapp_present; then
+    dev_run "/home/$ESPIX_USER/testapp tty > $T/bg 2>&1 &" >/dev/null
+    sleep 2
+    assert_contains "so does a program" "tty: isatty 1 0" "$(dev_run "cat $T/bg")"
+    dev_run "/home/$ESPIX_USER/testapp tty < /etc/hostname > $T/fg" >/dev/null
+    assert_contains "to which a file is not a terminal" "tty: isatty 0 0" "$(dev_run "cat $T/fg")"
+fi
+
 # ---------------------------------------------------------------------------
 # `2>` captures diagnostics and leaves output alone.
 # ---------------------------------------------------------------------------
@@ -148,12 +161,9 @@ if dev_testapp_present; then
     assert_not_contains "control: without 2>&1 they are separable again" \
         "this-is-stderr" "$(_ssh "$APP both" 2>/dev/null)"
 
-    # A backgrounded app is the case that cannot be redirected. Deliberate, and
-    # the reason is lifetime rather than oversight -- see KNOWN-ISSUES.
-    dev_run "$APP both > $T/app-bg &" >/dev/null
+    out=$(dev_run "$APP both > $T/app-bg &")
     sleep 2
-    assert_eq "a backgrounded app's output is not redirected (see KNOWN-ISSUES)" "" \
-        "$(dev_run "cat $T/app-bg")"
+    assert_eq "a backgrounded app's output is in its file" "this-is-stdout" "$(dev_run "cat $T/app-bg")"
 
     # ---------------------------------------------------------------------
     # Standard input.

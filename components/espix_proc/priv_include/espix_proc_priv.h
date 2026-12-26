@@ -177,6 +177,10 @@ typedef struct {
     const struct espix_cmd *cmd;
     bool exec_next;
 
+    /* What its command line redirected: descriptors of its own, + 1, until its table or its streams take them. */
+    int  std_kfd[3];
+    bool err_to_out;        /* and stderr is stdout's stream */
+
     /* What its task was made with, and set while a new task takes the process over (task_move()). */
     uint32_t   task_stack;
     BaseType_t task_core;

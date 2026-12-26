@@ -555,6 +555,9 @@ void espix_shell_set_exec_fallback(espix_exec_fallback_fn fn);
  */
 bool espix_shell_job_add(espix_session_t *s, espix_pid_t pid, const char *name);
 
+/* The same for a line's `&`, said on the terminal as `[pid] shown`. */
+void espix_shell_job_started(espix_session_t *s, espix_pid_t pid, const char *shown, const char *name);
+
 /* Forget the jobs that have ended, or one slot. */
 void espix_shell_jobs_prune(espix_session_t *s);
 void espix_shell_job_clear(espix_session_t *s, int slot);

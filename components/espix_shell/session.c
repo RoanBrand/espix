@@ -172,6 +172,7 @@ typedef struct {
     const char *out_name;   /* the target as typed, for a failed close */
     const char *err_name;
     const char *in_name;
+    bool  background;       /* a `&` after them */
 } redirects_t;
 
 /*
@@ -290,15 +291,9 @@ static int take_redirects(espix_session_t *s, int argc, char **argv,
 
         if (!to_out && !to_err && !to_in && !dup) {
             if (seen) {
-                /* The shell strips a trailing & after this, but a redirection
-                 * is a FILE that this call would close when the line returns,
-                 * so it cannot be lent to a job that outlives the line. Say so
-                 * rather than treating the & as a stray word. R-P2.8 keeps
-                 * redirection with & for later. */
                 if (strcmp(tok, "&") == 0 && i + 1 == argc) {
-                    espix_eprintf(s, "espix: redirection with & is not supported "
-                                     "yet\n");
-                    return -1;
+                    r->background = true;
+                    break;
                 }
                 espix_eprintf(s, "espix: %s: unexpected after a redirection\n",
                               tok);
@@ -391,7 +386,7 @@ static void redirects_apply(espix_session_t *s, const redirects_t *r)
 
 /* And take them away again, closing what was opened. Always paired with
  * redirects_apply(), including on the paths that never ran a command. */
-static void redirects_release(espix_session_t *s, redirects_t *r)
+static void redirects_undo(espix_session_t *s, const redirects_t *r)
 {
     if (s != NULL) {
         /* Only what this line set: a stage's inherited ends are its caller's
@@ -401,6 +396,11 @@ static void redirects_release(espix_session_t *s, redirects_t *r)
         if (r->in  != NULL) { s->redirect_in  = NULL; }
         s->err_to_out = false;
     }
+}
+
+static void redirects_release(espix_session_t *s, redirects_t *r)
+{
+    redirects_undo(s, r);
     if (r->in != NULL) {
         fclose(r->in);
         r->in = NULL;
@@ -572,6 +572,7 @@ typedef struct {
     int                argc;
     char             **argv;
     bool               owned;   /* a job's, in one allocation; freed at the end */
+    redirects_t        redir;   /* a job's */
 } cmd_proc_t;
 
 static int cmd_proc(void *arg)
@@ -583,6 +584,7 @@ static int cmd_proc(void *arg)
     espix_shell_set_current(NULL);
 
     if (c->owned) {
+        redirects_release(c->s, &c->redir);
         free(c);
     }
     return status;
@@ -652,6 +654,22 @@ bool espix_shell_job_add(espix_session_t *s, espix_pid_t pid, const char *name)
     return false;
 }
 
+void espix_shell_job_started(espix_session_t *s, espix_pid_t pid, const char *shown, const char *name)
+{
+    FILE *const out = s->redirect, *const err = s->redirect_err;
+    const bool  both = s->err_to_out;
+
+    s->redirect = s->redirect_err = NULL;       /* the shell's words, not the job's */
+    s->err_to_out = false;
+    espix_printf(s, "[%d] %s\n", (int)pid, shown);
+    if (!espix_shell_job_add(s, pid, name)) {
+        espix_eprintf(s, "espix: %d: no job slot; it runs untracked\n", (int)pid);
+    }
+    s->redirect     = out;
+    s->redirect_err = err;
+    s->err_to_out   = both;
+}
+
 void espix_shell_job_clear(espix_session_t *s, int slot)
 {
     if (s == NULL || slot < 0 || slot >= ESPIX_SESSION_JOBS) {
@@ -670,14 +688,19 @@ bool espix_shell_stopping(const espix_session_t *s)
  * A background builtin: a process with a heap copy of the session -- the shell
  * runs the next command meanwhile, so the printf buffer, the redirects and the
  * cwd have to belong to one of the two -- and of its argv, which points into
- * the shell scratch. Returns the status exec_one() reports.
+ * the shell scratch. The files its line opened become its own to close. Returns
+ * the status exec_one() reports.
  */
 static int start_background_job(espix_session_t *s, const espix_cmd_t *cmd,
-                                int argc, char **argv)
+                                int argc, char **argv, redirects_t *redir)
 {
     size_t bytes = 0;
     for (int i = 0; i < argc; i++) {
         bytes += strlen(argv[i]) + 1;
+    }
+    const char *const names[] = { redir->out_name, redir->err_name, redir->in_name };
+    for (int i = 0; i < 3; i++) {
+        bytes += (names[i] != NULL) ? strlen(names[i]) + 1 : 0;
     }
 
     /* cmd_proc_t, the session copy, the argv pointers, the strings. */
@@ -702,7 +725,14 @@ static int start_background_job(espix_session_t *s, const espix_cmd_t *cmd,
     av[argc] = NULL;
 
     *c = (cmd_proc_t){ .s = copy, .cmd = cmd, .argc = argc, .argv = av,
-                       .owned = true };
+                       .owned = true, .redir = *redir };
+    const char **const kept[] = { &c->redir.out_name, &c->redir.err_name, &c->redir.in_name };
+    for (int i = 0; i < 3; i++) {
+        if (names[i] != NULL) {
+            *kept[i] = strcpy(w, names[i]);
+            w += strlen(names[i]) + 1;
+        }
+    }
 
     espix_pid_t     pid = ESPIX_PID_NONE;
     const esp_err_t err = cmd_spawn(s, cmd, c, &pid, false);
@@ -713,11 +743,9 @@ static int start_background_job(espix_session_t *s, const espix_cmd_t *cmd,
         return 1;
     }
 
-    espix_printf(s, "[%d] %s\n", (int)pid, argv[0]);
-    if (!espix_shell_job_add(s, pid, argv[0])) {
-        espix_eprintf(s, "espix: %d: no job slot; it runs untracked\n",
-                      (int)pid);
-    }
+    redirects_undo(s, redir);
+    *redir = (redirects_t){ 0 };
+    espix_shell_job_started(s, pid, argv[0], argv[0]);
     return 0;
 }
 
@@ -919,7 +947,7 @@ static int exec_one(espix_session_t *s, const char *line)
      * things it applies to is a builtin (`confine`), not only a program.
      */
     const bool prev_background = s->background;
-    s->background = false;
+    s->background = redir.background;
     if (argc > 1 && strcmp(av[argc - 1], "&") == 0) {
         av[--argc] = NULL;
         s->background = true;
@@ -958,15 +986,13 @@ static int exec_one(espix_session_t *s, const char *line)
          * pid, so it backgrounds itself through the flag.
          *
          * A scoped assignment is undone when this function returns, so it
-         * cannot be lent to a job that outlives the line; take_redirects()
-         * refuses a redirection with & for the same reason. Both are recorded
-         * against R-P2.8.
+         * cannot be lent to a job that outlives the line.
          */
         if (assigned > 0) {
             espix_eprintf(s, "espix: assignments with & are not supported yet\n");
             status = 1;
         } else {
-            status = start_background_job(s, cmd, argc, av);
+            status = start_background_job(s, cmd, argc, av, &redir);
         }
     } else if (cmd->shell ||
                (!on_shell && (!cmd->internal_stack || s_proc == NULL))) {
