@@ -167,7 +167,7 @@ static void signals(void)
 
 static void sockets(void)
 {
-    want("a Unix socket is EAFNOSUPPORT", SYS(198, 1, 1, 0), -97);
+    want("a family there is not is EAFNOSUPPORT", SYS(198, 45, 1, 0), -97);
     want("setsockopt of a file is ENOTSOCK", SYS(208, 1, 1, 2, "\1\0\0\0", 4), -88);
     /* SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC */
     const int s = (int)SYS(198, 2, 1 | 0x800 | 0x80000, 0);
