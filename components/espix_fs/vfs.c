@@ -2446,6 +2446,16 @@ bool espix_fs_on_rootfs(const char *abs_path)
            mount_by_path(abs_path) == &s_mounts[0];
 }
 
+bool espix_vfs_mount_info_of(const char *abs_path, espix_fs_mount_t *out)
+{
+    const lower_t *const l = mount_by_path(abs_path);
+
+    portENTER_CRITICAL(&s_mount_lock);
+    *out = l->from;
+    portEXIT_CRITICAL(&s_mount_lock);
+    return out->path[0] != '\0';
+}
+
 bool espix_vfs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid)
 {
     const lower_t *l = mount_by_path(abs_path);

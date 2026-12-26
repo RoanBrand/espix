@@ -89,20 +89,11 @@ FILE *espix_fs_replace_open(const char *path, char *tmp, size_t tmp_len);
 esp_err_t espix_fs_replace_close(FILE *f, const char *tmp, const char *path);
 
 /*
- * The metadata of the entry the last readdir returned on a mounted volume.
- *
- * A caller that gets only a name from readdir() would need a stat to describe
- * it, and a stat on an exFAT volume scans the directory -- so a listing that
- * wanted attributes would pay a scan per entry. The walk already read them.
+ * What readdir() read of `de`, the entry it gave last in `dir`: its stat(), but for the number.
+ * False on a filesystem whose directories have only names. A stat() of each name would be a scan
+ * of the directory each, on exFAT.
  */
-typedef struct {
-    uint32_t size;
-    uint16_t date;      /* FatFs form: see the conversion in fat.c */
-    uint16_t time;
-    uint8_t  attr;
-} espix_fs_entry_info_t;
-
-bool espix_fs_last_entry(espix_fs_entry_info_t *out);
+bool espix_fs_entry_stat(const char *dir, const struct dirent *de, struct stat *st);
 
 esp_err_t espix_fs_stat_root(espix_fs_info_t *out);
 
@@ -453,19 +444,6 @@ mode_t espix_fs_mode(const char *abs_path, const struct stat *st);
  */
 void espix_fs_owner(const char *abs_path, const struct stat *st,
                     uint16_t *uid, uint16_t *gid);
-
-/*
- * The owner a mount that keeps no ownership of its own answers with: everything
- * a FAT volume holds belongs to whoever mounted it, so uid= and gid= are a
- * property of the mount and not of any name on it.
- *
- * False for a filesystem that stores its own ownership -- ext, and the rootfs
- * through the rule -- where the owner has to come from a stat. Unlike
- * espix_fs_owner() this never touches the filesystem: it is a lookup in the
- * mount table, so a caller listing a directory can ask once for the whole page
- * instead of once per entry.
- */
-bool espix_fs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid);
 
 /*
  * Set the owner of an existing path and persist it.

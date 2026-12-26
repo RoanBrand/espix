@@ -681,23 +681,6 @@ static size_t proc_read(rpc_call_t *c, xdrw_t *w, uint8_t *io, size_t iocap)
  * have already gone. That costs a re-read of the directory per page and needs
  * no seekdir, which the VFS may not have.
  */
-/* FatFs date/time to Unix seconds, the arithmetic IDF uses for stat. Without
- * it a listing would date every entry 1970. */
-static time_t fat_info_time(uint16_t date, uint16_t time)
-{
-    struct tm tm;
-
-    memset(&tm, 0, sizeof(tm));
-    tm.tm_mday = date & 0x1F;
-    tm.tm_mon  = ((date >> 5) & 0x0F) - 1;
-    tm.tm_year = ((date >> 9) & 0x7F) + 80;
-    tm.tm_sec  = (time & 0x1F) * 2;
-    tm.tm_min  = (time >> 5) & 0x3F;
-    tm.tm_hour = (time >> 11) & 0x1F;
-    tm.tm_isdst = -1;
-    return mktime(&tm);
-}
-
 static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
 {
     uint8_t  fh[64];
@@ -753,17 +736,6 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
     bool         wrote    = false;
     bool         eof      = true;
 
-    /*
-     * A mount that keeps no ownership of its own owns everything on it as the
-     * one who mounted it, and a worklist entry cannot report that per name.
-     * Asked once for the page it is a lookup in the mount table -- asking per
-     * entry would be the stat this walk exists to avoid. Zero for a filesystem
-     * that stores its own ownership, which is what the entries then report.
-     */
-    uint16_t ouid = 0;
-    uint16_t ogid = 0;
-    (void)espix_fs_mount_owner(path, &ouid, &ogid);
-
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
         seen++;
@@ -808,20 +780,8 @@ static size_t proc_readdir(rpc_call_t *c, xdrw_t *w, bool plus)
              * the client look every name up itself -- 500 lookups, 500 scans.
              * Supplying both is what makes a listing one walk and nothing else.
              */
-            espix_fs_entry_info_t ei;
-            struct stat st;
-            const bool  have = espix_fs_last_entry(&ei);
-
-            memset(&st, 0, sizeof(st));
-            if (have) {
-                st.st_mode  = (ei.attr & 0x10) ? (S_IFDIR | 0777)
-                                               : (S_IFREG | 0777);
-                st.st_size  = ei.size;
-                st.st_mtime = fat_info_time(ei.date, ei.time);
-                st.st_uid   = ouid;
-                st.st_gid   = ogid;
-            }
-            put_post_attr(w, have, exp, child, &st);
+            struct stat st = { 0 };
+            put_post_attr(w, espix_fs_entry_stat(path, de, &st), exp, child, &st);
 
             if (have_fh) {
                 xdrw_bool(w, true);

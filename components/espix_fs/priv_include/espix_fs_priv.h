@@ -217,6 +217,9 @@ const espix_fs_meta_ops_t *espix_vfs_meta_ops(const char *abs_path);
  */
 bool espix_vfs_mount_owner(const char *abs_path, uint16_t *uid, uint16_t *gid);
 
+/* The mount a path is on; false for the root. */
+bool espix_vfs_mount_info_of(const char *abs_path, espix_fs_mount_t *out);
+
 /* Changes to the root, or to the mount holding a path, answer EROFS. */
 void espix_vfs_root_set_read_only(bool read_only);
 /* The root with no filesystem below it: read-only, with no stored metadata. */

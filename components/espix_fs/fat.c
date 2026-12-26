@@ -170,18 +170,14 @@ static const char *fresult_name(FRESULT fr)
  * vfs_fat.c, and this is the only caller. See tools/patch-fatfs.py. */
 extern bool vfs_fat_last_entry_info(FILINFO *out);
 
-bool espix_fs_last_entry(espix_fs_entry_info_t *out)
+/* The arithmetic IDF uses for stat(). */
+static time_t fat_time(uint16_t date, uint16_t time)
 {
-    FILINFO fi;
-
-    if (out == NULL || !vfs_fat_last_entry_info(&fi)) {
-        return false;
-    }
-    out->size = fi.fsize;
-    out->date = fi.fdate;
-    out->time = fi.ftime;
-    out->attr = fi.fattrib;
-    return true;
+    struct tm tm = {
+        .tm_mday = date & 0x1f, .tm_mon = ((date >> 5) & 0x0f) - 1, .tm_year = (date >> 9) + 80,
+        .tm_sec = (time & 0x1f) * 2, .tm_min = (time >> 5) & 0x3f, .tm_hour = time >> 11, .tm_isdst = -1,
+    };
+    return mktime(&tm);
 }
 
 /* The owner and the mode of a file on a volume that has neither. */
@@ -190,6 +186,24 @@ static void fat_owner(const espix_fs_mount_t *m, struct stat *st)
     st->st_uid   = m->uid;
     st->st_gid   = m->gid;
     st->st_mode &= ~(mode_t)(S_ISDIR(st->st_mode) ? m->dmask : m->fmask);
+}
+
+bool espix_fs_entry_stat(const char *dir, const struct dirent *de, struct stat *st)
+{
+    FILINFO          fi;
+    espix_fs_mount_t m;
+
+    /* The one last read by anyone, so the name has to be the one asked about. */
+    if (!espix_vfs_mount_info_of(dir, &m) || slot_find(m.path) == NULL || !vfs_fat_last_entry_info(&fi) ||
+        strcmp(fi.fname, de->d_name) != 0) {
+        return false;
+    }
+    *st = (struct stat){
+        .st_mode = ((fi.fattrib & AM_DIR) ? S_IFDIR : S_IFREG) | 0777, .st_nlink = 1,
+        .st_size = (off_t)fi.fsize, .st_mtime = fat_time(fi.fdate, fi.ftime),
+    };
+    fat_owner(&m, st);
+    return true;
 }
 
 static int fat_open(void *ctx, const char *path, int flags, int mode)
