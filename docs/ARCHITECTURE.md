@@ -317,6 +317,10 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   task's life.
 - `xSemaphoreCreateMutex()` allocates, so a lazily created mutex is a static one
   created inside a critical section.
+- An atomic on a word in PSRAM is IDF's emulation on the S3, under a lock, but
+  `__atomic_store_n()` on it is still a plain store, which a change under way on the
+  other core undoes: give such a word its new value with an exchange
+  ([UPSTREAM.md](UPSTREAM.md)).
 - ROM entry points (`ets_*`) take no locks: `esp_core_dump_image_check()` resets
   the SHA peripheral under whoever is using it.
 - A command's stack use is part of its contract. Every SSH command runs on

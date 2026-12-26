@@ -353,6 +353,9 @@ assert_contains "a thread's output reaches the session" \
 assert_contains "four threads share a counter under a mutex" \
     "counter 20000 after 4 thread(s) x 5000" "$out"
 assert_contains "the main thread has an identity too" "the main thread is its own" "$out"
+out=$(dev_run "$APP atomics")
+assert_contains "atomics on two cores all count" "every change counts" "$out"
+assert_contains "and none loses another's store" "atomics: 0 stores lost" "$out"
 assert_contains "busy threads share the processor with it" "never kept waiting" "$(dev_run "$APP shared")"
 assert_eq "and leaving with pthread_exit, leaves the process to its threads" "still here after main
 rc=0" "$(dev_run "$APP mainexit; echo rc=\$?")"

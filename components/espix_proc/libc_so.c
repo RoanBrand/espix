@@ -172,6 +172,9 @@ extern _Complex double __muldc3(double, double, double, double);
 extern _Complex float  __mulsc3(float, float, float, float);
 #if CONFIG_IDF_TARGET_ARCH_XTENSA
 extern void __ieee754_sqrtf(void), __xtensa_libgcc_window_spill(void);
+/* By another name: the compiler lets its own only be called. */
+extern void swap_1(void) __asm__("__atomic_compare_exchange_1"), swap_2(void) __asm__("__atomic_compare_exchange_2"),
+            swap_4(void) __asm__("__atomic_compare_exchange_4"), swap_8(void) __asm__("__atomic_compare_exchange_8");
 #endif
 
 /* The loader's table holds global functions only; add a library's data and weak functions from its .dynsym. */
@@ -494,6 +497,11 @@ static const struct esp_elfsym s_libc_hooks[] = {
 #if CONFIG_IDF_TARGET_ARCH_XTENSA
     ESP_ELFSYM_EXPORT(__ieee754_sqrtf),
     ESP_ELFSYM_EXPORT(__xtensa_libgcc_window_spill),
+    /* IDF's, which hold in PSRAM too, where the chip's own do not. */
+    ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_1", swap_1),
+    ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_2", swap_2),
+    ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_4", swap_4),
+    ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_8", swap_8),
 #endif
     ESP_ELFSYM_END
 };

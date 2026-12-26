@@ -3401,6 +3401,66 @@ static int cmd_churn(const char *path)
     }
 }
 
+/* Two threads change one word at once in every way there is; what one does the other must not undo. */
+#define ATOMIC_TURNS 50000
+static uint32_t s_word, s_other;
+static uint8_t  s_byte;
+static uint64_t s_wide;
+static int      s_taken, s_under, s_lost;
+
+static void *atomics_thread(void *arg)
+{
+    const bool first = arg == NULL;
+    for (int i = 0; i < ATOMIC_TURNS; i++) {
+        __atomic_fetch_add(&s_word, 1, __ATOMIC_SEQ_CST);
+        __atomic_fetch_add(&s_wide, 0x100000001ull, __ATOMIC_SEQ_CST);
+        __atomic_fetch_xor(&s_byte, first ? 1 : 2, __ATOMIC_SEQ_CST);
+        __sync_fetch_and_add(&s_other, 3);
+        while (__atomic_test_and_set((char *)&s_taken, __ATOMIC_ACQUIRE)) {
+            sched_yield();
+        }
+        s_under++;
+        __atomic_clear((char *)&s_taken, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+/* One stores, and must find it so whatever the other adds meanwhile. */
+static void *atomics_store(void *arg)
+{
+    for (int i = 0; i < ATOMIC_TURNS; i++) {
+        if (arg != NULL) {
+            __atomic_fetch_add(&s_word, 1, __ATOMIC_SEQ_CST);
+        } else {
+            __atomic_store_n(&s_word, 0x1000000, __ATOMIC_SEQ_CST);
+            s_lost += __atomic_load_n(&s_word, __ATOMIC_SEQ_CST) < 0x1000000;
+            __atomic_store_n(&s_word, 0, __ATOMIC_SEQ_CST);
+        }
+    }
+    return NULL;
+}
+
+static int cmd_atomics(void)
+{
+    void *(*const parts[])(void *) = { atomics_thread, atomics_store };
+    for (int p = 0; p < 2; p++) {
+        pthread_t t[2];
+        for (int i = 0; i < 2; i++) {
+            pthread_create(&t[i], NULL, parts[p], (void *)(uintptr_t)i);
+        }
+        for (int i = 0; i < 2; i++) {
+            pthread_join(t[i], NULL);
+        }
+        if (p == 0) {
+            const int n = 2 * ATOMIC_TURNS;
+            printf("atomics: %s\n", (s_word == (uint32_t)n && s_wide == n * 0x100000001ull && s_byte == 0 && s_other == 3u * n && s_under == n)
+                                       ? "every change counts" : "some were lost");
+        }
+    }
+    printf("atomics: %d stores lost\n", s_lost);
+    return s_lost != 0;
+}
+
 static bool send_to(const char *path, const char *text)
 {
     struct sockaddr_un to = { .sun_family = AF_UNIX };
@@ -3511,6 +3571,7 @@ static void usage(void)
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
+           "  atomics             two threads' atomics on one word, against each other\n"
            "  devlog              lines of all kinds to /dev/log\n"
            "  notify <how>        a Type=notify service: up in a second (up, exit), by a child, or never\n"
            "  shared              the main thread beside two that only compute\n"
@@ -3591,6 +3652,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "unixsock") == 0 && argc > 2) {
         return cmd_unixsock(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "atomics") == 0) {
+        return cmd_atomics();
     }
     if (strcmp(cmd, "devlog") == 0) {
         return cmd_devlog();

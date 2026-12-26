@@ -657,6 +657,11 @@ on a task of its own, its `_exit` ends it, and either way the parent resumes at
 the `setjmp` with the child's pid. `mosquitto -d` fails with "Error in fork:
 Function not implemented", as on a Linux without an MMU.
 
+**Atomics are calls**: the chip's compare-and-swap does not hold against the other
+core in PSRAM, where an app's memory is, so `espix-cc` has the compiler call
+`atomic.c`, which is the kernel's compare-and-swap under a lock (1.4 µs) and
+everything else made of it.
+
 **Threads are IDF's pthreads** behind the ABI, with their errors and clocks made
 Linux's. **Signals are the same calls as in U-mode**, but a handler runs when the
 app calls in, which every syscall's return is, in place on the calling thread's

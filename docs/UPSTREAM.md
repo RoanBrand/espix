@@ -205,6 +205,20 @@ is the same trap. `chdir()` at least fails with ENOSYS.
 **espix:** `espix_fs_chmod()`. An app's `chmod` syscall reaches it
 (`abi_fs.c`), never libc's version.
 
+### An atomic store is lost to an emulated change (ESP32-S3)
+
+`CONFIG_STDATOMIC_S32C1I_SPIRAM_WORKAROUND` compiles with
+`-mdisable-hardware-atomics`, so read-modify-writes call `esp_libc`'s versions,
+which hold a spinlock for a word in PSRAM. The compiler still writes
+`__atomic_store_n()` and `__sync_lock_release()` as a plain `s32i`. One that lands
+between the read and the write of the other core's emulated change is overwritten.
+With one thread storing and another adding, 36,000 to 73,000 of 100,000 stores were
+lost, and a spinlock released by a store deadlocked within seconds.
+**espix:** an app is compiled with `-fno-inline-atomics` as well, and its stores are
+exchanges (`user/libespix/atomic.c`).
+**Upstream:** add `-fno-inline-atomics` beside the other option; `esp_libc` has the
+functions it calls.
+
 ### Signal vocabulary with no machinery, including one function that lies
 
 Under picolibc, IDF 6.1's default libc:

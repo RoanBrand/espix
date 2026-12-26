@@ -36,3 +36,6 @@ __fixunsdfsi __floatsidf __floatunsidf __floatdidf __floatundidf __ashldi3 __ash
 __ffsdi2 __muldc3 __mulsc3 __bswapsi2 __bswapdi2
 __addsf3 __subsf3 __mulsf3 __divsf3 __eqsf2 __nesf2 __ltsf2 __lesf2 __gtsf2 __gesf2 __unordsf2
 __fixsfsi __floatsisf __ieee754_sqrtf __xtensa_libgcc_window_spill
+
+# What libespix's atomics are made of (atomic.c).
+__atomic_compare_exchange_1 __atomic_compare_exchange_2 __atomic_compare_exchange_4 __atomic_compare_exchange_8
