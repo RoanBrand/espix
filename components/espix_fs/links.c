@@ -2,7 +2,7 @@
  * Symbolic links: followed as a path is resolved, made, and read.
  *
  * On the rootfs a link is a small file that holds its target, with S_IFLNK in the mode attribute espix
- * keeps there; ext and /run have links of their own, and FAT has none. Under /dev there is only /dev/shm.
+ * keeps there; ext and /run have links of their own, and FAT has none. Under /dev there are /dev/log and /dev/shm.
  *
  * No filesystem below follows a link itself, so a lookup through one fails. A path that is there and is
  * no link is therefore done after one look at it; only for others is the deepest part that does exist

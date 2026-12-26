@@ -135,7 +135,6 @@
 #define ESPIX_SYSCALLS_OWN(X) \
     X(GETADDRINFO,            getaddrinfo,             2048)  /* (node, service, hints, out, max): a count, -errno, or -ESPIX_EAI_* */ \
     X(GETIFADDRS,             getifaddrs,              2052)  /* (struct espix_ifaddr *, max): how many */ \
-    X(SYSLOG,                 syslog,                  2053)  /* (priority, ident or 0, message): to the kernel log */ \
     X(VFORK,                  vfork,                   2054)  /* (0 or a resume point): an app's without an MMU, around libespix's setjmp; with one, vfork is clone */ \
     X(GFX_OPEN,               gfx_open,                2055)  /* (full_w, full_h): the screen's handle; 0,0 keeps its size */ \
     X(GFX_WINDOW,             gfx_window,              2056)  /* (title or 0, w, h, flags): a handle, | ESPIX_SYS_GFX_WINDOWED for a window rather than the screen */ \

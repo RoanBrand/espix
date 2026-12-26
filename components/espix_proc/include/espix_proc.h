@@ -531,6 +531,14 @@ unsigned espix_proc_page_refs(void *page, size_t size);
 int  espix_proc_select_begin(uint64_t *got);
 void espix_proc_select_end(void);
 
+/*
+ * A datagram socket of the kernel's at `path`, whose folders are made. What a program sends to it is given to `sink`
+ * at once, on that program's task; `text` ends with a NUL that `len` does not count, and is sink's to change.
+ */
+struct espix_ucred;
+typedef void (*espix_proc_sink_t)(char *text, size_t len, const struct espix_ucred *who);
+esp_err_t espix_proc_serve_unix(const char *path, espix_proc_sink_t sink);
+
 /* espix_net's interface list, for a U-mode app's getifaddrs(): how many entries it wrote. */
 struct espix_ifaddr;
 typedef size_t (*espix_proc_ifaddrs_fn)(struct espix_ifaddr *out, size_t max);

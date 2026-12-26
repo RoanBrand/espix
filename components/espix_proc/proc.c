@@ -327,7 +327,9 @@ esp_err_t espix_proc_init(void)
     espix_tty_set_hooks(&tty_hooks);
     (void)espix_tty_init();
     (void)espix_pipe_init();
-    (void)espix_unix_init();
+    if (espix_unix_init() == ESP_OK) {
+        espix_syslog_init();
+    }
     espix_proc_abi_gfx_register();
     espix_proc_abi_audio_register();
     (void)espix_shutdown_add(ESPIX_SHUTDOWN_PROCESSES, proc_stop_all, "processes");

@@ -29,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -39,6 +40,7 @@
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/utsname.h>
 #include <sys/syscall.h>
@@ -3399,6 +3401,29 @@ static int cmd_churn(const char *path)
     }
 }
 
+static bool send_to(const char *path, const char *text)
+{
+    struct sockaddr_un to = { .sun_family = AF_UNIX };
+    strncpy(to.sun_path, path, sizeof(to.sun_path) - 1);
+    const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    const bool ok = fd >= 0 && sendto(fd, text, strlen(text), 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)strlen(text);
+    if (!ok) {
+        printf("%s: %s\n", path, errno_name(errno));
+    }
+    close(fd);
+    return ok;
+}
+
+/* What /dev/log makes of what is sent to it. */
+static int cmd_devlog(void)
+{
+    openlog("devlog", LOG_PID, LOG_DAEMON);
+    syslog(LOG_WARNING, "by syslog(), %d and %s", 42, "text");
+    closelog();
+    return !(send_to("/dev/log", "<27>Dec 26 10:20:30 stamped[7]: an error") && send_to("/dev/log", "bare text") &&
+             send_to("/dev/log", "<30>two: line one\nline two\n") && send_to("/dev/log", "") && send_to("/dev/log", "<"));
+}
+
 static void usage(void)
 {
     printf("usage: testapp <command> [args]\n"
@@ -3456,6 +3481,7 @@ static void usage(void)
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
+           "  devlog              lines of all kinds to /dev/log\n"
            "  shared              the main thread beside two that only compute\n"
            "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
@@ -3534,6 +3560,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "unixsock") == 0 && argc > 2) {
         return cmd_unixsock(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "devlog") == 0) {
+        return cmd_devlog();
     }
     if (strcmp(cmd, "shm") == 0) {
         return cmd_shm(argv[0]);

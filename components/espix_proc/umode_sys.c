@@ -1808,31 +1808,6 @@ static int32_t um_sys_capget(um_call_t *c)
     return (espix_um_copyout(c->p->as, c->a[1], data, words * sizeof(data[0])) < 0) ? -EFAULT : 0;
 }
 static int32_t um_sys_getsid(um_call_t *c)  { return um_kret(espix_abi_getsid((pid_t)c->a[0])); }
-/* A string from the app, cut to size rather than refused: a log line may be long. */
-static int32_t str_in_cut(um_call_t *c, uint32_t uva, char *buf, size_t size)
-{
-    const int r = espix_um_strin(c->p->as, buf, uva, size);
-    if (r == -ENAMETOOLONG) {
-        buf[size - 1] = '\0';
-        return 0;
-    }
-    return (r < 0) ? r : 0;
-}
-
-static int32_t um_sys_syslog(um_call_t *c)
-{
-    char tag[48], msg[ESPIX_KLOG_LINE_MAX + 1];
-    int32_t r = (c->a[1] != 0) ? str_in_cut(c, c->a[1], tag, sizeof(tag)) : 0;
-    if (r == 0) {
-        r = str_in_cut(c, c->a[2], msg, sizeof(msg));
-    }
-    if (r != 0) {
-        return r;
-    }
-    espix_syslog_put((int)c->a[0], c->a[1] ? tag : c->t->slot->info.name, msg);
-    return 0;
-}
-
 static int32_t um_sys_kill(um_call_t *c)    { return um_kret(espix_abi_kill((pid_t)c->a[0], (int)c->a[1])); }
 
 static int32_t um_sys_memfd_create(um_call_t *c)

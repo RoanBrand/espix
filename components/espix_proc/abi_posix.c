@@ -1,8 +1,10 @@
 /*
  * The kernel's half of an app's POSIX calls: espix_syscall(), which libespix calls
- * for every syscall on the S3 (a U-mode app traps instead), the kernel log a
- * syslog() line lands in, and the interface list getifaddrs() reads.
+ * for every syscall on the S3 (a U-mode app traps instead), /dev/log, which puts
+ * what syslog() sends there in the kernel log, and the interface list getifaddrs() reads.
  */
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
 
@@ -31,10 +33,42 @@ static espix_klog_level_t level_of(int priority)
     }
 }
 
-void espix_syslog_put(int priority, const char *tag, const char *msg)
+/* A message as every libc sends it: "<pri>Mmm dd hh:mm:ss tag[pid]: text", of which only the text is always there. */
+static void syslog_sink(char *text, size_t len, const struct espix_ucred *who)
 {
-    const size_t n = strcspn(msg, "\n");
-    espix_klog(level_of(priority), tag, "%.*s", (int)n, msg);
+    (void)len;
+    enum { STAMP = 16 };
+    char  tag[48 + ESPIX_PROC_NAME_MAX] = "";
+    char *p   = text;
+    int   pri = LOG_NOTICE;
+    if (*p == '<') {
+        pri = (int)strtol(p + 1, &p, 10);
+        p += *p == '>';
+    }
+    if (strlen(p) >= STAMP && p[3] == ' ' && p[6] == ' ' && p[9] == ':' && p[12] == ':' && p[STAMP - 1] == ' ') {
+        p += STAMP;
+    }
+    const size_t n = strcspn(p, ": \n");
+    if (p[n] == ':' && p[n + 1] == ' ') {
+        snprintf(tag, 48, "%.*s", (int)n, p);
+        p += n + 2;
+    }
+    if (tag[0] == '\0' || tag[0] == '[') {
+        char name[ESPIX_PROC_NAME_MAX] = "";
+        (void)espix_proc_name_of(who->pid, name, sizeof(name));
+        memmove(tag + strlen(name), tag, strlen(tag) + 1);
+        memcpy(tag, name, strlen(name));
+    }
+    for (char *line; (line = strsep(&p, "\n")) != NULL; ) {
+        if (*line != '\0') {
+            espix_klog(level_of(pri), tag, "%s", line);
+        }
+    }
+}
+
+void espix_syslog_init(void)
+{
+    (void)espix_proc_serve_unix("/run/systemd/journal/dev-log", syslog_sink);
 }
 
 /* The syscall a POSIX app makes, by number, called directly. */

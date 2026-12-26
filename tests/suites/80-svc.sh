@@ -229,6 +229,14 @@ assert_contains "StateDirectory= is named to it" "STATE_DIRECTORY=/var/lib/t-dyn
 assert_contains "and is its own to write" " $uid $uid 0 " "$(printf '%s\n' "$dyn" | grep mine | tr -s ' ')"
 dev_run "sudo rm -r /var/lib/t-dyn" >/dev/null 2>&1
 
+# /dev/log, which every libc's syslog() sends to.
+dev_run "$APP devlog" >/dev/null 2>&1
+log=$(dev_run dmesg | tr -d '\r')
+assert_contains "syslog() lands in the log, with its level and pid" "] W devlog[" "$log"
+assert_contains "a time stamp is left out" "] E stamped[7]: an error" "$log"
+assert_contains "a line without a name gets its sender's" "] I testapp: bare text" "$log"
+assert_contains "and each line is one" "] I two: line two" "$log"
+
 # --- what is left behind -------------------------------------------------------------------
 
 dev_run "sudo systemctl start t-family" >/dev/null 2>&1

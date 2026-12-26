@@ -167,13 +167,12 @@ one ABI on both chips, and it is Linux's: its generic call numbers (RISC-V's),
 structures and values, with espix's own calls only where they earn their place.
 picolibc stays the kernel's libc.
 
-- **espix's own calls (18)**, and where each goes. The screen, windows and sound
+- **espix's own calls (17)**, and where each goes. The screen, windows and sound
   (14) stay: Linux's way is a socket to a compositor or a sound server, and here
-  the processor draws and mixes, so a direct call costs least. `syslog` goes to
-  `/dev/log` once there are Unix sockets, `getifaddrs` to rtnetlink with the
-  network tools, and `getaddrinfo` into libc over `/etc/resolv.conf`, where a
-  signal can end a slow lookup. `vfork` stays the S3's: its apps call the kernel
-  on their own stack.
+  the processor draws and mixes, so a direct call costs least. `getifaddrs` goes
+  to rtnetlink with the network tools, and `getaddrinfo` into libc over
+  `/etc/resolv.conf`, where a signal can end a slow lookup. `vfork` stays the
+  S3's: its apps call the kernel on their own stack.
 - **A cheaper `poll()`** (S31: 0.3 ms a call, 0.9 beside a socket). IDF's
   `esp_vfs_select()` takes a lock for each descriptor number up to the highest
   asked about, and lwIP's are the last; espix's own wait would ask only the ones

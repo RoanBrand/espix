@@ -1,21 +1,24 @@
-/* syslog() into the kernel log (SYSLOG), and dlopen(), which fails: no loader runs inside an app. */
+/* syslog() to /dev/log, and dlopen(), which fails: no loader runs inside an app. */
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <syslog.h>
 #include <unistd.h>
 
 #include "sys.h"
 
 static const char *s_ident;
-static int         s_opt;
+static int         s_opt, s_facility = LOG_USER;
 static int         s_mask = LOG_UPTO(LOG_DEBUG);
 
 void openlog(const char *ident, int option, int facility)
 {
-    (void)facility;
-    s_ident = ident;
-    s_opt   = option;
+    s_ident    = ident;
+    s_opt      = option;
+    s_facility = (facility != 0) ? facility : s_facility;
 }
 
 void closelog(void)
@@ -35,20 +38,33 @@ int setlogmask(int mask)
 
 void vsyslog(int priority, const char *format, va_list ap)
 {
+    static const struct sockaddr_un to = { .sun_family = AF_UNIX, .sun_path = "/dev/log" };
     if (!(s_mask & LOG_MASK(LOG_PRI(priority)))) {
         return;
     }
-    char msg[121], tag[48];
-    vsnprintf(msg, sizeof(msg), format, ap);
-    const char *t = s_ident;
+    const int was = errno;
+    char msg[1024], pid[16] = "";
     if (s_opt & LOG_PID) {
-        snprintf(tag, sizeof(tag), "%s[%d]", s_ident ? s_ident : "", (int)getpid());
-        t = tag;
+        snprintf(pid, sizeof(pid), "[%d]", (int)getpid());
     }
+    int at = snprintf(msg, sizeof(msg), "<%d>", (priority & LOG_FACMASK) ? priority : priority | s_facility);
+    const int text = at;
+    if (s_ident != NULL || pid[0] != '\0') {
+        at += snprintf(msg + at, 64, "%.40s%s: ", (s_ident != NULL) ? s_ident : "", pid);
+    }
+    errno = was;                /* for %m */
+    at += vsnprintf(msg + at, sizeof(msg) - (size_t)at, format, ap);
+    at = (at < (int)sizeof(msg)) ? at : (int)sizeof(msg) - 1;
+
     if (s_opt & LOG_PERROR) {
-        fprintf(stderr, "%s%s%s\n", t ? t : "", t ? ": " : "", msg);
+        fprintf(stderr, "%s\n", msg + text);
     }
-    espix_sys3(ESPIX_SYS_SYSLOG, priority, t, msg);
+    const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd >= 0) {
+        (void)sendto(fd, msg, (size_t)at, 0, (const struct sockaddr *)&to, sizeof(to));
+        close(fd);
+    }
+    errno = was;
 }
 
 void syslog(int priority, const char *format, ...)

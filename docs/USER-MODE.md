@@ -493,7 +493,7 @@ own syscalls. The kernel's libc cannot be shared: its state (stdio, `errno`,
 - POSIX threads, on the kernel's threads and futexes;
 - signals: `sigaction`, masks, `alarm` and `setitimer`;
 - sockets, `poll` and `select` (over `poll`), name lookup, `getifaddrs`, the user
-  and group database, `getrandom`, and `syslog` into the kernel log;
+  and group database, `getrandom`, and `syslog` to `/dev/log`;
 - processes: `fork` (with `pthread_atfork` and libc's lock held across it),
   `vfork`, the `exec` family with a `PATH` search, `wait`, pipes, sessions and
   groups, `umask`, and weak `posix_spawn`, `system`, `popen` and `daemon`;

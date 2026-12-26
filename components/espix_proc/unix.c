@@ -7,12 +7,15 @@
  *
  * One lock covers every socket. It is held for a few pointers at a time: a message is filled in before it
  * is queued, and read out after it is taken.
+ *
+ * The kernel's own sockets have no reader and no queue: a message ends in a call (espix_proc_serve_unix()).
  */
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -26,6 +29,8 @@
 #include "espix_proc_priv.h"
 #include "espix_unix.h"
 #include "linux_abi.h"
+
+#define TAG "unix"
 
 #define QUEUE_MAX   (64u * 1024u)   /* bytes a socket holds unread, their records included; one message always fits */
 #define BACKLOG_MAX 4096u
@@ -63,6 +68,7 @@ struct espix_unix {
     uint32_t           queued, backlog;
     struct espix_ucred own, peers;
     espix_unix_wait_t *waits;
+    espix_proc_sink_t  sink;            /* the kernel's: whom a message goes to */
     struct espix_unix *next_all;
     const int         *holds;           /* espix_unix_held_by() */
     int                loaded;          /* holds that are loads in some queue */
@@ -610,9 +616,10 @@ int espix_unix_accept(espix_unix_t *u, espix_unix_t **out, bool block, int64_t d
 
 espix_unix_msg_t *espix_unix_msg_new(uint32_t len)
 {
-    espix_unix_msg_t *const m = mem(sizeof(*m) + len);
+    espix_unix_msg_t *const m = mem(sizeof(*m) + len + 1);
     if (m != NULL) {
         *m = (espix_unix_msg_t){ .refs = 1, .len = len, .who = caller() };
+        m->data[len] = '\0';
     }
     return m;
 }
@@ -642,11 +649,12 @@ typedef struct {
     espix_unix_t            *u;
     const espix_unix_name_t *to;
     espix_unix_msg_t        *m;
+    espix_proc_sink_t        sink;
 } send_t;
 
 static int32_t try_send(void *op, espix_unix_t **other)
 {
-    const send_t *const s = op;
+    send_t *const       s = op;
     espix_unix_t *const u = s->u;
     if (u->type == LX_SOCK_SEQPACKET && u->err != 0) {
         const int err = u->err;
@@ -677,6 +685,10 @@ static int32_t try_send(void *op, espix_unix_t **other)
     if (to->rd_shut) {
         return -EPIPE;
     }
+    if (to->sink != NULL) {
+        s->sink = to->sink;
+        return 0;
+    }
     if (to->head != NULL && to->used + weight(s->m) > QUEUE_MAX) {
         *other = to;
         return -EAGAIN;
@@ -703,7 +715,37 @@ int espix_unix_send(espix_unix_t *u, const espix_unix_name_t *to, espix_unix_msg
         return connected ? -EISCONN : -EOPNOTSUPP;
     }
     send_t s = { .u = u, .to = to, .m = m };
-    return until(u, try_send, &s, block, deadline);
+    const int r = until(u, try_send, &s, block, deadline);
+    if (r == 0 && s.sink != NULL) {
+        espix_proc_nokill_enter();
+        s.sink((char *)m->data, m->len, &m->who);
+        if (m->load != NULL) {
+            m->load->drop(m->load);
+        }
+        free(m);
+        espix_proc_nokill_leave();
+    }
+    return r;
+}
+
+esp_err_t espix_proc_serve_unix(const char *path, espix_proc_sink_t sink)
+{
+    espix_unix_name_t n = { .len = strlen(path) + 1 };
+    strlcpy(n.text, path, sizeof(n.text));
+    for (char *p = n.text; (p = strchr(p + 1, '/')) != NULL; *p = '/') {
+        *p = '\0';
+        (void)mkdir(n.text, 0755);
+    }
+    espix_unix_t *const u = espix_unix_new(SOCK_DGRAM);
+    int r = (u == NULL) ? -ENOMEM : (espix_fs_mksock(path, 0666, &n.id) != 0) ? -errno : 0;
+    if (r == 0) {
+        u->sink = sink;
+        r = espix_unix_bind_end(u, &n);
+    }
+    if (r != 0) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "%s: cannot be served: errno %d", path, -r);
+    }
+    return (r == 0) ? ESP_OK : ESP_FAIL;
 }
 
 typedef struct {

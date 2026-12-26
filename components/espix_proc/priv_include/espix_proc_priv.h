@@ -618,8 +618,8 @@ void espix_proc_abi_audio_register(void);
 
 /* Publish espix_syscall(), the S3's syscall entry for an app (abi_posix.c). */
 void espix_proc_abi_posix_register(void);
-/* One syslog() line into the kernel log under tag (abi_posix.c); a U-mode app's arrives by syscall. */
-void espix_syslog_put(int priority, const char *tag, const char *msg);
+/* /dev/log, into the kernel log (abi_posix.c). */
+void espix_syslog_init(void);
 /* The interface list espix_net registered, as getifaddrs() entries. */
 size_t espix_proc_ifaddrs(struct espix_ifaddr *out, size_t max);
 
