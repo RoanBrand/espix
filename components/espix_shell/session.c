@@ -788,16 +788,13 @@ void espix_shell_keys_end(espix_session_t *s, const struct termios *saved)
  * is written out as backslash-dollar for expand_token(), which already knows
  * that spelling. Double quotes still expand, as sh does.
  *
- * Words are written back over the input, which is what keeps this reentrant on
- * the caller's scratch buffer: the write pointer never overtakes the read
- * pointer, because every byte written was consumed first.
+ * -1 for too many words. The words go to `out`, which has two bytes for each of the line's.
  */
-static int espix_split_argv(char *line, char **argv, int argv_size)
+static int espix_split_argv(const char *line, char *out, char **argv, int argv_size)
 {
-    int   argc = 0;
-    char *out  = line;
+    int argc = 0;
 
-    for (char *p = line; *p != '\0'; ) {
+    for (const char *p = line; *p != '\0'; ) {
         while (*p == ' ' || *p == '\t' || *p == '\n') {
             p++;
         }
@@ -838,15 +835,6 @@ static int espix_split_argv(char *line, char **argv, int argv_size)
             }
         }
 
-        /*
-         * The separator is consumed *before* the terminator is written. When
-         * nothing was quoted out == p, so writing the NUL first would erase the
-         * separator and the scan below would read it as the end of the line --
-         * which is what it did the first time.
-         */
-        if (*p != '\0') {
-            p++;
-        }
         *out++ = '\0';
     }
 
@@ -864,14 +852,10 @@ static int exec_one(espix_session_t *s, const char *line)
         return ESPIX_SHELL_EMPTY;
     }
 
-    /* Per-session scratch copy: split_argv() writes into the buffer it is
-     * given, and this is exactly what makes dispatch reentrant. */
-    char  scratch[ESPIX_LINE_MAX];
+    char  words[2 * ESPIX_LINE_MAX];     /* `line` is part of one that fits in ESPIX_LINE_MAX */
     char *argv[ESPIX_ARGS_MAX];
 
-    strlcpy(scratch, line, sizeof(scratch));
-
-    int argc = espix_split_argv(scratch, argv, ESPIX_ARGS_MAX - 1);
+    int argc = espix_split_argv(line, words, argv, ESPIX_ARGS_MAX - 1);
     if (argc < 0) {
         espix_eprintf(s, "espix: too many words; the limit is %d\n", ESPIX_ARGS_MAX - 1);
         return 1;

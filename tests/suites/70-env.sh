@@ -37,6 +37,7 @@ assert_eq "and the other spelling does too now" "a b" \
     "$(dev_run 'echo $SPACED2')"
 
 assert_eq "single quotes group a word" "x y" "$(dev_run "echo 'x y'")"
+assert_eq "and any number of \$ in them stays" '$a $b $c $d $e $f' "$(dev_run "echo '\$a \$b \$c \$d \$e \$f'")"
 assert_eq "and concatenate within one" "abc" "$(dev_run "echo a'b'c")"
 assert_eq "and a dollar inside them stays literal" '$HOME' \
     "$(dev_run "echo '\$HOME'")"
