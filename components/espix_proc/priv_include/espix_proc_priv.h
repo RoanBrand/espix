@@ -243,6 +243,7 @@ typedef struct {
      * false.
      */
     volatile bool stop_requested;
+    bool          threads_end;  /* all but the main one are ending: what one waits for in the kernel is given up */
     int           nokill;       /* tasks of it holding what a kill must not strand; a kill waits for 0 */
     int           stop_sig;     /* the signal that asked a kernel process to stop; its status is 128 + it */
     uint8_t       term_sig;     /* the signal that ended it, for wait()'s status; 0 for an exit */
@@ -583,8 +584,20 @@ void espix_proc_reap_self(espix_proc_slot_t *slot, espix_proc_state_t state,
  * suspended the task: see the note in espix_proc_detach_streams(). */
 bool espix_proc_detach_streams(espix_proc_slot_t *slot);
 
-/* Monotonic pid allocation; pids are never reused. Caller must hold the lock. */
+/* The next pid or tid: ascending, and past the last from the start again, leaving out what is in use. The caller holds
+ * the lock. The last fits in a lock's word beside its other bits (ESPIX_FUTEX_WAIT_OWNER). */
+#define ESPIX_PID_MAX 0xffffe
 espix_pid_t espix_proc_next_pid(void);
+
+/* Futexes (umode_futex.c); and once a thread has ended, after which its id is not found. */
+void espix_um_futex_init(void);
+void espix_um_futex_owner_gone(void);
+
+/* Whether a thread of that id runs, a process's main one included. */
+bool espix_proc_tid_lives(espix_pid_t tid);
+bool espix_pthread_lives_locked(espix_pid_t tid);       /* of those that are no main one */
+/* The calling thread's id in an app without an address space: kept with its task, as errno is. */
+int  espix_app_tid(void);
 
 /* Publish the C++ runtime an app needs to resolve at load time. See
  * abi_cxx.cpp, the one C++ translation unit in espix. */

@@ -38,6 +38,8 @@
 #define LX_AT_REMOVEDIR  0x200
 #define LX_AT_EMPTY_PATH 0x1000
 
+#define LX_RENAME_NOREPLACE 1u
+
 #define LX_F_DUPFD_CLOEXEC 1030
 
 /* A 32-bit Linux's commands for the locks with 64-bit offsets: a process's, and an open file's. */

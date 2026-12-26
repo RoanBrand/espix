@@ -40,6 +40,8 @@
 #define SYS_exit_group 94
 #define SYS_waitid 95
 #define SYS_set_tid_address 96
+#define SYS_set_robust_list 99
+#define SYS_get_robust_list 100
 #define SYS_getitimer 102
 #define SYS_setitimer 103
 #define SYS_sched_setparam 118

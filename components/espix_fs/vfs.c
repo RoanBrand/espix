@@ -161,7 +161,7 @@ typedef struct {
     int         flags;      /* F_GETFL's answer */
     /*
      * The process that opened it, or ESPIX_PID_NONE for the shell's own: what the reaper closes when a
-     * killed process never ran its own close(). Pids are never reused.
+     * killed process never ran its own close().
      */
     espix_pid_t owner;
 } file_t;
@@ -1668,7 +1668,7 @@ static int vfs_unlink(void *ctx, const char *path)
     return bin_kept(p, r);
 }
 
-static int vfs_rename(void *ctx, const char *src, const char *dst)
+static int rename_to(const char *src, const char *dst, bool only_new)
 {
     char abs_src[ESPIX_PATH_MAX];
     char abs_dst[ESPIX_PATH_MAX];
@@ -1717,7 +1717,13 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     if (!espix_mount_enter(l)) {
         return -1;
     }
-    const int r = espix_node_rename(l, abs_src, abs_dst);
+    struct stat st;
+    int r = -1;
+    if (only_new && !NO_LOWER(l->dir->stat_p) && l->dir->stat_p(l->ctx, abs_dst, &st) == 0) {
+        errno = EEXIST;
+    } else {
+        r = espix_node_rename(l, abs_src, abs_dst);
+    }
     espix_mount_leave(l);
     /* A directory takes the names under it along. */
     const int why = errno;
@@ -1725,6 +1731,16 @@ static int vfs_rename(void *ctx, const char *src, const char *dst)
     changed();
     errno = why;
     return bin_kept(abs_src, r);
+}
+
+static int vfs_rename(void *ctx, const char *src, const char *dst)
+{
+    return rename_to(src, dst, false);
+}
+
+int espix_fs_rename_new(const char *src, const char *dst)
+{
+    return rename_to(src, dst, true);
 }
 
 static DIR *vfs_opendir(void *ctx, const char *name)

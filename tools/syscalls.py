@@ -30,7 +30,7 @@ RV32 = {
     "truncate64": 45, "ftruncate64": 46, "chdir": 49, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
     "fchown": 55, "openat": 56, "close": 57, "pipe2": 59, "getdents64": 61, "llseek": 62, "read": 63,
     "write": 64, "pread64": 67, "pwrite64": 68, "readlinkat": 78, "sync": 81, "fsync": 82, "capget": 90,
-    "exit": 93, "exit_group": 94, "waitid": 95, "set_tid_address": 96, "getitimer": 102, "setitimer": 103,
+    "exit": 93, "exit_group": 94, "waitid": 95, "set_tid_address": 96, "set_robust_list": 99, "get_robust_list": 100, "getitimer": 102, "setitimer": 103,
     "sched_setparam": 118, "sched_setscheduler": 119, "sched_getscheduler": 120, "sched_getparam": 121,
     "sched_yield": 124, "sched_get_priority_max": 125, "sched_get_priority_min": 126, "kill": 129,
     "tkill": 130, "tgkill": 131, "rt_sigsuspend": 133, "rt_sigaction": 134, "rt_sigprocmask": 135,

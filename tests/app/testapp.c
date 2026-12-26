@@ -2762,7 +2762,7 @@ static int cmd_vfork(const char *self)
     pid_t c = vfork();
     if (c == 0) {
         seen = getpid();
-        _exit(7);
+        _exit(gettid() == getpid() ? 7 : 8);
     }
     if (c <= 0 || waitpid(c, &st, 0) != c || !WIFEXITED(st) || WEXITSTATUS(st) != 7) {
         return vfork_fail("a child's _exit(7)", st);
@@ -2780,7 +2780,7 @@ static int cmd_vfork(const char *self)
     }
     c = vfork();
     if (c == 0) {
-        kill(getpid(), SIGKILL);
+        raise(SIGKILL);
         _exit(1);
     }
     if (c <= 0 || waitpid(c, &st, 0) != c || !WIFSIGNALED(st) || WTERMSIG(st) != SIGKILL) {
@@ -3571,6 +3571,7 @@ static void usage(void)
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
+           "  sync                locks between threads and between processes (sync.c)\n"
            "  atomics             two threads' atomics on one word, against each other\n"
            "  devlog              lines of all kinds to /dev/log\n"
            "  notify <how>        a Type=notify service: up in a second (up, exit), by a child, or never\n"
@@ -3603,6 +3604,8 @@ int cmd_links(const char *self, const char *dir);     /* links.c */
 int cmd_unixsock(const char *self, const char *dir);  /* unixsock.c */
 int cmd_unixpeer(const char *dir);
 int cmd_shm(const char *self);                        /* shm.c */
+int cmd_sync(const char *self);                       /* sync.c */
+int sync_peer(const char *file);
 int shm_peer(const char *sock);
 
 int main(int argc, char **argv)
@@ -3652,6 +3655,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "unixsock") == 0 && argc > 2) {
         return cmd_unixsock(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "sync") == 0) {
+        return cmd_sync(argv[0]);
+    }
+    if (strcmp(cmd, "sync-peer") == 0 && argc > 2) {
+        return sync_peer(argv[2]);
     }
     if (strcmp(cmd, "atomics") == 0) {
         return cmd_atomics();

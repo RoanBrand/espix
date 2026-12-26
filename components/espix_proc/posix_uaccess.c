@@ -73,6 +73,14 @@ void espix_um_user_unpin(espix_um_as_t *as)
     (void)as;
 }
 
+/* Everybody's: an address is the memory. */
+bool espix_um_shares(espix_um_as_t *as, uint32_t va)
+{
+    (void)as;
+    (void)va;
+    return true;
+}
+
 int espix_um_copyin(espix_um_as_t *as, void *dst, uint32_t uva, size_t n)
 {
     (void)as;

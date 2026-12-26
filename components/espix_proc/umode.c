@@ -408,6 +408,7 @@ static int threads_left(espix_um_proc_t *p)
 static void __attribute__((noreturn)) main_exit(espix_um_thread_t *t)
 {
     kstack_note();
+    espix_um_futex_robust(t);
     if (t->proc->exec) {
         longjmp(*t->slot->exit_jmp, ESPIX_PROC_EXEC_JUMP);
     }
@@ -456,10 +457,11 @@ static void exit_group(espix_um_thread_t *t, int status, int sig, bool exec)
 void espix_um_thread_exit(espix_um_thread_t *t, int status)
 {
     espix_um_as_t *const as = t->proc->as;
+    espix_um_futex_robust(t);
     if (t->clear_tid != 0) {
         const uint32_t zero = 0;
         if (espix_um_copyout(as, t->clear_tid, &zero, sizeof(zero)) == 0) {
-            (void)espix_um_futex_wake(t->proc, t->clear_tid, INT32_MAX);
+            (void)espix_um_futex_wake(t->proc, t->clear_tid, 0, INT32_MAX, 0, 0);
         }
     }
     if (t->exit_jmp != NULL) {

@@ -144,8 +144,6 @@ unordered.
   has PIE, yet today's apps contain no PIE instruction. Find what the old
   migration fault was, run the suite unpinned, and build apps without
   `xespv`/`xesploop`.
-- **Process-shared mutexes, condition variables and semaphores** across
-  `fork()`: a shared futex keyed by the frame rather than the address.
 - **espix's own commands and daemons as U-mode processes (S31)**, linked into
   the kernel image as their own section, text shared and data copy-on-write.
 - **Drivers for U-mode apps**: GPIO as Linux's `/dev/gpiochip0` and its ioctls,
@@ -192,7 +190,7 @@ picolibc stays the kernel's libc.
 - **picolibc towards a whole Linux libc**, on every chip: what an app or musl's
   tests ([apps/musl](../apps/musl/README.md)) show is missing, wrong answers
   before missing functions. First: numbers parsed and printed exactly, UTF-8,
-  `sigsetjmp`, `open_memstream` and `sem_open`.
+  `sigsetjmp` and `open_memstream`.
 - **Dynamic programs on musl (S31).** Its `ld.so` needs the page cache below to
   share library text, and C++ a libstdc++ built for it.
 - **An app SDK**: `espix-cc`, its headers and libraries as one archive, so an app

@@ -53,7 +53,7 @@ if [[ ${1:-} == --tool=* ]]; then
 fi
 
 incs=(-I"$root/user/include" -I"$root/user/include/common" -include "$root/cmake/offt64.h")
-# picolibc's headers declare the pthread subset IDF implements; libespix implements barriers and spinlocks too.
+# picolibc's headers declare the pthread subset IDF implements; libespix has barriers, spinlocks and sharing between processes too.
 # __ESPIX__ names the platform, as __ZEPHYR__ and __NuttX__ do for theirs: it is what a ported library's
 # platform chain tests, rather than guessing from __unix__ that espix has every Unix call.
 # _POSIX_THREAD_PRIORITY_SCHEDULING is what makes <pthread.h> declare pthread_getschedparam()
@@ -61,7 +61,8 @@ incs=(-I"$root/user/include" -I"$root/user/include/common" -include "$root/cmake
 # backend calls. picolibc only sets it for RTEMS.
 # _POSIX_PRIORITY_SCHEDULING is what makes <sched.h> declare sched_get_priority_min() and
 # sched_get_priority_max(), which libespix implements; SDL's pthread backend calls them.
-posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -D_POSIX_THREAD_PRIORITY_SCHEDULING=1 \
+posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -D_POSIX_THREAD_PROCESS_SHARED=200112L \
+       -D_POSIX_THREAD_PRIORITY_SCHEDULING=1 \
        -D_POSIX_PRIORITY_SCHEDULING=1 -D_POSIX_CPUTIME=200112L -D_POSIX_THREAD_CPUTIME=200112L -DESPIX_POSIX_APP=1 -D__ESPIX__=1)
 
 if [[ $target == esp32s31 ]]; then

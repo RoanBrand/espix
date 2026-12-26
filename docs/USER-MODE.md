@@ -231,12 +231,22 @@ unmapped guard page below; a fault in the guard is SIGSEGV. A thread's is an
 anonymous mapping `libespix` makes, unmapped when it is joined, or by the thread
 itself as it ends when nobody will.
 
-**Futexes** (`FUTEX`: wait, wake and requeue) are private to the process: its own list of
-waiters, under its lock. A waker notifies while holding that lock, so the waiter
-cannot leave, nor its task end, before the notify lands. `libespix` builds
-mutexes, condition variables, rwlocks, barriers, spinlocks, semaphores, once and
-keys on them, and the locks picolibc's `malloc` and stdio take. Its
-read-modify-writes are LR/SC, never AMOs.
+**Futexes** (`FUTEX`: wait, wake and requeue, `umode_futex.c`) know a word by
+its address in its process, or, in memory a mapping shares, by the memory
+itself, so one process wakes another's thread. A waker notifies while holding
+the lock of the list, so the waiter cannot leave, nor its task end, before the
+notify lands. `ESPIX_FUTEX_WAIT_OWNER` is espix's own: it also ends when the
+thread whose id the word holds does, which is how a robust mutex passes on. Ids
+fit in 20 bits for that: they go up to 1,048,574 and start again, leaving out
+what is in use. A program on musl has Linux's `set_robust_list` instead.
+
+**`libespix`'s locks are a word each** (`sync.c`): owner, count, kind and whether
+somebody sleeps, changed only by compare-and-swap. That fits picolibc's 4-byte
+types, which the toolchain's libstdc++ is built with, needs no memory of its own,
+and works in whatever memory the lock is in. A condition variable is a count of
+its wake-ups, and a wake-up nobody waits for makes no syscall. Joins, keys and the
+locks picolibc's `malloc` and stdio take are in `pthread.c`. Every
+read-modify-write is LR/SC, never an AMO.
 
 **The tables are shared, so changes are locked and flushed everywhere.** A page
 fault on a page another thread just mapped is resumed. An unmap marks the ASID
@@ -490,7 +500,7 @@ own syscalls. The kernel's libc cannot be shared: its state (stdio, `errno`,
 - the calls picolibc's POSIX layer makes (`read`, `write`, `open`, `sbrk`...) as
   `ecall` wrappers; stdin, stdout and stderr on fds 0-2; TLS through `tp`, `errno`
   in it;
-- POSIX threads, on the kernel's threads and futexes;
+- POSIX threads and their locks, on the kernel's threads and futexes;
 - signals: `sigaction`, masks, `alarm` and `setitimer`;
 - sockets, `poll` and `select` (over `poll`), name lookup, `getifaddrs`, the user
   and group database, `getrandom`, and `syslog` to `/dev/log`;
@@ -657,18 +667,18 @@ on a task of its own, its `_exit` ends it, and either way the parent resumes at
 the `setjmp` with the child's pid. `mosquitto -d` fails with "Error in fork:
 Function not implemented", as on a Linux without an MMU.
 
-**Atomics are calls**: the chip's compare-and-swap does not hold against the other
-core in PSRAM, where an app's memory is, so `espix-cc` has the compiler call
-`atomic.c`, which is the kernel's compare-and-swap under a lock (1.4 µs) and
-everything else made of it.
+**Threads are IDF's pthreads** behind the ABI, with Linux's errors; their locks
+are `libespix`'s own, as on the S31. **Atomics are calls**: the chip's
+compare-and-swap does not hold against the other core in PSRAM, where an app's
+memory is, so `espix-cc` has the compiler call `atomic.c`, which is the kernel's
+compare-and-swap under a lock (1.4 µs) and everything else made of it.
 
-**Threads are IDF's pthreads** behind the ABI, with their errors and clocks made
-Linux's. **Signals are the same calls as in U-mode**, but a handler runs when the
-app calls in, which every syscall's return is, in place on the calling thread's
-stack, and with no `ucontext_t`. A syscall runs on the calling thread's own stack
-too, so a thread gets 16 KB in PSRAM unless the app asks for a size, and a size it
-asks for gets 8 KB more. A kill the app does not answer ends it at its next
-syscall, as SIGKILL would, rather than by deleting its task.
+**Signals are the same calls as in U-mode**, but a handler runs when the app
+calls in, which every syscall's return is, in place on the calling thread's
+stack, and with no `ucontext_t`. A syscall runs on the calling thread's own
+stack too, so a thread gets 16 KB in PSRAM unless the app asks for a size, and a
+size it asks for gets 8 KB more. A kill the app does not answer ends it at its
+next syscall, as SIGKILL would, rather than by deleting its task.
 
 **The main stack is one block, sized when the app is linked**, as FDPIC's loader
 sizes it from `PT_GNU_STACK`. `-Wl,-z,stack-size=N` asks for N bytes; less, or

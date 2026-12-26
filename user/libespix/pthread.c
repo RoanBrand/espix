@@ -1,15 +1,13 @@
 /*
  * POSIX threads for U-mode apps. A thread is the kernel's, made by clone(); the
- * rest is built here on its futexes, as musl builds it on Linux's: joins,
- * mutexes, condition variables, rwlocks, barriers, spinlocks, the locks
- * picolibc's stdio and malloc take, and semaphores (docs/USER-MODE.md).
+ * rest is built here on its futexes, as musl builds it on Linux's: joins, keys
+ * and the locks picolibc's stdio and malloc take. The locks apps use are in sync.c.
  */
 #include <errno.h>
 #include <limits.h>
 #include "tls.h"
 #include <pthread.h>
 #include <sched.h>
-#include <semaphore.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -19,7 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "sys.h"
+#include "sync.h"
 
 /* LR/SC, never an AMO: a U-mode AMO can lose an update against the other core (docs/KNOWN-ISSUES.md). */
 static inline uint32_t xchg(volatile void *p, uint32_t v)
@@ -45,7 +43,6 @@ static inline int fetch_add(volatile void *p, int d)
 
 #define KEYS_MAX  32
 #define DTOR_ROUNDS 4
-#define UNSET     0xFFFFFFFFu   /* the static initializers' value */
 
 enum { JOINABLE, DETACHED, EXITING };
 
@@ -73,64 +70,32 @@ static struct thread *self(void)
     return (t != NULL) ? t : &s_main;
 }
 
-/* ------------------------------------------------------------------ futexes */
-
-static int futex_wait(volatile int *w, int val, const struct timespec *rel)
+/* The main thread's is asked for once, and again in a fork's child. */
+int __espix_tid(void)
 {
-    struct espix_timespec ts = { 0 };
-    if (rel != NULL) {
-        ts.sec  = rel->tv_sec;
-        ts.nsec = (int32_t)rel->tv_nsec;
+    struct thread *const t = self();
+    if (t->tid == 0) {
+        t->tid = gettid();
     }
-    return (int)espix_sys6(ESPIX_SYS_FUTEX, (long)w, ESPIX_FUTEX_WAIT, val, rel ? (long)&ts : 0, 0, 0);
+    return t->tid;
 }
 
-static void futex_wake(volatile int *w, int n)
-{
-    (void)espix_sys3(ESPIX_SYS_FUTEX, w, ESPIX_FUTEX_WAKE, n);
-}
-
-/* What is left until abs on clk; false once it has passed. */
-static bool until(clockid_t clk, const struct timespec *abs, struct timespec *rel)
-{
-    struct timespec now;
-    if (clock_gettime(clk, &now) != 0) {
-        return false;
-    }
-    rel->tv_sec  = abs->tv_sec - now.tv_sec;
-    rel->tv_nsec = abs->tv_nsec - now.tv_nsec;
-    if (rel->tv_nsec < 0) {
-        rel->tv_nsec += 1000000000L;
-        rel->tv_sec--;
-    }
-    return rel->tv_sec > 0 || (rel->tv_sec == 0 && rel->tv_nsec > 0);
-}
+/* ------------------------------------------------------------------ libc's own locks */
 
 /* 0 free, 1 held, 2 held with waiters: Drepper's "Futexes Are Tricky", mutex 2. */
-static int word_lock(volatile int *w, clockid_t clk, const struct timespec *abs)
+static void word_lock(volatile int *w)
 {
     int c = 0;
     if (__atomic_compare_exchange_n(w, &c, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
-        return 0;
+        return;
     }
     if (c != 2) {
         c = (int)xchg(w, 2);
     }
     while (c != 0) {
-        struct timespec rel;
-        if (abs != NULL && !until(clk, abs, &rel)) {
-            return ETIMEDOUT;
-        }
-        futex_wait(w, 2, abs ? &rel : NULL);
+        futex_wait(w, ESPIX_FUTEX_WAIT, 2, NULL);
         c = (int)xchg(w, 2);
     }
-    return 0;
-}
-
-static bool word_trylock(volatile int *w)
-{
-    int c = 0;
-    return __atomic_compare_exchange_n(w, &c, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 
 static void word_unlock(volatile int *w)
@@ -158,7 +123,7 @@ void __retarget_lock_close_recursive(_LOCK_T l) { if (l != &__lock___libc_recurs
 void __retarget_lock_acquire(_LOCK_T l)
 {
     if (l != NULL) {
-        word_lock(&l->word, CLOCK_MONOTONIC, NULL);
+        word_lock(&l->word);
     }
 }
 
@@ -176,7 +141,7 @@ static void lock_recursive(struct __lock *l)
         l->count++;
         return;
     }
-    word_lock(&l->word, CLOCK_MONOTONIC, NULL);
+    word_lock(&l->word);
     l->owner = me;
     l->count = 1;
 }
@@ -200,38 +165,6 @@ void __retarget_lock_release_recursive(_LOCK_T l)
 {
     if (l != NULL) {
         unlock_recursive(l);
-    }
-}
-
-/* ------------------------------------------------------------------ objects behind handles */
-
-/* The object a handle names, made on first use when a static initializer (or zero) left none. */
-static void *object(volatile uint32_t *h, size_t size, void (*init)(void *))
-{
-    uint32_t v = __atomic_load_n(h, __ATOMIC_ACQUIRE);
-    if (v != UNSET && v != 0) {
-        return (void *)(uintptr_t)v;
-    }
-    void *const o = calloc(1, size);
-    if (o == NULL) {
-        return NULL;
-    }
-    if (init != NULL) {
-        init(o);
-    }
-    if (!__atomic_compare_exchange_n(h, &v, (uint32_t)(uintptr_t)o, false,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        free(o);
-        return (void *)(uintptr_t)v;
-    }
-    return o;
-}
-
-static void object_free(volatile uint32_t *h)
-{
-    const uint32_t v = xchg(h, UNSET);
-    if (v != UNSET && v != 0) {
-        free((void *)(uintptr_t)v);
     }
 }
 
@@ -378,7 +311,7 @@ static void thread_free(struct thread *t)
 static void join_wait(struct thread *t)
 {
     for (int tid; (tid = t->tid) != 0;) {
-        futex_wait(&t->tid, tid, NULL);
+        futex_wait(&t->tid, ESPIX_FUTEX_WAIT, tid, NULL);
     }
 }
 
@@ -417,7 +350,6 @@ pthread_t pthread_self(void)              { return (pthread_t)(uintptr_t)self();
 int pthread_equal(pthread_t a, pthread_t b) { return a == b; }
 int sched_yield(void)                      { return (int)espix_sys0(ESPIX_SYS_SCHED_YIELD); }
 void pthread_yield(void)                   { sched_yield(); }
-pid_t gettid(void)                         { return (pid_t)espix_sys0(ESPIX_SYS_GETTID); }
 
 int sched_getcpu(void)
 {
@@ -510,9 +442,10 @@ void __espix_fork_parent(void)
     }
 }
 
-/* The child has the calling thread alone. */
+/* The child has the calling thread alone, under another id. */
 void __espix_fork_child(void)
 {
+    self()->tid = 0;
     s_live = 1;
     unlock_recursive(&__lock___libc_recursive_mutex);
     for (int i = 0; i < s_natfork; i++) {
@@ -592,7 +525,7 @@ int pthread_once(pthread_once_t *o, void (*fn)(void))
         return 0;
     }
     while ((c = __atomic_load_n(st, __ATOMIC_ACQUIRE)) != 2) {
-        futex_wait(st, c, NULL);
+        futex_wait(st, ESPIX_FUTEX_WAIT, c, NULL);
     }
     return 0;
 }
@@ -661,445 +594,4 @@ static void run_destructors(struct thread *t)
             break;
         }
     }
-}
-
-/* ------------------------------------------------------------------ mutexes */
-
-struct mutex {
-    struct __lock lk;
-    int           type;
-};
-
-int pthread_mutexattr_init(pthread_mutexattr_t *a)
-{
-    *a = (pthread_mutexattr_t){ .is_initialized = 1, .type = PTHREAD_MUTEX_DEFAULT };
-    return 0;
-}
-
-int pthread_mutexattr_destroy(pthread_mutexattr_t *a) { a->is_initialized = 0; return 0; }
-
-int pthread_mutexattr_settype(pthread_mutexattr_t *a, int type)
-{
-    if (type < PTHREAD_MUTEX_NORMAL || type > PTHREAD_MUTEX_DEFAULT) {
-        return EINVAL;
-    }
-    a->type      = type;
-    a->recursive = (type == PTHREAD_MUTEX_RECURSIVE);
-    return 0;
-}
-
-int pthread_mutexattr_gettype(const pthread_mutexattr_t *a, int *type) { *type = a->type; return 0; }
-
-int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a)
-{
-    struct mutex *const mx = calloc(1, sizeof(*mx));
-    if (mx == NULL) {
-        return ENOMEM;
-    }
-    mx->type = (a != NULL && a->type != PTHREAD_MUTEX_DEFAULT) ? a->type : PTHREAD_MUTEX_NORMAL;
-    *m = (pthread_mutex_t)(uintptr_t)mx;
-    return 0;
-}
-
-int pthread_mutex_destroy(pthread_mutex_t *m)
-{
-    object_free(m);
-    return 0;
-}
-
-static int mutex_lock(pthread_mutex_t *m, const struct timespec *abs)
-{
-    struct mutex *const mx = object(m, sizeof(struct mutex), NULL);
-    if (mx == NULL) {
-        return ENOMEM;
-    }
-    struct thread *const me = self();
-    if (mx->lk.owner == me) {
-        if (mx->type == PTHREAD_MUTEX_RECURSIVE) {
-            mx->lk.count++;
-            return 0;
-        }
-        if (mx->type == PTHREAD_MUTEX_ERRORCHECK) {
-            return EDEADLK;
-        }
-    }
-    const int r = word_lock(&mx->lk.word, CLOCK_REALTIME, abs);
-    if (r == 0) {
-        mx->lk.owner = me;
-        mx->lk.count = 1;
-    }
-    return r;
-}
-
-int pthread_mutex_lock(pthread_mutex_t *m) { return mutex_lock(m, NULL); }
-
-int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *abs)
-{
-    return mutex_lock(m, abs);
-}
-
-int pthread_mutex_trylock(pthread_mutex_t *m)
-{
-    struct mutex *const mx = object(m, sizeof(struct mutex), NULL);
-    if (mx == NULL) {
-        return ENOMEM;
-    }
-    struct thread *const me = self();
-    if (mx->lk.owner == me && mx->type == PTHREAD_MUTEX_RECURSIVE) {
-        mx->lk.count++;
-        return 0;
-    }
-    if (!word_trylock(&mx->lk.word)) {
-        return EBUSY;
-    }
-    mx->lk.owner = me;
-    mx->lk.count = 1;
-    return 0;
-}
-
-int pthread_mutex_unlock(pthread_mutex_t *m)
-{
-    struct mutex *const mx = object(m, sizeof(struct mutex), NULL);
-    if (mx == NULL) {
-        return EINVAL;
-    }
-    if (mx->type != PTHREAD_MUTEX_NORMAL && mx->lk.owner != self()) {
-        return EPERM;
-    }
-    if (mx->type == PTHREAD_MUTEX_RECURSIVE && --mx->lk.count > 0) {
-        return 0;
-    }
-    mx->lk.owner = NULL;
-    word_unlock(&mx->lk.word);
-    return 0;
-}
-
-/* ------------------------------------------------------------------ condition variables */
-
-struct cond {
-    volatile int seq;
-    clockid_t    clk;
-};
-
-static void cond_default(void *o)
-{
-    ((struct cond *)o)->clk = CLOCK_REALTIME;
-}
-
-int pthread_condattr_init(pthread_condattr_t *a)
-{
-    *a = (pthread_condattr_t){ .is_initialized = 1, .clock = CLOCK_REALTIME };
-    return 0;
-}
-
-int pthread_condattr_destroy(pthread_condattr_t *a) { a->is_initialized = 0; return 0; }
-int pthread_condattr_setclock(pthread_condattr_t *a, clockid_t c) { a->clock = (clock_t)c; return 0; }
-
-int pthread_condattr_getclock(const pthread_condattr_t *a, clockid_t *c)
-{
-    *c = (clockid_t)a->clock;
-    return 0;
-}
-
-int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a)
-{
-    struct cond *const cv = calloc(1, sizeof(*cv));
-    if (cv == NULL) {
-        return ENOMEM;
-    }
-    cv->clk = (a != NULL) ? (clockid_t)a->clock : CLOCK_REALTIME;
-    *c = (pthread_cond_t)(uintptr_t)cv;
-    return 0;
-}
-
-int pthread_cond_destroy(pthread_cond_t *c)
-{
-    object_free(c);
-    return 0;
-}
-
-static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abs)
-{
-    struct cond *const cv = object(c, sizeof(struct cond), cond_default);
-    struct mutex *const mx = object(m, sizeof(struct mutex), NULL);
-    if (cv == NULL || mx == NULL) {
-        return ENOMEM;
-    }
-    const int seq   = cv->seq;
-    const int count = mx->lk.count;
-    mx->lk.owner = NULL;
-    mx->lk.count = 0;
-    word_unlock(&mx->lk.word);
-
-    int r = 0;
-    struct timespec rel;
-    if (abs != NULL && !until(cv->clk, abs, &rel)) {
-        r = ETIMEDOUT;
-    } else if (futex_wait(&cv->seq, seq, abs ? &rel : NULL) == -ETIMEDOUT) {
-        r = ETIMEDOUT;
-    }
-
-    word_lock(&mx->lk.word, CLOCK_MONOTONIC, NULL);
-    mx->lk.owner = self();
-    mx->lk.count = count;
-    return r;
-}
-
-int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) { return cond_wait(c, m, NULL); }
-
-int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *abs)
-{
-    return cond_wait(c, m, abs);
-}
-
-static int cond_wake(pthread_cond_t *c, int n)
-{
-    struct cond *const cv = object(c, sizeof(struct cond), cond_default);
-    if (cv == NULL) {
-        return ENOMEM;
-    }
-    (void)fetch_add(&cv->seq, 1);
-    futex_wake(&cv->seq, n);
-    return 0;
-}
-
-int pthread_cond_signal(pthread_cond_t *c)    { return cond_wake(c, 1); }
-int pthread_cond_broadcast(pthread_cond_t *c) { return cond_wake(c, INT_MAX); }
-
-/* ------------------------------------------------------------------ rwlocks */
-
-struct rwlock {
-    volatile int lock;
-    int          readers;
-    bool         writer;
-    volatile int seq;
-};
-
-int pthread_rwlockattr_init(pthread_rwlockattr_t *a)    { a->is_initialized = 1; return 0; }
-int pthread_rwlockattr_destroy(pthread_rwlockattr_t *a) { a->is_initialized = 0; return 0; }
-
-int pthread_rwlock_init(pthread_rwlock_t *rw, const pthread_rwlockattr_t *a)
-{
-    (void)a;
-    struct rwlock *const l = calloc(1, sizeof(*l));
-    if (l == NULL) {
-        return ENOMEM;
-    }
-    *rw = (pthread_rwlock_t)(uintptr_t)l;
-    return 0;
-}
-
-int pthread_rwlock_destroy(pthread_rwlock_t *rw)
-{
-    object_free(rw);
-    return 0;
-}
-
-static int rw_take(pthread_rwlock_t *rw, bool write, bool wait, const struct timespec *abs)
-{
-    struct rwlock *const l = object(rw, sizeof(struct rwlock), NULL);
-    if (l == NULL) {
-        return ENOMEM;
-    }
-    for (;;) {
-        word_lock(&l->lock, CLOCK_MONOTONIC, NULL);
-        if (!l->writer && (!write || l->readers == 0)) {
-            if (write) {
-                l->writer = true;
-            } else {
-                l->readers++;
-            }
-            word_unlock(&l->lock);
-            return 0;
-        }
-        const int seq = l->seq;
-        word_unlock(&l->lock);
-        if (!wait) {
-            return EBUSY;
-        }
-        struct timespec rel;
-        if (abs != NULL && !until(CLOCK_REALTIME, abs, &rel)) {
-            return ETIMEDOUT;
-        }
-        futex_wait(&l->seq, seq, abs ? &rel : NULL);
-    }
-}
-
-int pthread_rwlock_rdlock(pthread_rwlock_t *rw)    { return rw_take(rw, false, true, NULL); }
-int pthread_rwlock_wrlock(pthread_rwlock_t *rw)    { return rw_take(rw, true, true, NULL); }
-int pthread_rwlock_tryrdlock(pthread_rwlock_t *rw) { return rw_take(rw, false, false, NULL); }
-int pthread_rwlock_trywrlock(pthread_rwlock_t *rw) { return rw_take(rw, true, false, NULL); }
-
-int pthread_rwlock_timedrdlock(pthread_rwlock_t *rw, const struct timespec *abs)
-{
-    return rw_take(rw, false, true, abs);
-}
-
-int pthread_rwlock_timedwrlock(pthread_rwlock_t *rw, const struct timespec *abs)
-{
-    return rw_take(rw, true, true, abs);
-}
-
-int pthread_rwlock_unlock(pthread_rwlock_t *rw)
-{
-    struct rwlock *const l = object(rw, sizeof(struct rwlock), NULL);
-    if (l == NULL) {
-        return EINVAL;
-    }
-    word_lock(&l->lock, CLOCK_MONOTONIC, NULL);
-    if (l->writer) {
-        l->writer = false;
-    } else if (l->readers > 0) {
-        l->readers--;
-    }
-    l->seq++;
-    word_unlock(&l->lock);
-    futex_wake(&l->seq, INT_MAX);
-    return 0;
-}
-
-/* ------------------------------------------------------------------ barriers and spinlocks */
-
-struct barrier {
-    volatile int lock;
-    unsigned     count, waiting;
-    volatile int seq;
-};
-
-int pthread_barrierattr_init(pthread_barrierattr_t *a)    { a->is_initialized = 1; return 0; }
-int pthread_barrierattr_destroy(pthread_barrierattr_t *a) { a->is_initialized = 0; return 0; }
-
-int pthread_barrier_init(pthread_barrier_t *b, const pthread_barrierattr_t *a, unsigned count)
-{
-    (void)a;
-    if (count == 0) {
-        return EINVAL;
-    }
-    struct barrier *const br = calloc(1, sizeof(*br));
-    if (br == NULL) {
-        return ENOMEM;
-    }
-    br->count = count;
-    *b = (pthread_barrier_t)(uintptr_t)br;
-    return 0;
-}
-
-int pthread_barrier_destroy(pthread_barrier_t *b)
-{
-    object_free(b);
-    return 0;
-}
-
-int pthread_barrier_wait(pthread_barrier_t *b)
-{
-    struct barrier *const br = (struct barrier *)(uintptr_t)*b;
-    word_lock(&br->lock, CLOCK_MONOTONIC, NULL);
-    if (++br->waiting == br->count) {
-        br->waiting = 0;
-        br->seq++;
-        word_unlock(&br->lock);
-        futex_wake(&br->seq, INT_MAX);
-        return PTHREAD_BARRIER_SERIAL_THREAD;
-    }
-    const int seq = br->seq;
-    word_unlock(&br->lock);
-    while (__atomic_load_n(&br->seq, __ATOMIC_ACQUIRE) == seq) {
-        futex_wait(&br->seq, seq, NULL);
-    }
-    return 0;
-}
-
-int pthread_spin_init(pthread_spinlock_t *s, int pshared) { (void)pshared; *s = 0; return 0; }
-int pthread_spin_destroy(pthread_spinlock_t *s)           { (void)s; return 0; }
-
-int pthread_spin_lock(pthread_spinlock_t *s)
-{
-    while (xchg(s, 1) != 0) {
-        sched_yield();      /* the holder may be on this core */
-    }
-    return 0;
-}
-
-int pthread_spin_trylock(pthread_spinlock_t *s)
-{
-    return (xchg(s, 1) == 0) ? 0 : EBUSY;
-}
-
-int pthread_spin_unlock(pthread_spinlock_t *s)
-{
-    __atomic_store_n(s, 0, __ATOMIC_RELEASE);
-    return 0;
-}
-
-/* ------------------------------------------------------------------ semaphores */
-
-int sem_init(sem_t *s, int pshared, unsigned value)
-{
-    if (pshared != 0) {
-        errno = ENOSYS;
-        return -1;
-    }
-    if (value > SEM_VALUE_MAX) {
-        errno = EINVAL;
-        return -1;
-    }
-    s->value = (int)value;
-    return 0;
-}
-
-int sem_destroy(sem_t *s) { (void)s; return 0; }
-
-int sem_trywait(sem_t *s)
-{
-    int v = __atomic_load_n(&s->value, __ATOMIC_ACQUIRE);
-    while (v > 0) {
-        if (__atomic_compare_exchange_n(&s->value, &v, v - 1, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
-            return 0;
-        }
-    }
-    errno = EAGAIN;
-    return -1;
-}
-
-static int sem_take(sem_t *s, const struct timespec *abs)
-{
-    for (;;) {
-        if (sem_trywait(s) == 0) {
-            return 0;
-        }
-        struct timespec rel;
-        if (abs != NULL && !until(CLOCK_REALTIME, abs, &rel)) {
-            errno = ETIMEDOUT;
-            return -1;
-        }
-        (void)fetch_add(&s->waiters, 1);
-        const int r = futex_wait(&s->value, 0, abs ? &rel : NULL);
-        (void)fetch_add(&s->waiters, -1);
-        if (r == -EINTR) {
-            errno = EINTR;
-            return -1;
-        }
-    }
-}
-
-int sem_wait(sem_t *s)                                   { return sem_take(s, NULL); }
-int sem_timedwait(sem_t *s, const struct timespec *abs) { return sem_take(s, abs); }
-
-int sem_post(sem_t *s)
-{
-    if (fetch_add(&s->value, 1) >= SEM_VALUE_MAX) {
-        (void)fetch_add(&s->value, -1);
-        errno = EOVERFLOW;
-        return -1;
-    }
-    if (__atomic_load_n(&s->waiters, __ATOMIC_SEQ_CST) > 0) {
-        futex_wake(&s->value, 1);
-    }
-    return 0;
-}
-
-int sem_getvalue(sem_t *s, int *v)
-{
-    *v = __atomic_load_n(&s->value, __ATOMIC_ACQUIRE);
-    return 0;
 }

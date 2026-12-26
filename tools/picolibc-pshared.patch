@@ -1,0 +1,46 @@
+Attribute objects keep their size when _POSIX_THREAD_PROCESS_SHARED is declared: libespix keeps the flag beside is_initialized.
+
+diff --git a/newlib/libc/include/sys/_pthreadtypes.h b/newlib/libc/include/sys/_pthreadtypes.h
+index 75e9e1c..96f3ff8 100644
+--- a/newlib/libc/include/sys/_pthreadtypes.h
++++ b/newlib/libc/include/sys/_pthreadtypes.h
+@@ -155,9 +155,6 @@ typedef __uint32_t pthread_mutex_t;      /* identify a mutex */
+ 
+ typedef struct {
+   int   is_initialized;
+-#if defined(_POSIX_THREAD_PROCESS_SHARED)
+-  int   process_shared;  /* allow mutex to be shared amongst processes */
+-#endif
+ #if defined(_POSIX_THREAD_PRIO_PROTECT)
+   int   prio_ceiling;
+   int   protocol;
+@@ -180,9 +177,6 @@ typedef __uint32_t pthread_cond_t;       /* identify a condition variable */
+ typedef struct {
+   int      is_initialized;
+   clock_t  clock;             /* specifiy clock for timeouts */
+-#if defined(_POSIX_THREAD_PROCESS_SHARED)
+-  int      process_shared;    /* allow this to be shared amongst processes */
+-#endif
+ } pthread_condattr_t;         /* a condition attribute object */
+ 
+ /* Keys */
+@@ -203,9 +197,6 @@ typedef struct {
+ typedef __uint32_t pthread_barrier_t;        /* POSIX Barrier Object */
+ typedef struct {
+   int   is_initialized;  /* is this structure initialized? */
+-#if defined(_POSIX_THREAD_PROCESS_SHARED)
+-  int   process_shared;       /* allow this to be shared amongst processes */
+-#endif
+ } pthread_barrierattr_t;
+ #endif /* defined(_POSIX_BARRIERS) */
+ 
+@@ -224,9 +215,6 @@ typedef __uint32_t pthread_rwlock_t;         /* POSIX RWLock Object */
+ 
+ typedef struct {
+   int   is_initialized;       /* is this structure initialized? */
+-#if defined(_POSIX_THREAD_PROCESS_SHARED)
+-  int   process_shared;       /* allow this to be shared amongst processes */
+-#endif
+ } pthread_rwlockattr_t;
+ #endif /* defined(_POSIX_READER_WRITER_LOCKS) */
+ 

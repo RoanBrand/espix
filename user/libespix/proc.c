@@ -13,6 +13,7 @@
 
 pid_t getpid(void)  { return (pid_t)espix_sys0(ESPIX_SYS_GETPID); }
 pid_t getppid(void) { return (pid_t)espix_sys0(ESPIX_SYS_GETPPID); }
+pid_t gettid(void) { return (pid_t)espix_sys0(ESPIX_SYS_GETTID); }
 uid_t getuid(void)  { return (uid_t)espix_sys0(ESPIX_SYS_GETUID); }
 uid_t geteuid(void) { return (uid_t)espix_sys0(ESPIX_SYS_GETEUID); }
 gid_t getgid(void)  { return (gid_t)espix_sys0(ESPIX_SYS_GETGID); }

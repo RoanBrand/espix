@@ -1,4 +1,4 @@
-/* picolibc's <stdio.h>, and the POSIX pipes to a command it lacks. */
+/* picolibc's <stdio.h>, and what it lacks: the POSIX pipes to a command, and Linux's renameat2(). */
 #pragma once
 
 #include_next <stdio.h>
@@ -11,6 +11,9 @@ FILE *popen(const char *command, const char *mode);
 int   pclose(FILE *stream);
 int   dprintf(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int   vdprintf(int fd, const char *fmt, __gnuc_va_list ap);
+
+#define RENAME_NOREPLACE (1 << 0)
+int   renameat2(int fromfd, const char *from, int tofd, const char *to, unsigned flags);
 
 /* glibc's unlocked line calls: espix's stdio takes the lock, so these are the locked ones. */
 char  *fgets_unlocked(char *s, int n, FILE *f);

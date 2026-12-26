@@ -1174,11 +1174,11 @@ static int32_t um_sys_sync(um_call_t *c)
 static int32_t um_sys_renameat2(um_call_t *c)
 {
     char from[ESPIX_PATH_MAX], to[ESPIX_PATH_MAX];
-    int32_t r = (c->a[4] != 0) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], from);
+    int32_t r = (c->a[4] & ~LX_RENAME_NOREPLACE) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], from);
     if (r == 0) {
         r = at_path(c, (int)c->a[2], c->a[3], to);
     }
-    return (r < 0) ? r : um_kret(rename(from, to));
+    return (r < 0) ? r : um_kret((c->a[4] != 0) ? espix_fs_rename_new(from, to) : rename(from, to));
 }
 
 static int32_t um_sys_ftruncate(um_call_t *c)
@@ -1570,6 +1570,25 @@ static int32_t um_sys_clone(um_call_t *c)
     return espix_um_fork(c->t, (const RvExcFrame *)c->f, stack, vfork);
 }
 
+static int32_t um_sys_set_robust_list(um_call_t *c)
+{
+    if (c->a[1] != sizeof(struct espix_robust_list)) {
+        return -EINVAL;
+    }
+    c->t->robust = c->a[0];
+    return 0;
+}
+
+static int32_t um_sys_get_robust_list(um_call_t *c)
+{
+    const uint32_t len = sizeof(struct espix_robust_list);
+    if (c->a[0] != 0 && (espix_pid_t)c->a[0] != c->t->tid) {
+        return -EPERM;
+    }
+    const int32_t r = espix_um_copyout(c->p->as, c->a[1], &c->t->robust, sizeof(c->t->robust));
+    return (r != 0) ? r : espix_um_copyout(c->p->as, c->a[2], &len, sizeof(len));
+}
+
 static int32_t um_sys_set_tid_address(um_call_t *c)
 {
     c->t->clear_tid = c->a[0];
@@ -1664,7 +1683,9 @@ static int32_t um_sys_prlimit64(um_call_t *c)
 
 static int32_t um_sys_gettid(um_call_t *c)
 {
-    return (int32_t)c->t->tid;
+    /* Without an address space an app's other threads share the main one's state; which that is, vfork may have changed. */
+    const bool own = c->p->as != NULL || c->t->slot->info.task == xTaskGetCurrentTaskHandle();
+    return own ? (int32_t)c->t->tid : espix_app_tid();
 }
 
 static int32_t um_sys_sched_yield(um_call_t *c)
@@ -1674,21 +1695,12 @@ static int32_t um_sys_sched_yield(um_call_t *c)
     return 0;
 }
 
-static int32_t um_sys_getcpu(um_call_t *c)
-{
-    const uint32_t cpu = (uint32_t)esp_cpu_get_core_id(), node = 0;
-    int32_t r = (c->a[0] != 0) ? espix_um_copyout(c->p->as, c->a[0], &cpu, sizeof(cpu)) : 0;
-    if (r == 0 && c->a[1] != 0) {
-        r = espix_um_copyout(c->p->as, c->a[1], &node, sizeof(node));
-    }
-    return r;
-}
-
-#if CONFIG_ESPIX_UMODE
 static int32_t um_sys_futex(um_call_t *c)
 {
-    switch (c->a[1] & ~ESPIX_FUTEX_PRIVATE) {
-    case ESPIX_FUTEX_WAIT: {
+    const uint32_t op = c->a[1];
+    switch (op & ~ESPIX_FUTEX_PRIVATE) {
+    case ESPIX_FUTEX_WAIT:
+    case ESPIX_FUTEX_WAIT_OWNER: {
         int64_t us = -1;
         if (c->a[3] != 0) {
             struct espix_timespec ts;
@@ -1701,17 +1713,26 @@ static int32_t um_sys_futex(um_call_t *c)
             }
             us = ts.sec * 1000000 + ts.nsec / 1000;
         }
-        return espix_um_futex_wait(c->p, c->a[0], c->a[2], us);
+        return espix_um_futex_wait(c->p, c->a[0], op, c->a[2], us);
     }
     case ESPIX_FUTEX_WAKE:
-        return espix_um_futex_wake(c->p, c->a[0], (int32_t)c->a[2]);
+        return espix_um_futex_wake(c->p, c->a[0], op, (int32_t)c->a[2], 0, 0);
     case ESPIX_FUTEX_REQUEUE:
-        return espix_um_futex_requeue(c->p, c->a[0], (int32_t)c->a[2], (int32_t)c->a[3], c->a[4]);
+        return espix_um_futex_wake(c->p, c->a[0], op, (int32_t)c->a[2], (int32_t)c->a[3], c->a[4]);
     default:
         return -ENOSYS;
     }
 }
-#endif
+
+static int32_t um_sys_getcpu(um_call_t *c)
+{
+    const uint32_t cpu = (uint32_t)esp_cpu_get_core_id(), node = 0;
+    int32_t r = (c->a[0] != 0) ? espix_um_copyout(c->p->as, c->a[0], &cpu, sizeof(cpu)) : 0;
+    if (r == 0 && c->a[1] != 0) {
+        r = espix_um_copyout(c->p->as, c->a[1], &node, sizeof(node));
+    }
+    return r;
+}
 
 /* The CPU time of the process so far, all of it as user time; nothing is kept of its ended children's. */
 static int32_t um_sys_times(um_call_t *c)
@@ -2322,7 +2343,8 @@ static int32_t um_sys_sysinfo(um_call_t *c)
 
 /* What needs an address space, or is the kernel's own API for an app without one: its threads, screen and sound. */
 #define UM_MMU_ONLY(X) \
-    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) X(FUTEX, futex) X(BRK, brk) X(SIGALTSTACK, sigaltstack) \
+    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) \
+    X(SET_ROBUST_LIST, set_robust_list) X(GET_ROBUST_LIST, get_robust_list) X(BRK, brk) X(SIGALTSTACK, sigaltstack) \
     X(SCHED_SETPARAM, sched_setparam) X(SCHED_SETSCHEDULER, sched_setscheduler) \
     X(SCHED_GETPARAM, sched_getparam) X(SCHED_GETSCHEDULER, sched_getscheduler) \
     X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) \
@@ -2404,7 +2426,12 @@ int32_t espix_posix_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, 
     (void)espix_sigcheck_mask();
     /* A kill asks first: the task that is the process leaves here, holding nothing, as exit() does. vfork may have changed which. */
     espix_proc_slot_t *const now = espix_proc_self();
-    if (now != NULL && now->stop_requested && !now->exiting && now->info.task == xTaskGetCurrentTaskHandle()) {
+    const bool main = now != NULL && now->info.task == xTaskGetCurrentTaskHandle();
+    /* Another thread of one that is ending goes no further: it is deleted, and what it would return to may be gone. */
+    while (now != NULL && now->threads_end && !main) {
+        vTaskSuspend(NULL);
+    }
+    if (main && now->stop_requested && !now->exiting) {
         if (now->term_sig == 0) {
             now->term_sig = SIGKILL;
         }

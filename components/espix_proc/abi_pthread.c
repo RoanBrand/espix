@@ -46,6 +46,7 @@
 #include "espix_audio.h"
 #include "espix_display.h"
 #include "espix_kernel.h"
+#include "espix_posix.h"
 #include "espix_proc_priv.h"
 #include "linux_abi.h"
 #include "proc_threads.h"
@@ -92,6 +93,25 @@ static void espix_pthread_unregister(espix_proc_slot_t *slot)
         }
     }
     xSemaphoreGive(g_espix_proc_lock);
+    espix_um_futex_owner_gone();
+}
+
+int espix_app_tid(void)
+{
+    static __thread int s_tid;
+    const espix_proc_slot_t *const slot = espix_proc_self();
+    if (s_tid == 0 && slot != NULL) {
+        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+        const int32_t tid = espix_threads_tid_of(&s_threads, xTaskGetCurrentTaskHandle());
+        xSemaphoreGive(g_espix_proc_lock);
+        s_tid = (tid > 0) ? tid : slot->info.pid;
+    }
+    return s_tid;
+}
+
+bool espix_pthread_lives_locked(espix_pid_t tid)
+{
+    return espix_threads_has(&s_threads, tid);
 }
 
 void espix_pthread_wake_locked(espix_proc_slot_t *slot)
@@ -203,6 +223,7 @@ int espix_pthread_reap(espix_proc_slot_t *slot, bool quiet)
     if (slot == NULL) {
         return 0;
     }
+    __atomic_store_n(&slot->threads_end, true, __ATOMIC_SEQ_CST);
     for (;;) {
         espix_thread_t victim;
 
@@ -215,6 +236,7 @@ int espix_pthread_reap(espix_proc_slot_t *slot, bool quiet)
             vTaskSuspend((TaskHandle_t)victim.task);
             if (__atomic_load_n(&slot->nokill, __ATOMIC_SEQ_CST) > 0) {
                 vTaskResume((TaskHandle_t)victim.task);
+                espix_pthread_wake_locked(slot);
                 xSemaphoreGive(g_espix_proc_lock);
                 vTaskDelay(1);
                 continue;
@@ -224,6 +246,7 @@ int espix_pthread_reap(espix_proc_slot_t *slot, bool quiet)
         xSemaphoreGive(g_espix_proc_lock);
 
         if (!got) {
+            __atomic_store_n(&slot->threads_end, false, __ATOMIC_SEQ_CST);      /* an exec goes on */
             return ended;
         }
         /* A reservation whose thread never started finds its entry gone and
@@ -531,7 +554,9 @@ static void __attribute__((noreturn)) main_exit(espix_proc_slot_t *slot)
         if (left == 0) {
             espix_proc_exit(0);
         }
-        (void)espix_sigcheck_mask();
+        if (espix_sigcheck()) {
+            espix_proc_exit(128 + (slot->term_sig != 0 ? slot->term_sig : SIGKILL));
+        }
         (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, portMAX_DELAY);
     }
 }

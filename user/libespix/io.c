@@ -139,9 +139,14 @@ int unlinkat(int dirfd, const char *path, int flags)
     return espix_ret(espix_sys3(ESPIX_SYS_UNLINKAT, dirfd, path, flags));
 }
 
+int renameat2(int fromfd, const char *from, int tofd, const char *to, unsigned flags)
+{
+    return espix_ret(espix_sys5(ESPIX_SYS_RENAMEAT2, fromfd, from, tofd, to, flags));
+}
+
 int renameat(int fromfd, const char *from, int tofd, const char *to)
 {
-    return espix_ret(espix_sys5(ESPIX_SYS_RENAMEAT2, fromfd, from, tofd, to, 0));
+    return renameat2(fromfd, from, tofd, to, 0);
 }
 
 int mkdirat(int dirfd, const char *path, mode_t mode)

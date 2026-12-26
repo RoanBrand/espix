@@ -353,6 +353,7 @@ assert_contains "a thread's output reaches the session" \
 assert_contains "four threads share a counter under a mutex" \
     "counter 20000 after 4 thread(s) x 5000" "$out"
 assert_contains "the main thread has an identity too" "the main thread is its own" "$out"
+assert_contains "locks between threads and between processes are as Linux's" "sync: 59 of 59" "$(dev_run "$APP sync")"
 out=$(dev_run "$APP atomics")
 assert_contains "atomics on two cores all count" "every change counts" "$out"
 assert_contains "and none loses another's store" "atomics: 0 stores lost" "$out"

@@ -53,6 +53,8 @@
     X(EXIT_GROUP,             exit_group,                94)  /* (status): the process */ \
     X(WAITID,                 waitid,                    95)  /* (P_ALL, P_PID or P_PGID, id, siginfo_t * or 0, WEXITED | WNOHANG | WSTOPPED, 0) */ \
     X(SET_TID_ADDRESS,        set_tid_address,           96)  /* (word): the caller's tid; the word is zeroed and woken when it ends */ \
+    X(SET_ROBUST_LIST,        set_robust_list,           99)  /* (struct espix_robust_list *, 12): the caller's locks to give up when it ends */ \
+    X(GET_ROBUST_LIST,        get_robust_list,          100)  /* (0 or the caller's tid, uint32_t *head, uint32_t *len) */ \
     X(GETITIMER,              getitimer,                102)  /* (which, struct espix_itimerval *) */ \
     X(SETITIMER,              setitimer,                103)  /* (which, const struct espix_itimerval *, old) */ \
     X(SCHED_SETPARAM,         sched_setparam,           118)  /* (tid, const int *priority) */ \
@@ -118,7 +120,7 @@
     X(MADVISE,                madvise,                  233)  /* (addr, len, advice) */ \
     X(ACCEPT4,                accept4,                  242)  /* (fd, addr or 0, socklen_t *len, SOCK_* flags) */ \
     X(PRLIMIT64,              prlimit64,                261)  /* (0 or the caller's pid, resource, const uint64_t[2] or 0, uint64_t[2] or 0): read; none can be raised or lowered yet */ \
-    X(RENAMEAT2,              renameat2,                276)  /* (dirfd or AT_FDCWD, from, dirfd or AT_FDCWD, to, 0) */ \
+    X(RENAMEAT2,              renameat2,                276)  /* (dirfd or AT_FDCWD, from, dirfd or AT_FDCWD, to, RENAME_NOREPLACE or 0) */ \
     X(GETRANDOM,              getrandom,                278)  /* (buf, len, flags) */ \
     X(MEMFD_CREATE,           memfd_create,             279)  /* (name, MFD_*): a file in memory without a name; it cannot be sealed */ \
     X(STATX,                  statx,                    291)  /* (dirfd or AT_FDCWD, path, flags, mask, struct espix_statx *): AT_EMPTY_PATH with an empty path for dirfd's file */ \
@@ -247,11 +249,26 @@ struct espix_termios {
     uint8_t  line, cc[ESPIX_NCCS];
 };
 
-/* FUTEX ops: wait while *uaddr == val (a relative timeout, or none), or wake up to val waiters. */
-#define ESPIX_FUTEX_WAIT    0
-#define ESPIX_FUTEX_WAKE    1
-#define ESPIX_FUTEX_REQUEUE 3
-#define ESPIX_FUTEX_PRIVATE 128     /* accepted on both: every futex here is */
+/* A thread's robust locks, in user memory: each entry points at the next, the last at the head, and its lock's word is
+ * `offset` from it, with the owner's tid in its low 30 bits. At the thread's end the kernel marks those it still has. */
+struct espix_robust_list {
+    uint32_t next;
+    int32_t  offset;
+    uint32_t pending;           /* one being locked or unlocked */
+};
+#define ESPIX_FUTEX_WAITERS    0x80000000u
+#define ESPIX_FUTEX_OWNER_DIED 0x40000000u
+
+/*
+ * FUTEX ops: wait while *uaddr == val (a relative timeout, or none), or wake up to val waiters. In memory that a mapping
+ * shares the waiters may be another process's, unless both sides say PRIVATE.
+ */
+#define ESPIX_FUTEX_WAIT       0
+#define ESPIX_FUTEX_WAKE       1
+#define ESPIX_FUTEX_REQUEUE    3
+#define ESPIX_FUTEX_WAIT_OWNER 64   /* espix's own: wait too while the thread whose id is in the top bits of val runs, else -ESRCH */
+#define ESPIX_FUTEX_PRIVATE    128
+#define ESPIX_FUTEX_OWNER_SHIFT 12
 
 /* CLONE's flags: SIGCHLD alone is fork, with VM and VFORK vfork, and the THREAD set a thread. */
 #define ESPIX_CLONE_VM             0x00000100

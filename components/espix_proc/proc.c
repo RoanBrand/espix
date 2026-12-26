@@ -34,7 +34,7 @@ static volatile uint32_t s_proc_generation;     /* bumped as a process comes and
 SemaphoreHandle_t  g_espix_proc_lock;
 EventGroupHandle_t g_espix_proc_events;
 
-static espix_pid_t s_next_pid = 2;     /* 1 is init's; see spawn_fn */
+static espix_pid_t s_last_pid = 1;     /* init's; see spawn_fn */
 
 /*
  * The completed log: where a status lives once the slot is gone.
@@ -47,7 +47,7 @@ static espix_pid_t s_next_pid = 2;     /* 1 is init's; see spawn_fn */
  * Fixed and statically allocated because it is bookkeeping and must never be
  * the reason a spawn fails, and eight entries because a bounded history is
  * the resource-efficient version of what Linux keeps until a parent reaps.
- * A pid is never reused, so 'pid > 0' is the test for an entry being live;
+ * A pid in here is not given out again, so 'pid > 0' is the test for an entry being live;
  * before any finish every field is zero, and pid 1 is the first ever handed
  * out.
  *
@@ -327,6 +327,7 @@ esp_err_t espix_proc_init(void)
     espix_tty_set_hooks(&tty_hooks);
     (void)espix_tty_init();
     (void)espix_pipe_init();
+    espix_um_futex_init();
     if (espix_unix_init() == ESP_OK) {
         espix_syslog_init();
     }
@@ -657,6 +658,7 @@ void espix_proc_finish(espix_proc_slot_t *slot, espix_proc_state_t state,
      */
     xEventGroupSetBits(g_espix_proc_events, ESPIX_PROC_EVENT_FINISH);
     xSemaphoreGive(g_espix_proc_lock);
+    espix_um_futex_owner_gone();
 }
 
 uint32_t espix_proc_generation(void)
@@ -814,9 +816,38 @@ espix_proc_slot_t *espix_proc_mm_self(void)
     return s;
 }
 
+/* Whether something still goes by the number: a process or its status, a group, a session or a thread. */
+static bool pid_used(espix_pid_t pid)
+{
+    for (int i = 0; i < ESPIX_PROC_MAX; i++) {
+        const espix_proc_info_t *const p = &g_espix_proc_table.slots[i].info;
+        if (p->state != ESPIX_PROC_FREE && (p->pid == pid || p->pgid == pid || p->sid == pid)) {
+            return true;
+        }
+    }
+    for (int i = 0; i < ESPIX_PROC_DONE_MAX; i++) {
+        if (s_done[i].pid == pid) {
+            return true;
+        }
+    }
+    return espix_pthread_lives_locked(pid);
+}
+
 espix_pid_t espix_proc_next_pid(void)
 {
-    return s_next_pid++;
+    enum { AGAIN_FROM = 300 };      /* as Linux: the first ones stay the boot's */
+    do {
+        s_last_pid = (s_last_pid < ESPIX_PID_MAX) ? s_last_pid + 1 : AGAIN_FROM;
+    } while (pid_used(s_last_pid));
+    return s_last_pid;
+}
+
+bool espix_proc_tid_lives(espix_pid_t tid)
+{
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    const bool lives = espix_proc_find(tid) != NULL || espix_pthread_lives_locked(tid);
+    xSemaphoreGive(g_espix_proc_lock);
+    return lives;
 }
 
 /*
@@ -1530,7 +1561,7 @@ espix_sigmask_t espix_sigcheck_mask(void)
 
     sig_park(slot, true);
 
-    if (slot->stop_requested ||
+    if (slot->stop_requested || slot->threads_end ||
         (ends_in_user_mode(slot) && espix_proc_termsig(slot) != 0)) {
         got |= ESPIX_SIG_STOPPING;
     }
@@ -1554,7 +1585,7 @@ bool espix_sigcheck_io(void)
     sig_park(slot, false);
 
     /* A caught signal ends it too: a U-mode thread's handler runs in U, after it; another's has run, and may want the call to go on. */
-    return slot->stop_requested || espix_proc_termsig(slot) != 0 || (got != 0 && !wait_restarts(slot, got));
+    return slot->stop_requested || slot->threads_end || espix_proc_termsig(slot) != 0 || (got != 0 && !wait_restarts(slot, got));
 }
 
 int espix_proc_termsig(const espix_proc_slot_t *slot)
@@ -1579,7 +1610,7 @@ bool espix_proc_stopping(void)
 {
     const espix_proc_slot_t *slot = espix_proc_self();
 
-    return slot != NULL && slot->stop_requested;
+    return slot != NULL && (slot->stop_requested || slot->threads_end);
 }
 
 /*

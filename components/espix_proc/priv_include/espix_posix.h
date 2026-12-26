@@ -60,7 +60,6 @@ typedef struct {
     int    *refs;       /* a file's: the descriptors sharing kfd, across dup and fork, as Linux's open file */
 } espix_um_fd_t;
 
-typedef struct espix_um_waiter espix_um_waiter_t;
 struct espix_um_text;
 struct espix_um_lib;
 
@@ -85,7 +84,7 @@ typedef struct {
 /* A U-mode process: what its threads share. */
 typedef struct {
     espix_um_as_t     *as;
-    SemaphoreHandle_t  lock;        /* the descriptor table, the futex waiters, the thread count and the exit */
+    SemaphoreHandle_t  lock;        /* the descriptor table, the thread count and the exit */
     espix_um_fd_t      fds[ESPIX_UM_FDS];
     int                threads;     /* live, the main one included; a leaving thread notifies the main one */
     bool               exiting;     /* every thread is ending; the main one ends the process */
@@ -93,7 +92,6 @@ typedef struct {
     uint8_t            exit_sig;    /* the signal behind exit_status, or 0 */
     bool               exec;        /* the exit is an exec: the main thread loads the new image */
     struct espix_um_vfork *vfork;   /* a vfork's child: its parent waits until this process lets go of its memory */
-    espix_um_waiter_t *futex_waiters;
     uint32_t          *amos;        /* each AMO the loader replaced: its pc and the instruction, by pc */
     uint32_t           amo_count;
     espix_um_obj_t     objs[ESPIX_UM_OBJS];     /* under lock */
@@ -123,6 +121,7 @@ typedef struct {
     uint32_t           sys_nr, sys_a0;  /* the last syscall, to restart it under SA_RESTART */
     espix_pid_t        tid;
     uint32_t           clear_tid;   /* holds the tid while the thread runs, zeroed and woken when it ends */
+    uint32_t           robust;      /* its struct espix_robust_list, or 0 */
     uint32_t           fpu[33];     /* f0-f31 and fcsr, its own, saved on a trap */
     bool               fpu_used;    /* it has run FP code; the FPU state is not zero */
     jmp_buf           *exit_jmp;    /* a thread's way out; NULL for the main thread, which ends the process */
@@ -162,6 +161,17 @@ void  espix_um_user_unpin(espix_um_as_t *as);
 int espix_um_copyin(espix_um_as_t *as, void *dst, uint32_t uva, size_t n);
 int espix_um_copyout(espix_um_as_t *as, uint32_t uva, const void *src, size_t n);
 int espix_um_strin(espix_um_as_t *as, char *dst, uint32_t uva, size_t size);
+
+/* Whether a mapping shares the memory at va with other processes. */
+bool espix_um_shares(espix_um_as_t *as, uint32_t va);
+
+/* Futexes (umode_futex.c), op with ESPIX_FUTEX_PRIVATE or without: 0, -EAGAIN, -EINTR, -ETIMEDOUT, or -ESRCH without an owner. */
+int32_t espix_um_futex_wait(espix_um_proc_t *p, uint32_t uaddr, uint32_t op, uint32_t val, int64_t timeout_us);
+/* How many waiters on uaddr were woken, at most n, and how many more, at most move, wait on `to` instead. */
+int32_t espix_um_futex_wake(espix_um_proc_t *p, uint32_t uaddr, uint32_t op, int32_t n, int32_t move, uint32_t to);
+
+/* What a thread that ends does with its robust list: each lock it still has is marked, and somebody waiting for it woken. */
+void espix_um_futex_robust(espix_um_thread_t *t);
 
 /* A process's syscall state: a U-mode app's main thread, or an M-mode POSIX app's (posix.c); NULL for neither. */
 espix_um_thread_t *espix_posix_thread_of(espix_proc_slot_t *slot);

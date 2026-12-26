@@ -1308,6 +1308,15 @@ bool espix_um_va_reserved(espix_um_as_t *as, uint32_t va, uint32_t need)
     return ok;
 }
 
+bool espix_um_shares(espix_um_as_t *as, uint32_t va)
+{
+    xSemaphoreTake(as->lock, portMAX_DELAY);
+    const int  i  = map_find(as, va);
+    const bool is = i >= 0 && as->maps[i].shared;
+    xSemaphoreGive(as->lock);
+    return is;
+}
+
 bool espix_um_fault(espix_um_as_t *as, uint32_t va, uint32_t need)
 {
     xSemaphoreTake(as->lock, portMAX_DELAY);

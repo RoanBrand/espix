@@ -469,6 +469,7 @@ static const struct esp_elfsym s_libc_hooks[] = {
     ESP_ELFSYM_EXPORT(espix_app_fini),
     ESP_ELFSYM_EXPORT(espix_proc_libdata),
     ESP_ELFSYM_EXPORT_NAMED("__errno", app_errno),
+    ESP_ELFSYM_EXPORT_NAMED("__espix_tid", espix_app_tid),
     ESP_ELFSYM_EXPORT_NAMED("__retarget_lock_init", app_lock_init),
     ESP_ELFSYM_EXPORT_NAMED("__retarget_lock_init_recursive", app_lock_init_recursive),
     ESP_ELFSYM_EXPORT_NAMED("__retarget_lock_close", app_lock_close),

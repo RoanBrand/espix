@@ -243,10 +243,8 @@ An app built with `tools/espix-cc` runs in U-mode in an address space of its own
 
 - **A real-time signal is not queued**: one sent again while it is pending
   arrives once, as the others do. There is no `sigwait` or `sigqueue`.
-- **No robust or priority-inheriting mutexes.**
-- **No process-shared mutexes or condition variables**: futexes are private to a
-  process, so a waiter on memory a `fork()` shares is never woken from the other
-  side.
+- **No priority-inheriting mutexes**: `pthread_mutexattr_setprotocol()` takes only
+  `PTHREAD_PRIO_NONE`.
 - **A `fork()`'s child inherits no surface, audio stream or directory stream**,
   and a U-mode `exec` of an M-mode program fails with ENOEXEC.
 - **`system()` and `popen()` run a command's words directly** when there is no

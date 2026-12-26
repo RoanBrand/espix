@@ -42,6 +42,8 @@ bool espix_threads_set_caps(espix_threads_t *t, int32_t tid);
 /* Forget entry `tid`, copying it to `out` when given. */
 bool espix_threads_remove(espix_threads_t *t, int32_t tid, espix_thread_t *out);
 
+bool espix_threads_has(const espix_threads_t *t, int32_t tid);
+
 /* The tid registered for `task`, or -1. */
 int32_t espix_threads_tid_of(const espix_threads_t *t, const void *task);
 

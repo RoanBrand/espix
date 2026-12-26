@@ -60,6 +60,11 @@ bool espix_threads_remove(espix_threads_t *t, int32_t tid, espix_thread_t *out)
     return true;
 }
 
+bool espix_threads_has(const espix_threads_t *t, int32_t tid)
+{
+    return find_tid(t, tid) != NULL;
+}
+
 int32_t espix_threads_tid_of(const espix_threads_t *t, const void *task)
 {
     if (task == NULL) {

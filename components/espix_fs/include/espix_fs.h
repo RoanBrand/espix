@@ -110,6 +110,9 @@ void espix_fs_stat_mem(uint64_t *total, uint64_t *avail);
 /* An open file there that has no name, or -1 with errno: memfd_create(). */
 int espix_fs_memfile(void);
 
+/* rename(), but EEXIST when there is something by the new name: Linux's RENAME_NOREPLACE. */
+int espix_fs_rename_new(const char *src, const char *dst);
+
 /* rm -r, as far as it goes; no link is followed. */
 void espix_fs_remove_tree(const char *path);
 
