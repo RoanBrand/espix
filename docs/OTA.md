@@ -285,9 +285,9 @@ hashes what the board has, and fetches each file that differs as a byte range of
 the tar, under a temporary name until its hash is right.
 
 - **A package is a program.** Its files are taken if `/bin/<package>` exists, so a
-  program that was removed stays removed. `base` is taken by every board:
-  `libc.so`, the loader and `/usr/lib/os-release`. A library belongs to each
-  program that needs it.
+  program that was removed stays removed, and an empty file there adds one.
+  `base` is taken by every board: `libc.so`, the loader and
+  `/usr/lib/os-release`. A library belongs to each program that needs it.
 - **A file in `/etc` is only ever added**, never replaced.
 - **The loader is written while the kernel runs** from the other slot, and
   verified. Until the next update the bootloader goes to the kernel, so a power

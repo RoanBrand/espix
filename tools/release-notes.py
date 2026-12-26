@@ -40,8 +40,11 @@ def main(argv):
 
     out = ["# espix %s" % ver, "", "## Release notes", "", changes(changelog, ver), ""]
     out += ["## Updating", "",
-            "On an espix already on the network: `sudo upgrade`, `sudo reboot`, and "
-            "`sudo upgrade` once more for its programs and libraries.", ""]
+            "On an espix already on the network:", "",
+            "1. `sudo upgrade`, then `sudo reboot`.",
+            "2. `sudo upgrade` once more, for the programs and libraries.", "",
+            "This updates the programs a board has. To add one, such as htop or mosquitto, "
+            "make an empty file for it before step 2: `sudo touch /bin/htop /bin/mosquitto`.", ""]
     out += ["## Flashing", "", "For modules with 16 MB of flash (S3: with 8 MB of octal PSRAM, N16R8).", ""]
     out.append("Set the port once -- macOS /dev/cu.usbserial-*, Linux")
     out.append("/dev/ttyUSB* or /dev/ttyACM*, Windows COM3:")
