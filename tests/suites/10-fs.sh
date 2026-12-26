@@ -215,8 +215,8 @@ dev_run "rm -r $links" >/dev/null 2>&1
 # Both truncates, which nothing else in the suite calls (cp reaches truncation by
 # opening with O_TRUNC, which is the open path), on whatever volume the stick
 # has: FAT first, then exFAT, then ext. Mounted for the session's user, so the
-# file is its to write; and left as it was found, the file removed and the
-# mount undone. Skips loudly with no stick.
+# file is its to write; and left as it was found, the file removed, the mount
+# undone and one of /etc/fstab's put back. Skips loudly with no stick.
 if ! vol=$(dev_stick_part vfat exfat ext4 ext3 ext2); then
     espix_skip "no FAT, exFAT or ext volume attached -- needs a stick on the OTG port"
 elif ! dev_testapp_present; then
@@ -226,6 +226,10 @@ else
     vol_mnt=/mnt/espix-vol-$ESPIX_WORKER
     vol_file=$vol_mnt/espix-trunc-$ESPIX_WORKER.txt
     dev_run "sudo mkdir -p $vol_mnt" >/dev/null 2>&1
+    dev_part_borrow "$vol_part"
+    case "$vol_type" in *fat) vol_checks=29 ;; *) vol_checks=35 ;; esac
+    assert_eq "mount() and umount() answer as Linux's do on $vol_type" "mounts: $vol_checks of $vol_checks as Linux" \
+        "$(dev_run "sudo $DEV_TESTAPP mounts /dev/$vol_part $vol_mnt $vol_type 2>&1")"
     mount_out=$(dev_run "sudo mount -o uid=$(dev_run 'id -u'),gid=$(dev_run 'id -g') $vol_part $vol_mnt 2>&1")
     if [ -n "$mount_out" ]; then
         espix_skip "could not mount $vol_part ($vol_type): $mount_out"
@@ -255,8 +259,15 @@ else
         dev_run "sudo rmdir $vol_mnt/espix-names" >/dev/null 2>&1
         dev_run "sudo rm $vol_file" >/dev/null 2>&1
         assert_status "and the file is gone again" 1 dev_status "ls $vol_file"
+        case "$vol_type" in *fat)
+            dev_run "sudo umount $vol_mnt; sudo mount $vol_part $vol_mnt" >/dev/null 2>&1
+            assert_contains "a volume root mounted is not everyone's to write" "ermission denied" "$(dev_run "touch $vol_file 2>&1")"
+            dev_run "sudo umount $vol_mnt; sudo mount -o umask=0 $vol_part $vol_mnt" >/dev/null 2>&1
+            assert_status "unless its umask says so" 0 dev_status "touch $vol_file && rm $vol_file" ;;
+        esac
         dev_run "sudo umount $vol_mnt" >/dev/null 2>&1
     fi
+    dev_part_return "$vol_part"
     dev_run "sudo rmdir $vol_mnt" >/dev/null 2>&1
 fi
 
@@ -294,7 +305,10 @@ else
         dev_run "sudo mount -o uid=1000,gid=1000 $ext_part $ext_mnt" >/dev/null 2>&1
         assert_contains "an ext volume mounted without ro or rw is read-only" \
                         "$ext_mnt type ext4 (ro)" "$(dev_run "mount")"
-        dev_run "sudo umount $ext_mnt" >/dev/null 2>&1
+        dev_run "sudo umount $ext_mnt; sudo chown $ESPIX_USER $ext_mnt" >/dev/null 2>&1
+        assert_contains "a user may mount at a directory of their own, without its set-id bits" \
+                        "$ext_mnt type ext4 (ro,nosuid)" "$(dev_run "mount $ext_part $ext_mnt; mount")"
+        assert_status "and unmount it" 0 dev_status "umount $ext_mnt"
     fi
     dev_run "sudo rmdir $ext_mnt" >/dev/null 2>&1
 fi

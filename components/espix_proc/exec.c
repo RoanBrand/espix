@@ -1161,6 +1161,22 @@ static void spawn_abandon(espix_proc_slot_t *slot)
     memset(slot, 0, sizeof(*slot));
 }
 
+/* The owner and group a program's set-id bits give it, unless its mount is nosuid; answers the bits that counted. */
+static mode_t set_ids(const char *abs, uint16_t *uid, uint16_t *gid)
+{
+    struct stat st;
+    if (stat(abs, &st) != 0 || (espix_fs_mount_flags(&st) & ESPIX_FS_NOSUID)) {
+        return 0;
+    }
+    if (st.st_mode & S_ISUID) {
+        *uid = (uint16_t)st.st_uid;
+    }
+    if (st.st_mode & S_ISGID) {
+        *gid = (uint16_t)st.st_gid;
+    }
+    return st.st_mode & (S_ISUID | S_ISGID);
+}
+
 static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const char *root,
                             bool foreground, const int kfd[3], espix_pid_t *out_pid)
 {
@@ -1269,27 +1285,16 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
      * so a loaded app shares the address space with the kernel either way. It
      * is implemented because the S31 has an MMU and that stops being true.
      */
-    struct stat elf_st;
-    if (stat(g->abs, &elf_st) == 0) {
-        const mode_t m = elf_st.st_mode;
-
-        if (m & S_ISUID) {
-            slot->info.uid = (uint16_t)elf_st.st_uid;
-        }
-        if (m & S_ISGID) {
-            slot->info.gid = (uint16_t)elf_st.st_gid;
-
-            /* Into the set as well as the primary: the check matches against
-             * the set, so a gid that only landed in `gid` would be claimed and
-             * never usable. */
-            if (slot->info.ngroups < ESPIX_NGROUPS_MAX) {
-                slot->info.groups[slot->info.ngroups++] = slot->info.gid;
-            }
-        }
-        if (m & (S_ISUID | S_ISGID)) {
-            espix_klog(ESPIX_KLOG_INFO, TAG, "%s: runs as uid %u gid %u", g->name,
-                       (unsigned)slot->info.uid, (unsigned)slot->info.gid);
-        }
+    const mode_t setid = set_ids(g->abs, &slot->info.uid, &slot->info.gid);
+    /* Into the set as well as the primary: the check matches against
+     * the set, so a gid that only landed in `gid` would be claimed and
+     * never usable. */
+    if ((setid & S_ISGID) && slot->info.ngroups < ESPIX_NGROUPS_MAX) {
+        slot->info.groups[slot->info.ngroups++] = slot->info.gid;
+    }
+    if (setid != 0) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "%s: runs as uid %u gid %u", g->name,
+                   (unsigned)slot->info.uid, (unsigned)slot->info.gid);
     }
 
     /*
@@ -1674,16 +1679,7 @@ int espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const
 
     /* The new program's set-id bits, as at spawn. */
     uint16_t uid = slot->info.uid, gid = slot->info.gid;
-    struct stat st;
-    if (stat(g->abs, &st) == 0) {
-        const mode_t m = st.st_mode;
-        if (m & S_ISUID) {
-            uid = (uint16_t)st.st_uid;
-        }
-        if (m & S_ISGID) {
-            gid = (uint16_t)st.st_gid;
-        }
-    }
+    (void)set_ids(g->abs, &uid, &gid);
 
     espix_proc_app_t *const app = slot->app;
 

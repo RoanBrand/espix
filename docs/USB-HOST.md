@@ -267,7 +267,9 @@ I usb: sda: addr 4 PSSD T9 (04e8:61fd) 2199023255040 bytes, 1 partition
 
 `mount sda1 /mnt` (or `mount /dev/sda1 /mnt`) mounts FAT, exFAT or ext2/3/4;
 `ls` and `cat` then reach it like any directory, and `umount /mnt` gives it
-back.
+back. A program has Linux's `mount()` and `umount2()` for the same, so BusyBox's
+`mount` and `umount` work too. The command, `/etc/fstab` and the system calls all go
+through `components/espix_mount`, which has the rules below.
 
 ### How a volume is routed
 
@@ -316,21 +318,30 @@ by Microsoft patents; the licence question is open in
   `f_mkfs()` a volume that does not look like FAT; espix never asks. A failure
   names its `FRESULT`: "not a FAT filesystem" and "drive not ready" are
   different news.
-- **Unsupported types are refused in `lsblk`'s words**: `exfat/ntfs is not
-  supported`, `iso9660 is not supported`. NTFS is recognised and never mounted.
-- **ext2/3/4 mounts read-only unless `-o rw`** (fstab: `rw`). Writable needs a
+- **A filesystem without a driver is refused**, and `lsblk` names it. NTFS is
+  recognised and never mounted. `/proc/filesystems` lists what can be.
+- **ext2/3/4 mounts read-only unless `-o rw`** (fstab: `rw`), but for `mount()`,
+  where not saying `MS_RDONLY` asks for it. Writable needs a
   journal, and writes go through lwext4's experimental extent code
   ([KNOWN-ISSUES.md](KNOWN-ISSUES.md#filesystem)). A journal that a crash or a
   pull left behind is replayed at the next mount, read-only too, as Linux does.
-- **FAT has no modes.** FatFs reports `0777`; the VFS replaces that with
-  espix's own rule and keeps the type bits. A stick reads
-  `-rw-r--r--`/`drwxr-xr-x`, `chmod` refuses, and `stat()` shows what the
-  access check enforces.
+- **FAT has no modes.** Everything is `0777` less the umask of who mounted it,
+  so `0755`, as on Linux. `-o umask=`, or `fmask=` and `dmask=` for files and
+  directories, says otherwise: `umask=0` lets everyone write. `chmod` is refused.
 - **A volume belongs to whoever mounted it.** FAT stores no owner, so the mount
   carries the mounting session's `uid` and `gid`, as Linux's `uid=`/`gid=` does.
-  `-o uid=,gid=` sets them. `sudo mount` gives a root-owned volume.
-- **Root, or the mount point's owner**, may mount; the volume's owner or root
+  `-o uid=,gid=`, which are root's to give, set them. `sudo mount` gives a
+  root-owned volume.
+- **Root, or the mount point's owner**, may mount; whoever mounted it, or root,
   may unmount. `mount` with no arguments lists mounts, for anyone.
+- **A user's mount is `nosuid`**, whatever they ask for: a program's set-id bits do
+  not count on it. So is one `/etc/fstab` gives a user. `-o nosuid` and `noexec`
+  are there for the others.
+- **`-o remount,…`** changes `ro`, `nosuid` and `noexec`. For a volume it is an
+  unmount and a mount, so it is refused while anything is open there. `/` has `ro`
+  and `rw` only.
+- **No bind mounts, no moving one, no tmpfs or proc elsewhere**, and one mount to a
+  directory and to a device: `EINVAL`, `ENODEV` and `EBUSY`.
 - **`-o ro` refuses writes before the disk is touched.** The flag goes on the
   block-device view espix owns, not on the shared disk handle, so it does not
   outlive the mount. FatFs then answers `FR_WRITE_PROTECTED`. `mount` prints
@@ -356,8 +367,8 @@ them, `stat` reports the medium's size, and `mount`, `umount` and `blkid` take
 would need its own rules, such as refusing a mounted device.
 
 espix_fs knows nothing of USB and espix_usb nothing of the VFS.
-`espix_usb_set_dev_hook()` fires on attach and detach, and the mount code
-(`espix_cmds/cmd_blk.c`) turns that into `espix_dev_register_block()` /
+`espix_usb_set_dev_hook()` fires on attach and detach, and
+`components/espix_mount` turns that into `espix_dev_register_block()` /
 `espix_dev_unregister_block()`, and applies `/etc/fstab`.
 The node pool is fixed at twenty (four disks, four partitions each).
 
@@ -372,9 +383,9 @@ so nothing mounts by default:
     device       what lsblk prints: sda1, or sd*1 for partition 1 of any disk
     mount point  a template; %s becomes the device name
     owner        an account name, a uid, or - for root; esp if left out
-    options      comma-separated: noauto, ro, rw, uid=, gid=
+    options      comma-separated: noauto, ro, rw, nosuid, noexec, uid=, gid=, umask=
 
-- **Options** parse as Linux's do. An unknown option is skipped. `uid=` and
+- **Options** parse as Linux's do. An unknown one is skipped, and logged. `uid=` and
   `gid=` win over the owner column. With no owner, the volume is esp's, not
   root's: an attach has no session to inherit from.
 - **The device** is a name, a `*` wildcard, or an identity. A name is a slot

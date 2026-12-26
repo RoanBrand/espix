@@ -7,6 +7,8 @@
 #include "esp_err.h"
 #include "esp_vfs_ops.h"
 
+#include "espix_fs.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -176,7 +178,7 @@ typedef struct {
 } espix_fs_meta_ops_t;
 
 /*
- * A second filesystem at `prefix` ("/mnt"), reached through espix's VFS so the
+ * A second filesystem at `m->path` ("/mnt"), reached through espix's VFS so the
  * permission check applies there too -- which is the whole reason it is a table
  * in here rather than another esp_vfs registration. The caller owns the
  * filesystem: this only routes to it.
@@ -189,10 +191,9 @@ typedef struct {
  * is still open on the mount: a lower filesystem's fd cannot be revoked, so the
  * caller has to close up first.
  */
-esp_err_t espix_vfs_add_mount(const char *prefix, const esp_vfs_fs_ops_t *ops,
+esp_err_t espix_vfs_add_mount(const espix_fs_mount_t *m, const esp_vfs_fs_ops_t *ops,
                               void *ctx, espix_fs_meta_t metadata,
-                              const espix_fs_meta_ops_t *meta,
-                              uint16_t owner_uid, uint16_t owner_gid);
+                              const espix_fs_meta_ops_t *meta);
 esp_err_t espix_vfs_del_mount(const char *prefix);
 
 /* Where this path's modes and owners come from. See espix_fs_meta_t. */

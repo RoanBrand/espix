@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/random.h>
 #include <sys/ioctl.h>
+#include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/time.h>
@@ -162,6 +163,14 @@ int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
 int mknod(const char *path, mode_t mode, dev_t dev)     { return mknodat(AT_FDCWD, path, mode, dev); }
 int mkfifoat(int dirfd, const char *path, mode_t mode)  { return mknodat(dirfd, path, S_IFIFO | (mode & ~S_IFMT), 0); }
 int mkfifo(const char *path, mode_t mode)               { return mkfifoat(AT_FDCWD, path, mode); }
+
+int mount(const char *source, const char *target, const char *type, unsigned long flags, const void *data)
+{
+    return espix_ret(espix_sys5(ESPIX_SYS_MOUNT, source, target, type, flags, data));
+}
+
+int umount2(const char *target, int flags)    { return espix_ret(espix_sys2(ESPIX_SYS_UMOUNT2, target, flags)); }
+int umount(const char *target)                { return umount2(target, 0); }
 
 int unlink(const char *path)                  { return unlinkat(AT_FDCWD, path, 0); }
 int rmdir(const char *path)                   { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }

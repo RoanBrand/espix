@@ -55,6 +55,8 @@ idf_component_register(
         espix_kernel
     PRIV_REQUIRES
         espix_fs
+        # mount() and umount2().
+        espix_mount
         esp_mm
         hal
         espix_shell

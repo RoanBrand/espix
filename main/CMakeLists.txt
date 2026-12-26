@@ -7,6 +7,7 @@ set(espix_main_requires
     espix_proc
     espix_shell
     espix_cmds
+    espix_mount
     espix_net
     espix_usb
     espix_auth

@@ -298,25 +298,6 @@ bool espix_vfs_mount_dead(const char *path)
     return dead;
 }
 
-/*
- * The nth mount, for a caller that walks them -- `df` printing a row per volume.
- *
- * Index 0 is the first *mount* rather than the root: the root is not a mount of
- * anything, and its usage comes from espix_fs_stat_root().
- */
-esp_err_t espix_fs_mount_at(size_t index, char *out, size_t out_len)
-{
-    espix_fs_mount_t m;
-    if (out == NULL || out_len == 0) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    const esp_err_t err = espix_fs_mount_info(index, &m);
-    if (err == ESP_OK) {
-        strlcpy(out, m.path, out_len);
-    }
-    return err;
-}
-
 esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out)
 {
     esp_err_t found = ESP_ERR_NOT_FOUND;
@@ -332,17 +313,16 @@ esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out)
     return found;
 }
 
-void espix_fs_mount_from(const char *path, const char *dev, const char *type, bool read_only)
+uint32_t espix_fs_mount_flags(const struct stat *st)
 {
+    uint32_t flags = 0;
+
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < MOUNTS; i++) {
-        if (s_mounts[i].used && strcmp(s_mounts[i].prefix, path) == 0) {
-            strlcpy(s_mounts[i].from.dev, dev, sizeof(s_mounts[i].from.dev));
-            strlcpy(s_mounts[i].from.type, type, sizeof(s_mounts[i].from.type));
-            s_mounts[i].from.read_only = read_only;
-        }
+    if (st->st_dev >= 1 && st->st_dev <= MOUNTS && s_mounts[st->st_dev - 1].used) {
+        flags = s_mounts[st->st_dev - 1].from.flags;
     }
     portEXIT_CRITICAL(&s_mount_lock);
+    return flags;
 }
 
 /*
@@ -2299,13 +2279,12 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
     return err;
 }
 
-esp_err_t espix_vfs_add_mount(const char *prefix,
-                              const esp_vfs_fs_ops_t *ops, void *ctx,
-                              espix_fs_meta_t metadata,
-                              const espix_fs_meta_ops_t *meta,
-                              uint16_t owner_uid, uint16_t owner_gid)
+esp_err_t espix_vfs_add_mount(const espix_fs_mount_t *m, const esp_vfs_fs_ops_t *ops, void *ctx,
+                              espix_fs_meta_t metadata, const espix_fs_meta_ops_t *meta)
 {
-    if (ops == NULL || ctx == NULL || prefix == NULL || ops->dir == NULL) {
+    const char *const prefix = m->path;
+
+    if (ops == NULL || ctx == NULL || ops->dir == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -2349,12 +2328,12 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
     slot->len      = len;
     slot->metadata = metadata;
     slot->meta     = meta;
-    slot->owner_uid = owner_uid;
-    slot->owner_gid = owner_gid;
+    slot->owner_uid = m->uid;
+    slot->owner_gid = m->gid;
+    slot->read_only = (m->flags & ESPIX_FS_RDONLY) != 0;
     slot->id       = (uint8_t)((slot - s_mounts) + 1);
     slot->memory   = meta != NULL && meta->memory;
-    slot->from     = (espix_fs_mount_t){ 0 };
-    strlcpy(slot->from.path, prefix, sizeof(slot->from.path));
+    slot->from     = *m;
     slot->used     = true;
 
     portEXIT_CRITICAL(&s_mount_lock);

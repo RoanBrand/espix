@@ -48,6 +48,7 @@ idf_component_register(
         espix_audio
         espix_display
         espix_desktop
+        espix_mount
         espix_usb
         espix_auth
         espix_time

@@ -48,25 +48,17 @@ size_t espix_places(espix_place_t *out, size_t max)
         n++;
     }
 
-    for (size_t i = 0; n < max; i++) {
-        char path[ESPIX_PATH_MAX];
-
-        if (espix_fs_mount_at(i, path, sizeof(path)) != ESP_OK) {
-            break;                  /* past the last mount */
-        }
-        if (strncmp(path, "/mnt/", 5) != 0 && strncmp(path, "/media/", 7) != 0) {
+    espix_fs_mount_t m;
+    for (size_t i = 0; n < max && espix_fs_mount_info(i, &m) == ESP_OK; i++) {
+        if (strncmp(m.path, "/mnt/", 5) != 0 && strncmp(m.path, "/media/", 7) != 0) {
             continue;               /* somewhere the desktop does not show */
         }
-
-        uint16_t uid = 0;
-        uint16_t gid = 0;
-
-        if (!espix_fs_mount_owner(path, &uid, &gid) || uid != PLACE_UID) {
+        if (m.uid != PLACE_UID) {
             continue;               /* somebody else's volume */
         }
 
-        strlcpy(out[n].path, path, sizeof(out[n].path));
-        base_name(path, out[n].label, sizeof(out[n].label));
+        strlcpy(out[n].path, m.path, sizeof(out[n].path));
+        base_name(m.path, out[n].label, sizeof(out[n].label));
         out[n].volume = true;
         n++;
     }

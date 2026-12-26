@@ -53,7 +53,7 @@ typedef struct {
      * espix_mount_enter() refuses: EIO either way.
      */
     bool                     dead;
-    /* Changes answer EROFS: the root with no filesystem, or after a flash error. */
+    /* Changes answer EROFS: a read-only mount, or the root with no filesystem or after a flash error. */
     bool                     read_only;
     /*
      * Held across each use of the mount's files and names, so an open, a rename and an unlink see one

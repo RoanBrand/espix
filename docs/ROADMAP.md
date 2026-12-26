@@ -200,8 +200,6 @@ picolibc stays the kernel's libc.
 
 ## Filesystem
 
-- **Mode-shaped mount options**, `-o fmode=,dmode=,umask=`, so a script on a FAT
-  stick can be executable.
 - **`SERIAL=` in `/etc/fstab`**, once it is decided how a rule names one
   partition of a disk.
 - **ext4 writes that can be trusted.** Power cuts and pulls are covered on a PC
@@ -212,8 +210,6 @@ picolibc stays the kernel's libc.
   write that fails once on a device that stays, then `statvfs` for every
   filesystem. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
-- **`mount(2)`**: espix's rules for who may mount what, and
-  how, are in the `mount` command; in the kernel they would serve any program's.
 - **Fewer ext writes per `write()`.** On a USB stick an ext volume reads at
   11 MB/s and writes at 1.6 MB/s in 64 KB calls, but at 230 KB/s in 4 KB calls.
   lwext4 commits a journal transaction per call and writes the journal

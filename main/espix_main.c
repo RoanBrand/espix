@@ -24,6 +24,7 @@
 #include "espix_fs.h"
 #include "espix_i2s.h"
 #include "espix_kernel.h"
+#include "espix_mount.h"
 #include "espix_net.h"
 #include "espix_ota.h"
 #include "espix_proc.h"
@@ -55,7 +56,8 @@ static const step_t s_rest[] = {
     { "ota",        espix_ota_init },
     { "time",       espix_time_init },          /* before net: it waits for the first address */
     { "net",        espix_net_init },
-    { "commands",   espix_cmds_register_all },  /* before usb: they mount its disks */
+    { "commands",   espix_cmds_register_all },
+    { "mount",      espix_mount_init },         /* before usb: it mounts its disks */
     { "usb",        espix_usb_init },
 #if CONFIG_ESPIX_AUDIO_SINK_BT_A2DP
     { "a2dp",       espix_bt_audio_sink_register },

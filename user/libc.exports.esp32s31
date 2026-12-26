@@ -1054,6 +1054,7 @@ mmap
 modf
 modff
 modfl
+mount
 mprotect
 mrand48
 msync
@@ -1522,6 +1523,8 @@ twalk
 tzname
 tzset
 umask
+umount
+umount2
 uname
 ungetc
 ungetwc

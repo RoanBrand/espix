@@ -30,6 +30,7 @@
 #include "espix_fs.h"
 #include "espix_time.h"
 #include "espix_kernel.h"
+#include "espix_mount.h"
 #include "espix_proc.h"
 #include "espix_syscall.h"
 #include "espix_tty.h"
@@ -1215,14 +1216,17 @@ static int32_t statfs_out(um_call_t *c, const char *abs, uint32_t size, uint32_t
         s.type = 0x9fa0;        /* PROC_SUPER_MAGIC */
         return espix_um_copyout(c->p->as, uout, &s, sizeof(s));
     }
-    char mount[ESPIX_PATH_MAX] = "", at[ESPIX_PATH_MAX];
+    char mount[ESPIX_PATH_MAX] = "";
     if (strncmp(abs, "/run", 4) == 0 && (abs[4] == '/' || abs[4] == '\0')) {
         strcpy(mount, "/run");
     }
-    for (size_t i = 0; espix_fs_mount_at(i, at, sizeof(at)) == ESP_OK; i++) {
-        const size_t n = strlen(at);
-        if (strncmp(abs, at, n) == 0 && (abs[n] == '/' || abs[n] == '\0') && n > strlen(mount)) {
-            strlcpy(mount, at, sizeof(mount));
+    s.flags = (mount[0] == '\0' && espix_fs_root_state() == ESPIX_FS_ROOT_RO) ? ESPIX_FS_RDONLY : 0;
+    espix_fs_mount_t m;
+    for (size_t i = 0; espix_fs_mount_info(i, &m) == ESP_OK; i++) {
+        const size_t n = strlen(m.path);
+        if (strncmp(abs, m.path, n) == 0 && (abs[n] == '/' || abs[n] == '\0') && n > strlen(mount)) {
+            strlcpy(mount, m.path, sizeof(mount));
+            s.flags = m.flags;
         }
     }
     uint64_t total = 0, avail = 0;
@@ -1263,6 +1267,43 @@ static int32_t um_sys_fstatfs(um_call_t *c)
     char path[ESPIX_PATH_MAX];
     const int32_t r = fd_path(c, c->a[0], path);
     return (r != 0) ? r : statfs_out(c, path, c->a[1], c->a[2]);
+}
+
+#define LX_MS_REMOUNT 32u
+/* MS_NODEV, _SYNCHRONOUS, _DIRSYNC, _SILENT and the kinds of atime: so already, or a hint. Not MS_BIND, _MOVE or _SHARED. */
+#define LX_MS_NOTHING (4u | 16u | 128u | 1024u | 2048u | 32768u | (1u << 21) | (1u << 24) | (1u << 25))
+
+static int32_t um_sys_mount(um_call_t *c)
+{
+    char dir[ESPIX_PATH_MAX], dev[ESPIX_PATH_MAX] = "", type[ESPIX_PATH_MAX], opts[ESPIX_PATH_MAX];
+    const uint32_t flags = ((c->a[3] >> 16) == 0xc0ed) ? (c->a[3] & 0xffff) : c->a[3];      /* MS_MGC_VAL, of old programs */
+    const espix_proc_info_t *const me = &c->t->slot->info;
+    const uint16_t mask = (uint16_t)espix_proc_umask();
+    espix_mount_opts_t o = {
+        .type = type, .flags = flags & (ESPIX_FS_RDONLY | ESPIX_FS_NOSUID | ESPIX_FS_NOEXEC),
+        .said = UINT32_MAX, .remount = (flags & LX_MS_REMOUNT) != 0, .user = me->uid,
+        .uid = me->uid, .gid = me->gid, .fmask = mask, .dmask = mask,
+    };
+    if (flags & ~(o.flags | LX_MS_REMOUNT | LX_MS_NOTHING)) {
+        return -EINVAL;
+    }
+    int32_t r = at_path(c, LX_AT_FDCWD, c->a[1], dir);
+    if (r == 0 && !o.remount) {
+        r = (c->a[2] == 0) ? -EINVAL : path_in(c, c->a[2], type);
+        r = (r == 0 && c->a[0] != 0) ? at_path(c, LX_AT_FDCWD, c->a[0], dev) : r;
+    }
+    if (r == 0 && c->a[4] != 0) {
+        r = path_in(c, c->a[4], opts);
+        r = (r == 0 && espix_mount_options(&o, opts) != NULL) ? -EINVAL : r;
+    }
+    return (r != 0) ? r : espix_mount(dev, dir, &o, me->uid);
+}
+
+static int32_t um_sys_umount2(um_call_t *c)
+{
+    char dir[ESPIX_PATH_MAX];
+    const int32_t r = (c->a[1] & ~(1u | 2u | 8u)) ? -EINVAL : at_path(c, LX_AT_FDCWD, c->a[0], dir);
+    return (r != 0) ? r : espix_umount(dir, c->t->slot->info.uid);
 }
 
 static int32_t um_sys_sync(um_call_t *c)

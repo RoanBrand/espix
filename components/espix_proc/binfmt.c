@@ -92,7 +92,7 @@ static int find(espix_prog_t *g)
         if (stat(g->abs, &st) != 0) {
             return -errno;
         }
-        if (!S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) {
+        if (!S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR) || (espix_fs_mount_flags(&st) & ESPIX_FS_NOEXEC)) {
             return -EACCES;
         }
         if (espix_fs_is_kernel(&st)) {

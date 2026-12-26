@@ -100,7 +100,8 @@ it came from: its uid, gid and groups, rewritten by the rule, are what espix's
 filesystem checks permissions against, for that request alone. With the default
 `root_squash` a client cannot write into a root-owned directory, and
 `no_root_squash` lets it. A new file belongs to whoever made it, on the rootfs and
-on ext4; on FAT everything is the mount's owner's. A uid over 65535, which espix
+on ext4; on FAT everything is the mount's owner's, and only theirs to write unless
+the volume was mounted with `umask=0`. A uid over 65535, which espix
 cannot hold, counts as nobody.
 
 The client list is checked on **every request**, not only at mount: a handle lives

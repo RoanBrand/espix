@@ -69,9 +69,7 @@ typedef struct {
     char                    prefix[ESPIX_FS_PREFIX_MAX];
     size_t                  len;
     bool                    used;
-    /* Everything on the volume, because FatFs keeps no owner of its own. */
-    uint16_t                owner_uid;
-    uint16_t                owner_gid;
+    espix_fs_mount_t        what;
 } fat_mount_t;
 
 static fat_mount_t s_mounts[ESPIX_FS_MAX_MOUNTS];
@@ -186,23 +184,18 @@ bool espix_fs_last_entry(espix_fs_entry_info_t *out)
     return true;
 }
 
+/* The owner and the mode of a file on a volume that has neither. */
+static void fat_owner(const espix_fs_mount_t *m, struct stat *st)
+{
+    st->st_uid   = m->uid;
+    st->st_gid   = m->gid;
+    st->st_mode &= ~(mode_t)(S_ISDIR(st->st_mode) ? m->dmask : m->fmask);
+}
+
 static int fat_open(void *ctx, const char *path, int flags, int mode)
 {
     fat_mount_t *m = ctx;
     return m->ops->open_p(m->fat_ctx, fat_relative(m, path), flags, mode);
-}
-
-/*
- * The one thing FatFs does not report is who owns what, and it has no owner to
- * report: on a volume that keeps none, everything belongs to whoever mounted it.
- * Filling it here is what makes stat(), the access check and a listing agree --
- * and it is why META_LOWER is the honest class for a FAT mount, since the lower
- * stat now says everything there is to say.
- */
-static void fat_owner(const fat_mount_t *m, struct stat *st)
-{
-    st->st_uid = m->owner_uid;
-    st->st_gid = m->owner_gid;
 }
 
 static int fat_stat(void *ctx, const char *path, struct stat *st)
@@ -211,7 +204,7 @@ static int fat_stat(void *ctx, const char *path, struct stat *st)
     const int r = m->ops->dir->stat_p(m->fat_ctx, fat_relative(m, path), st);
 
     if (r == 0) {
-        fat_owner(m, st);
+        fat_owner(&m->what, st);
     }
     return r;
 }
@@ -296,7 +289,7 @@ static int fat_fstat(void *ctx, int fd, struct stat *st)
     const int r = m->ops->fstat_p(m->fat_ctx, fd, st);
 
     if (r == 0) {
-        fat_owner(m, st);
+        fat_owner(&m->what, st);
     }
     return r;
 }
@@ -408,12 +401,9 @@ static const esp_vfs_fs_ops_t s_fat_ops = {
 /* Public                                                              */
 /* ------------------------------------------------------------------ */
 
-esp_err_t espix_fs_mount_fat(const char *path, esp_blockdev_handle_t dev,
-                             uint16_t owner_uid, uint16_t owner_gid)
+esp_err_t espix_fs_mount_fat(const espix_fs_mount_t *what, esp_blockdev_handle_t dev)
 {
-    if (path == NULL || dev == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
+    const char *const path = what->path;
     /* Ahead of the driver: a device that reads as empty is a different complaint
      * from a volume that is not FAT, and worth saying so before mounting. */
     if (dev->geometry.disk_size == 0) {
@@ -451,8 +441,7 @@ esp_err_t espix_fs_mount_fat(const char *path, esp_blockdev_handle_t dev,
         goto fail_slot;
     }
     m->pdrv      = pdrv;
-    m->owner_uid = owner_uid;
-    m->owner_gid = owner_gid;
+    m->what      = *what;
     /* Built the way IDF builds it: a drive number is one digit because FatFs
      * numbers volumes from "0:", and ff_diskio_get_drive() fails rather than
      * handing out a bigger one. */
@@ -500,8 +489,7 @@ esp_err_t espix_fs_mount_fat(const char *path, esp_blockdev_handle_t dev,
      * 68ms per entry, so ls -l over 500 entries took 34 seconds where plain ls
      * takes two -- and NFS paid the same on every lookup. FAT has no per-path
      * attributes to match; the rules are for the rootfs, which espix owns. */
-    err = espix_vfs_add_mount(path, &s_fat_ops, m, ESPIX_FS_META_LOWER, NULL,
-                              owner_uid, owner_gid);
+    err = espix_vfs_add_mount(what, &s_fat_ops, m, ESPIX_FS_META_LOWER, NULL);
     if (err != ESP_OK) {
         f_mount(NULL, m->drive, 0);
         goto fail_ctx;

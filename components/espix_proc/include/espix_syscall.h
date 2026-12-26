@@ -31,6 +31,8 @@
     X(CHDIR,                  chdir,                     49)  /* (path) */ \
     X(SYMLINKAT,              symlinkat,                 36)  /* (target, dirfd or AT_FDCWD, path) */ \
     X(LINKAT,                 linkat,                    37)  /* (dirfd, path, dirfd, new path, AT_SYMLINK_FOLLOW or 0) */ \
+    X(UMOUNT2,                umount2,                   39)  /* (path, MNT_FORCE | MNT_DETACH | UMOUNT_NOFOLLOW): EBUSY whatever they say while a file is open */ \
+    X(MOUNT,                  mount,                     40)  /* (device, path, filesystem, MS_*, options): a USB volume; root's, or the directory's owner's */ \
     X(FACCESSAT,              faccessat,                 48)  /* (dirfd or AT_FDCWD, path, R_OK | W_OK | X_OK or 0) */ \
     X(FCHMOD,                 fchmod,                    52)  /* (fd, mode) */ \
     X(FCHMODAT,               fchmodat,                  53)  /* (dirfd or AT_FDCWD, path, mode) */ \

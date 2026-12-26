@@ -741,6 +741,17 @@ dev_stick_part() {
     return 1
 }
 
+# dev_part_borrow PART -- unmounts a partition that /etc/fstab mounted, for a test that mounts it
+# itself; dev_part_return PART puts it back, as the session user's.
+dev_part_borrow() {
+    _dev_part_at=$(dev_run "mount" | awk -v p="${1#/dev/}" '$1 == p { print $3 }')
+    [ -z "$_dev_part_at" ] || dev_run "sudo umount $_dev_part_at" >/dev/null 2>&1
+}
+dev_part_return() {
+    [ -z "$_dev_part_at" ] ||
+        dev_run "sudo mount -o uid=$(dev_run 'id -u'),gid=$(dev_run 'id -g') $1 $_dev_part_at" >/dev/null 2>&1
+}
+
 # dev_desk_at KIND [NAME] -- the centre of what `desktop ls` lists as KIND (start, menu, icon,
 # task, window), the one named NAME when given, as "X,Y"; empty when it is not there. A window's
 # title bar is its top row, so "window" answers a point on that.

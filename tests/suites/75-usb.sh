@@ -158,6 +158,7 @@ else
         else
             ropart=${ro% *}
             ros=/tmp/espix-ro-test
+            dev_part_borrow "$ropart"
 
             if ! dev_run "mkdir -p $ros" >/dev/null 2>&1; then
                 espix_skip "could not make a mount point for the read-only check"
@@ -183,6 +184,7 @@ else
             fi
 
             dev_run "rmdir $ros" >/dev/null 2>&1
+            dev_part_return "$ropart"
         fi
 
         # ------------------------------------------------------------ sizes ---

@@ -151,13 +151,38 @@ void espix_fs_forget_names(void);
  */
 #define ESPIX_FS_MAX_MOUNTS 4
 
+/* What a mount does not allow, in Linux's values: its MS_ and ST_ ones. */
+#define ESPIX_FS_RDONLY 1u
+#define ESPIX_FS_NOSUID 2u      /* a program's set-id bits do not count */
+#define ESPIX_FS_NOEXEC 8u      /* nothing on it runs */
+
+/* What is mounted where. */
+typedef struct {
+    char     path[32];
+    char     dev[16];           /* "sda1" */
+    char     type[12];          /* lsblk's name for its filesystem */
+    uint32_t flags;             /* ESPIX_FS_RDONLY and so on */
+    /* For a filesystem that keeps no owners or modes: whose its files are, and what 0777 loses. */
+    uint16_t uid, gid;
+    uint16_t fmask, dmask;
+} espix_fs_mount_t;
+
+/* Whether there is a driver for a filesystem: "vfat", "ext4". */
+bool espix_fs_has_type(const char *type);
+
+/* "rw", or "ro,nosuid": /proc/mounts' words for flags. */
+const char *espix_fs_flag_names(uint32_t flags, char buf[24]);
+
+/* The flags of the mount that a stat()ed file is on. */
+uint32_t espix_fs_mount_flags(const struct stat *st);
+
 /*
- * Mount the FAT filesystem on `dev` at `path` -- the second filesystem in the
+ * Mount the FAT filesystem on `dev` as `m` says -- the second filesystem in the
  * namespace, and the first one that is not littlefs.
  *
  * Reached through espix's own VFS like the root, so a permission check applies
  * there too; see components/espix_fs/fat.c and tools/patch-fatfs.py for what
- * that costs. `path` is the *mount point*: the caller is expected to have made
+ * that costs. `m->path` is the *mount point*: the caller is expected to have made
  * it, and its contents are hidden for as long as the mount lasts, exactly as on
  * any Unix.
  *
@@ -165,15 +190,13 @@ void espix_fs_forget_names(void);
  * a whole disk and a partition view over one are both mountable and only the
  * caller knows which it made. Release it after espix_fs_unmount_fat().
  *
- * `owner_uid` and `owner_gid` own everything the volume holds, because FAT keeps
+ * `m->uid` and `m->gid` own everything the volume holds, because FAT keeps
  * no ownership of its own: the uid= and gid= Linux gives a removable volume, so
- * the person who plugged the stick in can write to it. They are the mounting
- * session's ids, told to this rather than looked up.
+ * the person who plugged the stick in can write to it.
  *
  * Never formats: a volume that does not mount is reported, not overwritten.
  */
-esp_err_t espix_fs_mount_fat(const char *path, esp_blockdev_handle_t dev,
-                             uint16_t owner_uid, uint16_t owner_gid);
+esp_err_t espix_fs_mount_fat(const espix_fs_mount_t *m, esp_blockdev_handle_t dev);
 
 /*
  * Unmount it. ESP_ERR_INVALID_STATE while a file or directory is still open on
@@ -205,13 +228,13 @@ esp_err_t espix_fs_stat_fat(const char *path, uint64_t *total,
 
 #if CONFIG_ESPIX_FS_EXT4
 /*
- * Mount the ext2/3/4 filesystem on `dev` at `path`.
+ * Mount the ext2/3/4 filesystem on `dev` as `m` says.
  *
  * Same contract as espix_fs_mount_fat() above -- reached through espix's VFS, the
  * block device stays the caller's, never formats -- with two differences that
  * matter to a caller.
  *
- * `read_only` is what lwext4 mounts with, and the driver refuses every mutating
+ * ESPIX_FS_RDONLY is what lwext4 mounts with, and the driver refuses every mutating
  * operation with EROFS on its own, so the mount and the refusals cannot disagree.
  * A writable mount is the caller's decision rather than a default: an ext volume is
  * usually somebody's own data, and writes to one go through the port's experimental
@@ -219,15 +242,11 @@ esp_err_t espix_fs_stat_fat(const char *path, uint64_t *total,
  * also needs the volume to have a journal -- lwext4's, started here -- and answers
  * ESP_ERR_NOT_SUPPORTED when it does not, rather than quietly mounting read-only.
  *
- * `owner_uid` and `owner_gid` are consulted only where a filesystem keeps no
- * ownership of its own, which ext does: its inodes carry a uid, a gid and a mode,
- * and those are what stat answers and what the permission check enforces. The mount
- * options are therefore ignored here, as they are for ext4 on Linux. chmod and
+ * `m->uid` and `m->gid` are not used: ext's inodes carry a uid, a gid and a mode,
+ * and those are what stat answers and what the permission check enforces. chmod and
  * chown refuse until the mount is writable, because changing an inode needs one.
  */
-esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
-                             bool read_only,
-                             uint16_t owner_uid, uint16_t owner_gid);
+esp_err_t espix_fs_mount_ext(const espix_fs_mount_t *m, esp_blockdev_handle_t dev);
 
 /* Replay the journal of the ext volume on `dev` if a crash or a pull left one,
  * writing to `dev`: a read-only mount calls it first, on a writable view, as Linux
@@ -249,25 +268,11 @@ esp_err_t espix_fs_stat_ext(const char *path, uint64_t *total,
 
 /*
  * The nth mount, for a caller that walks them: `df` prints a row per volume.
- * Index 0 is the first mount, not the root -- the root is not a mount of
- * anything and its usage comes from espix_fs_stat_root().
- *
- * ESP_ERR_NOT_FOUND once the index is past the last one, which is how a caller
- * knows it has finished.
+ * Index 0 is the first mount, not the root: the root is not a mount of
+ * anything, and its usage comes from espix_fs_stat_root(). ESP_ERR_NOT_FOUND
+ * past the last one.
  */
-esp_err_t espix_fs_mount_at(size_t index, char *out, size_t out_len);
-
-/* The same with where it came from: a device's name ("sda1") and lsblk's name for its filesystem. */
-typedef struct {
-    char path[32];
-    char dev[16];
-    char type[12];
-    bool read_only;
-} espix_fs_mount_t;
 esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out);
-
-/* Said by whoever mounts a volume at `path`. */
-void espix_fs_mount_from(const char *path, const char *dev, const char *type, bool read_only);
 
 /*
  * A block device view over a partition of `parent`, for mounting `sda1` rather

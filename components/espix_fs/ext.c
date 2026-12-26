@@ -1608,13 +1608,10 @@ esp_err_t espix_fs_ext_replay(const char *path, esp_blockdev_handle_t dev)
     return ESP_OK;
 }
 
-esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
-                             bool read_only,
-                             uint16_t owner_uid, uint16_t owner_gid)
+esp_err_t espix_fs_mount_ext(const espix_fs_mount_t *what, esp_blockdev_handle_t dev)
 {
-    if (path == NULL || dev == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
+    const char *const path      = what->path;
+    const bool        read_only = (what->flags & ESPIX_FS_RDONLY) != 0;
 
     /* Declared before the first goto rather than beside its first use: the
      * failure paths return it, and one of them is reachable before the adapter
@@ -1777,8 +1774,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
     m->meta.entry_ino = ext_entry_ino;
     m->meta.ctx     = m;
 
-    err = espix_vfs_add_mount(path, &s_ext_ops, m, ESPIX_FS_META_LOWER, &m->meta,
-                              owner_uid, owner_gid);
+    err = espix_vfs_add_mount(what, &s_ext_ops, m, ESPIX_FS_META_LOWER, &m->meta);
     if (err != ESP_OK) {
         if (!read_only) {
             (void)ext4_cache_write_back(m->mp, false);

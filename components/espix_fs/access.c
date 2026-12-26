@@ -257,6 +257,9 @@ int espix_fs_may(const char *abs_path, int want)
     if (espix_vfs_lstat(abs_path, &st) != 0) {
         return errno;
     }
+    if ((want & X_OK) && S_ISREG(st.st_mode) && (espix_fs_mount_flags(&st) & ESPIX_FS_NOEXEC)) {
+        return EACCES;
+    }
 
     subject_t who;
     if (privileged() || !subject(&who)) {

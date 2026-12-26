@@ -13,6 +13,8 @@
 #define SYS_unlinkat 35
 #define SYS_symlinkat 36
 #define SYS_linkat 37
+#define SYS_umount2 39
+#define SYS_mount 40
 #define SYS_statfs64 43
 #define SYS_fstatfs64 44
 #define SYS_truncate64 45

@@ -1,0 +1,19 @@
+idf_component_register(
+    SRCS
+        "mount.c"
+        "fstab.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "priv_include"
+    REQUIRES
+        esp_common
+        espix_fs
+    PRIV_REQUIRES
+        espix_auth
+        espix_kernel
+        espix_usb
+        esp_blockdev
+        freertos
+        heap
+)

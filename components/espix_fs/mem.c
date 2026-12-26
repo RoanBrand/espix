@@ -598,5 +598,6 @@ esp_err_t espix_mem_mount(void)
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no " TOP ": out of memory");
         return ESP_ERR_NO_MEM;
     }
-    return espix_vfs_add_mount(TOP, &s_ops, s_names, ESPIX_FS_META_LOWER, &s_meta, ESPIX_FS_OWNER_RULE, ESPIX_FS_OWNER_RULE);
+    const espix_fs_mount_t m = { .path = TOP, .uid = ESPIX_FS_OWNER_RULE, .gid = ESPIX_FS_OWNER_RULE };
+    return espix_vfs_add_mount(&m, &s_ops, s_names, ESPIX_FS_META_LOWER, &s_meta);
 }

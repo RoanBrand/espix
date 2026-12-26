@@ -505,7 +505,46 @@ static size_t proc_mounts(char *buf, size_t cap)
     }
     n += snprintf(buf + n, cap - n, "devtmpfs /dev devtmpfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /run tmpfs rw 0 0\n");
     for (size_t i = 0; n < cap && espix_fs_mount_info(i, &m) == ESP_OK; i++) {
-        n += snprintf(buf + n, cap - n, "/dev/%s %s %s %s 0 0\n", m.dev, m.path, m.type, m.read_only ? "ro" : "rw");
+        char flags[24];
+        n += snprintf(buf + n, cap - n, "/dev/%s %s %s %s 0 0\n", m.dev, m.path, m.type, espix_fs_flag_names(m.flags, flags));
+    }
+    return MIN(n, cap - 1);
+}
+
+/* What mount() takes, for a mount program to try in turn: ext4's driver first, which has the others too. */
+static const char *const s_disk_types[] = {
+#if CONFIG_ESPIX_FS_EXT4
+    "ext4", "ext3", "ext2",
+#endif
+    "vfat",
+#if CONFIG_ESPIX_FS_EXFAT
+    "exfat",
+#endif
+};
+#define DISK_TYPES (sizeof(s_disk_types) / sizeof(s_disk_types[0]))
+
+bool espix_fs_has_type(const char *type)
+{
+    for (size_t i = 0; i < DISK_TYPES; i++) {
+        if (strcmp(type, s_disk_types[i]) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const char *espix_fs_flag_names(uint32_t flags, char buf[24])
+{
+    snprintf(buf, 24, "%s%s%s", (flags & ESPIX_FS_RDONLY) ? "ro" : "rw", (flags & ESPIX_FS_NOSUID) ? ",nosuid" : "",
+             (flags & ESPIX_FS_NOEXEC) ? ",noexec" : "");
+    return buf;
+}
+
+static size_t proc_filesystems(char *buf, size_t cap)
+{
+    size_t n = (size_t)snprintf(buf, cap, "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tlittlefs\n");
+    for (size_t i = 0; n < cap && i < DISK_TYPES; i++) {
+        n += snprintf(buf + n, cap - n, "\t%s\n", s_disk_types[i]);
     }
     return MIN(n, cap - 1);
 }
@@ -524,6 +563,7 @@ static const synth_node_t s_proc_nodes[] = {
     { "/proc/uptime",  SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_uptime, NULL, 0 },
     { "/proc/version", SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_version, NULL, 0 },
     { "/proc/mounts",  SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_mounts, NULL, 0 },
+    { "/proc/filesystems", SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_filesystems, NULL, 0 },
 };
 
 /* ------------------------------------------------------------ /proc/<pid> */
