@@ -1696,7 +1696,7 @@ static int h_query_info(struct smb2_server *srvr, struct smb2_context *smb2,
         memset(fs, 0, sizeof(*fs));
         fs->allocation_size = PAD64((uint64_t)st.st_size);
         fs->end_of_file = (uint64_t)st.st_size;
-        fs->number_of_links = 1;
+        fs->number_of_links = st.st_nlink;
         fs->directory = S_ISDIR(st.st_mode) ? 1 : 0;
         rep->output_buffer = fs;
         rep->output_buffer_length = sizeof(*fs);
@@ -1727,7 +1727,7 @@ static int h_query_info(struct smb2_server *srvr, struct smb2_context *smb2,
         fs->basic.file_attributes = attrs_of(&st);
         fs->standard.allocation_size = PAD64((uint64_t)st.st_size);
         fs->standard.end_of_file = (uint64_t)st.st_size;
-        fs->standard.number_of_links = 1;
+        fs->standard.number_of_links = st.st_nlink;
         fs->standard.directory = S_ISDIR(st.st_mode) ? 1 : 0;
         fs->index_number = file_id(&st);
         fs->access_flags = 0x001f01ff;
@@ -1920,7 +1920,7 @@ static int h_set_info(struct smb2_server *srvr, struct smb2_context *smb2,
         return fail(smb2, SMB2_STATUS_EAS_NOT_SUPPORTED, "set_info extended attributes");
     }
 
-    if (req->file_info_class == SMB2_FILE_RENAME_INFORMATION) {
+    if (req->file_info_class == SMB2_FILE_RENAME_INFORMATION || req->file_info_class == SMB2_FILE_LINK_INFORMATION) {
         /*
          * The SMB2 form of FILE_RENAME_INFORMATION is not the one MS-FSCC
          * sketches first: after replace_if_exists(1) and reserved(7) comes a
@@ -1950,6 +1950,13 @@ static int h_set_info(struct smb2_server *srvr, struct smb2_context *smb2,
             return fail(smb2, SMB2_STATUS_OBJECT_NAME_NOT_FOUND,
                         "set_info type %u class %u",
             (unsigned)req->info_type, (unsigned)req->file_info_class);
+        }
+
+        if (req->file_info_class == SMB2_FILE_LINK_INFORMATION) {
+            if (link(o->path, newpath) != 0) {
+                return fail(smb2, status_of_errno(errno), "link '%s'", newpath);
+            }
+            return 0;
         }
 
         /* Clients rename through an open handle: a file's follows its name, a directory's is opened again. */

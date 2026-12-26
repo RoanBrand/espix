@@ -1,6 +1,6 @@
 /*
  * NFS version 3: LOOKUP, GETATTR, ACCESS, READ, WRITE, CREATE, MKDIR, REMOVE,
- * RMDIR, RENAME, SETATTR, READDIR, READDIRPLUS, READLINK, FSSTAT, FSINFO,
+ * RMDIR, RENAME, LINK, SETATTR, READDIR, READDIRPLUS, READLINK, FSSTAT, FSINFO,
  * PATHCONF, COMMIT. What a volume can hold is the volume's business: a write to
  * a FAT export works, a chmod to one is refused by the filesystem, and an export
  * that does not say rw refuses both with NFS3ERR_ROFS.
@@ -8,7 +8,8 @@
  * File handles do not carry the path: a 64-byte handle cannot hold one, and a
  * path changes when a directory is renamed. They name a slot in a small table
  * of paths instead, and a slot that is reused leaves the client with a stale
- * handle it knows how to recover from.
+ * handle it knows how to recover from. A file's other names have slots of their
+ * own with the same id, so its handle is good while one of them is left.
  */
 
 #include <dirent.h>
@@ -74,7 +75,9 @@
 
 typedef struct {
     uint32_t id;                /* in the handle; 0 while free */
-    uint64_t fileid;            /* its "inode number", which no other here has */
+    uint64_t fileid;            /* its "inode number", which no other file here has */
+    uint64_t ino;               /* and its own, with its filesystem: another name of it has them too */
+    dev_t    dev;
     char     path[PATH_CAP];    /* where it is now: a rename moves it */
 } nfs_slot_t;
 
@@ -270,20 +273,39 @@ static bool fh_resolve(const uint8_t *fh, size_t len, int *exp,
         return false;
     }
 
+    /* Every request answers as the client it came from, so a squash and a mode
+     * check below see who is really asking. */
+    act_as(rule);
+
+    struct stat st;
     const char *at = (id == 0) ? x->path : NULL;
-    for (int i = 0; at == NULL && s_slots != NULL && table == s_table && i < PATH_SLOTS; i++) {
-        at = (s_slots[i].id == id) ? s_slots[i].path : NULL;
+    for (int i = 0; id != 0 && s_slots != NULL && table == s_table && i < PATH_SLOTS; i++) {
+        /* Of two names, one that is still there. */
+        if (s_slots[i].id == id && (at == NULL || espix_fs_lstat(at, &st) != 0)) {
+            at = s_slots[i].path;
+        }
     }
     if (at == NULL) {
         return false;
     }
-    /* Every request answers as the client it came from, so a squash and a mode
-     * check below see who is really asking. */
-    act_as(rule);
     *exp = e;
     strlcpy(path, at, cap);
     s_fh_err = 0;
     return true;
+}
+
+/* The slot of another name of the file `st` is of, or NULL. */
+static const nfs_slot_t *slot_twin(const struct stat *st)
+{
+    struct stat now;
+    for (int i = 0; st->st_nlink > 1 && !S_ISDIR(st->st_mode) && i < PATH_SLOTS; i++) {
+        const nfs_slot_t *const n = &s_slots[i];
+        if (n->id != 0 && n->ino == espix_fs_ino(st) && n->dev == st->st_dev && espix_fs_lstat(n->path, &now) == 0 &&
+            espix_fs_ino(&now) == n->ino) {
+            return n;
+        }
+    }
+    return NULL;
 }
 
 static bool fh_make(int exp, const char *path, uint8_t *fh, size_t *len)
@@ -297,17 +319,23 @@ static bool fh_make(int exp, const char *path, uint8_t *fh, size_t *len)
     if (strcmp(path, x->path) != 0) {
         nfs_slot_t *n = slot_of(path);
         if (n == NULL) {
-            uint64_t fileid = path_hash(path);
+            struct stat st = { 0 };
+            (void)espix_fs_lstat(path, &st);
+            const nfs_slot_t *const twin = slot_twin(&st);
+            uint64_t fileid = (twin != NULL) ? twin->fileid : path_hash(path);
+            id = (twin != NULL) ? twin->id : s_next_id++;
             n = &s_slots[s_cursor++ % PATH_SLOTS];
-            for (int i = 0; i < PATH_SLOTS; i++) {
+            for (int i = 0; twin == NULL && i < PATH_SLOTS; i++) {
                 /* A renamed file keeps its number, and this is the new one of its old name. */
                 if (s_slots[i].id != 0 && s_slots[i].fileid == fileid) {
-                    fileid |= (uint64_t)s_next_id << 32;
+                    fileid |= (uint64_t)id << 32;
                     break;
                 }
             }
-            n->id     = s_next_id++;
+            n->id     = id;
             n->fileid = fileid;
+            n->ino    = espix_fs_ino(&st);
+            n->dev    = st.st_dev;
             strlcpy(n->path, path, PATH_CAP);
         }
         id = n->id;
@@ -949,9 +977,7 @@ static size_t proc_pathconf(rpc_call_t *c, xdrw_t *w)
      * and that is the shape a client accepts -- 56 bytes, not 140. */
     put_post_attr(w, false, exp, path, &st);
     (void)st;
-    /* The values a real server reports, which is also the truth here: espix
-     * makes no hard links, rejects an over-long name rather than truncating it,
-     * and only root may change ownership. */
+    /* An over-long name is rejected rather than cut, and only root may change ownership. */
     xdrw_u32(w, 32000);                 /* linkmax */
     xdrw_u32(w, 255);                   /* name_max */
     xdrw_bool(w, false);                /* no_trunc */
@@ -1732,13 +1758,50 @@ static size_t proc_commit(rpc_call_t *c, xdrw_t *w)
     return w->len;
 }
 
-/*
- * LINK and MKNOD name things espix has not got. Each still answers in the
- * shape its own procedure defines, because the client decodes the arm its
- * status chose -- and a name that was to be created leaves its directory
- * unchanged, which is what the wcc says.
- */
-static size_t proc_notsupp(rpc_call_t *c, xdrw_t *w, bool link)
+/* LINK: another name, in a directory, for the file a handle is of. */
+static size_t proc_link(rpc_call_t *c, xdrw_t *w)
+{
+    uint8_t ffh[64], dfh[64];
+    size_t  flen = 0, dlen = 0;
+    char    from[PATH_CAP], dir[PATH_CAP], name[256], path[PATH_CAP];
+    int     fexp = 0, dexp = 0;
+
+    if (!get_fh(c, ffh, &flen) || !get_fh(c, dfh, &dlen) || !rpc_get_string(c, name, sizeof(name))) {
+        xdrw_accept(w, RPC_GARBAGE_ARGS);
+        return w->len;
+    }
+    xdrw_accept(w, RPC_SUCCESS);
+
+    uint32_t why = NFS3_OK;
+    if (!fh_resolve(ffh, flen, &fexp, from, sizeof(from)) || !fh_resolve(dfh, dlen, &dexp, dir, sizeof(dir)) || !name_ok(name)) {
+        why = fh_error();
+    } else if (!join_path(path, sizeof(path), dir, name)) {
+        why = NFS3ERR_NAMETOOLONG;
+    } else if (!may_write(fexp) || !may_write(dexp)) {
+        why = NFS3ERR_ROFS;
+    }
+    if (why != NFS3_OK) {
+        xdrw_u32(w, why);
+        put_post_attr(w, false, fexp, NULL, NULL);
+        put_wcc_none(w);
+        return w->len;
+    }
+
+    struct stat before, st;
+    const bool  have_before = (espix_fs_lstat(dir, &before) == 0);
+    why = (link(from, path) == 0) ? NFS3_OK : nfserr(errno);
+    xdrw_u32(w, why);
+    put_post_attr(w, espix_fs_lstat(from, &st) == 0, fexp, from, &st);
+    if (why == NFS3_OK) {
+        put_dir_wcc(w, dexp, dir, have_before, &before);
+    } else {
+        put_dir_wcc_fail(w, have_before, &before);
+    }
+    return w->len;
+}
+
+/* MKNOD, which espix has not got: answered in its own shape, its directory unchanged. */
+static size_t proc_mknod(rpc_call_t *c, xdrw_t *w)
 {
     uint8_t fh[64];
     size_t  fhlen = 0;
@@ -1746,23 +1809,7 @@ static size_t proc_notsupp(rpc_call_t *c, xdrw_t *w, bool link)
     char    dir[PATH_CAP];
     int     exp = 0;
 
-    if (!get_fh(c, fh, &fhlen)) {
-        xdrw_accept(w, RPC_GARBAGE_ARGS);
-        return w->len;
-    }
-    if (link) {
-        /* LINK carries the file handle first, then the name to link it to. */
-        uint8_t lfh[64];
-        size_t  lfhlen = 0;
-
-        if (!get_fh(c, lfh, &lfhlen)) {
-            xdrw_accept(w, RPC_GARBAGE_ARGS);
-            return w->len;
-        }
-        fhlen = lfhlen;
-        memcpy(fh, lfh, sizeof(fh));
-    }
-    if (!rpc_get_string(c, name, sizeof(name))) {
+    if (!get_fh(c, fh, &fhlen) || !rpc_get_string(c, name, sizeof(name))) {
         xdrw_accept(w, RPC_GARBAGE_ARGS);
         return w->len;
     }
@@ -1770,17 +1817,10 @@ static size_t proc_notsupp(rpc_call_t *c, xdrw_t *w, bool link)
 
     if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir))) {
         xdrw_u32(w, fh_error());
-        if (link) {
-            put_post_attr(w, false, exp, NULL, NULL);
-        }
         put_wcc_none(w);
         return w->len;
     }
-
     xdrw_u32(w, NFS3ERR_NOTSUPP);
-    if (link) {
-        put_post_attr(w, false, exp, NULL, NULL);         /* the file side */
-    }
     put_dir_wcc(w, exp, dir, false, NULL);
     return w->len;
 }
@@ -1823,12 +1863,11 @@ size_t nfs3_handle(const rpc_call_t *c, xdrw_t *w, uint8_t *io, size_t iocap)
     case 9:  return proc_make(&args, w, false);
     case 10: return proc_make(&args, w, true);
     case 11:                                    /* MKNOD */
-        return proc_notsupp(&args, w, false);
+        return proc_mknod(&args, w);
     case 12: return proc_remove(&args, w, false);
     case 13: return proc_remove(&args, w, true);
     case 14: return proc_rename(&args, w);
-    case 15:                                    /* LINK */
-        return proc_notsupp(&args, w, true);
+    case 15: return proc_link(&args, w);
     case 21: return proc_commit(&args, w);
 
     default:

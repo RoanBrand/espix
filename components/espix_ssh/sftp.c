@@ -52,8 +52,10 @@ enum {
     SSH_FXP_READLINK = 19,  SSH_FXP_SYMLINK  = 20,
     SSH_FXP_STATUS   = 101, SSH_FXP_HANDLE   = 102,
     SSH_FXP_DATA     = 103, SSH_FXP_NAME     = 104,
-    SSH_FXP_ATTRS    = 105,
+    SSH_FXP_ATTRS    = 105, SSH_FXP_EXTENDED = 200,
 };
+
+#define HARDLINK "hardlink@openssh.com"
 
 /* Status codes (§7). */
 enum {
@@ -429,6 +431,31 @@ static esp_err_t do_symlink(sftp_t *s, uint32_t id, ssh_buf_t *in)
         return send_status(s, id, status_for(errno), "cannot make the link");
     }
     return send_status(s, id, SSH_FX_OK, "");
+}
+
+/* OpenSSH's own request, for what version 3 lacks: the file first, then its new name. */
+static esp_err_t do_hardlink(sftp_t *s, uint32_t id, ssh_buf_t *in)
+{
+    char given[ESPIX_PATH_MAX], from[ESPIX_PATH_MAX], to[ESPIX_PATH_MAX];
+
+    if (!take_path(in, given, sizeof(given)) || !resolve(s, given, from, sizeof(from)) ||
+        !take_path(in, given, sizeof(given)) || !resolve(s, given, to, sizeof(to))) {
+        return send_status(s, id, SSH_FX_FAILURE, "bad path");
+    }
+    if (link(from, to) != 0) {
+        return send_status(s, id, status_for(errno), "cannot make the link");
+    }
+    return send_status(s, id, SSH_FX_OK, "");
+}
+
+static esp_err_t do_extended(sftp_t *s, uint32_t id, ssh_buf_t *in)
+{
+    char name[32];
+
+    if (take_path(in, name, sizeof(name)) && strcmp(name, HARDLINK) == 0) {
+        return do_hardlink(s, id, in);
+    }
+    return send_status(s, id, SSH_FX_OP_UNSUPPORTED, "unsupported");
 }
 
 static esp_err_t do_stat(sftp_t *s, uint32_t id, ssh_buf_t *in, uint8_t type)
@@ -1006,12 +1033,14 @@ static esp_err_t dispatch(sftp_t *s, uint8_t *packet, size_t len)
     const uint8_t type = ssh_get_u8(&in);
 
     if (type == SSH_FXP_INIT) {
-        /* The version is all INIT carries that we act on; extensions follow
-         * and are ignored, which is allowed and what most servers do. */
+        /* The version is all INIT carries that we act on; the client's extensions
+         * follow and are ignored. Ours go in the answer, each a name and a version. */
         ssh_buf_t b;
         ssh_buf_init(&b, s->out, sizeof(s->out));
         ssh_put_u8(&b, SSH_FXP_VERSION);
         ssh_put_u32(&b, 3);
+        ssh_put_cstr(&b, HARDLINK);
+        ssh_put_cstr(&b, "1");
         return sftp_send(s, &b);
     }
 
@@ -1033,6 +1062,7 @@ static esp_err_t dispatch(sftp_t *s, uint8_t *packet, size_t len)
     case SSH_FXP_RENAME:   return do_rename(s, id, &in);
     case SSH_FXP_READLINK: return do_readlink(s, id, &in);
     case SSH_FXP_SYMLINK:  return do_symlink(s, id, &in);
+    case SSH_FXP_EXTENDED: return do_extended(s, id, &in);
     case SSH_FXP_REMOVE:
     case SSH_FXP_MKDIR:
     case SSH_FXP_RMDIR:    return do_path_op(s, id, &in, type);
