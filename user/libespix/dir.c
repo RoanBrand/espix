@@ -77,8 +77,9 @@ struct dirent *readdir(DIR *dir)
     }
     const struct espix_dirent *e = (const struct espix_dirent *)(d->buf + d->pos);
     d->pos += e->reclen;
-    d->ent.d_ino  = (ino_t)e->ino;
-    d->ent.d_type = e->type;
+    d->ent.d_ino   = e->ino;
+    d->ent.d_ino16 = (unsigned short)e->ino;
+    d->ent.d_type  = e->type;
     strlcpy(d->ent.d_name, e->name, sizeof(d->ent.d_name));
     return &d->ent;
 }

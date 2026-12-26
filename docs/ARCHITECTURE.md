@@ -337,6 +337,9 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   and FatFs give two opens of their own a view each, and the last to close wins.
   A file is closed below for the moment its name changes, and a removed one
   waits in `.unlinked` at the top of its mount for its last close.
+- The kernel's `st_ino` and `d_ino` have 16 bits of a file's number. Compare
+  `espix_fs_ino()`, which has 64, with `st_dev`, the mount. A file of LittleFS or
+  FAT is numbered by a hash of its path.
 - What `stat()` said of a path is kept (`names.c`: 256 paths in PSRAM, one that is
   not there included), since LittleFS walks from the root for each lookup, 4-10 ms
   a time. Whoever changes a file calls `espix_names_forget()` once the change is

@@ -302,9 +302,14 @@ int espix_links_make(const lower_t *l, const char *target, const char *p)
 }
 
 /* Numbers from the two do not meet: a random one has its top bit, an inode's has not. */
-static uint64_t id_of_inode(const lower_t *l, uint32_t ino)
+static int id_of_inode(const lower_t *l, const char *p, uint64_t *id)
 {
-    return (uint64_t)l->id << 32 | ino;
+    struct stat st;
+    const int r = l->dir->stat_p(l->ctx, p, &st);
+    if (r == 0) {
+        *id = (uint64_t)l->id << 32 | espix_fs_ino(&st);
+    }
+    return r;
 }
 
 int espix_links_mksock(const lower_t *l, const char *p, mode_t mode, uint64_t *id)
@@ -327,9 +332,8 @@ int espix_links_mksock(const lower_t *l, const char *p, mode_t mode, uint64_t *i
         *id |= 1ull << 63;
         r = make(l, p, &attr, id, sizeof(*id));
     } else {
-        uint32_t ino = 0;
-        r   = l->meta->mksock(l->meta->ctx, p, mode & 0777, uid, gid, &ino);
-        *id = id_of_inode(l, ino);
+        r = l->meta->mksock(l->meta->ctx, p, mode & 0777, uid, gid);
+        r = (r == 0) ? id_of_inode(l, p, id) : r;
     }
     espix_mount_leave(l);
     return r;
@@ -345,9 +349,7 @@ int espix_links_sock(const char *p, uint64_t *id)
     if (l->metadata == ESPIX_FS_META_ESPIX) {
         r = (content_of(l, p, id, sizeof(*id)) == (ssize_t)sizeof(*id)) ? 0 : -1;
     } else {
-        uint32_t ino = 0;
-        r   = l->meta->inode(l->meta->ctx, p, &ino);
-        *id = id_of_inode(l, ino);
+        r = id_of_inode(l, p, id);
     }
     espix_mount_leave(l);
     return r;

@@ -1,0 +1,47 @@
+ino_t has 64 bits, as Linux's. The new fields are where nothing was, so code built with 16 bits, libstdc++ for one, finds the rest where it looks.
+
+--- a/newlib/libc/include/sys/_types.h
++++ b/newlib/libc/include/sys/_types.h
+@@ -123,7 +123,7 @@
+ 	defined(__sparc__) || defined(__SPU__) || defined(__linux)
+ typedef unsigned long __ino_t;
+ #else
+-typedef unsigned short __ino_t;
++typedef unsigned long long __ino_t;
+ #endif
+ typedef __uint64_t      __ino64_t;
+ #endif
+--- a/newlib/libc/include/sys/dirent.h
++++ b/newlib/libc/include/sys/dirent.h
+@@ -14,9 +14,10 @@
+ #endif
+ 
+ struct dirent {
+-    ino_t d_ino;            /* file number */
++    unsigned short d_ino16; /* d_ino, in 16 bits */
+     __uint8_t d_type;       /* file type, see below */
+     char d_name[255 + 1];   /* zero-terminated file name */
++    ino_t d_ino;            /* file number */
+ };
+ 
+ typedef struct {
+--- a/newlib/libc/include/sys/stat.h
++++ b/newlib/libc/include/sys/stat.h
+@@ -107,7 +107,7 @@
+ struct	stat 
+ {
+   dev_t		st_dev;
+-  ino_t		st_ino;
++  unsigned short st_ino16;	/* st_ino, in 16 bits */
+   mode_t	st_mode;
+   nlink_t	st_nlink;
+   uid_t		st_uid;
+@@ -152,7 +152,7 @@
+   blksize_t     st_blksize;
+   blkcnt_t	st_blocks;
+ #if !defined(__rtems__)
+-  long		st_spare4[2];
++  ino_t		st_ino;
+ #endif
+ #endif
+ #endif

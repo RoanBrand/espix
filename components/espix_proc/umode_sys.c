@@ -1019,7 +1019,7 @@ static int32_t um_sys_statx(um_call_t *c)
     }
     const struct espix_statx x = {
         .mask = LX_STATX_BASIC, .blksize = (uint32_t)st.st_blksize, .nlink = st.st_nlink, .uid = st.st_uid,
-        .gid = st.st_gid, .mode = (uint16_t)st.st_mode, .ino = (uint64_t)st.st_ino, .size = (uint64_t)st.st_size,
+        .gid = st.st_gid, .mode = (uint16_t)st.st_mode, .ino = espix_fs_ino(&st), .size = (uint64_t)st.st_size,
         .blocks = (uint64_t)st.st_blocks, .atime.sec = st.st_atime, .ctime.sec = st.st_ctime,
         .mtime.sec = st.st_mtime, .rdev_major = dev_major((uint32_t)st.st_rdev),
         .rdev_minor = dev_minor((uint32_t)st.st_rdev), .dev_major = dev_major((uint32_t)st.st_dev),
@@ -1425,7 +1425,7 @@ static int32_t um_sys_getdents64(um_call_t *c)
         }
         uint64_t rec[(offsetof(struct espix_dirent, name) + sizeof(de->d_name) + 7) / 8] = { 0 };
         struct espix_dirent *d = (struct espix_dirent *)rec;
-        d->ino    = (uint64_t)de->d_ino;
+        d->ino    = espix_fs_entry_ino(e->dir, de);
         d->off    = telldir(e->dir);
         d->reclen = (uint16_t)reclen;
         d->type   = lx_dirent_type(de->d_type);

@@ -133,7 +133,7 @@ node_t *espix_node_find(const lower_t *l, const char *path)
 }
 
 /* The file open by another of its names. */
-static node_t *node_by_ino(const lower_t *l, ino_t ino)
+static node_t *node_by_ino(const lower_t *l, uint64_t ino)
 {
     for (int i = 0; i < NODES && ino != 0; i++) {
         if (node_on(l, &s_nodes[i]) && s_nodes[i].ino == ino) {
@@ -163,7 +163,7 @@ static bool node_reopen(const lower_t *l, node_t *n, int flags, int mode)
         return false;
     }
     n->size = st.st_size;
-    n->ino  = st.st_ino;
+    n->ino  = espix_fs_ino(&st);
     return true;
 }
 
@@ -506,10 +506,10 @@ static int rename_over(const lower_t *l, const char *src, const char *dst)
         errno = EEXIST;
         return -1;
     }
-    if (ss.st_ino != 0 && ss.st_ino == ds.st_ino) {
+    if (espix_fs_ino(&ss) != 0 && espix_fs_ino(&ss) == espix_fs_ino(&ds)) {
         return 0;
     }
-    if (ss.st_ino == 0 && strcasecmp(src, dst) == 0) {
+    if (espix_fs_ino(&ss) == 0 && strcasecmp(src, dst) == 0) {
         errno = EEXIST;
         return -1;
     }
@@ -644,7 +644,7 @@ int espix_node_rename(const lower_t *l, const char *src, const char *dst)
         errno = ENOTDIR;
         return -1;
     }
-    if (st.st_ino != 0 && st.st_ino == held->ino) {
+    if (held->ino != 0 && espix_fs_ino(&st) == held->ino) {
         return 0;
     }
     if (espix_node_unlink(l, held) != 0) {

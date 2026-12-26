@@ -1234,19 +1234,14 @@ static bool id_is_compound(const smb2_file_id file_id)
     return true;
 }
 
-/* A file's id, which clients tell the entries of a listing apart by: st_ino has 16 bits, too few for that. */
-static uint64_t file_id(const char *s)
+/* A file's id, which clients tell two files apart by. */
+static uint64_t file_id(const struct stat *st)
 {
-    uint64_t h = 1469598103934665603ULL;
-    while (*s != 0) {
-        h ^= (unsigned char)*s++;
-        h *= 1099511628211ULL;
-    }
-    return h;
+    return ((uint64_t)st->st_dev << 56) ^ espix_fs_ino(st);
 }
 
 static void dir_entry_fill(struct smb2_fileidbothdirectoryinformation *fsb,
-                           const char *path, const char *name, const struct stat *st,
+                           const char *name, const struct stat *st,
                            uint32_t index, uint8_t *name_store)
 {
     memset(fsb, 0, sizeof(*fsb));
@@ -1261,7 +1256,7 @@ static void dir_entry_fill(struct smb2_fileidbothdirectoryinformation *fsb,
     fsb->file_name_length = (uint32_t)(2 * strlen(name));
     fsb->ea_size = 0;
     fsb->short_name_length = 0;
-    fsb->file_id = file_id(path);
+    fsb->file_id = file_id(st);
     snprintf((char *)name_store, 256, "%s", name);
     fsb->name = (const char *)name_store;
 }
@@ -1468,7 +1463,7 @@ static int h_query_directory(struct smb2_server *srvr, struct smb2_context *smb2
 
         struct smb2_fileidbothdirectoryinformation *fsb =
             (struct smb2_fileidbothdirectoryinformation *)(void *)(s_dents + used);
-        dir_entry_fill(fsb, path, entry, &st, o->dir_index++, s_dnames + nnames);
+        dir_entry_fill(fsb, entry, &st, o->dir_index++, s_dnames + nnames);
         nnames += name_len + 1;
         used += stride;
 
@@ -1734,7 +1729,7 @@ static int h_query_info(struct smb2_server *srvr, struct smb2_context *smb2,
         fs->standard.end_of_file = (uint64_t)st.st_size;
         fs->standard.number_of_links = 1;
         fs->standard.directory = S_ISDIR(st.st_mode) ? 1 : 0;
-        fs->index_number = file_id(path);
+        fs->index_number = file_id(&st);
         fs->access_flags = 0x001f01ff;
         /* Its path from the share's root, "\\" at the least: Linux takes no reply without one. */
         const size_t root = (s_path[1] != 0) ? strlen(s_path) : 0;
@@ -1773,7 +1768,7 @@ static int h_query_info(struct smb2_server *srvr, struct smb2_context *smb2,
          * sends these 8 bytes as they are.
          */
         uint64_t *fs = (uint64_t *)(void *)s_dents;
-        *fs = file_id(path);
+        *fs = file_id(&st);
         rep->output_buffer = fs;
         rep->output_buffer_length = sizeof(*fs);
         return 0;

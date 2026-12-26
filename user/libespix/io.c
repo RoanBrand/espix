@@ -97,7 +97,7 @@ int fstatat(int dirfd, const char *path, struct stat *st, int flags)
         return espix_ret(r);
     }
     *st = (struct stat){
-        .st_dev = makedev(x.dev_major, x.dev_minor), .st_ino = (ino_t)x.ino, .st_mode = x.mode,
+        .st_dev = makedev(x.dev_major, x.dev_minor), .st_ino = x.ino, .st_ino16 = (unsigned short)x.ino, .st_mode = x.mode,
         .st_nlink = (nlink_t)x.nlink, .st_uid = (uid_t)x.uid, .st_gid = (gid_t)x.gid,
         .st_rdev = makedev(x.rdev_major, x.rdev_minor), .st_size = (off_t)x.size,
         .st_blksize = (blksize_t)x.blksize, .st_blocks = (blkcnt_t)x.blocks,

@@ -45,7 +45,7 @@ typedef struct mfile {
 typedef struct {
     DIR           dir;          /* first: esp_vfs writes in it */
     struct dirent ent;
-    uint32_t      of, at;       /* the directory, and the last one given */
+    uint32_t      of, at;       /* the numbers of the directory, and of the last one given */
 } mdir_t;
 
 static mfile_t          *s_files;       /* the top is the first */
@@ -176,7 +176,7 @@ static void forget(mfile_t *f)
 static void fill(const mfile_t *f, struct stat *st)
 {
     memset(st, 0, sizeof(*st));
-    st->st_ino     = (ino_t)f->ino;
+    espix_fs_set_ino(st, f->ino);
     st->st_mode    = f->mode;
     st->st_nlink   = 1;
     st->st_uid     = f->uid;
@@ -378,12 +378,16 @@ static struct dirent *mem_readdir(void *ctx, DIR *dir)
     }
     if (f != NULL) {
         d->at         = f->ino;
-        d->ent.d_ino  = (ino_t)f->ino;
         d->ent.d_type = S_ISDIR(f->mode) ? DT_DIR : S_ISLNK(f->mode) ? DT_LNK : S_ISSOCK(f->mode) ? DT_SOCK : DT_REG;
         strlcpy(d->ent.d_name, f->name, sizeof(d->ent.d_name));
     }
     leave();
     return (f != NULL) ? &d->ent : NULL;
+}
+
+static uint32_t mem_entry_ino(DIR *dir)
+{
+    return ((const mdir_t *)dir)->at;
 }
 
 static int mem_readdir_r(void *ctx, DIR *dir, struct dirent *entry, struct dirent **result)
@@ -419,7 +423,7 @@ static int mem_closedir(void *ctx, DIR *dir)
 /* What is made in one go, with its owner                              */
 /* ------------------------------------------------------------------ */
 
-static int make_at(const char *path, mode_t mode, uint16_t uid, uint16_t gid, const char *target, uint32_t *ino)
+static int make_at(const char *path, mode_t mode, uint16_t uid, uint16_t gid, const char *target)
 {
     enter();
     const found_t at = find(path);
@@ -435,28 +439,25 @@ static int make_at(const char *path, mode_t mode, uint16_t uid, uint16_t gid, co
     f->target = t;
     f->uid    = uid;
     f->gid    = gid;
-    if (ino != NULL) {
-        *ino = f->ino;
-    }
     return out(0);
 }
 
 static int mem_mkdir(void *ctx, const char *path, mode_t mode)
 {
     (void)ctx;
-    return make_at(path, S_IFDIR | (mode & 07777), 0, 0, NULL, NULL);
+    return make_at(path, S_IFDIR | (mode & 07777), 0, 0, NULL);
 }
 
 static int mem_symlink(void *ctx, const char *target, const char *path, uint16_t uid, uint16_t gid)
 {
     (void)ctx;
-    return make_at(path, S_IFLNK | 0777, uid, gid, target, NULL);
+    return make_at(path, S_IFLNK | 0777, uid, gid, target);
 }
 
-static int mem_mksock(void *ctx, const char *path, mode_t mode, uint16_t uid, uint16_t gid, uint32_t *ino)
+static int mem_mksock(void *ctx, const char *path, mode_t mode, uint16_t uid, uint16_t gid)
 {
     (void)ctx;
-    return make_at(path, S_IFSOCK | mode, uid, gid, NULL, ino);
+    return make_at(path, S_IFSOCK | mode, uid, gid, NULL);
 }
 
 static int mem_setattr(void *ctx, const char *path, mode_t mode, uint16_t uid, uint16_t gid)
@@ -482,15 +483,6 @@ static ssize_t mem_readlink(void *ctx, const char *path, char *buf, size_t len)
     const size_t  n  = is ? strnlen(at.f->target, len) : 0;
     memcpy(buf, is ? at.f->target : "", n);
     return (out((at.f == NULL) ? at.why : is ? 0 : EINVAL) == 0) ? (ssize_t)n : -1;
-}
-
-static int mem_inode(void *ctx, const char *path, uint32_t *ino)
-{
-    (void)ctx;
-    enter();
-    const found_t at = find(path);
-    *ino = (at.f != NULL) ? at.f->ino : 0;
-    return out(at.why);
 }
 
 static const esp_vfs_dir_ops_t s_dir = {
@@ -522,8 +514,8 @@ static const espix_fs_meta_ops_t s_meta = {
     .symlink  = mem_symlink,
     .readlink = mem_readlink,
     .mksock   = mem_mksock,
-    .inode    = mem_inode,
-    .memory   = true,
+    .entry_ino = mem_entry_ino,
+    .memory    = true,
 };
 
 void espix_fs_stat_mem(uint64_t *total, uint64_t *avail)

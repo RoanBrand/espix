@@ -215,7 +215,7 @@ static struct {
     DIR             *dirp;
     espix_bin_dir_t *bin;          /* /bin's, to list the kernel's programs after its files */
     uint8_t          mount;        /* index + 1 */
-    uint32_t         hash;         /* of its path, for its entries' numbers: ino_of() */
+    uint64_t         hash;         /* of its path, for its entries' numbers */
 } s_dir_map[ESPIX_FS_DIRS];
 
 /*
@@ -606,24 +606,17 @@ static const lower_t *mount_by_dir(DIR *pdir)
     return l;
 }
 
-#define HASH_START 2166136261u
+#define HASH_START 14695981039346656037ull
 
-static uint32_t hash_more(uint32_t h, const char *s, bool fold)
+static uint64_t hash_more(uint64_t h, const char *s, bool fold)
 {
     for (; *s != '\0'; s++) {
-        h = (h ^ (uint8_t)(fold ? tolower((unsigned char)*s) : *s)) * 16777619u;
+        h = (h ^ (uint8_t)(fold ? tolower((unsigned char)*s) : *s)) * 1099511628211ull;
     }
     return h;
 }
 
-/* An inode number for a file of a filesystem that has none, from its path: programs compare two files' to know them apart. */
-static ino_t ino_of(uint32_t hash)
-{
-    const ino_t ino = (ino_t)((sizeof(ino_t) < sizeof(hash)) ? hash ^ (hash >> 16) : hash);
-    return (ino != 0) ? ino : 1;
-}
-
-static void dir_map_set(DIR *pdir, const lower_t *mount, espix_bin_dir_t *bin, uint32_t hash)
+static void dir_map_set(DIR *pdir, const lower_t *mount, espix_bin_dir_t *bin, uint64_t hash)
 {
     portENTER_CRITICAL(&s_mount_lock);
     for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
@@ -657,9 +650,9 @@ static void dir_map_clear(DIR *pdir)
     free(bin);
 }
 
-static uint32_t dir_map_hash(DIR *pdir)
+static uint64_t dir_map_hash(DIR *pdir)
 {
-    uint32_t hash = 0;
+    uint64_t hash = 0;
     portENTER_CRITICAL(&s_mount_lock);
     for (size_t i = 0; i < ESPIX_FS_DIRS; i++) {
         if (s_dir_map[i].dirp == pdir) {
@@ -1160,12 +1153,19 @@ static off_t vfs_lseek(void *ctx, int fd, off_t size, int mode)
     return to;
 }
 
+/* Which file it is, for programs that compare two: on a filesystem without numbers, a hash of its path. */
+static void number_fill(const lower_t *l, const char *path, struct stat *st)
+{
+    st->st_dev = l->id;
+    if (espix_fs_ino(st) == 0) {
+        espix_fs_set_ino(st, hash_more(HASH_START, path, espix_names_fold(l)));
+    }
+}
+
 /* What a filesystem below leaves at 0: one link, and st_blocks, in 512-byte units, from the size in whole 4 KB blocks. */
 static void stat_fill(const lower_t *l, const char *path, struct stat *st)
 {
-    if (st->st_ino == 0) {
-        st->st_ino = ino_of(hash_more(HASH_START, path, espix_names_fold(l)));
-    }
+    number_fill(l, path, st);
     if (st->st_nlink == 0) {
         st->st_nlink = 1;
     }
@@ -1469,6 +1469,7 @@ static int stat_below(const lower_t *l, const char *p, struct stat *st)
             return -1;
         }
         espix_bin_stat(prog, st);
+        number_fill(l, p, st);
         return 0;
     }
     if (mode_fill(p, st) != 0) {
@@ -1781,13 +1782,17 @@ static DIR *vfs_opendir(void *ctx, const char *name)
     return pdir;
 }
 
-/* The number stat() has for the entry, or will. */
-static void entry_fill(const lower_t *l, DIR *pdir, struct dirent *de)
+uint64_t espix_fs_entry_ino(DIR *pdir, const struct dirent *de)
 {
-    if (de != NULL && de->d_ino == 0) {
-        const bool fold = espix_names_fold(l);
-        de->d_ino = ino_of(hash_more(hash_more(dir_map_hash(pdir), "/", fold), de->d_name, fold));
+    const lower_t *const l = espix_synth_dirp(pdir) ? NULL : mount_by_dir(pdir);
+    if (l == NULL) {
+        return 0;
     }
+    if (l->meta != NULL && l->meta->entry_ino != NULL) {
+        return l->meta->entry_ino(pdir);
+    }
+    const bool fold = espix_names_fold(l);
+    return hash_more(hash_more(dir_map_hash(pdir), "/", fold), de->d_name, fold);
 }
 
 static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
@@ -1806,9 +1811,7 @@ static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
     }
     espix_bin_dir_t *const bin = dir_map_bin(pdir);
     if (bin == NULL) {
-        struct dirent *const de = LOWER(l->dir->readdir_p(l->ctx, pdir));
-        entry_fill(l, pdir, de);
-        return de;
+        return LOWER(l->dir->readdir_p(l->ctx, pdir));
     }
     if (!espix_bin_dir_files_done(bin)) {
         const int why = errno;
@@ -1816,7 +1819,6 @@ static struct dirent *vfs_readdir(void *ctx, DIR *pdir)
         struct dirent *const de = LOWER(l->dir->readdir_p(l->ctx, pdir));
         if (de != NULL) {
             espix_bin_dir_seen(bin, de->d_name);
-            entry_fill(l, pdir, de);
         }
         if (de != NULL || errno != 0) {
             return de;
@@ -1848,11 +1850,7 @@ static int vfs_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
     if (NO_LOWER(l->dir->readdir_r_p)) {
         return espix_vfs_nolower(l);
     }
-    const int r = LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
-    if (r == 0) {
-        entry_fill(l, pdir, *out);
-    }
-    return r;
+    return LOWER(l->dir->readdir_r_p(l->ctx, pdir, entry, out));
 }
 
 static long vfs_telldir(void *ctx, DIR *pdir)

@@ -117,6 +117,7 @@ typedef struct {
     ext4_dir      dir;
     /* What readdir() hands back, owned by the handle so it outlives the call. */
     struct dirent cur;
+    uint32_t      cur_ino;
     /* Entry count, for telldir/seekdir. lwext4 offers no position to hand out. */
     long          offset;
 } ext_handle_t;
@@ -378,7 +379,7 @@ static int stat_locked(const char *path, struct stat *st)
         return err;
     }
 
-    st->st_ino   = ino;
+    espix_fs_set_ino(st, ino);
     /* Carries the type bits as well as the permissions: ext4_inode_get_mode()
      * does not mask, and its type values are the S_IFMT ones. */
     st->st_mode  = ext4_inode_get_mode(sb, &inode);
@@ -727,7 +728,6 @@ static void ext_fill_dirent(struct dirent *out, const ext4_direntry *de)
 {
     memset(out, 0, sizeof(*out));
 
-    out->d_ino  = de->inode;
     out->d_type = ext_dtype(de->inode_type);
 
     /* ext4 names are at most 255 bytes and d_name is 256, so the clamp cannot
@@ -759,6 +759,7 @@ static int ext_readdir_r(void *ctx, DIR *pdir, struct dirent *entry,
         /* Copied out, not handed back: lwext4 filled the buffer inside the
          * descriptor, and the next call overwrites it. */
         ext_fill_dirent(entry, de);
+        h->cur_ino = de->inode;
         h->offset++;
     }
     ext_unlock();
@@ -784,6 +785,12 @@ static struct dirent *ext_readdir(void *ctx, DIR *pdir)
         return NULL;
     }
     return out;
+}
+
+static uint32_t ext_entry_ino(DIR *pdir)
+{
+    const ext_handle_t *const h = handle_of_dir(pdir);
+    return (h != NULL) ? h->cur_ino : 0;
 }
 
 static DIR *ext_opendir(void *ctx, const char *name)
@@ -1189,23 +1196,9 @@ static ssize_t ext_readlink(void *ctx, const char *abs_path, char *buf, size_t l
     return (rc == EOK) ? (ssize_t)n : -1;
 }
 
-static int ext_inode(void *ctx, const char *abs_path, uint32_t *ino)
+static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid)
 {
     (void)ctx;
-    ext_route_t r;
-    struct ext4_inode inode;
-    int rc = ext_resolve(abs_path, &r);
-    if (rc == 0) {
-        ext_lock();
-        rc = ext4_raw_inode_fill(r.path, ino, &inode);
-        ext_unlock();
-    }
-    errno = rc;
-    return (rc == EOK) ? 0 : -1;
-}
-
-static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid, uint32_t *ino)
-{
     ext_route_t r;
     int rc = ext_resolve(abs_path, &r);
     if (rc != 0) {
@@ -1221,7 +1214,7 @@ static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid
     rc = (rc == EOK) ? ext4_owner_set(r.path, uid, gid) : rc;
     ext_unlock();
     errno = rc;
-    return (rc == EOK) ? ext_inode(ctx, abs_path, ino) : -1;
+    return (rc == EOK) ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1795,7 +1788,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
     m->meta.symlink  = ext_symlink;
     m->meta.readlink = ext_readlink;
     m->meta.mksock   = ext_mksock;
-    m->meta.inode    = ext_inode;
+    m->meta.entry_ino = ext_entry_ino;
     m->meta.ctx     = m;
 
     err = espix_vfs_add_mount(path, &s_ext_ops, m, ESPIX_FS_META_LOWER, &m->meta,

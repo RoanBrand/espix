@@ -80,7 +80,7 @@ typedef struct {
     char    *moving;        /* the path it gets if the rename under way succeeds */
     off_t    size;
     off_t    pos;           /* where the open below stands, -1 when unknown */
-    ino_t    ino;           /* 0 on a filesystem without inode numbers */
+    uint64_t ino;           /* 0 on a filesystem without inode numbers */
     int      lower_fd;      /* -1 after a reopen that failed: every use is EIO */
     uint16_t refs;          /* opens */
     uint8_t  mount;         /* index into s_mounts, +1; 0 = free */

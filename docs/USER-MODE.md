@@ -508,7 +508,8 @@ own syscalls. The kernel's libc cannot be shared: its state (stdio, `errno`,
   `vfork`, the `exec` family with a `PATH` search, `wait`, pipes, sessions and
   groups, `umask`, and weak `posix_spawn`, `system`, `popen` and `daemon`;
 - Linux's values in picolibc's headers (`tools/picolibc-linux-abi.patch`: errno,
-  `fcntl.h`, `signal.h`, clocks), and glibc's words for each error;
+  `fcntl.h`, `signal.h`, clocks; `tools/picolibc-ino64.patch`: `ino_t`), and
+  glibc's words for each error;
 - headers picolibc lacks (`sys/socket.h`, `netinet/in.h`, `netdb.h`,
   `semaphore.h`...), and in `user/include/common` the ones M-mode apps get too
   (`syslog.h`, `ifaddrs.h`, `dlfcn.h`, `poll.h`).

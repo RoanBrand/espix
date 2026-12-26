@@ -163,9 +163,10 @@ typedef struct {
     /* Symbolic links, or NULL for a filesystem without them; readlink answers the target's length. */
     int     (*symlink)(void *ctx, const char *target, const char *abs_path, uint16_t uid, uint16_t gid);
     ssize_t (*readlink)(void *ctx, const char *abs_path, char *buf, size_t len);
-    /* A Unix socket's name, likewise; both answer the inode it is told by. */
-    int     (*mksock)(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid, uint32_t *ino);
-    int     (*inode)(void *ctx, const char *abs_path, uint32_t *ino);
+    /* A Unix socket's name, likewise. */
+    int     (*mksock)(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid);
+    /* The number of the entry readdir() gave last; NULL for a filesystem without numbers. */
+    uint32_t (*entry_ino)(DIR *dir);
     void  *ctx;
     bool   memory;      /* its files are their pages (mem.c) */
 } espix_fs_meta_ops_t;

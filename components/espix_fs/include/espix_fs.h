@@ -15,10 +15,12 @@
  */
 #pragma once
 
+#include <dirent.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <utime.h>
 
@@ -121,6 +123,23 @@ bool espix_fs_is_mounted(void);
 /* One more for every change the VFS makes to a name or a file's contents: a poller that sees
  * the number it saw last knows nothing it could look for has changed. */
 uint32_t espix_fs_changes(void);
+
+/* A file's number. The libc's st_ino has 16 bits of it, so all of it is in the stat's spare words. */
+static inline uint64_t espix_fs_ino(const struct stat *st)
+{
+    uint64_t ino;
+    memcpy(&ino, st->st_spare4, sizeof(ino));
+    return ino;
+}
+
+static inline void espix_fs_set_ino(struct stat *st, uint64_t ino)
+{
+    memcpy(st->st_spare4, &ino, sizeof(ino));
+    st->st_ino = (ino_t)ino;
+}
+
+/* The same of `de`, the entry readdir() gave last. */
+uint64_t espix_fs_entry_ino(DIR *dir, const struct dirent *de);
 
 /* Everything stat() is kept for is looked up again: a mount came or went, or whose files are whose changed. */
 void espix_fs_forget_names(void);
