@@ -57,6 +57,8 @@
 #define LX_LOCK_UN 8
 
 #define LX_TIMER_ABSTIME 1
+#define LX_CLOCK_PROCESS_CPUTIME_ID 2
+#define LX_CLOCK_THREAD_CPUTIME_ID  3
 
 #define LX_P_ALL  0
 #define LX_P_PID  1

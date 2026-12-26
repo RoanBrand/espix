@@ -537,6 +537,7 @@ void espix_pthread_wake_locked(espix_proc_slot_t *slot);
 
 /* The CPU time slot's process has had, its threads' included. */
 uint64_t espix_proc_cpu_us(espix_proc_slot_t *slot);
+uint64_t espix_task_cpu_us(TaskHandle_t task);          /* NULL for the caller's */
 
 /* Slot's thread tid, if it has it, and its task, NULL until it runs. Under the lock. */
 bool espix_pthread_find_locked(const espix_proc_slot_t *slot, espix_pid_t tid, TaskHandle_t *task);

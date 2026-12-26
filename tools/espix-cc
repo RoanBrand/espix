@@ -62,7 +62,7 @@ incs=(-I"$root/user/include" -I"$root/user/include/common" -include "$root/cmake
 # _POSIX_PRIORITY_SCHEDULING is what makes <sched.h> declare sched_get_priority_min() and
 # sched_get_priority_max(), which libespix implements; SDL's pthread backend calls them.
 posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -D_POSIX_THREAD_PRIORITY_SCHEDULING=1 \
-       -D_POSIX_PRIORITY_SCHEDULING=1 -DESPIX_POSIX_APP=1 -D__ESPIX__=1)
+       -D_POSIX_PRIORITY_SCHEDULING=1 -D_POSIX_CPUTIME=200112L -D_POSIX_THREAD_CPUTIME=200112L -DESPIX_POSIX_APP=1 -D__ESPIX__=1)
 
 if [[ $target == esp32s31 ]]; then
     # No PIE or hardware-loop extensions: only core 1 has them.

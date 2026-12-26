@@ -1447,10 +1447,12 @@ static int32_t um_sys_clock_gettime(um_call_t *c)
 {
     clockid_t clk;
     struct timespec ts;
-    if (!lx_clock(c->a[0], &clk)) {
+    if (c->a[0] == LX_CLOCK_PROCESS_CPUTIME_ID || c->a[0] == LX_CLOCK_THREAD_CPUTIME_ID) {
+        const uint64_t us = (c->a[0] == LX_CLOCK_THREAD_CPUTIME_ID) ? espix_task_cpu_us(NULL) : espix_proc_cpu_us(c->t->slot);
+        ts = (struct timespec){ .tv_sec = (time_t)(us / 1000000), .tv_nsec = (long)(us % 1000000) * 1000 };
+    } else if (!lx_clock(c->a[0], &clk)) {
         return -EINVAL;
-    }
-    if (clock_gettime(clk, &ts) != 0) {
+    } else if (clock_gettime(clk, &ts) != 0) {
         return -errno;
     }
     const struct espix_timespec e = { .sec = ts.tv_sec, .nsec = (int32_t)ts.tv_nsec };

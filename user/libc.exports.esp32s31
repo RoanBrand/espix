@@ -463,6 +463,7 @@ clearenv
 clearerr
 clearerr_unlocked
 clock
+clock_getcpuclockid
 clock_gettime
 clock_nanosleep
 clock_settime

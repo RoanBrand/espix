@@ -1,0 +1,13 @@
+<time.h> names pid_t with _POSIX_CPUTIME, and does not declare it.
+
+--- a/newlib/libc/include/time.h
++++ b/newlib/libc/include/time.h
+@@ -194,7 +194,7 @@
+ clock_t	   clock (void);
+ 
+ #if defined(_POSIX_CPUTIME)
+-int        clock_getcpuclockid (pid_t pid, clockid_t *clock_id);
++int        clock_getcpuclockid (__pid_t pid, clockid_t *clock_id);
+ #endif /* _POSIX_CPUTIME */
+ 
+ #if __POSIX_VISIBLE

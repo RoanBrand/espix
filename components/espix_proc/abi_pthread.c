@@ -71,7 +71,7 @@
 static espix_thread_t  s_thread_v[CONFIG_ESPIX_PTHREAD_MAX];
 static espix_threads_t s_threads = { s_thread_v, CONFIG_ESPIX_PTHREAD_MAX };
 
-static uint64_t task_cpu_us(TaskHandle_t task)
+uint64_t espix_task_cpu_us(TaskHandle_t task)
 {
     TaskStatus_t st;
     vTaskGetInfo(task, &st, pdFALSE, eRunning);
@@ -86,7 +86,7 @@ static void espix_pthread_unregister(espix_proc_slot_t *slot)
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     const int32_t tid = espix_threads_tid_of(&s_threads, self);
     if (tid >= 0 && espix_threads_remove(&s_threads, tid, NULL) && slot != NULL) {
-        slot->cpu_threads_done += task_cpu_us(self);
+        slot->cpu_threads_done += espix_task_cpu_us(self);
         if (slot->info.task != NULL) {
             xTaskNotifyGiveIndexed(slot->info.task, ESPIX_NOTIFY_SIG_IDX);     /* it may wait in main_exit() */
         }
@@ -167,10 +167,10 @@ uint64_t espix_proc_cpu_us(espix_proc_slot_t *slot)
 {
     espix_thread_t th[CONFIG_ESPIX_PTHREAD_MAX];
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    uint64_t us = slot->cpu_threads_done + ((slot->info.task != NULL) ? task_cpu_us(slot->info.task) : 0);
+    uint64_t us = slot->cpu_threads_done + ((slot->info.task != NULL) ? espix_task_cpu_us(slot->info.task) : 0);
     const size_t n = espix_threads_of(&s_threads, slot, th, CONFIG_ESPIX_PTHREAD_MAX);
     for (size_t i = 0; i < n && i < CONFIG_ESPIX_PTHREAD_MAX; i++) {
-        us += (th[i].task != NULL) ? task_cpu_us((TaskHandle_t)th[i].task) : 0;
+        us += (th[i].task != NULL) ? espix_task_cpu_us((TaskHandle_t)th[i].task) : 0;
     }
     xSemaphoreGive(g_espix_proc_lock);
     return us;

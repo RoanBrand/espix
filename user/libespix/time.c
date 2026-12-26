@@ -1,4 +1,5 @@
 /* Clocks and sleeping. */
+#include <errno.h>
 #include <sys/time.h>
 #include <sys/resource.h>
 #include <sys/times.h>
@@ -17,6 +18,13 @@ int clock_gettime(clockid_t clk, struct timespec *ts)
     ts->tv_sec  = (time_t)e.sec;
     ts->tv_nsec = e.nsec;
     return 0;
+}
+
+/* The caller's own; another's cannot be read. */
+int clock_getcpuclockid(pid_t pid, clockid_t *clk)
+{
+    *clk = CLOCK_PROCESS_CPUTIME_ID;
+    return (pid == 0 || pid == getpid()) ? 0 : EPERM;
 }
 
 int clock_settime(clockid_t clk, const struct timespec *ts)

@@ -113,6 +113,10 @@ static void clocks(void)
     want("CLOCK_MONOTONIC is 1", SYS(403, 1, mono), 0);
     want("CLOCK_BOOTTIME is 7", SYS(403, 7, boot), 0);
     want("and they agree", (long)(boot[0] - mono[0]) <= 1, 1);
+    int64_t cpu[2] = { 0 }, own[2] = { 0 };
+    want("CLOCK_THREAD_CPUTIME_ID is 3", SYS(403, 3, own), 0);
+    want("CLOCK_PROCESS_CPUTIME_ID is 2", SYS(403, 2, cpu), 0);
+    want("and holds the thread's", cpu[0] * 1000000000 + cpu[1] >= own[0] * 1000000000 + own[1] && own[0] * 1000000000 + own[1] > 0, 1);
     want("no clock 99", SYS(403, 99, mono), -22);
     const int64_t bad[2] = { 0, 2000000000 };
     want("a sleep of 2e9 ns is EINVAL", SYS(407, 0, 0, bad, NULL), -22);
