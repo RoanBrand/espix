@@ -62,19 +62,11 @@ unordered.
   failures, crashes and pulls replay with nothing lost, and a USB stick reads
   at 11 MB/s and writes at 1.6 MB/s. FAT has no owners or modes to give a
   rootfs.
-- **Moving `/` when the layout changes**, so that no release needs a cable. The
-  loader does it, as nothing is mounted then: it is delivered before the kernel
-  that needs it, and a release that old boards cannot take directly names a step
-  in between ([OTA.md](OTA.md#boards-with-an-older-layout)). littlefs counts its
-  blocks from the partition's start, so to a lower offset it moves as raw blocks and
-  grows at the next mount. To a higher one it loses blocks at the end: those are
-  emptied first (littlefs relocates what sits in a block that refuses a write),
-  then `lfs_fs_grow()` shrinks it, and the copy runs from the end. Progress goes to
-  NVS, so a power cut resumes, and the partition table is written last. Needed
-  once the S31's kernel outgrows 0.4.1's 3.5 MiB slot; it has 57 KB left.
 - **Compressed kernels in `/boot`**, inflated by the loader with the ROM's
   `tinfl`: 1.7 MB in place of 2.6 on the S3 and 2.2 in place of 3.6 on the S31.
-  That is room for two kernels and the programs on 8 MB of flash.
+  That is room for two kernels and the programs on 8 MB of flash. On the S31's 16 MB
+  there is none for two kernels over 3.5 MB: `upgrade` then asks before it gives up
+  the running one's copy.
 
 ## Apps and ports
 

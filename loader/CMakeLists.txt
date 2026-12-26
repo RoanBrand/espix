@@ -14,6 +14,10 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_CURRENT_SOURCE_DIR}/dependencies.lock.${IDF_TARGET}")
 project(espix_loader)
 
+# grow.c makes `/` smaller, which littlefs leaves out by default.
+idf_component_get_property(espix_lfs joltwallet__littlefs COMPONENT_LIB)
+target_compile_definitions(${espix_lfs} PRIVATE LFS_SHRINKNONRELOCATING)
+
 #
 # LTO was tried here and does not link: IDF's assembly stubs reference symbols
 # that the LTO pass removes (xt_unhandled_exception). Not worth chasing for a

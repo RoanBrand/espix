@@ -74,12 +74,17 @@ fi
 model=$(printf '%s' "$board" | cut -d- -f1)
 size=$(wc -c < "$bin" | tr -d ' ')
 
-# espix before 0.5.0 erases its 3.5 MB kernel slot before it finds an image too large for it,
-# so such an image is kept from it. Later ones compare `size` with their slot.
+# The kernel slot of this build's own layout, which a board with a smaller one is given.
+csv=$(sed -n 's/^#define CONFIG_PARTITION_TABLE_CUSTOM_FILENAME "\(.*\)"$/\1/p' "$sdkconfig_h")
+slot=$(($(awk -F, '$1 == "ota_1" { gsub(/ /, "", $5); print $5 }' "$root/$csv")))
+
+# Boards flashed before 0.5.0 have a 3.5 MB slot. 0.5.1 is the first that can make it larger,
+# so a kernel that needs that goes by way of it.
 min=""
 if [ "$size" -gt $((0x380000)) ]; then
     min='
-      "min_version": "0.5.0",'
+      "min_version": "0.5.1",
+      "via": "'"${1%/*}/v0.5.1/espix-ota.json"'",'
 fi
 
 # What /bin and /lib should hold (tools/ota-files.py), when the release packed it.
@@ -101,6 +106,7 @@ cat > "$out" <<EOF
       "sha256": "$img_sha",
       "chip": "$chip",$min
       "size": "$size",
+      "slot": "$slot",
       "url": "$1/espix-$model-ota.bin"$files
     }
   }

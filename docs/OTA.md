@@ -21,6 +21,7 @@ Nothing in `/etc` or `/home` is changed. Open issues are in
 - [How it works](#how-it-works)
   - [The layout](#the-layout)
   - [Boards with an older layout](#boards-with-an-older-layout)
+  - [A larger kernel slot](#a-larger-kernel-slot)
   - [Who does what](#who-does-what)
   - [Rollback](#rollback)
   - [Integrity](#integrity)
@@ -173,22 +174,45 @@ app partition, the loader, and reports `ota_0` too small. The kernel goes to
 
 Neither the kernel nor the loader assumes an offset: both look partitions up in
 the table the board has. A board flashed with 0.4.1 has a 3.5 MiB kernel slot and
-its `storage` elsewhere, and keeps both through any number of updates.
+its `storage` elsewhere, and keeps both until a kernel needs more.
 
 - **What has to fit is the slot.** The manifest gives the image's size, and
   `upgrade` compares it with the slot before it downloads. The loader compares
-  again before it erases. 0.4.1 does neither: it erases first and is then left
-  without a kernel, so an image larger than its slot carries `min_version` 0.5.0
-  (`tools/ota-manifest.sh`), which it honours.
+  again before it erases.
 - **The loader comes with the release, before its kernel**, so a new one can do
   what the one a board was flashed with could not.
 - **A step in between.** A manifest entry whose `min_version` is newer than the
   board may name another manifest, `via`; `upgrade` goes by that one instead. A
   change old boards cannot take directly is staged through a release that they can.
-- **Moving `storage` is not done yet**
-  ([ROADMAP](ROADMAP.md#packages-and-storage)). Until then a board whose slot is
-  too small takes `make flash-all` over serial, with `/` copied to a USB disk
-  before and back after.
+  `tools/ota-manifest.sh` does so for a kernel over 3.5 MiB: 0.5.1 is the first
+  that can make a slot larger, and 0.4.1 erases its slot before it finds an image
+  too large.
+
+### A larger kernel slot
+
+A kernel that does not fit gets a slot of the size its release has (`slot` in the
+manifest): everything behind the slot moves up, `/` with its contents. `upgrade`
+installs the release's loader and records the size, and the next restart does it, in
+a minute or two. The kernel in the slot is not touched and starts again after it;
+`upgrade` once more then installs the new one. On either chip, from any layout with
+`storage` last. `loader/main/grow.c`:
+
+1. **Empty the end of `/`.** The loader mounts it and refuses every write above its
+   new size, which littlefs answers by writing elsewhere. Rewriting a file from its
+   first block up there moves it, and compacting the directories moves theirs. A
+   kernel's copy in `/boot` that is in the way is deleted: the kernel puts it back.
+   Then littlefs records the smaller size.
+2. **Copy it up**, 64 KiB at a time from its end down, so it only overwrites what has
+   been copied and compared. The compare comes again just before the original goes, as
+   worn flash loses bits after they first read back right. A bad sector can stop the
+   whole chip until a restart; after a few of those it is left out, since a board half
+   moved does not start.
+3. **Write the partition table.**
+
+A power cut in 1 leaves a whole file system, as littlefs always does; in 2 the loader
+goes on from where it was, which it keeps in NVS. The table's sector takes some
+tens of milliseconds to replace, and a power cut in those needs a serial flash. When
+`/` is too full, nothing is moved, and `upgrade` says so.
 
 ### Who does what
 
@@ -352,8 +376,8 @@ PSRAM mode is sized at run time.
 - `CONFIG_LITTLEFS_OBJ_NAME_LEN` is 64 in both builds, matching the image's
   `--name-max=64`. littlefs refuses only an image whose `name_max` is larger
   than the mounter's, so the loader's value must never drop below the kernel's.
-- It needs no TLS and never writes `/boot`. Downloads happen in the running
-  kernel.
+- It needs no TLS: downloads happen in the running kernel. It writes to `/` only to
+  [move it](#a-larger-kernel-slot).
 - It has its own version (`loader/version.txt`). It is in both first-flash images
   and in a release's files, and builds reproducibly, so a release with the same
   loader leaves the slot alone.
@@ -429,6 +453,7 @@ gains a board gains its notes.
       "sha256": "<SHA-256 of espix-s31-ota.bin>",
       "chip": "esp32s31",
       "size": "3604896",
+      "slot": "4718592",
       "url": "https://github.com/RoanBrand/espix/releases/download/v0.5.0/espix-s31-ota.bin",
       "files": "https://github.com/RoanBrand/espix/releases/download/v0.5.0/espix-s31-files.txt",
       "files_sha256": "<SHA-256 of espix-s31-files.txt>"
@@ -491,7 +516,7 @@ without the API.
 
 ### Limits
 
-- **The bootloader and the partition table are not updated.**
+- **The bootloader is not updated**, and the partition table only for a larger slot.
 - **No signing.** TLS authenticates the server and the hash the bytes; nothing
   proves who built the release. `CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT` with
   `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT` gives signed images without
@@ -499,9 +524,9 @@ without the API.
 - **A full rootfs loses the rollback target** ([Space in `/boot`](#space-in-boot)).
 - **Not covered by the suite:** all of this. By hand, on both chips: 0.4.1 as
   released, upgraded to 0.5.0 and its files, on its own layout; a kernel that
-  crashes at boot, rescued by the loader that came with the update. On the S3
-  also: a reset while the loader was being written, an image larger than the slot,
-  and a full `/`.
+  crashes at boot, rescued by the loader that came with the update; a larger slot on
+  0.4.1's layout, with resets during the move. On the S3 also: a reset while the
+  loader was being written, an image larger than the slot, and a full `/`.
 
 ### Open
 

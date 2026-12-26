@@ -70,6 +70,7 @@ endif()
 idf_component_register(
     SRCS
         "loader_main.c"
+        "grow.c"
     INCLUDE_DIRS
         "."
         "${CMAKE_CURRENT_BINARY_DIR}"
@@ -84,3 +85,8 @@ idf_component_register(
         nvs_flash
         joltwallet__littlefs
 )
+
+# grow.c mounts littlefs itself, to choose which blocks it may write.
+idf_component_get_property(espix_lfs_dir joltwallet__littlefs COMPONENT_DIR)
+target_include_directories(${COMPONENT_LIB} PRIVATE "${espix_lfs_dir}/src")
+set_source_files_properties("grow.c" PROPERTIES COMPILE_DEFINITIONS "LFS_CONFIG=lfs_config.h")

@@ -231,6 +231,58 @@ static bool make_room(espix_session_t *s, size_t size, bool assume_yes)
     return true;
 }
 
+static bool update_loader(espix_session_t *s, const espix_ota_manifest_t *m)
+{
+    progress_ctx_t p = { .s = s, .last_decile = -1 };
+    unsigned changed;
+    char err[192];
+
+    if (m->files[0] != 0 &&
+        espix_ota_files_update(m, true, report_file, &p, &changed, err, sizeof(err)) != ESP_OK) {
+        espix_eprintf(s, "upgrade: %s\n", err);
+        return false;
+    }
+    return true;
+}
+
+/* The new kernel is larger than this board's slot. */
+static int grow_slot(espix_session_t *s, const espix_ota_manifest_t *m, bool assume_yes)
+{
+    const size_t slot = espix_ota_slot_size();
+    char why[64];
+
+    if (m->slot < m->size || m->files[0] == 0) {
+        espix_eprintf(s, "upgrade: its kernel needs %u KB and this board's slot has %u; it takes "
+                         "a flash over serial\n", (unsigned)(m->size / 1024),
+                      (unsigned)(slot / 1024));
+        return 1;
+    }
+    if (espix_ota_grow_failed(why, sizeof(why))) {
+        espix_printf(s, "The last try to make room for its kernel failed: %s.\n", why);
+    }
+    espix_printf(s, "Its kernel is larger than this board has room for. The next restart makes "
+                    "that room by\nmoving / up %u KB, which takes a minute or two; 'upgrade' "
+                    "once more then installs it.\n", (unsigned)((m->slot - slot) / 1024));
+    if (!confirmed(s, assume_yes)) {
+        return 1;
+    }
+    if (!espix_ota_make_room(m->slot - slot, false)) {
+        espix_eprintf(s, "upgrade: / is too full to get smaller; free %u KB\n",
+                      (unsigned)((m->slot - slot) / 1024));
+        return 1;
+    }
+    if (!update_loader(s, m)) {
+        return 1;
+    }
+    const esp_err_t e = espix_ota_grow_slot(m->slot);
+    if (e != ESP_OK) {
+        espix_eprintf(s, "upgrade: cannot ask the loader: %s\n", esp_err_to_name(e));
+        return 1;
+    }
+    espix_printf(s, "upgrade: run 'reboot' to start\n");
+    return 0;
+}
+
 /* The repo half: check the manifest, then download what it points at. */
 static int run_manifest_into(espix_session_t *s, espix_ota_manifest_t *m, bool check_only,
                              bool assume_yes)
@@ -288,23 +340,11 @@ static int run_manifest_into(espix_session_t *s, espix_ota_manifest_t *m, bool c
     }
 
     if (m->size > espix_ota_slot_size()) {
-        espix_eprintf(s, "upgrade: its kernel needs %u KB and this board's slot has %u; it takes "
-                         "a flash over serial\n", (unsigned)(m->size / 1024),
-                      (unsigned)(espix_ota_slot_size() / 1024));
-        return 1;
+        return grow_slot(s, m, assume_yes);
     }
 
-    if (!confirmed(s, assume_yes) || !make_room(s, m->size, assume_yes)) {
+    if (!confirmed(s, assume_yes) || !make_room(s, m->size, assume_yes) || !update_loader(s, m)) {
         return 1;
-    }
-
-    if (m->files[0] != 0) {
-        progress_ctx_t p = { .s = s, .last_decile = -1 };
-        unsigned changed;
-        if (espix_ota_files_update(m, true, report_file, &p, &changed, err, sizeof(err)) != ESP_OK) {
-            espix_eprintf(s, "upgrade: %s\n", err);
-            return 1;
-        }
     }
 
     char name[ESPIX_OTA_NAME_MAX];

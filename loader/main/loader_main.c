@@ -3,9 +3,9 @@
  *
  * It runs only when the boot target is itself: after a fresh flash, after an
  * upgrade queued a file, and after a kernel failed to confirm and the bootloader
- * fell back. It never downloads and never writes the rootfs -- it reads the
- * state the kernel left in NVS, installs the named /boot file into the kernel
- * slot, points the bootloader at the slot, and reboots.
+ * fell back. It never downloads -- it reads the state the kernel left in NVS,
+ * installs the named /boot file into the kernel slot, points the bootloader at
+ * the slot, and reboots. It writes the rootfs only to move it (grow.c).
  *
  * See docs/OTA.md.
  */
@@ -31,6 +31,7 @@
 #include "esp_littlefs.h"
 
 #include "espix_pt_index.h"
+#include "loader.h"
 
 #define TAG       "loader"
 
@@ -212,14 +213,36 @@ static void banner(void)
            d->version, CONFIG_IDF_TARGET);
 }
 
+bool table_write(const void *data, size_t len)
+{
+    static uint8_t back[ESP_PARTITION_TABLE_MAX_LEN];
+    int count = 0;
+
+    if (len > sizeof(back) ||
+        esp_partition_table_verify((const esp_partition_info_t *)data, true, &count) != ESP_OK) {
+        ESP_LOGE(TAG, "refusing to write a partition table that does not verify");
+        return false;
+    }
+    /* Not left half written while there is a try left: without a table nothing boots. */
+    for (int tries = 0; tries < 5; tries++) {
+        if (esp_flash_erase_region(esp_flash_default_chip, TABLE_OFFSET, 0x1000) == ESP_OK &&
+            esp_flash_write(esp_flash_default_chip, data, TABLE_OFFSET, len) == ESP_OK &&
+            esp_flash_read(esp_flash_default_chip, back, TABLE_OFFSET, len) == ESP_OK &&
+            memcmp(back, data, len) == 0) {
+            return true;
+        }
+    }
+    ESP_LOGE(TAG, "the partition table did not take");
+    return false;
+}
+
 /*
  * Make the partition table match the flash this board actually has.
  *
  * The first-flash image carries the smallest table (8 MB), which is valid on any
  * larger chip, so the rest of the flash is unreachable until this grows storage
  * to fill it. The tables differ only in storage's size, so this is a pure size
- * fix-up. It writes nothing until the new table has passed
- * esp_partition_table_verify(), and it restarts so the bootloader re-reads it.
+ * fix-up. It restarts, so the bootloader reads it again.
  *
  * Which tables exist is the target's business (loader/main/CMakeLists.txt), and
  * this picks the largest one that fits -- so the same code provisions an 8, 16
@@ -250,36 +273,11 @@ static void provision(void)
         return;
     }
 
-    int count = 0;
-    if (esp_partition_table_verify((const esp_partition_info_t *)pt->data,
-                                   true, &count) != ESP_OK) {
-        ESP_LOGE(TAG, "refusing to write a partition table that does not verify");
-        return;
-    }
-
     ESP_LOGW(TAG, "flash is %u MB; writing the %u-byte table to match",
              (unsigned)(flash / (1024 * 1024)), pt->len);
 
-    const uint32_t off = 0x8000;    /* CONFIG_PARTITION_TABLE_OFFSET */
-    if (esp_flash_erase_region(esp_flash_default_chip, off, 0x1000) != ESP_OK ||
-        esp_flash_write(esp_flash_default_chip, pt->data, off, pt->len) != ESP_OK) {
-        ESP_LOGE(TAG, "could not write the partition table; leaving it as it was");
-        return;
-    }
-
-    /* Read it straight back. If it did not take, keep running on the table we
-     * have rather than restarting into the same state forever. */
-    unsigned char back[4] = {0};
-    if (esp_flash_read(esp_flash_default_chip, back, off + 200, sizeof(back)) != ESP_OK) {
-        ESP_LOGE(TAG, "cannot read the table back; not restarting");
-        return;
-    }
-    ESP_LOGW(TAG, "read back storage size 0x%02x%02x%02x%02x, wanted 0x%02x%02x%02x%02x",
-             back[3], back[2], back[1], back[0],
-             pt->data[203], pt->data[202], pt->data[201], pt->data[200]);
-    if (back[0] != pt->data[200] || back[1] != pt->data[201] ||
-        back[2] != pt->data[202] || back[3] != pt->data[203]) {
-        ESP_LOGE(TAG, "the partition table did not take; not restarting");
+    /* Keep running on the old one rather than restart into the same state forever. */
+    if (!table_write(pt->data, pt->len)) {
         return;
     }
 
@@ -334,6 +332,8 @@ void app_main(void)
         boot_kernel();
         return;
     }
+
+    grow_slot(nvs);
 
     state_get(nvs, "good", good, sizeof(good));
     state_get(nvs, "pending", pending, sizeof(pending));

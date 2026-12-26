@@ -106,6 +106,7 @@ typedef struct {
     char board[24];                     /* "s3-n16r8"; empty means "any" */
     char chip[16];                      /* "esp32s3"; empty means "any" */
     size_t size;                        /* the image's; 0 when it does not say */
+    size_t slot;                        /* the kernel slot its layout has; 0 likewise */
     char files[256];                    /* index of the release's files; empty for none */
     char files_sha256[72];
 } espix_ota_manifest_t;                 /* over 1 KB: not for a stack */
@@ -127,6 +128,11 @@ bool espix_ota_known_update(char *version, size_t len);
 
 /* The kernel slot's size, which an image has to fit. */
 size_t espix_ota_slot_size(void);
+
+/* Have the loader make it `size` bytes at the next restart, by moving /. When it could not, the
+ * second says why. */
+esp_err_t espix_ota_grow_slot(size_t size);
+bool espix_ota_grow_failed(char *why, size_t len);
 
 /* Make room on / for a download of `bytes`, dropping the previous image, and with `drop_good` the
  * running one's archive too, which leaves nothing to roll back to. */

@@ -299,6 +299,35 @@ size_t espix_ota_slot_size(void)
     return (run != NULL) ? run->size : 0;
 }
 
+esp_err_t espix_ota_grow_slot(size_t size)
+{
+    const esp_partition_t *loader = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+    nvs_handle_t h;
+
+    esp_err_t e = (loader != NULL) ? nvs_open(NVS_NS, NVS_READWRITE, &h) : ESP_ERR_NOT_FOUND;
+    if (e != ESP_OK) {
+        return e;
+    }
+    name_set(h, "pending", NULL);
+    name_set(h, "slot_err", NULL);
+    e = nvs_set_u32(h, "slot", size);
+    nvs_close(h);
+    return (e == ESP_OK) ? esp_ota_set_boot_partition(loader) : e;
+}
+
+bool espix_ota_grow_failed(char *why, size_t len)
+{
+    nvs_handle_t h;
+
+    why[0] = 0;
+    if (nvs_open(NVS_NS, NVS_READONLY, &h) == ESP_OK) {
+        name_get(h, "slot_err", why, len);
+        nvs_close(h);
+    }
+    return why[0] != 0;
+}
+
 static bool drop_archive(const char *key)
 {
     char name[ESPIX_OTA_NAME_MAX] = {0};
@@ -1100,6 +1129,9 @@ static esp_err_t manifest_fetch(const char *url, espix_ota_manifest_t *m,
     char size[16] = {0};
     json_string(obj, "\"size\"", size, sizeof(size));
     m->size = strtoul(size, NULL, 10);
+    size[0] = 0;
+    json_string(obj, "\"slot\"", size, sizeof(size));
+    m->slot = strtoul(size, NULL, 10);
     free(buf);
 
     if (m->version[0] == '\0') {
