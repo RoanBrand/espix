@@ -16,6 +16,11 @@ root="$(cd "$here/.." && pwd)"
 # Every buildable target. The P4 is planned, so it is not here.
 targets="${RELEASE_TARGETS:-esp32s3 esp32s31}"
 
+# A target's manifest from an earlier build would be published with the first one.
+for t in $targets; do
+    rm -f "$root/build-$t/espix-ota.json"
+done
+
 for t in $targets; do
     printf 'release-all: %s\n' "$t"
     ESPIX_TARGET="$t" "$root/tools/release.sh" "$@"
