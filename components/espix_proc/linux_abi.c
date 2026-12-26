@@ -112,6 +112,7 @@ uint8_t lx_dirent_type(uint8_t type)
     case DT_CHR: return 2;
     case DT_LNK: return 10;
     case DT_SOCK: return 12;
+    case DT_FIFO: return 1;
     default:     return 0;
     }
 }

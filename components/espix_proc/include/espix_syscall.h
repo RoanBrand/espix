@@ -20,6 +20,7 @@
     X(DUP3,                   dup3,                      24)  /* (fd, newfd, O_CLOEXEC or 0) */ \
     X(FCNTL,                  fcntl,                     25)  /* (fd, cmd, arg, or struct espix_flock * for a lock); Linux's fcntl64 */ \
     X(IOCTL,                  ioctl,                     29)  /* (fd, request, arg): a socket's FIONBIO and FIONREAD, and a terminal's */ \
+    X(MKNODAT,                mknodat,                   33)  /* (dirfd or AT_FDCWD, path, mode, dev): a file, a named pipe or a socket's name */ \
     X(MKDIRAT,                mkdirat,                   34)  /* (dirfd or AT_FDCWD, path, mode) */ \
     X(UNLINKAT,               unlinkat,                  35)  /* (dirfd or AT_FDCWD, path, AT_REMOVEDIR or 0) */ \
     X(STATFS,                 statfs,                    43)  /* (path, sizeof(struct espix_statfs), struct espix_statfs *); Linux's statfs64 */ \

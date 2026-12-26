@@ -167,8 +167,8 @@ typedef struct {
     /* Symbolic links, or NULL for a filesystem without them; readlink answers the target's length. */
     int     (*symlink)(void *ctx, const char *target, const char *abs_path, uint16_t uid, uint16_t gid);
     ssize_t (*readlink)(void *ctx, const char *abs_path, char *buf, size_t len);
-    /* A Unix socket's name, likewise. */
-    int     (*mksock)(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid);
+    /* A Unix socket's name or a named pipe, likewise: `mode` has the type. */
+    int     (*mknod)(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid);
     /* The number of the entry readdir() gave last; NULL for a filesystem without numbers. */
     uint32_t (*entry_ino)(DIR *dir);
     void  *ctx;

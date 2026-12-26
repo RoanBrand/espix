@@ -236,6 +236,13 @@ bool espix_proc_sleep(uint32_t ms);
  */
 FILE *espix_proc_stdin_open(espix_session_t *s);
 
+/*
+ * mkfifo(3), its mode past the umask already; and fopen() for a command, which waits at a named pipe for the other end,
+ * as open(2) does, at its first read or write. Any other open by kernel code is ENXIO there, so no server hangs on one.
+ */
+int   espix_mkfifo(const char *path, mode_t mode);
+FILE *espix_fopen(const char *path, const char *mode);
+
 /* The calling process's root, for the program it is about to exec: inside the one it has. 0 or -errno. */
 int espix_proc_set_root(const char *abs_dir);
 

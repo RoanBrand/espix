@@ -203,7 +203,10 @@ process, inherited, and applied by every create.
 read waits for data or the last writer's close, a write for room or the last
 reader's close (EPIPE, and SIGPIPE). A signal ends either wait, and a write of
 `PIPE_BUF` (512) or less is never split. A U-mode app's pipe I/O goes through a
-kernel buffer, so no user page is held while it waits.
+kernel buffer, so no user page is held while it waits. A named pipe is the same ring,
+found by the number of its file, as a Unix socket's is, and there while anybody has it
+open. Kernel code that opens one is refused (`ENXIO`) unless it asked to wait
+(`espix_fopen()`), so no server hangs on a user's.
 
 ### Threads and stacks
 

@@ -228,7 +228,7 @@ Defects the code allows, with nothing yet observed.
   the S31 and 100 on the S3.
 - **Descriptors are a system-wide budget.** IDF's table holds 128: 40 kept for
   sockets, the other 88 shared by every process's open files, pipe ends and
-  terminals. Within that, 32 pipes, 96 open files (5 on a FAT volume), 32 open
+  terminals. Within that, 96 pipe ends, 96 open files (5 on a FAT volume), 32 open
   `/dev` and `/proc` files, and 32 descriptors a process. A build with the Thread
   border router keeps IDF's 64, 24 of them for files, because its library is
   prebuilt.
@@ -300,7 +300,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   them leaves the new file under its first name and none under the second.
 - **Hard links are on ext and `/run` only**: a file of LittleFS or FAT is its
   directory entry, so `ln` without `-s` is refused on `/`.
-- **No device nodes or FIFOs**: `mknod` answers EPERM.
+- **No device nodes on a disk**: `mknod` answers EPERM, as it does for a user on Linux.
   `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
   caller's own descriptor, as Linux's links do, but are not listed.
 - **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`

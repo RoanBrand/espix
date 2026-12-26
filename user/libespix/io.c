@@ -154,6 +154,15 @@ int mkdirat(int dirfd, const char *path, mode_t mode)
     return espix_ret(espix_sys3(ESPIX_SYS_MKDIRAT, dirfd, path, mode));
 }
 
+int mknodat(int dirfd, const char *path, mode_t mode, dev_t dev)
+{
+    return espix_ret(espix_sys4(ESPIX_SYS_MKNODAT, dirfd, path, mode, dev));
+}
+
+int mknod(const char *path, mode_t mode, dev_t dev)     { return mknodat(AT_FDCWD, path, mode, dev); }
+int mkfifoat(int dirfd, const char *path, mode_t mode)  { return mknodat(dirfd, path, S_IFIFO | (mode & ~S_IFMT), 0); }
+int mkfifo(const char *path, mode_t mode)               { return mkfifoat(AT_FDCWD, path, mode); }
+
 int unlink(const char *path)                  { return unlinkat(AT_FDCWD, path, 0); }
 int rmdir(const char *path)                   { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
 int rename(const char *from, const char *to)  { return renameat(AT_FDCWD, from, AT_FDCWD, to); }
@@ -337,17 +346,6 @@ int symlinkat(const char *target, int dirfd, const char *path)
 int symlink(const char *target, const char *path)
 {
     return symlinkat(target, AT_FDCWD, path);
-}
-
-/* espix's filesystems hold no device nodes or FIFOs. */
-
-int mknod(const char *path, mode_t mode, dev_t dev)
-{
-    (void)path;
-    (void)mode;
-    (void)dev;
-    errno = EPERM;
-    return -1;
 }
 
 void sync(void)

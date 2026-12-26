@@ -228,6 +228,7 @@ static const espix_shell_proc_ops_t s_shell_ops = {
     .spawn    = shell_spawn,
     .wait     = shell_wait,
     .alive    = shell_alive,
+    .open     = espix_fopen,
 };
 
 static int tty_signal_group(pid_t pgid, int sig)

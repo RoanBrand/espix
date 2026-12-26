@@ -8,8 +8,8 @@
  * no link is therefore done after one look at it; only for others is the deepest part that does exist
  * looked at, and only when that is a link the path taken by component.
  *
- * A Unix socket's name is kept the same way, a file that holds a number: the one its socket has while it
- * is open, which a rename does not change and no later socket has. On ext and /run it is the inode's.
+ * A Unix socket's name and a named pipe are kept the same way, a file that holds a number: the one the socket
+ * or the pipe has while it is open, which a rename does not change. On ext and /run it is the inode's.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -320,14 +320,14 @@ static int id_of_inode(const lower_t *l, const char *p, uint64_t *id)
     return r;
 }
 
-int espix_links_mksock(const lower_t *l, const char *p, mode_t mode, uint64_t *id)
+int espix_links_mknod(const lower_t *l, const char *p, mode_t mode, uint64_t *id)
 {
     uint16_t uid, gid;
     espix_fs_creator(&uid, &gid);
-    const espix_fs_posix_attr_t attr = { .mode = (uint16_t)(S_IFSOCK | (mode & 0777)), .uid = uid, .gid = gid };
+    const espix_fs_posix_attr_t attr = { .mode = (uint16_t)mode, .uid = uid, .gid = gid };
 
     const bool ours = l->metadata == ESPIX_FS_META_ESPIX;
-    if (!ours && (l->meta == NULL || l->meta->mksock == NULL)) {
+    if (!ours && (l->meta == NULL || l->meta->mknod == NULL)) {
         errno = EPERM;
         return -1;
     }
@@ -340,14 +340,14 @@ int espix_links_mksock(const lower_t *l, const char *p, mode_t mode, uint64_t *i
         *id |= 1ull << 63;
         r = make(l, p, &attr, id, sizeof(*id));
     } else {
-        r = l->meta->mksock(l->meta->ctx, p, mode & 0777, uid, gid);
+        r = l->meta->mknod(l->meta->ctx, p, mode, uid, gid);
         r = (r == 0) ? id_of_inode(l, p, id) : r;
     }
     espix_mount_leave(l);
     return r;
 }
 
-int espix_links_sock(const char *p, uint64_t *id)
+int espix_links_id(const char *p, uint64_t *id)
 {
     const lower_t *const l = espix_vfs_mount_of(p);
     if (!espix_mount_enter(l)) {

@@ -1039,7 +1039,10 @@ mincore
 mkdir
 mkdirat
 mkdtemp
+mkfifo
+mkfifoat
 mknod
+mknodat
 mkostemps
 mkstemp
 mkstemps

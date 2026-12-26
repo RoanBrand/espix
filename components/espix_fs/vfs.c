@@ -960,7 +960,7 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
     }
 
     const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_OPEN, flags);
-    if (err != 0 || type == S_IFSOCK) {
+    if (err != 0 || type != 0) {        /* a socket's name; and a pipe is opened where one can wait (espix_fifo_open()) */
         errno = (err != 0) ? err : ENXIO;
         return -1;
     }
@@ -1195,7 +1195,7 @@ static int mode_fill(const char *path, struct stat *st)
     }
     const mode_t special = espix_fs_special(mode);
     st->st_mode = (special ? special : (st->st_mode & ~(mode_t)ESPIX_MODE_BITS)) | (mode & ESPIX_MODE_BITS);
-    if (S_ISSOCK(st->st_mode)) {
+    if (S_ISSOCK(st->st_mode) || S_ISFIFO(st->st_mode)) {
         st->st_size = 0;            /* what it holds is espix's */
     }
     st->st_uid  = uid;
@@ -1651,13 +1651,13 @@ static int vfs_link(void *ctx, const char *from, const char *to)
     return r;
 }
 
-int espix_fs_mksock(const char *path, mode_t mode, uint64_t *id)
+int espix_fs_mknod(const char *path, mode_t mode, uint64_t *id)
 {
     RESOLVE_NAME_OR_FAIL(path, -1);
     CHANGES(p);
 
     const lower_t *const l = place_for(p);
-    return (l == NULL) ? -1 : espix_links_mksock(l, p, mode, id);
+    return (l == NULL) ? -1 : espix_links_mknod(l, p, mode, id);
 }
 
 int espix_fs_sock(const char *path, uint64_t *id)
@@ -1673,7 +1673,22 @@ int espix_fs_sock(const char *path, uint64_t *id)
         errno = why;
         return -1;
     }
-    return espix_links_sock(p, id);
+    return espix_links_id(p, id);
+}
+
+int espix_fs_fifo(const char *path, int flags, struct stat *st, uint64_t *id)
+{
+    RESOLVE_OR_FAIL(path, -1);
+
+    if (espix_vfs_lstat(p, st) != 0) {
+        return -1;
+    }
+    const int why = S_ISFIFO(st->st_mode) ? espix_fs_access_check(p, ESPIX_FS_ACCESS_OPEN, flags) : ENXIO;
+    if (why != 0) {
+        errno = why;
+        return -1;
+    }
+    return espix_links_id(p, id);
 }
 
 static int vfs_unlink(void *ctx, const char *path)

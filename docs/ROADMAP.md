@@ -214,8 +214,6 @@ picolibc stays the kernel's libc.
   write that fails once on a device that stays, then `statvfs` for every
   filesystem. The port's MIT extent code keeps the firmware BSD/MIT; upstream's
   would make it GPL-2.0.
-- **Named pipes**: `S_IFIFO` in the same attribute (`mknod` on ext4), the pipe
-  itself on the one node an open file has.
 - **`mount(2)`**: espix's rules for who may mount what, and
   how, are in the `mount` command; in the kernel they would serve any program's.
 - **Fewer ext writes per `write()`.** On a USB stick an ext volume reads at

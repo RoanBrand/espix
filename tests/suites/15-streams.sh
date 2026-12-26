@@ -53,6 +53,13 @@ fi
 dev_run "<<<INTR 1>>> sleep 20 > $T/cut" >/dev/null
 assert_eq "nor the line it ends after Ctrl-C" "0" "$(dev_run "wc -c $T/cut" | sed 's/[^0-9]*\([0-9][0-9]*\).*/\1/')"
 
+# A named pipe: the command waits at it, not the shell.
+dev_run "mkfifo $T/pipe" >/dev/null
+assert_contains "ls -l has a named pipe's type" "prw-r--r--" "$(dev_run "ls -l $T/pipe")"
+dev_run "echo through > $T/pipe &" >/dev/null
+assert_eq "a writer in the background waits for a reader" "through" "$(dev_run "cat $T/pipe")"
+dev_run "<<<INTR 1>>> echo nobody > $T/pipe" >/dev/null
+assert_eq "Ctrl-C ends the wait of one in front" "$ESPIX_USER" "$(dev_run "whoami")"
 
 # ---------------------------------------------------------------------------
 # `2>` captures diagnostics and leaves output alone.

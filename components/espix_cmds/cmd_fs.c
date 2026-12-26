@@ -17,6 +17,7 @@
 #include "espix_cmds_priv.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_proc.h"
 #include "espix_shell.h"
 #include "espix_usb.h"
 
@@ -678,7 +679,7 @@ static int cmd_cat(espix_session_t *s, int argc, char **argv)
             continue;
         }
 
-        FILE *f = fopen(abs, "rb");
+        FILE *f = espix_fopen(abs, "rb");
         if (f == NULL) {
             espix_eprintf(s, "cat: %s: %s\n", abs, strerror(errno));
             status = 1;
@@ -1157,6 +1158,25 @@ static int cmd_ln(espix_session_t *s, int argc, char **argv)
         }
     }
     return 0;
+}
+
+static int cmd_mkfifo(espix_session_t *s, int argc, char **argv)
+{
+    if (argc < 2) {
+        espix_eprintf(s, "usage: mkfifo <name>...\n");
+        return 1;
+    }
+    int status = 0;
+    for (int i = 1; i < argc; i++) {
+        char abs[ESPIX_PATH_MAX];
+        if (!espix_cmd_path(s, argv[i], abs, sizeof(abs))) {
+            status = 1;
+        } else if (espix_mkfifo(abs, 0666 & ~espix_proc_umask()) != 0) {
+            espix_eprintf(s, "mkfifo: %s: %s\n", abs, strerror(errno));
+            status = 1;
+        }
+    }
+    return status;
 }
 
 /* readlink [-f] <path>...: a link's target, or with -f the path without links that it leads to. */
@@ -1652,6 +1672,9 @@ static espix_cmd_t s_fs_cmds[] = {
       .stack = 8192 },
     { .name = "ln",    .fn = cmd_ln,
       .help = "give a file another name, or link to it", .usage = "ln [-sf] <target> <link>",
+      .stack = 8192 },
+    { .name = "mkfifo", .fn = cmd_mkfifo,
+      .help = "make a named pipe",              .usage = "mkfifo <name>...",
       .stack = 8192 },
     { .name = "readlink", .fn = cmd_readlink,
       .help = "print where a symbolic link leads", .usage = "readlink [-f] <path>...",

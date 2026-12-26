@@ -41,7 +41,7 @@ static FILE *espix_cmd_open(espix_session_t *s, const char *who, const char *arg
     if (!espix_cmd_path(s, arg, abs, abs_len)) {
         return NULL;
     }
-    FILE *f = fopen(abs, "rb");
+    FILE *f = espix_fopen(abs, "rb");
     if (f == NULL) {
         espix_eprintf(s, "%s: %s: %s\n", who, arg, strerror(errno));
         return NULL;
@@ -627,6 +627,7 @@ static bool test_unary(const char *op, const char *arg)
     if (strcmp(op, "-f") == 0) { return stat(arg, &st) == 0 && S_ISREG(st.st_mode); }
     if (strcmp(op, "-L") == 0 || strcmp(op, "-h") == 0) { return espix_fs_lstat(arg, &st) == 0 && S_ISLNK(st.st_mode); }
     if (strcmp(op, "-d") == 0) { return stat(arg, &st) == 0 && S_ISDIR(st.st_mode); }
+    if (strcmp(op, "-p") == 0) { return stat(arg, &st) == 0 && S_ISFIFO(st.st_mode); }
     if (strcmp(op, "-S") == 0) { return stat(arg, &st) == 0 && S_ISSOCK(st.st_mode); }
     if (strcmp(op, "-n") == 0) { return arg[0] != '\0'; }
     if (strcmp(op, "-z") == 0) { return arg[0] == '\0'; }
@@ -635,7 +636,7 @@ static bool test_unary(const char *op, const char *arg)
 
 static bool test_is_unary(const char *op)
 {
-    return op[0] == '-' && op[1] != '\0' && op[2] == '\0' && strchr("efdnzLhS", op[1]) != NULL;
+    return op[0] == '-' && op[1] != '\0' && op[2] == '\0' && strchr("efdnzLhSp", op[1]) != NULL;
 }
 
 static int test_run(espix_session_t *s, const char *who, int argc, char **argv)

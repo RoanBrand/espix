@@ -374,9 +374,13 @@ static bool redirects_take(const espix_session_t *s, int kfd[3])
 {
     FILE *const from[3] = { s->redirect_in, s->redirect, s->err_to_out ? s->redirect : s->redirect_err };
     for (int fd = 0; fd < 3; fd++) {
-        const int n = (from[fd] != NULL) ? espix_fs_dup_fd(fileno(from[fd])) : -1;
+        const int  own  = (from[fd] != NULL) ? fileno(from[fd]) : -1;
+        const bool pipe = espix_pipe_is(own);       /* a named one */
+        const int  n    = pipe ? espix_pipe_dup(own) : (from[fd] != NULL) ? espix_fs_dup_fd(own) : -1;
         if (n >= 0) {
-            espix_fs_fd_disown(n);
+            if (!pipe) {
+                espix_fs_fd_disown(n);
+            }
             kfd[fd] = n + 1;
         } else if (from[fd] != NULL && errno != EBADF) {
             redirects_drop(kfd);

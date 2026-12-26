@@ -830,8 +830,11 @@ int       espix_pipe(int fds[2], int flags);
 bool      espix_pipe_is(int fd);
 /* What poll() reports of an end now: data left, room, and POLLHUP or POLLERR once the other end has gone. */
 short     espix_pipe_events(int fd);
-/* A second descriptor for the same end. */
+/* A second descriptor for the same open. */
 int       espix_pipe_dup(int fd);
+/* A named pipe's descriptor, where open() said ENXIO; and the wait of open(2) for somebody at its other end. */
+int       espix_fifo_open(const char *path, int flags);
+int       espix_fifo_wait(int fd);
 
 /*
  * A pipe whose writing end is the kernel's, for records an app polls for and reads: a window's

@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
@@ -287,6 +288,11 @@ bad_fd:
     return -1;
 }
 
+static FILE *target_open(const char *path, const char *mode)
+{
+    return (s_proc != NULL) ? s_proc->open(path, mode) : fopen(path, mode);
+}
+
 static int take_redirects(espix_session_t *s, int argc, char **argv,
                           redirects_t *r)
 {
@@ -347,7 +353,7 @@ static int take_redirects(espix_session_t *s, int argc, char **argv,
                 espix_eprintf(s, "espix: %s: input redirected twice\n", tok);
                 return -1;
             }
-            r->in = fopen(abs, "rb");
+            r->in = target_open(abs, "rb");
             if (r->in == NULL) {
                 espix_eprintf(s, "espix: %s: cannot open for reading: %s\n", abs,
                               strerror(errno));
@@ -366,7 +372,7 @@ static int take_redirects(espix_session_t *s, int argc, char **argv,
             return -1;
         }
 
-        *slot = fopen(abs, append ? "ab" : "wb");
+        *slot = target_open(abs, append ? "ab" : "wb");
         if (*slot == NULL) {
             espix_eprintf(s, "espix: %s: cannot open for writing: %s\n", abs,
                           strerror(errno));
@@ -386,6 +392,12 @@ static int take_redirects(espix_session_t *s, int argc, char **argv,
 }
 
 /* Point the session at the opened targets for the duration of one command. */
+static bool is_fifo(FILE *f)
+{
+    struct stat st;
+    return f != NULL && fstat(fileno(f), &st) == 0 && S_ISFIFO(st.st_mode);
+}
+
 static void redirects_apply(espix_session_t *s, const redirects_t *r)
 {
     if (s == NULL) {
@@ -398,6 +410,7 @@ static void redirects_apply(espix_session_t *s, const redirects_t *r)
      */
     if (r->out != NULL) { s->redirect     = r->out; }
     if (r->err != NULL) { s->redirect_err = r->err; }
+    s->to_fifo = is_fifo(r->in) || is_fifo(r->out) || is_fifo(r->err);
     if (r->in  != NULL) { s->redirect_in  = r->in;  }
     s->err_to_out = r->err_to_out;
 }
@@ -413,6 +426,7 @@ static void redirects_undo(espix_session_t *s, const redirects_t *r)
         if (r->err != NULL) { s->redirect_err = NULL; }
         if (r->in  != NULL) { s->redirect_in  = NULL; }
         s->err_to_out = false;
+        s->to_fifo    = false;
     }
 }
 
@@ -599,6 +613,13 @@ static int cmd_proc(void *arg)
 
     espix_shell_set_current(c->s);
     const int status = espix_cmd_run(c->cmd, c->s, c->argc, c->argv);
+    /* A named pipe's reader is waited for here, where Ctrl-C ends it, not in the shell that closes the file. */
+    if (c->s->to_fifo) {
+        FILE *const to[] = { c->s->redirect, c->s->redirect_err };
+        for (int i = 0; i < 2; i++) {
+            (void)((to[i] != NULL) ? fflush(to[i]) : 0);
+        }
+    }
     espix_shell_set_current(NULL);
 
     if (c->owned) {
@@ -971,6 +992,9 @@ static int exec_one(espix_session_t *s, const char *line)
     const bool on_shell = s_proc != NULL && s->shell_task != NULL &&
                           s->shell_task == (void *)xTaskGetCurrentTaskHandle();
 
+    /* The shell itself does not wait at a named pipe: Ctrl-C would not reach it. */
+    const bool fifo = on_shell && s->to_fifo;
+
     if (cmd == NULL) {
         status = s_exec_fallback(s, argc, av);
     } else if (s->background && !cmd->backgrounds && s_proc != NULL) {
@@ -988,9 +1012,12 @@ static int exec_one(espix_session_t *s, const char *line)
         } else {
             status = start_background_job(s, cmd, argc, av, &redir);
         }
-    } else if (cmd->shell ||
+    } else if ((cmd->shell && !(fifo && cmd->bin)) ||
                (!on_shell && (!cmd->internal_stack || s_proc == NULL))) {
         status = espix_cmd_run(cmd, s, argc, av);
+        if (fifo && redir.out != NULL) {
+            (void)fcntl(fileno(redir.out), F_SETFL, O_NONBLOCK);
+        }
     } else {
         /* Including under sudo, for a command that maps flash: the caller's
          * stack is in PSRAM, which the cache freeze makes unreachable. */

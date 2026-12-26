@@ -737,7 +737,7 @@ esp_err_t espix_proc_serve_unix(const char *path, espix_proc_sink_t sink)
         (void)mkdir(n.text, 0755);
     }
     espix_unix_t *const u = espix_unix_new(SOCK_DGRAM);
-    int r = (u == NULL) ? -ENOMEM : (espix_fs_mksock(path, 0666, &n.id) != 0) ? -errno : 0;
+    int r = (u == NULL) ? -ENOMEM : (espix_fs_mknod(path, S_IFSOCK | 0666, &n.id) != 0) ? -errno : 0;
     if (r == 0) {
         u->sink = sink;
         r = espix_unix_bind_end(u, &n);

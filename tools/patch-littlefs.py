@@ -562,6 +562,10 @@ static int vfs_littlefs_readdir_r(void* ctx, DIR* pdir,
     ("dirent type", "src", '''        entry->d_type = info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;''',
      '''        entry->d_type = special ? special : info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;   /* espix: DT_LNK, DT_SOCK */'''),
 
+    ("dirent fifo", "src", '''        entry->d_type = special ? special : info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;   /* espix: DT_LNK, DT_SOCK */''',
+     '''        entry->d_type = special == 1 ? DT_FIFO     /* espix: DT_FIFO is not its S_IFIFO's bits */
+                      : special ? special : info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;   /* espix: DT_LNK, DT_SOCK */'''),
+
     ("info error", "src", '''    err = esp_littlefs_by_label(partition_label, &index);
     if(err != ESP_OK) return err;
     get_total_and_used_bytes(_efs[index], total_bytes, used_bytes);

@@ -1,38 +1,46 @@
 /*
- * Pipes: a ring between two VFS descriptors, its reading end and its writing
- * end, for M-mode and U-mode apps alike. A read waits for data or the last
- * writer's close (the end), a write for room or the last reader's close
- * (EPIPE); either wait ends early for a signal, as a terminal's read does.
- * Writes of PIPE_BUF or less are never interleaved with another's.
+ * Pipes: a ring between VFS descriptors that read and descriptors that write, for M-mode and U-mode apps
+ * alike. A read waits for data or the last writer's close (the end), a write for room or the last reader's
+ * close (EPIPE); either wait ends early for a signal, as a terminal's read does. Writes of PIPE_BUF or less
+ * are never interleaved with another's.
  *
- * The kernel may hold the writing end itself (espix_kpipe_*), to hand an app a
+ * A named pipe is a file whose number a pipe has while anybody has it open (espix_fs_mknod()). open() does not
+ * give one to kernel code that has not asked, so no server hangs on a user's. An app's waits there for the other
+ * end (espix_fifo_wait()); a command's (espix_fopen()) at its first read or write, which its shell is not in.
+ *
+ * The kernel may hold a writing end itself (espix_kpipe_*), to hand an app a
  * stream of records it can poll beside its sockets: a window's events.
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/param.h>
 #include <sys/poll.h>
 #include <sys/select.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_vfs.h"
 
+#include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_proc_priv.h"
 
 #define TAG "pipe"
 
-#define PIPES       32
+#define OPENS       96
 #define PIPE_SIZE   4096
 #define PIPE_ATOMIC 512     /* PIPE_BUF */
-#define WAITERS     4
+#define WAITERS     8
 
 #ifndef FIONREAD
 #define FIONREAD 0x4004667f
@@ -44,60 +52,76 @@ const void *get_vfs_for_fd(int fd);
 const void *get_vfs_for_index(int index);
 int get_local_fd(const void *vfs, int fd);
 
+enum { RD, WR };                        /* the ends; an open has a bit for each it is of */
+enum { NONBLOCK = 1, MEET = 2, LATE = 4 };      /* of an open: to fail with nobody at the other end, or wait for it later */
+
+typedef struct espix_pipe pipe_t;
+
+/* An open: what descriptors made from one another share. */
+typedef struct {
+    pipe_t  *pipe;                      /* held; NULL while this is free */
+    uint8_t  refs;                      /* descriptors */
+    uint8_t  ends;
+    bool     nonblock, late;
+    uint32_t came;                      /* the other end's `came` it has yet to see change, to have had company */
+} open_t;
+
 typedef struct sel {
-    struct espix_pipe   *pipe;          /* held */
+    pipe_t              *pipe;          /* held */
     int                  local;
+    open_t               o;
     esp_vfs_select_sem_t sem;
-    fd_set              *set;           /* the one asked about, or NULL */
+    fd_set              *sets[2];       /* the ones asked about, or NULL */
     struct sel          *next_in_pipe;
     struct sel          *next_in_call;
 } sel_t;
 
-typedef struct espix_pipe {
-    int               index;            /* in s_pipes */
-    int               refs;             /* under s_table: each open end, select and call under way */
+struct espix_pipe {
+    int               refs;             /* under s_table: each open, select and call under way */
     SemaphoreHandle_t lock;
-    uint8_t          *buf;
     uint32_t          rd, wr;           /* free-running; used = wr - rd */
-    uint8_t           ends[2];          /* descriptors open on each end */
-    bool              nonblock[2];
+    uint32_t          changes;          /* counted, so a wait sees that one came before it slept */
+    uint32_t          came[2];          /* opens of each end so far */
+    uint8_t           ends[2];          /* and now */
     TaskHandle_t      waiters[WAITERS];
     sel_t            *selects;
-} pipe_t;
+    uint64_t          name;             /* the number of a named pipe's file, 0 without one */
+    struct stat       st;
+    uint8_t           buf[PIPE_SIZE];
+};
 
-static pipe_t      *s_pipes[PIPES];
+static EXT_RAM_BSS_ATTR open_t s_opens[OPENS];      /* a descriptor's local number is an index here */
 static portMUX_TYPE s_table = portMUX_INITIALIZER_UNLOCKED;
 static esp_vfs_id_t s_vfs   = -1;
 
 static const esp_vfs_fs_ops_t s_ops;
 
-/* local is the pipe's index times two, plus 1 for the writing end. The pipe with a reference, for pipe_unref(). */
-static pipe_t *pipe_ref(int local)
+/* The open's pipe with a reference, for pipe_unref(), and the open as it is now; NULL with EBADF. */
+static pipe_t *pipe_ref(int local, open_t *o)
 {
-    if (local < 0 || local >= 2 * PIPES) {
-        return NULL;
+    *o = (open_t){ 0 };
+    if (local >= 0 && local < OPENS) {
+        portENTER_CRITICAL(&s_table);
+        *o = s_opens[local];
+        if (o->pipe != NULL) {
+            o->pipe->refs++;
+        }
+        portEXIT_CRITICAL(&s_table);
     }
-    portENTER_CRITICAL(&s_table);
-    pipe_t *const p = s_pipes[local / 2];
-    if (p != NULL) {
-        p->refs++;
+    if (o->pipe == NULL) {
+        errno = EBADF;
     }
-    portEXIT_CRITICAL(&s_table);
-    return p;
+    return o->pipe;
 }
 
 static void pipe_unref(pipe_t *p)
 {
     portENTER_CRITICAL(&s_table);
     const bool last = --p->refs == 0;
-    if (last) {
-        s_pipes[p->index] = NULL;
-    }
     portEXIT_CRITICAL(&s_table);
     if (last) {
         vSemaphoreDelete(p->lock);
-        heap_caps_free(p->buf);
-        free(p);
+        heap_caps_free(p);
     }
 }
 
@@ -134,6 +158,7 @@ static void ring_copy(pipe_t *p, uint32_t pos, uint8_t *buf, size_t n, bool in)
 
 static void wake_locked(pipe_t *p)
 {
+    p->changes++;
     for (int i = 0; i < WAITERS; i++) {
         if (p->waiters[i] != NULL) {
             xTaskNotifyGiveIndexed(p->waiters[i], ESPIX_NOTIFY_SIG_IDX);
@@ -154,19 +179,32 @@ static void waiter_set_locked(pipe_t *p, TaskHandle_t task, bool on)
     }
 }
 
-/* Until something changes, or a signal is due: -EINTR then. */
-static int wait_change(pipe_t *p)
+/*
+ * Until something has changed since `seen`, or a signal is due: 0, EINTR or EBADF. The caller holds nothing of the
+ * pipe, for a handler may run here on the S3, and not come back.
+ */
+static int wait_change(int local, uint32_t seen)
 {
     const TaskHandle_t self = xTaskGetCurrentTaskHandle();
-    waiter_set_locked(p, self, true);
-    pipe_unlock(p);
-    const int r = espix_sigcheck_io() ? -EINTR : 0;
-    if (r == 0) {
-        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, pdMS_TO_TICKS(1000));
+    open_t o;
+    if (espix_sigcheck_io()) {
+        return EINTR;
+    }
+    pipe_t *const p = pipe_ref(local, &o);
+    if (p == NULL) {
+        return EBADF;
     }
     pipe_lock(p);
-    waiter_set_locked(p, self, false);
-    return r;
+    if (p->changes == seen) {
+        waiter_set_locked(p, self, true);
+        pipe_unlock(p);
+        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, pdMS_TO_TICKS(1000));
+        pipe_lock(p);
+        waiter_set_locked(p, self, false);
+    }
+    pipe_unlock(p);
+    pipe_unref(p);
+    return 0;
 }
 
 esp_err_t espix_pipe_init(void)
@@ -182,60 +220,116 @@ esp_err_t espix_pipe_init(void)
     return err;
 }
 
-/* A pipe with no end open yet and one reference, the caller's; NULL with errno. */
+/* A pipe nobody has open yet and one reference, the caller's; NULL with errno. */
 static pipe_t *pipe_new(void)
 {
-    pipe_t *const p = calloc(1, sizeof(*p));
-    if (p == NULL) {
+    static uint32_t s_no;
+    pipe_t *const p = heap_caps_malloc(sizeof(*p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p != NULL) {
+        memset(p, 0, offsetof(pipe_t, buf));
+        p->refs = 1;
+        p->lock = xSemaphoreCreateMutex();
+        p->st   = (struct stat){ .st_mode = S_IFIFO | 0600, .st_nlink = 1, .st_blksize = PIPE_ATOMIC };
+        espix_fs_set_ino(&p->st, __atomic_add_fetch(&s_no, 1, __ATOMIC_RELAXED));
+    }
+    if (p == NULL || p->lock == NULL) {
+        heap_caps_free(p);
         errno = ENOMEM;
         return NULL;
     }
-    p->index = -1;
-    p->buf   = heap_caps_malloc(PIPE_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    p->lock  = xSemaphoreCreateMutex();
-    if (p->buf != NULL && p->lock != NULL) {
-        portENTER_CRITICAL(&s_table);
-        for (int i = 0; i < PIPES; i++) {
-            if (s_pipes[i] == NULL) {
-                s_pipes[i] = p;
-                p->index   = i;
-                p->refs    = 1;
-                break;
-            }
-        }
-        portEXIT_CRITICAL(&s_table);
-        if (p->index >= 0) {
-            return p;
-        }
-        errno = ENFILE;
-    } else {
-        errno = ENOMEM;
-    }
-    if (p->lock != NULL) {
-        vSemaphoreDelete(p->lock);
-    }
-    heap_caps_free(p->buf);
-    free(p);
-    return NULL;
+    return p;
 }
 
-/* A descriptor for one end, 1 the writing one, holding a reference; -1 with errno. */
-static int end_open(pipe_t *p, int end)
+static void ends_count_locked(pipe_t *p, uint8_t ends, int by)
+{
+    for (int e = RD; e <= WR; e++) {
+        if (ends & (1u << e)) {
+            p->ends[e] += by;
+            p->came[e] += by > 0;
+        }
+    }
+    wake_locked(p);
+}
+
+/* One descriptor fewer; the open goes with its last. */
+static int open_drop(int local)
+{
+    open_t o = { 0 };
+    portENTER_CRITICAL(&s_table);
+    open_t *const at = (local >= 0 && local < OPENS) ? &s_opens[local] : NULL;
+    const bool good = at != NULL && at->pipe != NULL;
+    if (good && --at->refs == 0) {
+        o = *at;
+        *at = (open_t){ 0 };
+    }
+    portEXIT_CRITICAL(&s_table);
+    if (!good) {
+        errno = EBADF;
+        return -1;
+    }
+    if (o.pipe != NULL) {
+        pipe_lock(o.pipe);
+        ends_count_locked(o.pipe, o.ends, -1);
+        pipe_unlock(o.pipe);
+        pipe_unref(o.pipe);
+    }
+    return 0;
+}
+
+/* A descriptor for the open, which counts it already; -1 with errno, and one fewer. */
+static int fd_for(int local)
 {
     int fd;
-    (void)pipe_ref(2 * p->index);
-    pipe_lock(p);
-    p->ends[end]++;
-    pipe_unlock(p);
-    if (esp_vfs_register_fd_with_local_fd(s_vfs, 2 * p->index + end, false, &fd) == ESP_OK) {
+    if (esp_vfs_register_fd_with_local_fd(s_vfs, local, false, &fd) == ESP_OK) {
         return fd;
     }
-    pipe_lock(p);
-    p->ends[end]--;
-    pipe_unlock(p);
-    pipe_unref(p);
+    (void)open_drop(local);
     errno = EMFILE;
     return -1;
+}
+
+/*
+ * An open of p, or of the pipe that has its name already. -1 with errno: ENXIO with MEET and nobody there.
+ */
+static int pipe_open(pipe_t *p, uint8_t ends, int how)
+{
+    int local = -1;
+    portENTER_CRITICAL(&s_table);
+    for (int i = 0; i < OPENS && p->name != 0; i++) {
+        if (s_opens[i].pipe != NULL && s_opens[i].pipe->name == p->name) {
+            p = s_opens[i].pipe;
+            break;
+        }
+    }
+    for (int i = 0; i < OPENS && local < 0; i++) {
+        if (s_opens[i].pipe == NULL) {
+            s_opens[i] = (open_t){ .pipe = p, .refs = 1, .nonblock = how & NONBLOCK, .late = how & LATE };
+            p->refs++;
+            local = i;
+        }
+    }
+    portEXIT_CRITICAL(&s_table);
+    if (local < 0) {
+        errno = ENFILE;
+        return -1;
+    }
+    const int other = (ends & (1u << RD)) ? WR : RD;
+    pipe_lock(p);
+    const bool alone = p->ends[other] == 0;
+    if (!(how & MEET) || !alone) {
+        portENTER_CRITICAL(&s_table);
+        s_opens[local].ends = ends;
+        s_opens[local].came = p->came[other] - !alone;
+        portEXIT_CRITICAL(&s_table);
+        ends_count_locked(p, ends, 1);
+    }
+    pipe_unlock(p);
+    if ((how & MEET) && alone) {
+        (void)open_drop(local);
+        errno = ENXIO;
+        return -1;
+    }
+    return fd_for(local);
 }
 
 int espix_pipe(int fds[2], int flags)
@@ -248,18 +342,19 @@ int espix_pipe(int fds[2], int flags)
     if (p == NULL) {
         return -1;
     }
-    p->nonblock[0] = p->nonblock[1] = (flags & O_NONBLOCK) != 0;
-    fds[0] = end_open(p, 0);
-    fds[1] = (fds[0] >= 0) ? end_open(p, 1) : -1;
+    const int how = (flags & O_NONBLOCK) ? NONBLOCK : 0;
+    fds[0] = pipe_open(p, 1u << RD, how);
+    fds[1] = (fds[0] >= 0) ? pipe_open(p, 1u << WR, how) : -1;
     if (fds[0] >= 0 && fds[1] < 0) {
+        const int why = errno;
         close(fds[0]);
-        errno = EMFILE;
+        errno = why;
     }
     pipe_unref(p);
     return (fds[1] >= 0) ? 0 : -1;
 }
 
-/* The local end behind descriptor fd, or -1 when it is not a pipe's. */
+/* The open behind descriptor fd, or -1 when it is not a pipe's. */
 static int local_of(int fd)
 {
     if (s_vfs < 0) {
@@ -277,14 +372,107 @@ bool espix_pipe_is(int fd)
 int espix_pipe_dup(int fd)
 {
     const int local = local_of(fd);
-    pipe_t *const p = pipe_ref(local);
-    if (p == NULL) {
+    portENTER_CRITICAL(&s_table);
+    const bool good = local >= 0 && local < OPENS && s_opens[local].pipe != NULL;
+    if (good) {
+        s_opens[local].refs++;
+    }
+    portEXIT_CRITICAL(&s_table);
+    if (!good) {
         errno = EBADF;
         return -1;
     }
-    const int nfd = end_open(p, local & 1);
+    return fd_for(local);
+}
+
+/* ------------------------------------------------------------------ */
+/* Named pipes                                                         */
+/* ------------------------------------------------------------------ */
+
+int espix_mkfifo(const char *path, mode_t mode)
+{
+    uint64_t name;
+    if (espix_fs_mknod(path, S_IFIFO | (mode & 07777), &name) != 0) {
+        return -1;
+    }
+    /* ext gives a removed file's number to a new one: a pipe still open by it is not this one's. */
+    portENTER_CRITICAL(&s_table);
+    for (int i = 0; i < OPENS; i++) {
+        if (s_opens[i].pipe != NULL && s_opens[i].pipe->name == name) {
+            s_opens[i].pipe->name = 0;
+        }
+    }
+    portEXIT_CRITICAL(&s_table);
+    return 0;
+}
+
+static int fifo_open(const char *path, int flags, int how)
+{
+    struct stat st;
+    uint64_t    name;
+    if (espix_fs_fifo(path, flags, &st, &name) != 0) {
+        return -1;
+    }
+    pipe_t *const p = pipe_new();
+    if (p == NULL) {
+        return -1;
+    }
+    p->name = name;
+    p->st   = st;
+    const int     acc  = flags & O_ACCMODE;
+    const uint8_t ends = (acc == O_RDWR) ? (1u << RD) | (1u << WR) : (acc == O_WRONLY) ? 1u << WR : 1u << RD;
+    const int     fd   = pipe_open(p, ends, how);
     pipe_unref(p);
-    return nfd;
+    return fd;
+}
+
+int espix_fifo_open(const char *path, int flags)
+{
+    return fifo_open(path, flags, !(flags & O_NONBLOCK) ? 0 : ((flags & O_ACCMODE) == O_WRONLY) ? NONBLOCK | MEET : NONBLOCK);
+}
+
+/* Whether anybody has been at the other end since the open, or is. */
+static bool met_locked(const pipe_t *p, const open_t *o)
+{
+    const int other = (o->ends & (1u << RD)) ? WR : RD;
+    return p->ends[other] > 0 || p->came[other] != o->came;
+}
+
+int espix_fifo_wait(int fd)
+{
+    const int local = local_of(fd);
+    for (;;) {
+        open_t o;
+        pipe_t *const p = pipe_ref(local, &o);
+        if (p == NULL) {
+            return -1;
+        }
+        pipe_lock(p);
+        const bool     met  = o.nonblock || met_locked(p, &o);
+        const uint32_t seen = p->changes;
+        pipe_unlock(p);
+        pipe_unref(p);
+        const int why = met ? 0 : wait_change(local, seen);
+        if (met || why != 0) {
+            errno = met ? errno : why;
+            return met ? 0 : -1;
+        }
+    }
+}
+
+FILE *espix_fopen(const char *path, const char *mode)
+{
+    FILE *f = fopen(path, mode);
+    if (f != NULL || errno != ENXIO) {
+        return f;
+    }
+    const int fd = fifo_open(path, (mode[0] == 'r') ? O_RDONLY : O_WRONLY, LATE);
+    f = (fd >= 0) ? fdopen(fd, mode) : NULL;
+    if (f == NULL && fd >= 0) {
+        close(fd);
+        errno = ENOMEM;
+    }
+    return f;
 }
 
 /* ------------------------------------------------------------------ */
@@ -294,137 +482,164 @@ int espix_pipe_dup(int fd)
 static ssize_t vfs_read(void *ctx, int local, void *buf, size_t len)
 {
     (void)ctx;
-    pipe_t *const p = (local & 1) ? NULL : pipe_ref(local);
-    if (p == NULL) {
-        errno = EBADF;
-        return -1;
+    for (;;) {
+        open_t o;
+        pipe_t *const p = pipe_ref(local, &o);
+        if (p == NULL) {
+            return -1;
+        }
+        const bool mine = (o.ends & (1u << RD)) != 0;
+        pipe_lock(p);
+        const size_t n = mine ? MIN(len, (size_t)used_locked(p)) : 0;
+        if (n > 0) {
+            ring_copy(p, p->rd, buf, n, false);
+            p->rd += n;
+            wake_locked(p);
+        }
+        const bool     more = mine && n == 0 && len > 0 && (p->ends[WR] > 0 || (o.late && !met_locked(p, &o)));
+        const uint32_t seen = p->changes;
+        pipe_unlock(p);
+        pipe_unref(p);
+        const int why = !mine ? EBADF : !more ? 0 : o.nonblock ? EAGAIN : wait_change(local, seen);
+        if (why != 0) {
+            errno = why;
+            return -1;
+        }
+        if (!more) {
+            return (ssize_t)n;
+        }
     }
-    int r = 0;
-    pipe_lock(p);
-    while (len > 0 && r == 0 && used_locked(p) == 0 && p->ends[1] > 0) {
-        r = p->nonblock[0] ? -EAGAIN : wait_change(p);
-    }
-    const size_t n = (r == 0) ? MIN(len, (size_t)used_locked(p)) : 0;
-    if (n > 0) {
-        ring_copy(p, p->rd, buf, n, false);
-        p->rd += n;
-        wake_locked(p);
-    }
-    pipe_unlock(p);
-    pipe_unref(p);
-    if (r != 0) {
-        errno = -r;
-        return -1;
-    }
-    return (ssize_t)n;
 }
 
 static ssize_t vfs_write(void *ctx, int local, const void *buf, size_t len)
 {
     (void)ctx;
-    pipe_t *const p = (local & 1) ? pipe_ref(local) : NULL;
-    if (p == NULL) {
-        errno = EBADF;
-        return -1;
-    }
     size_t done = 0;
-    int r = 0;
-    pipe_lock(p);
-    while (done < len && r == 0) {
+    int    why  = 0;
+    while (why == 0) {
+        open_t o;
+        pipe_t *const p = pipe_ref(local, &o);
+        if (p == NULL) {
+            return -1;
+        }
+        pipe_lock(p);
         const size_t room = PIPE_SIZE - used_locked(p);
         /* A small write goes in whole or not at all. */
         const size_t need = (len <= PIPE_ATOMIC) ? len : 1;
-        if (p->ends[0] == 0) {
-            r = -EPIPE;
-        } else if (room < need) {
-            r = p->nonblock[1] ? -EAGAIN : wait_change(p);
-        } else {
+        const bool   early = o.late && !met_locked(p, &o);
+        const bool   full  = room < need || early;
+        if (!(o.ends & (1u << WR))) {
+            why = EBADF;
+        } else if (p->ends[RD] == 0 && len > 0 && !early) {
+            why = EPIPE;
+        } else if (!full) {
             const size_t n = MIN(len - done, room);
             ring_copy(p, p->wr, (uint8_t *)buf + done, n, true);
             p->wr += n;
             done  += n;
             wake_locked(p);
         }
+        const uint32_t seen = p->changes;
+        pipe_unlock(p);
+        pipe_unref(p);
+        if (why == 0 && done == len) {
+            break;
+        }
+        if (why == 0 && full) {
+            why = o.nonblock ? EAGAIN : wait_change(local, seen);
+        }
     }
-    pipe_unlock(p);
-    pipe_unref(p);
-    if (done == 0 && r != 0) {
-        errno = -r;
+    if (done == 0 && why != 0) {
+        errno = why;
         return -1;
     }
     return (ssize_t)done;
 }
 
-static void end_close(pipe_t *p, int end)
+static off_t vfs_lseek(void *ctx, int local, off_t to, int whence)
 {
-    pipe_lock(p);
-    p->ends[end]--;
-    wake_locked(p);
-    pipe_unlock(p);
-    pipe_unref(p);
+    (void)ctx, (void)local, (void)to, (void)whence;
+    errno = ESPIPE;
+    return -1;
+}
+
+static ssize_t vfs_pread(void *ctx, int local, void *buf, size_t len, off_t at)
+{
+    (void)buf, (void)len;
+    return (ssize_t)vfs_lseek(ctx, local, at, SEEK_SET);
+}
+
+static ssize_t vfs_pwrite(void *ctx, int local, const void *buf, size_t len, off_t at)
+{
+    (void)buf, (void)len;
+    return (ssize_t)vfs_lseek(ctx, local, at, SEEK_SET);
 }
 
 static int vfs_close(void *ctx, int local)
 {
     (void)ctx;
-    pipe_t *const p = pipe_ref(local);
-    if (p == NULL) {
-        errno = EBADF;
-        return -1;
-    }
-    end_close(p, local & 1);
-    pipe_unref(p);
-    return 0;
+    return open_drop(local);
 }
 
 static int vfs_fstat(void *ctx, int local, struct stat *st)
 {
     (void)ctx;
-    (void)local;
-    memset(st, 0, sizeof(*st));
-    st->st_mode    = S_IFIFO | 0600;
-    st->st_nlink   = 1;
-    st->st_blksize = PIPE_ATOMIC;
+    open_t o;
+    pipe_t *const p = pipe_ref(local, &o);
+    if (p == NULL) {
+        return -1;
+    }
+    *st = p->st;
+    pipe_unref(p);
     return 0;
+}
+
+static void nonblock_set(int local, bool on)
+{
+    portENTER_CRITICAL(&s_table);
+    if (s_opens[local].pipe != NULL) {
+        s_opens[local].nonblock = on;
+    }
+    portEXIT_CRITICAL(&s_table);
 }
 
 static int vfs_fcntl(void *ctx, int local, int cmd, int arg)
 {
     (void)ctx;
-    pipe_t *const p = pipe_ref(local);
+    open_t o;
+    pipe_t *const p = pipe_ref(local, &o);
     if (p == NULL) {
-        errno = EBADF;
         return -1;
     }
-    int r = 0;
-    if (cmd == F_GETFL) {
-        r = ((local & 1) ? O_WRONLY : O_RDONLY) | (p->nonblock[local & 1] ? O_NONBLOCK : 0);
-    } else if (cmd == F_SETFL) {
-        p->nonblock[local & 1] = (arg & O_NONBLOCK) != 0;
-    } else {
-        errno = EINVAL;
-        r = -1;
-    }
     pipe_unref(p);
-    return r;
+    if (cmd == F_GETFL) {
+        const int acc = (o.ends == 1u << RD) ? O_RDONLY : (o.ends == 1u << WR) ? O_WRONLY : O_RDWR;
+        return acc | (o.nonblock ? O_NONBLOCK : 0);
+    }
+    if (cmd == F_SETFL) {
+        nonblock_set(local, (arg & O_NONBLOCK) != 0);
+        return 0;
+    }
+    errno = EINVAL;
+    return -1;
 }
 
 static int vfs_ioctl(void *ctx, int local, int cmd, va_list args)
 {
     (void)ctx;
-    pipe_t *const p = pipe_ref(local);
     int *const arg = va_arg(args, int *);
+    open_t o;
+    pipe_t *const p = pipe_ref(local, &o);
     if (p == NULL) {
-        errno = EBADF;
         return -1;
     }
     int r = 0;
     if ((unsigned)cmd == (unsigned)FIONREAD) {
         pipe_lock(p);
-        *arg = (local & 1) ? 0 : (int)used_locked(p);
+        *arg = (int)used_locked(p);
         pipe_unlock(p);
     } else if ((unsigned)cmd == (unsigned)FIONBIO) {
-        p->nonblock[local & 1] = *arg != 0;
+        nonblock_set(local, *arg != 0);
     } else {
         errno = ENOTTY;
         r = -1;
@@ -433,59 +648,74 @@ static int vfs_ioctl(void *ctx, int local, int cmd, va_list args)
     return r;
 }
 
-/* Readable with data or no writer left; writable with room or no reader left (the write then fails). */
-static bool ready_locked(const pipe_t *p, int local)
+/* What poll() says. A named pipe's reader is not told of a hang-up before a writer has come. */
+static short events_locked(const pipe_t *p, const open_t *o)
 {
-    return (local & 1) ? (PIPE_SIZE - used_locked(p) >= PIPE_ATOMIC || p->ends[0] == 0)
-                       : (used_locked(p) > 0 || p->ends[1] == 0);
+    short ev = 0;
+    if (o->ends & (1u << RD)) {
+        ev |= (used_locked(p) > 0) ? POLLIN | POLLRDNORM : 0;
+        ev |= (p->ends[WR] == 0 && p->came[WR] != o->came) ? POLLHUP : 0;
+    }
+    if (o->ends & (1u << WR)) {
+        ev |= (p->ends[RD] == 0) ? POLLOUT | POLLERR : (PIPE_SIZE - used_locked(p) >= PIPE_ATOMIC) ? POLLOUT : 0;
+    }
+    return ev;
 }
 
 short espix_pipe_events(int fd)
 {
-    const int local = local_of(fd);
-    pipe_t *const p = pipe_ref(local);
+    open_t o;
+    pipe_t *const p = pipe_ref(local_of(fd), &o);
     if (p == NULL) {
         return POLLNVAL;
     }
     pipe_lock(p);
-    const bool gone = p->ends[!(local & 1)] == 0;
-    const short ev = (local & 1) ? (ready_locked(p, local) ? POLLOUT : 0) | (gone ? POLLERR : 0)
-                                 : ((used_locked(p) > 0) ? POLLIN | POLLRDNORM : 0) | (gone ? POLLHUP : 0);
+    const short ev = events_locked(p, &o);
     pipe_unlock(p);
     pipe_unref(p);
     return ev;
 }
 
+static bool ready_locked(const pipe_t *p, const open_t *o, int end)
+{
+    return (events_locked(p, o) & ((end == RD) ? POLLIN | POLLHUP : POLLOUT)) != 0;
+}
+
 static esp_err_t vfs_start_select(int nfds, fd_set *rd, fd_set *wr, fd_set *er, esp_vfs_select_sem_t sem,
                                   void **end_args)
 {
+    fd_set *const sets[2] = { rd, wr };
     sel_t *list = NULL;
     bool trigger = false;
     /* The sets hold the driver's own numbers. */
-    for (int local = 0; local < MIN(nfds, 2 * PIPES); local++) {
+    for (int local = 0; local < MIN(nfds, OPENS); local++) {
         if (!(FD_ISSET(local, rd) || FD_ISSET(local, wr) || FD_ISSET(local, er))) {
             continue;
         }
-        FD_CLR(local, er);
-        FD_CLR(local, (local & 1) ? rd : wr);
-        pipe_t *const p = pipe_ref(local);
-        if (p == NULL) {
-            continue;
-        }
-        sel_t *const s = calloc(1, sizeof(*s));
-        if (s == NULL) {
+        open_t o;
+        pipe_t *const p = pipe_ref(local, &o);
+        sel_t *const s = (p != NULL) ? calloc(1, sizeof(*s)) : NULL;
+        if (p != NULL && s == NULL) {
             pipe_unref(p);
             *end_args = list;
             return ESP_ERR_NO_MEM;
         }
-        fd_set *const set = (local & 1) ? wr : rd;
-        *s = (sel_t){ .pipe = p, .local = local, .sem = sem, .set = FD_ISSET(local, set) ? set : NULL };
+        FD_CLR(local, er);
+        if (p == NULL) {
+            FD_CLR(local, rd);
+            FD_CLR(local, wr);
+            continue;
+        }
+        *s = (sel_t){ .pipe = p, .local = local, .o = o, .sem = sem };
         pipe_lock(p);
-        if (s->set != NULL) {
-            if (ready_locked(p, local)) {
+        for (int e = RD; e <= WR; e++) {
+            if (FD_ISSET(local, sets[e]) && (o.ends & (1u << e))) {
+                s->sets[e] = sets[e];
+            }
+            if (s->sets[e] != NULL && ready_locked(p, &o, e)) {
                 trigger = true;
             } else {
-                FD_CLR(local, set);
+                FD_CLR(local, sets[e]);
             }
         }
         s->next_in_pipe = p->selects;
@@ -507,8 +737,10 @@ static esp_err_t vfs_end_select(void *end_args)
         next = s->next_in_call;
         pipe_t *const p = s->pipe;
         pipe_lock(p);
-        if (s->set != NULL && ready_locked(p, s->local)) {
-            FD_SET(s->local, s->set);
+        for (int e = RD; e <= WR; e++) {
+            if (s->sets[e] != NULL && ready_locked(p, &s->o, e)) {
+                FD_SET(s->local, s->sets[e]);
+            }
         }
         for (sel_t **pp = &p->selects; *pp != NULL; pp = &(*pp)->next_in_pipe) {
             if (*pp == s) {
@@ -529,13 +761,16 @@ static const esp_vfs_select_ops_t s_select = {
 };
 
 static const esp_vfs_fs_ops_t s_ops = {
-    .write_p = vfs_write,
-    .read_p  = vfs_read,
-    .close_p = vfs_close,
-    .fstat_p = vfs_fstat,
-    .fcntl_p = vfs_fcntl,
-    .ioctl_p = vfs_ioctl,
-    .select  = &s_select,
+    .write_p  = vfs_write,
+    .read_p   = vfs_read,
+    .lseek_p  = vfs_lseek,
+    .pread_p  = vfs_pread,
+    .pwrite_p = vfs_pwrite,
+    .close_p  = vfs_close,
+    .fstat_p  = vfs_fstat,
+    .fcntl_p  = vfs_fcntl,
+    .ioctl_p  = vfs_ioctl,
+    .select   = &s_select,
 };
 
 /* ------------------------------------------------------------------ */
@@ -569,8 +804,7 @@ bool espix_kpipe_open(espix_pipe_t **at)
     if (p == NULL) {
         return false;
     }
-    p->ends[1]     = 1;
-    p->nonblock[0] = true;
+    p->ends[WR] = p->came[WR] = 1;
     (void)kpipe_swap(at, p);
     return true;
 }
@@ -579,7 +813,10 @@ void espix_kpipe_close(espix_pipe_t **at)
 {
     pipe_t *const p = kpipe_swap(at, NULL);
     if (p != NULL) {
-        end_close(p, 1);
+        pipe_lock(p);
+        ends_count_locked(p, 1u << WR, -1);
+        pipe_unlock(p);
+        pipe_unref(p);
     }
 }
 
@@ -590,7 +827,7 @@ int espix_kpipe_fd(espix_pipe_t *const *at)
         errno = EBADF;
         return -1;
     }
-    const int fd = end_open(p, 0);
+    const int fd = pipe_open(p, 1u << RD, NONBLOCK);
     pipe_unref(p);
     return fd;
 }

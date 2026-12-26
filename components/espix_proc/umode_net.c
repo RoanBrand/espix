@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/param.h>
 #include <sys/select.h>
 #include <sys/stat.h>
@@ -976,11 +977,19 @@ int32_t um_sys_ioctl(um_call_t *c)
         espix_tty_t *const t = um_fd_tty(c->t->slot, std);
         return (t != NULL) ? tty_ioctl(c, t, req, c->a[2]) : -ENOTTY;
     }
+    int v = 0;
+    if (std != NULL && std->kind == ESPIX_UM_FD_FILE && espix_pipe_is(std->kfd)) {
+        if (req == ESPIX_FIONBIO) {
+            r = espix_um_copyin(c->p->as, &v, c->a[2], sizeof(v));
+            return (r == 0) ? um_kret(ioctl(std->kfd, FIONBIO, &v)) : r;
+        }
+        r = (req == ESPIX_FIONREAD) ? um_kret(ioctl(std->kfd, FIONREAD, &v)) : -ENOTTY;
+        return (r == 0) ? espix_um_copyout(c->p->as, c->a[2], &v, sizeof(v)) : r;
+    }
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s == NULL) {
         return (r == -ENOTSOCK) ? -ENOTTY : r;
     }
-    int v = 0;
     if (req == ESPIX_FIONBIO) {
         r = espix_um_copyin(c->p->as, &v, c->a[2], sizeof(v));
         if (r == 0) {
@@ -1049,17 +1058,24 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
     }
     xSemaphoreGive(c->p->lock);
 
-    int ready = 0;
+    int  ready = 0;
+    bool ask   = false;         /* whether select() has anything to say that is not known here */
     for (uint32_t i = 0; i < nfds; i++) {
         struct stat st;
         if (files[i] >= 0) {
-            if (fstat(files[i], &st) != 0) {
+            if (espix_pipe_is(files[i])) {
+                k[i].fd = files[i];
+                ready += (espix_pipe_events(files[i]) & (u[i].events | POLLERR | POLLHUP)) != 0;
+            } else if (fstat(files[i], &st) != 0) {
                 u[i].revents = POLLNVAL;
             } else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) {
                 u[i].revents = u[i].events & POLL_ANY;
             } else {
                 k[i].fd = files[i];
+                ask     = true;
             }
+        } else {
+            ask |= k[i].fd >= 0;
         }
         ready += u[i].revents != 0;
     }
@@ -1073,7 +1089,7 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
             }
         }
         r = (un.p != NULL) ? um_unix_poll(&un, k, nfds, ready ? 0 : ms) : -ENOMEM;
-    } else {
+    } else if (ask || ready == 0) {
         r = (espix_abi_poll(k, nfds, ready ? 0 : ms) < 0) ? -errno : 0;
     }
     short got[nfds ? nfds : 1];

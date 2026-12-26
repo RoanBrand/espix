@@ -28,6 +28,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "espix_kernel.h"
+#include "espix_proc.h"
 
 #include "nfs3.h"
 #include "nfsd_internal.h"
@@ -377,15 +378,17 @@ static void put_time(xdrw_t *w, long secs)
     xdrw_u32(w, 0);
 }
 
+enum { NF3REG = 1, NF3DIR, NF3BLK, NF3CHR, NF3LNK, NF3SOCK, NF3FIFO };
+
 static uint32_t ftype(mode_t m)
 {
-    if (S_ISREG(m))  return 1;
-    if (S_ISDIR(m))  return 2;
-    if (S_ISBLK(m))  return 3;
-    if (S_ISCHR(m))  return 4;
-    if (S_ISLNK(m))  return 5;
-    if (S_ISSOCK(m)) return 6;
-    return 7;
+    if (S_ISREG(m))  return NF3REG;
+    if (S_ISDIR(m))  return NF3DIR;
+    if (S_ISBLK(m))  return NF3BLK;
+    if (S_ISCHR(m))  return NF3CHR;
+    if (S_ISLNK(m))  return NF3LNK;
+    if (S_ISSOCK(m)) return NF3SOCK;
+    return NF3FIFO;
 }
 
 /*
@@ -1499,9 +1502,24 @@ static size_t proc_create(rpc_call_t *c, xdrw_t *w)
     return w->len;
 }
 
-/* MKDIR, and SYMLINK, whose arguments and answer differ only by the target. */
-static size_t proc_make(rpc_call_t *c, xdrw_t *w, bool link)
+/* A named pipe or a socket's name, for the client's own programs to meet at; no device. */
+static int make_node(const char *path, uint32_t type, mode_t mode)
 {
+    uint64_t id;
+    if (type == NF3FIFO) {
+        return espix_mkfifo(path, mode);
+    }
+    if (type == NF3SOCK) {
+        return espix_fs_mknod(path, S_IFSOCK | mode, &id);
+    }
+    errno = EPERM;
+    return -1;
+}
+
+/* MKDIR, SYMLINK and MKNOD, whose arguments and answer differ only by the target and the type. */
+static size_t proc_make(rpc_call_t *c, xdrw_t *w, uint32_t type)
+{
+    const bool link = type == NF3LNK, node = type == NF3FIFO;
     uint8_t  fh[64];
     size_t   fhlen = 0;
     char     dir[PATH_CAP], name[256], path[PATH_CAP], target[2 * ESPIX_PATH_MAX];
@@ -1509,7 +1527,7 @@ static size_t proc_make(rpc_call_t *c, xdrw_t *w, bool link)
     sattr3_t attr;
 
     if (!get_fh(c, fh, &fhlen) || !rpc_get_string(c, name, sizeof(name)) ||
-        !get_sattr(c, &attr) || (link && !rpc_get_string(c, target, sizeof(target)))) {
+        (node && !rpc_get_u32(c, &type)) || !get_sattr(c, &attr) || (link && !rpc_get_string(c, target, sizeof(target)))) {
         xdrw_accept(w, RPC_GARBAGE_ARGS);
         return w->len;
     }
@@ -1534,7 +1552,8 @@ static size_t proc_make(rpc_call_t *c, xdrw_t *w, bool link)
     struct stat dbefore;
     const bool  have_dbefore = (espix_fs_lstat(dir, &dbefore) == 0);
 
-    if ((link ? espix_fs_symlink(target, path) : mkdir(path, attr.set_mode ? (mode_t)attr.mode : 0755)) != 0) {
+    const mode_t mode = attr.set_mode ? (mode_t)attr.mode & 07777 : node ? 0644 : 0755;
+    if ((link ? espix_fs_symlink(target, path) : node ? make_node(path, type, mode) : mkdir(path, mode)) != 0) {
         xdrw_u32(w, nfserr(errno));
         put_dir_wcc_fail(w, have_dbefore, &dbefore);
         return w->len;
@@ -1800,31 +1819,6 @@ static size_t proc_link(rpc_call_t *c, xdrw_t *w)
     return w->len;
 }
 
-/* MKNOD, which espix has not got: answered in its own shape, its directory unchanged. */
-static size_t proc_mknod(rpc_call_t *c, xdrw_t *w)
-{
-    uint8_t fh[64];
-    size_t  fhlen = 0;
-    char    name[256];
-    char    dir[PATH_CAP];
-    int     exp = 0;
-
-    if (!get_fh(c, fh, &fhlen) || !rpc_get_string(c, name, sizeof(name))) {
-        xdrw_accept(w, RPC_GARBAGE_ARGS);
-        return w->len;
-    }
-    xdrw_accept(w, RPC_SUCCESS);
-
-    if (!fh_resolve(fh, fhlen, &exp, dir, sizeof(dir))) {
-        xdrw_u32(w, fh_error());
-        put_wcc_none(w);
-        return w->len;
-    }
-    xdrw_u32(w, NFS3ERR_NOTSUPP);
-    put_dir_wcc(w, exp, dir, false, NULL);
-    return w->len;
-}
-
 bool nfs3_fh_for_export(int exp, uint8_t *fh, size_t *len)
 {
     const nfs_export_t *e = nfsd_export(exp);
@@ -1860,10 +1854,9 @@ size_t nfs3_handle(const rpc_call_t *c, xdrw_t *w, uint8_t *io, size_t iocap)
     case 2:  return proc_setattr(&args, w);
     case 7:  return proc_write(&args, w);
     case 8:  return proc_create(&args, w);
-    case 9:  return proc_make(&args, w, false);
-    case 10: return proc_make(&args, w, true);
-    case 11:                                    /* MKNOD */
-        return proc_mknod(&args, w);
+    case 9:  return proc_make(&args, w, NF3DIR);
+    case 10: return proc_make(&args, w, NF3LNK);
+    case 11: return proc_make(&args, w, NF3FIFO);       /* or what its arguments say */
     case 12: return proc_remove(&args, w, false);
     case 13: return proc_remove(&args, w, true);
     case 14: return proc_rename(&args, w);

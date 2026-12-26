@@ -187,7 +187,10 @@ if dev_testapp_present; then
     assert_contains "and have links" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links /dev/shm/links")"
     dev_run "rm -r /dev/shm/links; mkdir /dev/shm/links" >/dev/null 2>&1
     assert_contains "and more names than one" "hardlinks: 37 of 37" "$(dev_run "$DEV_TESTAPP hardlinks /dev/shm/links")"
-    dev_run "rm -r /dev/shm/links" >/dev/null 2>&1
+    dev_run "rm -r /dev/shm/links; mkdir /dev/shm/links $links" >/dev/null 2>&1
+    assert_contains "named pipes are Linux's" "fifo: 34 of 34" "$(dev_run "$DEV_TESTAPP fifo $links")"
+    assert_contains "and in memory" "fifo: 34 of 34" "$(dev_run "$DEV_TESTAPP fifo /dev/shm/links")"
+    dev_run "rm -r /dev/shm/links $links" >/dev/null 2>&1
 fi
 
 # ------------------------------------------------------- links, in the shell ---

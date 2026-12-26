@@ -889,8 +889,16 @@ static int32_t um_sys_openat(um_call_t *c)
         }
         e.dir_path = strdup(path);
     } else {
-        const int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
-        return (kfd < 0) ? -errno : um_fd_add(c->p, kfd, cloexec);
+        int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
+        const bool fifo = kfd < 0 && errno == ENXIO && (kfd = espix_fifo_open(path, lx_open_in(flags))) >= 0;
+        r = (kfd < 0) ? -errno : um_fd_add(c->p, kfd, cloexec);
+        /* The process's own by now, to go with it should it end in there. */
+        if (fifo && r >= 0 && espix_fifo_wait(kfd) != 0) {
+            const int why = errno;
+            (void)um_fd_close(c->p, (uint32_t)r);
+            r = -why;
+        }
+        return r;
     }
     const int fd = um_fd_install(c->p, &e, 0);
     if (fd < 0) {
@@ -1091,6 +1099,31 @@ static int32_t um_sys_symlinkat(um_call_t *c)
     int32_t r = path_in(c, c->a[0], target);
     r = (r == 0) ? at_path(c, (int)c->a[1], c->a[2], path) : r;
     return (r < 0) ? r : um_kret(espix_fs_symlink(target, path));
+}
+
+static int32_t um_sys_mknodat(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    const mode_t mode = (mode_t)(c->a[2] & (S_IFMT | (07777 & ~espix_proc_umask())));
+    int32_t r = at_path(c, (int)c->a[0], c->a[1], path);
+    if (r < 0) {
+        return r;
+    }
+    switch (mode & S_IFMT) {
+    case 0:
+    case S_IFREG: {
+        const int kfd = open(path, O_WRONLY | O_CREAT | O_EXCL, (mode_t)c->a[2] & 07777);
+        return (kfd < 0) ? -errno : um_kret(close(kfd));
+    }
+    case S_IFIFO:
+        return um_kret(espix_mkfifo(path, mode));
+    case S_IFSOCK: {
+        uint64_t id;
+        return um_kret(espix_fs_mknod(path, mode, &id));
+    }
+    default:
+        return ((mode & S_IFMT) == S_IFCHR || (mode & S_IFMT) == S_IFBLK || (mode & S_IFMT) == S_IFDIR) ? -EPERM : -EINVAL;
+    }
 }
 
 static int32_t um_sys_linkat(um_call_t *c)
@@ -2204,7 +2237,7 @@ static int32_t um_sys_mmap(um_call_t *c)
         if (e == NULL) {
             return -EBADF;
         }
-        if (e->kind != ESPIX_UM_FD_FILE) {
+        if (e->kind != ESPIX_UM_FD_FILE || espix_pipe_is(e->kfd)) {
             return -ENODEV;
         }
         /* Readable, and writable too for a shared mapping that writes; a filesystem without F_GETFL is trusted. */

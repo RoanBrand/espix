@@ -316,7 +316,8 @@ static void put_attrs(ssh_buf_t *b, const struct stat *st, mode_t mode)
      * which is why a file over 4 GiB reported a size of its low half. */
     ssh_put_u32(b, (uint32_t)((uint64_t)st->st_size >> 32));
     ssh_put_u32(b, (uint32_t)st->st_size);
-    ssh_put_u32(b, (S_ISDIR(st->st_mode) ? S_IFDIR : S_ISLNK(st->st_mode) ? S_IFLNK : S_ISSOCK(st->st_mode) ? S_IFSOCK : S_IFREG) |
+    ssh_put_u32(b, (S_ISDIR(st->st_mode) ? S_IFDIR : S_ISLNK(st->st_mode) ? S_IFLNK : S_ISSOCK(st->st_mode) ? S_IFSOCK :
+                    S_ISFIFO(st->st_mode) ? S_IFIFO : S_IFREG) |
                    (mode & ESPIX_MODE_BITS));
 
     /* SFTP v3 times are 32-bit seconds; espix's time_t is 64-bit, so this is

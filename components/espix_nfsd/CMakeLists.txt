@@ -10,5 +10,6 @@ idf_component_register(
     PRIV_REQUIRES
         espix_fs
         espix_kernel
+        espix_proc
         lwip
 )

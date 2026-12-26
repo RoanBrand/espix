@@ -649,7 +649,7 @@ void espix_fs_mode_str(mode_t mode, bool is_dir, char *out, size_t len)
      * ordinary file, which is a small lie in the one place people look to find
      * out what something is.
      */
-    s[0] = is_dir ? 'd' : S_ISLNK(mode) ? 'l' : S_ISCHR(mode) ? 'c' : S_ISSOCK(mode) ? 's' : '-';
+    s[0] = is_dir ? 'd' : S_ISLNK(mode) ? 'l' : S_ISCHR(mode) ? 'c' : S_ISSOCK(mode) ? 's' : S_ISFIFO(mode) ? 'p' : '-';
     for (int i = 0; i < 9; i++) {
         /* Bit 8 is owner-read, bit 0 is other-execute. */
         s[1 + i] = (mode & (mode_t)(1u << (8 - i))) ? "rwx"[i % 3] : '-';

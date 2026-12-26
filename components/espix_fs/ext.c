@@ -1187,7 +1187,7 @@ static ssize_t ext_readlink(void *ctx, const char *abs_path, char *buf, size_t l
     return (rc == EOK) ? (ssize_t)n : -1;
 }
 
-static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid)
+static int ext_mknod(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid)
 {
     (void)ctx;
     ext_route_t r;
@@ -1200,8 +1200,8 @@ static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid
         return refusero();
     }
     ext_lock();
-    rc = ext4_mknod(r.path, EXT4_DE_SOCK, 0);
-    rc = (rc == EOK) ? ext4_mode_set(r.path, (uint32_t)mode) : rc;
+    rc = ext4_mknod(r.path, S_ISFIFO(mode) ? EXT4_DE_FIFO : EXT4_DE_SOCK, 0);
+    rc = (rc == EOK) ? ext4_mode_set(r.path, (uint32_t)(mode & 07777)) : rc;
     rc = (rc == EOK) ? ext4_owner_set(r.path, uid, gid) : rc;
     ext_unlock();
     errno = rc;
@@ -1773,7 +1773,7 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
     m->meta.setattr  = ext_setattr;
     m->meta.symlink  = ext_symlink;
     m->meta.readlink = ext_readlink;
-    m->meta.mksock   = ext_mksock;
+    m->meta.mknod    = ext_mknod;
     m->meta.entry_ino = ext_entry_ino;
     m->meta.ctx     = m;
 

@@ -422,7 +422,8 @@ static struct dirent *mem_readdir(void *ctx, DIR *dir)
         const mode_t mode = n->file->mode;
         d->at         = n->no;
         d->ino        = n->file->ino;
-        d->ent.d_type = S_ISDIR(mode) ? DT_DIR : S_ISLNK(mode) ? DT_LNK : S_ISSOCK(mode) ? DT_SOCK : DT_REG;
+        d->ent.d_type = S_ISDIR(mode) ? DT_DIR : S_ISLNK(mode) ? DT_LNK : S_ISSOCK(mode) ? DT_SOCK
+                      : S_ISFIFO(mode) ? DT_FIFO : DT_REG;
         strlcpy(d->ent.d_name, n->name, sizeof(d->ent.d_name));
     }
     leave();
@@ -498,10 +499,10 @@ static int mem_symlink(void *ctx, const char *target, const char *path, uint16_t
     return make_at(path, S_IFLNK | 0777, uid, gid, target);
 }
 
-static int mem_mksock(void *ctx, const char *path, mode_t mode, uint16_t uid, uint16_t gid)
+static int mem_mknod(void *ctx, const char *path, mode_t mode, uint16_t uid, uint16_t gid)
 {
     (void)ctx;
-    return make_at(path, S_IFSOCK | mode, uid, gid, NULL);
+    return make_at(path, mode, uid, gid, NULL);
 }
 
 static int mem_setattr(void *ctx, const char *path, mode_t mode, uint16_t uid, uint16_t gid)
@@ -559,7 +560,7 @@ static const espix_fs_meta_ops_t s_meta = {
     .setattr  = mem_setattr,
     .symlink  = mem_symlink,
     .readlink = mem_readlink,
-    .mksock   = mem_mksock,
+    .mknod    = mem_mknod,
     .entry_ino = mem_entry_ino,
     .memory    = true,
 };

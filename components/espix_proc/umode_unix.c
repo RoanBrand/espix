@@ -210,7 +210,7 @@ int32_t um_unix_bind(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t 
         return r;
     }
     if (is_path(&n)) {
-        r = um_kret(espix_fs_mksock(path, 0777 & ~espix_proc_umask(), &n.id));
+        r = um_kret(espix_fs_mknod(path, S_IFSOCK | (0777 & ~espix_proc_umask()), &n.id));
         r = (r == -EEXIST) ? -EADDRINUSE : r;
     }
     const int32_t end = espix_unix_bind_end(s->un, (r == 0) ? &n : NULL);

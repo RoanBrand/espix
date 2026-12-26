@@ -300,6 +300,8 @@ struct espix_session {
      * it has no stdin stream of its own. See R-P2.4.
      */
     FILE       *redirect_in;
+    /* One of them is a named pipe: the command waits there for its other end, not the shell. */
+    bool        to_fifo;
 
     /* A pipeline stage's copy: what it runs is a builtin, whatever /bin holds. */
     bool        piped;
@@ -691,6 +693,8 @@ typedef struct {
     int    (*wait)(espix_session_t *s, espix_pid_t pid);
     /* The process has not been reaped. */
     bool   (*alive)(espix_pid_t pid);
+    /* espix_fopen(): a redirect may be to or from a named pipe. */
+    FILE  *(*open)(const char *path, const char *mode);
 } espix_shell_proc_ops_t;
 
 void espix_shell_set_proc_ops(const espix_shell_proc_ops_t *ops);
