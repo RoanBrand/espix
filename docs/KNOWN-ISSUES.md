@@ -97,13 +97,12 @@ of these.
   clicking did not repeat it. If it returns: `wifi`, `ip`, a ping, `free` and
   `ps` on the serial console, then `crash`.
 
-- **The S3 board here loses bits in files** (a GOOUUU clone, Boya flash). About
-  one 846 KB upload in six stores single bits flipped 0 to 1, and a file that
-  read back right forty times later had two bits flipped, surviving a reboot.
-  Not RAM (400 pattern passes clean) and not the flash clock (40 MHz as bad as
-  80); marginal cells or supply under WiFi and flash writes fits. The S31 lost
-  nothing. The same board once timed out an erase and refused write-enable until
-  a reset; `/` goes read-only then. OTA checks every archive's SHA-256 for this.
+- **The S3 board here has a bad flash sector**, 0x973000 (a GOOUUU clone, Boya
+  flash). An erase of it does not end, the chip then takes no writes until a reset,
+  so `/` goes read-only, and each try flips bits from 0 to 1 in the 300 KB around
+  it, in files that had read back right too. The file `/.badblock` holds that sector,
+  so littlefs leaves it alone: it has to stay, and a rootfs flashed over serial has
+  to skip the sector and make it again. OTA checks every archive's SHA-256 for this.
 
 - **A panic restarts through a watchdog one time in six (S31)**: 4 of 25
   `crash` panics during USB writes came back as `other-wdt`, with Thread off.
