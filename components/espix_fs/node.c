@@ -199,6 +199,10 @@ ssize_t espix_node_get(const lower_t *l, node_t *n, void *dst, size_t size, off_
     if ((off_t)size > n->size - from) {
         size = (size_t)(n->size - from);
     }
+    if (l->memory) {
+        memset(dst, 0, size);
+        return (ssize_t)size;
+    }
     if (!node_seek(l, n, from)) {
         return -1;
     }
@@ -284,6 +288,12 @@ ssize_t espix_node_write(const lower_t *l, node_t *n, const void *src, size_t si
     if (size == 0) {
         return 0;
     }
+    if (l->memory) {
+        const ssize_t put = espix_pages_put_at(n, src, size, at);
+        espix_mem_wrote(n);
+        espix_names_forget_file(n->path);
+        return put;
+    }
     if (at > n->size && !node_extend(l, n, at)) {
         return -1;
     }
@@ -292,6 +302,13 @@ ssize_t espix_node_write(const lower_t *l, node_t *n, const void *src, size_t si
 
 bool espix_node_truncate(const lower_t *l, node_t *n, off_t len)
 {
+    if (l->memory) {
+        espix_pages_cut(n, len, true);
+        n->size = len;
+        espix_mem_wrote(n);
+        espix_names_forget_file(n->path);
+        return true;
+    }
     if (len >= n->size) {
         return len == n->size || node_extend(l, n, len);
     }
@@ -304,7 +321,7 @@ bool espix_node_truncate(const lower_t *l, node_t *n, off_t len)
     n->size  = len;
     n->pos   = -1;
     n->dirty = true;
-    espix_pages_cut(n, len);
+    espix_pages_cut(n, len, false);
     espix_names_forget_file(n->path);
     return true;
 }
@@ -429,6 +446,9 @@ node_t *espix_node_open(const lower_t *l, const char *path, int flags, int mode,
         node_free(n);
         return node_join(l, other, flags);
     }
+    if (l->memory) {
+        espix_mem_take(n);
+    }
     /* Emptied here: by now it is known not to be open by another name, and FAT's open ignores O_TRUNC. */
     if (wr && (flags & O_TRUNC) && n->size > 0 && !espix_node_truncate(l, n, 0)) {
         const int why = errno;
@@ -449,6 +469,9 @@ int espix_node_close(const lower_t *l, node_t *n, bool writer)
     if (--n->refs == 0) {
         if (!n->unlinked) {
             espix_pages_trim(l, n);
+        }
+        if (l->memory && !n->unlinked) {
+            espix_mem_give(n);
         }
         r = node_shut(l, n);
         if (n->unlinked) {

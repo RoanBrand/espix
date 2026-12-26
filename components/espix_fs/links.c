@@ -2,14 +2,14 @@
  * Symbolic links: followed as a path is resolved, made, and read.
  *
  * On the rootfs a link is a small file that holds its target, with S_IFLNK in the mode attribute espix
- * keeps there; ext has links of its own. FAT has none, and neither have the trees under /dev and /proc.
+ * keeps there; ext and /run have links of their own, and FAT has none. Under /dev there is only /dev/shm.
  *
  * No filesystem below follows a link itself, so a lookup through one fails. A path that is there and is
  * no link is therefore done after one look at it; only for others is the deepest part that does exist
  * looked at, and only when that is a link the path taken by component.
  *
  * A Unix socket's name is kept the same way, a file that holds a number: the one its socket has while it
- * is open, which a rename does not change and no later socket has. On ext it is the inode's.
+ * is open, which a rename does not change and no later socket has. On ext and /run it is the inode's.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -37,9 +37,11 @@ typedef struct {
 
 static bool has_links(const char *p)
 {
+    if (espix_synth_isdir(p) || espix_synth_under(p)) {
+        return espix_synth_link(p) != NULL;
+    }
     const lower_t *const l = espix_vfs_mount_of(p);
-    return !espix_synth_isdir(p) && !espix_synth_under(p) &&
-           (l->metadata == ESPIX_FS_META_ESPIX || (l->meta != NULL && l->meta->readlink != NULL));
+    return (l->metadata == ESPIX_FS_META_ESPIX || (l->meta != NULL && l->meta->readlink != NULL));
 }
 
 /*
@@ -52,6 +54,11 @@ static int look(const char *p)
     int         why;
     uint32_t    gen;
 
+    const synth_node_t *const dev = espix_synth_link(p);
+    if (dev != NULL) {
+        errno = ENOENT;
+        return (strcmp(p, dev->path) == 0) ? S_IFLNK : -1;
+    }
     if (espix_names_get(p, &st, &why, &gen)) {
         errno = why;
         return (why != 0) ? -1 : (int)espix_fs_special(st.st_mode);
@@ -87,6 +94,10 @@ static ssize_t content_of(const lower_t *l, const char *p, void *buf, size_t len
 static ssize_t target_of(const char *p, char *buf, size_t len)
 {
     uint32_t gen;
+    const synth_node_t *const dev = espix_synth_link(p);
+    if (dev != NULL) {
+        return (ssize_t)dev->gen(buf, len);
+    }
     if (espix_names_link_get(p, buf, len, &gen)) {
         return (ssize_t)strlen(buf);
     }

@@ -16,7 +16,7 @@ set(espix_fs_srcs
     "vfs.c"
     "node.c"
     "names.c"
-    "links.c"
+    "links.c" "mem.c"
     "locks.c"
     "pages.c"
     "access.c"

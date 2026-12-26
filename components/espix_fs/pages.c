@@ -6,6 +6,8 @@
  * with the file and written back where it differs: when its last mapping goes, at msync() and at fsync().
  * A removed file's stay in memory until its last close instead, so what is only shared never reaches the disk.
  * With an MMU each page is memory of its own, mapped as it is touched; without one a mapping is one block.
+ *
+ * A file on /run is nothing but its pages: written straight into them, and never written back or let go.
  */
 #include <errno.h>
 #include <stdlib.h>
@@ -89,14 +91,23 @@ void espix_pages_wrote(node_t *n, const void *src, size_t size, off_t at)
     }
 }
 
-void espix_pages_cut(node_t *n, off_t len)
+void espix_pages_cut(node_t *n, off_t len, bool let_go)
 {
-    for (int i = part_from(n, (uint64_t)len / PG); i < n->nparts; i++) {
-        const part_t *const p = &n->parts[i];
-        const off_t start = (off_t)p->first * PG;
+    int kept = part_from(n, (uint64_t)len / PG);
+    for (int i = kept; i < n->nparts; i++) {
+        const part_t p = n->parts[i];
+        const off_t start = (off_t)p.first * PG;
         const size_t keep = (len > start) ? (size_t)(len - start) : 0;
-        memset(p->mem + keep, 0, part_size(p) - keep);
+        if (let_go && keep == 0 && part_idle(&p)) {
+            espix_proc_page_put(p.mem, part_size(&p));
+            continue;
+        }
+        if (keep < part_size(&p)) {
+            memset(p.mem + keep, 0, part_size(&p) - keep);
+        }
+        n->parts[kept++] = p;
     }
+    n->nparts = kept;
 }
 
 /* Which of p's pages in [from, to) differ from the file, as a range; all, without `was` to read a page of it into. */
@@ -117,9 +128,22 @@ static void part_compare(const lower_t *l, node_t *n, part_t *p, uint64_t from, 
     }
 }
 
+size_t espix_pages_room(void)
+{
+    static size_t s_keep;
+    if (s_keep == 0) {
+        s_keep = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 8;
+    }
+    const size_t left = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    return (left > s_keep) ? left - s_keep : 0;
+}
+
 /* Every page is compared before any is written: LittleFS copies the rest of the file at each turn from one to the other. */
 static bool parts_flush(const lower_t *l, node_t *n, uint64_t from, uint64_t to, bool idle_only)
 {
+    if (l->memory) {
+        return true;
+    }
     uint8_t *was = NULL;
     const int start = part_from(n, from);
     int end = start;
@@ -162,7 +186,7 @@ void espix_pages_trim(const lower_t *l, node_t *n)
     for (int i = 0; i < n->nparts; i++) {
         held += n->parts[i].count;
     }
-    if (n->unlinked && held <= REMOVED_PAGES) {
+    if (l->memory || (n->unlinked && held <= REMOVED_PAGES)) {
         return;
     }
     if (!parts_flush(l, n, 0, UINT64_MAX, true)) {
@@ -219,6 +243,78 @@ static bool part_holds(const part_t *p, uint32_t first, uint32_t count)
 #endif
 }
 
+/* A new part, in its place among the others; zeros. NULL with errno. */
+static part_t *part_new(node_t *n, uint32_t first, uint32_t count)
+{
+    const int i = part_from(n, first);
+    part_t p = { .first = first, .count = count };
+    p.mem = part_room(n) ? espix_proc_page_new(part_size(&p)) : NULL;
+    if (p.mem == NULL) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    memmove(&n->parts[i + 1], &n->parts[i], (size_t)(n->nparts - i) * sizeof(p));
+    n->parts[i] = p;
+    n->nparts++;
+    return &n->parts[i];
+}
+
+ssize_t espix_pages_put_at(node_t *n, const void *src, size_t size, off_t at)
+{
+    size_t done = 0;
+    while (done < size) {
+        size_t run = size - done;
+        uint8_t *mem = espix_pages_at(n, at + (off_t)done, &run);
+        if (mem == NULL) {
+            const uint32_t page = (uint32_t)((at + (off_t)done) / PG);
+            const part_t *const p = (espix_pages_room() >= PG) ? part_new(n, page, 1) : NULL;
+            if (p == NULL) {
+                errno = ENOSPC;
+                break;
+            }
+            continue;
+        }
+        memmove(mem, (const uint8_t *)src + done, run);
+        done += run;
+    }
+    if (done > 0) {
+        n->size = MAX(n->size, at + (off_t)done);
+    }
+    return (done > 0) ? (ssize_t)done : -1;
+}
+
+#if !CONFIG_ESPIX_UMODE
+/* A file in memory that was written page by page has to be one block to be mapped: those no mapping holds, joined. */
+static bool parts_join(node_t *n, uint32_t first, uint32_t count)
+{
+    uint32_t from = first, to = first + count;
+    const int i = part_from(n, first);
+    int end = i;
+    for (; end < n->nparts && n->parts[end].first < to; end++) {
+        const part_t *const p = &n->parts[end];
+        if (!part_idle(p)) {
+            return false;
+        }
+        from = MIN(from, p->first);
+        to   = MAX(to, p->first + p->count);
+    }
+    part_t all = { .first = from, .count = to - from };
+    all.mem = (espix_pages_room() >= part_size(&all)) ? espix_proc_page_new(part_size(&all)) : NULL;
+    if (all.mem == NULL) {
+        return false;
+    }
+    for (int k = i; k < end; k++) {
+        const part_t *const p = &n->parts[k];
+        memcpy(all.mem + (size_t)(p->first - from) * PG, p->mem, part_size(p));
+        espix_proc_page_put(p->mem, part_size(p));
+    }
+    n->parts[i] = all;
+    memmove(&n->parts[i + 1], &n->parts[end], (size_t)(n->nparts - end) * sizeof(all));
+    n->nparts -= end - i - 1;
+    return true;
+}
+#endif
+
 void *espix_pages_get(const lower_t *l, node_t *n, uint64_t off, size_t len, bool write)
 {
     if (len == 0 || len > INT32_MAX - PG || off / PG > UINT32_MAX - len / PG - 1) {
@@ -228,6 +324,11 @@ void *espix_pages_get(const lower_t *l, node_t *n, uint64_t off, size_t len, boo
     const uint32_t first = (uint32_t)(off / PG), count = (uint32_t)((len + PG - 1) / PG);
     const int i = part_from(n, first);
     if (i < n->nparts && n->parts[i].first < first + count) {
+#if !CONFIG_ESPIX_UMODE
+        if (l->memory && !part_holds(&n->parts[i], first, count)) {
+            (void)parts_join(n, first, count);
+        }
+#endif
         part_t *const p = &n->parts[i];
         /* A block in the way of another shape is refused, as on Linux without an MMU. */
         if (!part_holds(p, first, count) || !espix_proc_page_get(p->mem, part_size(p))) {
@@ -238,27 +339,29 @@ void *espix_pages_get(const lower_t *l, node_t *n, uint64_t off, size_t len, boo
         return p->mem + (size_t)(first - p->first) * PG;
     }
 
-    part_t p = { .first = first, .count = count, .dirty = write };
-    p.mem = part_room(n) ? espix_proc_page_new(part_size(&p)) : NULL;
-    if (p.mem == NULL) {
+    if (l->memory && espix_pages_room() < (size_t)count * PG) {
         errno = ENOMEM;
         return NULL;
     }
+    part_t *const p = part_new(n, first, count);
+    if (p == NULL) {
+        return NULL;
+    }
+    p->dirty = write;
     ssize_t got = 1;
-    for (size_t done = 0; got > 0 && done < part_size(&p); done += (size_t)MAX(got, 0)) {
-        got = espix_node_get(l, n, p.mem + done, part_size(&p) - done, (off_t)off + (off_t)done);
+    for (size_t at = 0; !l->memory && got > 0 && at < part_size(p); at += (size_t)MAX(got, 0)) {
+        got = espix_node_get(l, n, p->mem + at, part_size(p) - at, (off_t)off + (off_t)at);
     }
     /* Never counts too many: it is new. */
-    if (got < 0 || !espix_proc_page_get(p.mem, part_size(&p))) {
+    if (got < 0 || !espix_proc_page_get(p->mem, part_size(p))) {
         const int why = errno;
-        espix_proc_page_put(p.mem, part_size(&p));
+        espix_proc_page_put(p->mem, part_size(p));
+        memmove(p, p + 1, (size_t)(&n->parts[n->nparts] - (p + 1)) * sizeof(*p));
+        n->nparts--;
         errno = why;
         return NULL;
     }
-    memmove(&n->parts[i + 1], &n->parts[i], (size_t)(n->nparts - i) * sizeof(p));
-    n->parts[i] = p;
-    n->nparts++;
-    return p.mem;
+    return p->mem;
 }
 
 void espix_pages_put(const lower_t *l, node_t *n, uint64_t off)

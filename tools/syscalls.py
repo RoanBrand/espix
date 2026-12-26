@@ -41,7 +41,7 @@ RV32 = {
     "getsockname": 204, "getpeername": 205, "sendto": 206, "recvfrom": 207, "setsockopt": 208,
     "getsockopt": 209, "shutdown": 210, "brk": 214, "munmap": 215, "clone": 220, "execve": 221, "mmap2": 222,
     "mprotect": 226, "msync": 227, "mincore": 232, "madvise": 233, "accept4": 242, "renameat2": 276,
-    "getrandom": 278, "statx": 291, "clock_gettime64": 403, "clock_settime64": 404,
+    "getrandom": 278, "memfd_create": 279, "statx": 291, "clock_gettime64": 403, "clock_settime64": 404,
     "clock_nanosleep_time64": 407, "utimensat_time64": 412, "ppoll_time64": 414, "futex_time64": 422,
 }
 

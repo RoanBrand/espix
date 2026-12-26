@@ -181,6 +181,11 @@ if dev_testapp_present; then
     dev_run "rm -r $links; mkdir $links" >/dev/null 2>&1
     assert_contains "symbolic links are Linux's" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links $links")"
     dev_run "rm -r $links" >/dev/null 2>&1
+    assert_contains "files in memory are as Linux's" "shm: 47 of 47" "$(dev_run "$DEV_TESTAPP shm")"
+    assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped /dev/shm/mapped-$ESPIX_WORKER")"
+    dev_run "mkdir /dev/shm/links" >/dev/null 2>&1
+    assert_contains "and have links" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links /dev/shm/links")"
+    dev_run "rm -r /dev/shm/links" >/dev/null 2>&1
 fi
 
 # ------------------------------------------------------- links, in the shell ---

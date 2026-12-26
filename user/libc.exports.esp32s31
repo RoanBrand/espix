@@ -994,6 +994,7 @@ memchr
 memcmp
 memcpy
 memcpy_s
+memfd_create
 memmem
 memmove
 memmove_s
@@ -1300,6 +1301,8 @@ setsockopt
 settimeofday
 setuid
 setvbuf
+shm_open
+shm_unlink
 shutdown
 sig2str
 sigaction

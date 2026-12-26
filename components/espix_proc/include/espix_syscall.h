@@ -120,6 +120,7 @@
     X(PRLIMIT64,              prlimit64,                261)  /* (0 or the caller's pid, resource, const uint64_t[2] or 0, uint64_t[2] or 0): read; none can be raised or lowered yet */ \
     X(RENAMEAT2,              renameat2,                276)  /* (dirfd or AT_FDCWD, from, dirfd or AT_FDCWD, to, 0) */ \
     X(GETRANDOM,              getrandom,                278)  /* (buf, len, flags) */ \
+    X(MEMFD_CREATE,           memfd_create,             279)  /* (name, MFD_*): a file in memory without a name; it cannot be sealed */ \
     X(STATX,                  statx,                    291)  /* (dirfd or AT_FDCWD, path, flags, mask, struct espix_statx *): AT_EMPTY_PATH with an empty path for dirfd's file */ \
     X(CLOCK_GETTIME,          clock_gettime,            403)  /* (clock, struct espix_timespec *); Linux's clock_gettime64 */ \
     X(CLOCK_SETTIME,          clock_settime,            404)  /* (CLOCK_REALTIME, const struct espix_timespec *): root's; Linux's clock_settime64 */ \

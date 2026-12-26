@@ -29,6 +29,10 @@
 #define LX_O_NOFOLLOW  0x20000
 #define LX_O_CLOEXEC   0x80000
 
+#define LX_MFD_CLOEXEC       0x1
+#define LX_MFD_ALLOW_SEALING 0x2
+#define LX_MFD_EXEC          0x10
+
 #define LX_AT_FDCWD      (-100)
 #define LX_AT_NOFOLLOW   0x100
 #define LX_AT_REMOVEDIR  0x200

@@ -107,6 +107,7 @@
 #define SYS_prlimit64 261
 #define SYS_renameat2 276
 #define SYS_getrandom 278
+#define SYS_memfd_create 279
 #define SYS_statx 291
 #define SYS_clock_gettime64 403
 #define SYS_clock_settime64 404

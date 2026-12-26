@@ -3455,6 +3455,7 @@ static void usage(void)
            "  mapped <file>       a file two processes map shared (mapped.c)\n"
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
+           "  shm                 files in memory, by name and without one (shm.c)\n"
            "  shared              the main thread beside two that only compute\n"
            "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
@@ -3483,6 +3484,8 @@ int mapped_peer(const char *file);
 int cmd_links(const char *self, const char *dir);     /* links.c */
 int cmd_unixsock(const char *self, const char *dir);  /* unixsock.c */
 int cmd_unixpeer(const char *dir);
+int cmd_shm(const char *self);                        /* shm.c */
+int shm_peer(const char *sock);
 
 int main(int argc, char **argv)
 {
@@ -3531,6 +3534,12 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "unixsock") == 0 && argc > 2) {
         return cmd_unixsock(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "shm") == 0) {
+        return cmd_shm(argv[0]);
+    }
+    if (strcmp(cmd, "shm-peer") == 0 && argc > 2) {
+        return shm_peer(argv[2]);
     }
     if (strcmp(cmd, "unixpeer") == 0 && argc > 2) {
         return cmd_unixpeer(argv[2]);

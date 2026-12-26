@@ -167,6 +167,7 @@ typedef struct {
     int     (*mksock)(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid, uint32_t *ino);
     int     (*inode)(void *ctx, const char *abs_path, uint32_t *ino);
     void  *ctx;
+    bool   memory;      /* its files are their pages (mem.c) */
 } espix_fs_meta_ops_t;
 
 /*
@@ -247,6 +248,7 @@ typedef enum {
     SYNTH_BLOCK,    /* a named block device: a name, open refuses */
     SYNTH_TEXT,     /* generated on read by gen() */
     SYNTH_DIR,      /* a directory a tree lists dynamically: /proc/<pid> */
+    SYNTH_LINK,     /* a symbolic link to what gen() says */
 } synth_kind_t;
 
 typedef struct synth_node {
@@ -323,6 +325,8 @@ int         espix_synth_ref(int fd);
  */
 bool        espix_synth_isdir(const char *abs_path);
 bool        espix_synth_under(const char *abs_path);
+/* The link a path is, or goes through; NULL for none. */
+const synth_node_t *espix_synth_link(const char *abs_path);
 
 /* A directory's own stat, when its tree supplies one (dyn_stat); false when
  * this is not a tree path or the tree has nothing to say about it. */

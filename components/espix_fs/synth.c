@@ -199,6 +199,19 @@ bool espix_synth_under(const char *abs_path)
     return under_tree(abs_path) != NULL;
 }
 
+const synth_node_t *espix_synth_link(const char *abs_path)
+{
+    const synth_tree_t *const tr = under_tree(abs_path);
+    for (int i = 0; tr != NULL && i < tr->count; i++) {
+        const synth_node_t *const n = &tr->nodes[i];
+        const size_t len = strlen(n->path);
+        if (n->kind == SYNTH_LINK && strncmp(abs_path, n->path, len) == 0 && (abs_path[len] == '\0' || abs_path[len] == '/')) {
+            return n;
+        }
+    }
+    return NULL;
+}
+
 static off_t node_size(const synth_node_t *n)
 {
     switch (n->kind) {
@@ -585,6 +598,7 @@ int espix_synth_readdir_r(DIR *pdir, struct dirent *entry, struct dirent **out)
     case SYNTH_RANDOM: entry->d_type = DT_CHR; break;
     case SYNTH_BLOCK: entry->d_type = DT_BLK; break;
     case SYNTH_DIR:   entry->d_type = DT_DIR; break;
+    case SYNTH_LINK:  entry->d_type = DT_LNK; break;
     default:          entry->d_type = DT_REG; break;
     }
     strlcpy(entry->d_name, base, sizeof(entry->d_name));

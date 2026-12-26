@@ -343,6 +343,10 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   process, or the `file_t` for `flock()` and the `F_OFD_` commands. The filesystem
   below knows nothing of them. `testapp locks` is one source with a Linux program
   (`tests/app/locks.c`), which is where its answers come from.
+- `/run` is memory (`mem.c`), and `/dev/shm` a link into it. A file there is
+  nothing but its pages (`pages.c`): its `node_t` takes them at the first open and
+  gives them back at the last close, so a mapping shares them and none is ever
+  copied or written back.
 - The descriptor table is `FD_SETSIZE` wide (128, set in `CMakeLists.txt`), at 3
   bytes an entry. lwIP keeps the top `CONFIG_LWIP_MAX_SOCKETS` of it, so raising
   the socket count leaves fewer for files and pipes.

@@ -174,6 +174,9 @@ static size_t proc_meminfo(char *buf, size_t cap)
     const size_t total    = in_total + ps_total;
     const size_t free_b   = in.total_free_bytes + ps.total_free_bytes;
 
+    uint64_t shm, room;
+    espix_fs_stat_mem(&shm, &room);
+
     size_t n = (size_t)snprintf(
         buf, cap,
         "MemTotal:        %8u kB\n"
@@ -184,6 +187,7 @@ static size_t proc_meminfo(char *buf, size_t cap)
         "SwapCached:          0 kB\n"
         "SwapTotal:           0 kB\n"
         "SwapFree:            0 kB\n"
+        "Shmem:           %8u kB\n"
         "InternalTotal:   %8u kB\n"
         "InternalFree:    %8u kB\n"
         "InternalLargest: %8u kB\n"
@@ -194,6 +198,7 @@ static size_t proc_meminfo(char *buf, size_t cap)
         (unsigned)(total / 1024),
         (unsigned)(free_b / 1024),
         (unsigned)(free_b / 1024),
+        (unsigned)((shm - room) / 1024),
         (unsigned)(in_total / 1024),
         (unsigned)(in.total_free_bytes / 1024),
         (unsigned)(in.largest_free_block / 1024),
@@ -497,7 +502,7 @@ static size_t proc_mounts(char *buf, size_t cap)
     if (root != ESPIX_FS_ROOT_ABSENT) {
         n += snprintf(buf, cap, "%s / littlefs %s 0 0\n", ESPIX_FS_ROOT_PARTITION, (root == ESPIX_FS_ROOT_RO) ? "ro" : "rw");
     }
-    n += snprintf(buf + n, cap - n, "devtmpfs /dev devtmpfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    n += snprintf(buf + n, cap - n, "devtmpfs /dev devtmpfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\ntmpfs /run tmpfs rw 0 0\n");
     for (size_t i = 0; n < cap && espix_fs_mount_info(i, &m) == ESP_OK; i++) {
         n += snprintf(buf + n, cap - n, "/dev/%s %s %s %s 0 0\n", m.dev, m.path, m.type, m.read_only ? "ro" : "rw");
     }

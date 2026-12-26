@@ -1409,6 +1409,21 @@ static int cmd_chmod(espix_session_t *s, int argc, char **argv)
 
 #define DF_USAGE "usage: df [-h]\n"
 
+static void df_row(espix_session_t *s, bool human, const char *source, uint64_t total, uint64_t avail, const char *path)
+{
+    const uint64_t of[3] = { total, (total > avail) ? total - avail : 0, avail };
+    char col[3][24];
+    for (int i = 0; i < 3; i++) {
+        if (human) {
+            ls_size(col[i], sizeof(col[i]), of[i], true);
+        } else {
+            snprintf(col[i], sizeof(col[i]), "%llu", (unsigned long long)(of[i] / 1024));
+        }
+    }
+    espix_printf(s, "%-16s %11s %11s %11s %4u%% %s\n", source, col[0], col[1], col[2],
+                 (total > 0) ? (unsigned)(of[1] * 100 / total) : 0, path);
+}
+
 /*
  * Flags parsed rather than ignored, which is the whole of the change here.
  *
@@ -1451,102 +1466,33 @@ static int cmd_df(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    const unsigned total_k = (unsigned)(info.total_bytes / 1024);
-    const unsigned used_k  = (unsigned)(info.used_bytes / 1024);
-    const unsigned pct     = (info.total_bytes > 0)
-                             ? (unsigned)((info.used_bytes * 100) / info.total_bytes)
-                             : 0;
-
-    /* ls_size() rather than a second formatter: -h means the same thing in both
-     * commands, and two implementations of "1.5M" drift. Twenty-four rather than
-     * sixteen bytes because the plain column is a 64-bit count: a 3.1TB volume is
-     * 3,371,628,178 1K-blocks, ten digits before the terminator. */
-    char c_total[24];
-    char c_used[24];
-    char c_avail[24];
-
-    if (human) {
-        /* uint64_t all the way to the formatter: espix_cmd_size() takes one, and
-         * an off_t on the way there is 32 bits on this target -- which is how a
-         * 6GB volume once printed as 2.0G. The volume rows below never had the
-         * cast; this row did. */
-        ls_size(c_total, sizeof(c_total), info.total_bytes, true);
-        ls_size(c_used,  sizeof(c_used),  info.used_bytes,  true);
-        ls_size(c_avail, sizeof(c_avail),
-                info.total_bytes - info.used_bytes, true);
-    } else {
-        snprintf(c_total, sizeof(c_total), "%u", total_k);
-        snprintf(c_used,  sizeof(c_used),  "%u", used_k);
-        snprintf(c_avail, sizeof(c_avail), "%u", total_k - used_k);
-    }
-
-    /* "Size" under -h, as GNU df does: the numbers are no longer 1K blocks and
-     * a header that says they are would be the same lie in a smaller place. */
     espix_printf(s, "%-16s %11s %11s %11s %5s %s\n",
                  "Filesystem", human ? "Size" : "1K-blocks", "Used",
                  "Available", "Use%", "Mounted on");
-    /*
-     * Still "littlefs" on "/", and both halves are still true even though `/`
-     * is served by espix's own VFS now: that layer holds no storage, it holds
-     * the name and the policy. The filesystem underneath really is LittleFS.
-     * (Linux shows `overlay` for a stacking filesystem, but overlayfs has an
-     * upper layer with storage of its own; espix's does not.)
-     *
-     * espix_fs_stat_root() resolves by partition label rather than by path, so
-     * it never noticed the change.
-     */
-    espix_printf(s, "%-16s %11s %11s %11s %4u%% %s\n",
-                 "littlefs", c_total, c_used, c_avail, pct, "/");
+    df_row(s, human, "littlefs", info.total_bytes, info.total_bytes - info.used_bytes, "/");
 
-    /*
-     * Then a row per mounted volume, by its device as GNU df has it. One that cannot answer, its
-     * device pulled, is left out: a row claiming no space at all is worse than no row.
-     */
+    uint64_t total, avail;
+    espix_fs_stat_mem(&total, &avail);
+    df_row(s, human, "tmpfs", total, avail, "/run");
+
+    /* A volume whose device was pulled cannot answer, and has no row. */
     espix_fs_mount_t m;
     for (size_t i = 0; espix_fs_mount_info(i, &m) == ESP_OK; i++) {
-        uint64_t  total  = 0;
-        uint64_t  free_b = 0;
-        esp_err_t serr;
-
+        esp_err_t err = ESP_ERR_NOT_SUPPORTED;
 #if CONFIG_ESPIX_FS_EXT4
         if (espix_usb_fstype_is_ext(m.type)) {
-            serr = espix_fs_stat_ext(m.path, &total, &free_b);
+            err = espix_fs_stat_ext(m.path, &total, &avail);
         } else
 #endif
         {
-            serr = espix_fs_stat_fat(m.path, &total, &free_b);
+            err = espix_fs_stat_fat(m.path, &total, &avail);
         }
-        if (serr != ESP_OK) {
-            continue;
+        if (err == ESP_OK) {
+            char source[24];
+            snprintf(source, sizeof(source), "/dev/%s", m.dev);
+            df_row(s, human, source, total, avail, m.path);
         }
-
-        const uint64_t used_b = (total > free_b) ? (total - free_b) : 0;
-        const unsigned pct_v  = (total > 0)
-                              ? (unsigned)((used_b * 100) / total) : 0;
-
-        if (human) {
-            ls_size(c_total, sizeof(c_total), total,  true);
-            ls_size(c_used,  sizeof(c_used),  used_b, true);
-            ls_size(c_avail, sizeof(c_avail), free_b, true);
-        } else {
-            /* 64-bit, and the available figure is derived in 64-bit rather than
-             * from two truncated ones: 1K-blocks of a 3.1TB volume is over 2^32,
-             * so the old 32-bit columns both wrapped and could subtract into a
-             * negative that printed as a huge number. */
-            snprintf(c_total, sizeof(c_total), "%llu",
-                     (unsigned long long)(total / 1024));
-            snprintf(c_used,  sizeof(c_used),  "%llu",
-                     (unsigned long long)(used_b / 1024));
-            snprintf(c_avail, sizeof(c_avail), "%llu",
-                     (unsigned long long)(free_b / 1024));
-        }
-
-        char source[24];
-        snprintf(source, sizeof(source), "/dev/%s", m.dev);
-        espix_printf(s, "%-16s %11s %11s %11s %4u%% %s\n",
-                     source, c_total, c_used, c_avail, pct_v, m.path);
     }
-
     return 0;
 }
 

@@ -104,6 +104,12 @@ bool espix_fs_last_entry(espix_fs_entry_info_t *out);
 
 esp_err_t espix_fs_stat_root(espix_fs_info_t *out);
 
+/* The same of /run, whose files are in memory. */
+void espix_fs_stat_mem(uint64_t *total, uint64_t *avail);
+
+/* An open file there that has no name, or -1 with errno: memfd_create(). */
+int espix_fs_memfile(void);
+
 bool espix_fs_is_mounted(void);
 
 /* One more for every change the VFS makes to a name or a file's contents: a poller that sees

@@ -48,6 +48,10 @@
 #define MCL_CURRENT 1
 #define MCL_FUTURE  2
 
+#define MFD_CLOEXEC       0x01
+#define MFD_ALLOW_SEALING 0x02
+#define MFD_EXEC          0x10
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -63,6 +67,9 @@ int   mlock(const void *addr, size_t len);
 int   munlock(const void *addr, size_t len);
 int   mlockall(int flags);
 int   munlockall(void);
+int   memfd_create(const char *name, unsigned flags);
+int   shm_open(const char *name, int flags, mode_t mode);
+int   shm_unlink(const char *name);
 
 #ifdef __cplusplus
 }

@@ -1,7 +1,13 @@
 /* Memory mappings as syscalls. Memory is never swapped, so locking it is already done. */
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include "sys.h"
 
@@ -54,3 +60,37 @@ int mlock(const void *addr, size_t len)   { (void)addr; (void)len; return 0; }
 int munlock(const void *addr, size_t len) { (void)addr; (void)len; return 0; }
 int mlockall(int flags)                   { (void)flags; return 0; }
 int munlockall(void)                      { return 0; }
+
+int memfd_create(const char *name, unsigned flags)
+{
+    return espix_ret(espix_sys2(ESPIX_SYS_MEMFD_CREATE, name, flags));
+}
+
+/* Shared memory's names are files in /dev/shm. */
+static bool shm_path(const char *name, char path[sizeof("/dev/shm/") + NAME_MAX])
+{
+    name += strspn(name, "/");
+    const size_t len = strlen(name);
+    if (len == 0 || strchr(name, '/') != NULL || strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
+        errno = EINVAL;
+        return false;
+    }
+    if (len > NAME_MAX) {
+        errno = ENAMETOOLONG;
+        return false;
+    }
+    strcpy(stpcpy(path, "/dev/shm/"), name);
+    return true;
+}
+
+int shm_open(const char *name, int flags, mode_t mode)
+{
+    char path[sizeof("/dev/shm/") + NAME_MAX];
+    return shm_path(name, path) ? open(path, flags | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, mode) : -1;
+}
+
+int shm_unlink(const char *name)
+{
+    char path[sizeof("/dev/shm/") + NAME_MAX];
+    return shm_path(name, path) ? unlink(path) : -1;
+}

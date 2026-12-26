@@ -67,6 +67,7 @@ typedef struct {
     StaticSemaphore_t        lock_mem, turn_mem;
     uint8_t                  id;        /* its place in the table, +1 */
     espix_fs_mount_t         from;      /* espix_fs_mount_info()'s answer */
+    bool                     memory;    /* a file is its pages, with nothing below (mem.c) */
 } lower_t;
 
 /*
@@ -151,6 +152,12 @@ void espix_locks_test(const node_t *n, espix_fs_lock_t *l, const void *owner, in
 void espix_locks_drop(node_t *n, const void *owner);    /* NULL: everyone's */
 int  espix_locks_count(void);
 
+/* The files of /run (mem.c): a node takes one's pages as it is opened, gives them back at its last close, and says when it has written. */
+esp_err_t espix_mem_mount(void);
+void espix_mem_take(node_t *n);
+void espix_mem_give(node_t *n);
+void espix_mem_wrote(const node_t *n);
+
 /* A mapped file's pages (pages.c), with its mount entered. Errors are in errno. */
 void    *espix_pages_get(const lower_t *l, node_t *n, uint64_t off, size_t len, bool write);    /* see espix_fs_page() */
 void     espix_pages_put(const lower_t *l, node_t *n, uint64_t off);
@@ -159,5 +166,8 @@ void     espix_pages_drop(node_t *n);                       /* all, as they are 
 bool     espix_pages_flush(const lower_t *l, node_t *n, uint64_t off, uint64_t len);
 /* What is mapped at `at`, or NULL; *run is cut to where the answer changes. */
 uint8_t *espix_pages_at(const node_t *n, off_t at, size_t *run);
+/* A write to a file in memory: what was taken, or -1. */
+ssize_t  espix_pages_put_at(node_t *n, const void *src, size_t size, off_t at);
+size_t   espix_pages_room(void);                            /* what files in memory may still take: an eighth is left to programs */
 void     espix_pages_wrote(node_t *n, const void *src, size_t size, off_t at);
-void     espix_pages_cut(node_t *n, off_t len);             /* zero past the file's new end */
+void     espix_pages_cut(node_t *n, off_t len, bool let_go);     /* zero past the file's new end, or free what no mapping holds */

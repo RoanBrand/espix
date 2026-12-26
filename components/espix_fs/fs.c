@@ -54,7 +54,7 @@ off_t lseek(int fd, off_t offset, int whence)
  * a removable filesystem, and having it there is what lets `mount sda1 /mnt`
  * work on a device whose image predates mounting. */
 static const char *const k_skeleton[] = {
-    "/bin", "/etc", "/home", "/mnt", "/tmp", "/var", "/var/log",
+    "/bin", "/etc", "/home", "/mnt", "/run", "/tmp", "/var", "/var/log",
 };
 
 static bool s_mounted;
@@ -292,6 +292,7 @@ static esp_err_t mount_absent(void)
     }
     espix_vfs_root_set_absent(&s_absent_ops, &s_absent_ctx);
     (void)espix_fs_wake_init();
+    (void)espix_mem_mount();
     return ESP_OK;
 }
 
@@ -441,6 +442,7 @@ esp_err_t espix_fs_mount_root(void)
     espix_synth_ensure_mounts();
     ensure_skeleton();
     clear_tmp();
+    (void)espix_mem_mount();
 
     /* No chdir() here on purpose. ESP-IDF has no process-wide working
      * directory: chdir() is a hardcoded ENOSYS stub and getcwd() always answers

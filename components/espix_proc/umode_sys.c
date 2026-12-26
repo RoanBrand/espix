@@ -890,13 +890,7 @@ static int32_t um_sys_openat(um_call_t *c)
         e.dir_path = strdup(path);
     } else {
         const int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
-        if (kfd < 0) {
-            return -errno;
-        }
-        r = file_entry(kfd, cloexec, &e);
-        if (r < 0) {
-            return r;
-        }
+        return (kfd < 0) ? -errno : um_fd_add(c->p, kfd, cloexec);
     }
     const int fd = um_fd_install(c->p, &e, 0);
     if (fd < 0) {
@@ -1120,6 +1114,9 @@ static int32_t statfs_out(um_call_t *c, const char *abs, uint32_t size, uint32_t
         return espix_um_copyout(c->p->as, uout, &s, sizeof(s));
     }
     char mount[ESPIX_PATH_MAX] = "", at[ESPIX_PATH_MAX];
+    if (strncmp(abs, "/run", 4) == 0 && (abs[4] == '/' || abs[4] == '\0')) {
+        strcpy(mount, "/run");
+    }
     for (size_t i = 0; espix_fs_mount_at(i, at, sizeof(at)) == ESP_OK; i++) {
         const size_t n = strlen(at);
         if (strncmp(abs, at, n) == 0 && (abs[n] == '/' || abs[n] == '\0') && n > strlen(mount)) {
@@ -1134,6 +1131,9 @@ static int32_t statfs_out(um_call_t *c, const char *abs, uint32_t size, uint32_t
         }
         total  = root.total_bytes;
         avail  = root.total_bytes - root.used_bytes;
+    } else if (strcmp(mount, "/run") == 0) {
+        s.type = 0x01021994;    /* TMPFS_MAGIC */
+        espix_fs_stat_mem(&total, &avail);
     } else if (espix_fs_stat_fat(mount, &total, &avail) == ESP_OK) {
         s.type = 0x4d44;        /* MSDOS_SUPER_MAGIC */
     } else if (espix_fs_stat_ext(mount, &total, &avail) == ESP_OK) {
@@ -1834,6 +1834,19 @@ static int32_t um_sys_syslog(um_call_t *c)
 }
 
 static int32_t um_sys_kill(um_call_t *c)    { return um_kret(espix_abi_kill((pid_t)c->a[0], (int)c->a[1])); }
+
+static int32_t um_sys_memfd_create(um_call_t *c)
+{
+    char name[250];
+    const uint32_t flags = c->a[1];
+    const int r = (flags & ~(LX_MFD_CLOEXEC | LX_MFD_ALLOW_SEALING | LX_MFD_EXEC)) ? -EINVAL
+                : espix_um_strin(c->p->as, name, c->a[0], sizeof(name));
+    if (r < 0) {
+        return (r == -ENAMETOOLONG) ? -EINVAL : r;
+    }
+    const int kfd = espix_fs_memfile();
+    return (kfd < 0) ? -errno : um_fd_add(c->p, kfd, (flags & LX_MFD_CLOEXEC) != 0);
+}
 
 static int32_t um_sys_pipe2(um_call_t *c)
 {

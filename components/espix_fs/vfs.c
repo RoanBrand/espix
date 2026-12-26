@@ -109,7 +109,8 @@ void unregister_fd(int fd);
  * which mount a call belongs to, so each op picks its mount by path, by fd or by
  * directory handle -- whichever the call carries.
  */
-static lower_t s_mounts[ESPIX_FS_MAX_MOUNTS];
+#define MOUNTS (ESPIX_FS_MAX_MOUNTS + 1)     /* and /run */
+static lower_t s_mounts[MOUNTS];
 
 /*
  * What a path under a pulled volume reaches.
@@ -229,7 +230,7 @@ static const lower_t *mount_by_path(const char *abs_path)
     const size_t   path_len = strlen(abs_path);
 
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         const lower_t *m = &s_mounts[i];
         if (!m->used || m->len <= best_len || m->len > path_len) {
             continue;
@@ -264,7 +265,7 @@ esp_err_t espix_fs_mount_dead(const char *path)
     }
 
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         if (s_mounts[i].used && strcmp(s_mounts[i].prefix, path) == 0) {
             s_mounts[i].dead = true;
             portEXIT_CRITICAL(&s_mount_lock);
@@ -286,7 +287,7 @@ bool espix_vfs_mount_dead(const char *path)
     bool dead = false;
 
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         if (s_mounts[i].used && strcmp(s_mounts[i].prefix, path) == 0) {
             dead = s_mounts[i].dead;
             break;
@@ -321,8 +322,8 @@ esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out)
     esp_err_t found = ESP_ERR_NOT_FOUND;
 
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS && found != ESP_OK; i++) {
-        if (s_mounts[i].used && index-- == 0) {
+    for (size_t i = 1; i < MOUNTS && found != ESP_OK; i++) {
+        if (s_mounts[i].used && !s_mounts[i].memory && index-- == 0) {
             *out  = s_mounts[i].from;
             found = ESP_OK;
         }
@@ -334,7 +335,7 @@ esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out)
 void espix_fs_mount_from(const char *path, const char *dev, const char *type, bool read_only)
 {
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         if (s_mounts[i].used && strcmp(s_mounts[i].prefix, path) == 0) {
             strlcpy(s_mounts[i].from.dev, dev, sizeof(s_mounts[i].from.dev));
             strlcpy(s_mounts[i].from.type, type, sizeof(s_mounts[i].from.type));
@@ -1244,7 +1245,7 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
 
 void espix_fs_sync_all(void)
 {
-    for (size_t m = 0; m < ESPIX_FS_MAX_MOUNTS; m++) {
+    for (size_t m = 0; m < MOUNTS; m++) {
         const lower_t *const l = &s_mounts[m];
         if (!l->used || !espix_mount_enter(l)) {
             continue;
@@ -2154,7 +2155,7 @@ esp_err_t espix_vfs_register_root(const esp_vfs_fs_ops_t *lower_ops,
         return ESP_ERR_INVALID_ARG;
     }
 
-    for (size_t i = 0; i < ESPIX_FS_MAX_MOUNTS && s_mounts[i].lock == NULL; i++) {
+    for (size_t i = 0; i < MOUNTS && s_mounts[i].lock == NULL; i++) {
         s_mounts[i].turn = xSemaphoreCreateMutexStatic(&s_mounts[i].turn_mem);
         s_mounts[i].lock = xSemaphoreCreateMutexStatic(&s_mounts[i].lock_mem);
     }
@@ -2238,7 +2239,7 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
 
     portENTER_CRITICAL(&s_mount_lock);
 
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         if (s_mounts[i].used && strcmp(s_mounts[i].prefix, prefix) == 0) {
             portEXIT_CRITICAL(&s_mount_lock);
             return ESP_ERR_INVALID_STATE;
@@ -2246,7 +2247,7 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
     }
 
     lower_t *slot = NULL;
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         if (!s_mounts[i].used) {
             slot = &s_mounts[i];
             break;
@@ -2268,6 +2269,7 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
     slot->owner_uid = owner_uid;
     slot->owner_gid = owner_gid;
     slot->id       = (uint8_t)((slot - s_mounts) + 1);
+    slot->memory   = meta != NULL && meta->memory;
     slot->from     = (espix_fs_mount_t){ 0 };
     strlcpy(slot->from.path, prefix, sizeof(slot->from.path));
     slot->used     = true;
@@ -2289,7 +2291,7 @@ esp_err_t espix_vfs_del_mount(const char *prefix)
     portENTER_CRITICAL(&s_mount_lock);
 
     lower_t *slot = NULL;
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+    for (size_t i = 1; i < MOUNTS; i++) {
         if (s_mounts[i].used && strcmp(s_mounts[i].prefix, prefix) == 0) {
             slot = &s_mounts[i];
             break;

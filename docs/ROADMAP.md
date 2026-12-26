@@ -110,12 +110,6 @@ unordered.
   delete the task, and `exit()` from a thread ending the process then work on
   the S3 too. The same goes for an M-mode app's blocking `recv()` and
   `accept()`, which U-mode's socket wrappers already make interruptible.
-- **Unix sockets.** `socketpair()`, stream and datagram, names in a directory
-  and Linux's abstract ones, `SO_PEERCRED`, and descriptors passed with
-  `SCM_RIGHTS`. Daemons and their clients expect them (D-Bus, tmux, ssh-agent,
-  PostgreSQL's local socket). Pipes have the buffers and the wake-ups already.
-  Passing a descriptor is one more reference to its open file; a file and a pipe
-  have one to count, a socket is still only an entry in IDF's table.
 - **One copy of a program's code on the S3 too**: each start relocates its own,
   where Linux without an MMU shares it (FDPIC), and can run it from flash.
   Espressif's GCC has no `-mfdpic`; the Xtensa port's maintainer keeps a GCC and
@@ -150,8 +144,6 @@ unordered.
   has PIE, yet today's apps contain no PIE instruction. Find what the old
   migration fault was, run the suite unpinned, and build apps without
   `xespv`/`xesploop`.
-- **`shm_open()`**: a mapped file's pages are shared already, so it needs only a
-  directory that is memory, as `/dev/shm` is.
 - **Process-shared mutexes, condition variables and semaphores** across
   `fork()`: a shared futex keyed by the frame rather than the address.
 - **espix's own commands and daemons as U-mode processes (S31)**, linked into
@@ -201,7 +193,7 @@ picolibc stays the kernel's libc.
 - **picolibc towards a whole Linux libc**, on every chip: what an app or musl's
   tests ([apps/musl](../apps/musl/README.md)) show is missing, wrong answers
   before missing functions. First: numbers parsed and printed exactly, UTF-8,
-  `sigsetjmp`, `open_memstream`, `sem_open` and `shm_open`.
+  `sigsetjmp`, `open_memstream` and `sem_open`.
 - **Dynamic programs on musl (S31).** Its `ld.so` needs the page cache below to
   share library text, and C++ a libstdc++ built for it.
 - **An app SDK**: `espix-cc`, its headers and libraries as one archive, so an app
