@@ -134,6 +134,7 @@ else
 
     # stderr as well: perror is part of what is being checked.
     abi_out=$(dev_run "$app abi $probe 2>&1")
+    dev_run "rm $probe" >/dev/null 2>&1
 
     assert_contains "the ABI answers for the string calls an app expects" \
                     "abi strtok=one,two,three strspn=3 pbrk=- memchr=y strnlen=4,5" \
