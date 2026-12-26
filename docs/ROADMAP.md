@@ -471,7 +471,10 @@ and permission chapters are still unpublished.
 ## Platform
 
 - **IDF past v6.1.1**: bisect the S31 heap regression on `release/v6.1`
-  ([README](../README.md)) before espix follows the branch again.
+  ([README](../README.md)) before espix follows the branch again. It has a newer
+  OpenThread, fixes to DNS64 and to Thread beside Bluetooth and WiFi, and a border
+  router library that no longer depends on `FD_SETSIZE`, so the Thread build could
+  have 128 descriptors too.
 - **A smaller image for the S3**, whose kernel is copied to its 8 MB of PSRAM:
   fonts and certificates are 200 KB of it.
 - **A test runner that respects memory.** Suites declare what they need

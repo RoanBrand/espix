@@ -147,7 +147,8 @@ Its own `sdkconfig.esp32s31-thread` and `build-esp32s31-thread`, so switching
 between it and the normal build is not a rebuild.
 
 The S31's kernel slot is 4.5 MB to have room for it
-([OTA.md](OTA.md#the-layout)).
+([OTA.md](OTA.md#the-layout)): this kernel is 3.9 MB, the normal one 3.4. A board
+first flashed with 0.4.1 or older has a 3.5 MB slot, which only the normal one fits.
 
 ## 7. The lock: one rule
 
