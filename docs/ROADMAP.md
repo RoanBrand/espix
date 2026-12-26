@@ -302,8 +302,6 @@ picolibc stays the kernel's libc.
   need it.
 - **`ssh -R` and `ssh -D`**: a listener for `tcpip-forward`, and SOCKS over
   `direct-tcpip`.
-- **Rekeying**: keep the client's KEXINIT past the first exchange, and honour
-  strict KEX's sequence reset again.
 - **Options in `authorized_keys`** (`command=`, `from=`, `restrict`): a key with
   any is refused today.
 - **Post-quantum key exchange** (`mlkem768x25519-sha256`), which OpenSSH clients

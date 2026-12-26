@@ -168,6 +168,8 @@ typedef struct {
      */
     SemaphoreHandle_t     tx_lock;
     volatile TaskHandle_t tx_owner;
+
+    uint8_t     kex_next;           /* the message a rekey waits for, or 0; the reader's alone */
 } ssh_chan_t;
 
 /* ------------------------------------------------------------------ */
@@ -492,11 +494,72 @@ static esp_err_t handle_channel_request(ssh_chan_t *ch, ssh_buf_t *in);
 static void chan_gone(ssh_chan_t *ch)
 {
     chan_closed(ch);
+    if (ch->kex_next == SSH_MSG_KEX_ECDH_INIT) {
+        ch->kex_next = 0;
+        chan_tx_give(ch);           /* a rekey's; whoever takes it sees the channel closed */
+    }
     if (ch->tty != NULL) {
         espix_tty_carrier_lost(ch->tty);
     }
     if (ch->shell != NULL) {
         (void)xTaskNotifyGiveIndexed(ch->shell, ESPIX_NOTIFY_SIG_IDX);
+    }
+}
+
+/*
+ * One message of a rekey, which the client starts. Between our KEXINIT and our
+ * NEWKEYS nothing else may be sent, so the reader has tx_lock from the one to the
+ * other and the writers wait for it.
+ */
+static int rekey(ssh_chan_t *ch, uint8_t msg)
+{
+    ssh_conn_t *const c = ch->conn;
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+
+    if (msg == SSH_MSG_KEXINIT && ch->kex_next == 0 && chan_tx_take(ch)) {
+        ch->kex_next = SSH_MSG_KEX_ECDH_INIT;
+        err = ssh_kex_take_init(c);
+        err = (err == ESP_OK) ? ssh_kex_send_init(c) : err;
+    } else if (msg == SSH_MSG_KEX_ECDH_INIT && ch->kex_next == msg) {
+        err = ssh_kex_reply(c);
+        if (err == ESP_OK) {
+            ch->kex_next = SSH_MSG_NEWKEYS;
+            chan_tx_give(ch);
+        }
+    } else if (msg == SSH_MSG_NEWKEYS && ch->kex_next == msg) {
+        ch->kex_next = 0;
+        err = ssh_kex_new_keys(c);
+    }
+    if (err == ESP_OK) {
+        return SSH_RX_OK;
+    }
+    espix_klog(ESPIX_KLOG_WARN, TAG, "rekey failed at message %u: %s", msg, esp_err_to_name(err));
+    if (ch->kex_next == SSH_MSG_KEX_ECDH_INIT) {
+        (void)ssh_send_disconnect(c, SSH_DISCONNECT_KEY_EXCHANGE_FAILED, "key exchange failed");
+    }
+    chan_gone(ch);
+    return SSH_RX_STOP;
+}
+
+/* A rekey's messages, and what the client may not send during one. */
+static bool rekey_msg(const ssh_chan_t *ch, uint8_t msg)
+{
+    return msg == SSH_MSG_KEXINIT || msg == SSH_MSG_KEX_ECDH_INIT || msg == SSH_MSG_NEWKEYS ||
+           (ch->kex_next != 0 && msg >= SSH_MSG_USERAUTH_REQUEST);
+}
+
+/* Before the handoff: the next packet that is not a rekey's. */
+static esp_err_t read_request(ssh_chan_t *ch)
+{
+    ssh_conn_t *const c = ch->conn;
+    for (;;) {
+        const esp_err_t err = ssh_packet_read(c);
+        if (err != ESP_OK || !rekey_msg(ch, c->in_payload[0])) {
+            return err;
+        }
+        if (rekey(ch, c->in_payload[0]) != SSH_RX_OK) {
+            return ESP_FAIL;
+        }
     }
 }
 
@@ -515,6 +578,10 @@ static int chan_dispatch(void *ctx, const uint8_t *payload, size_t len)
     ssh_buf_t in;
     ssh_buf_read_from(&in, (uint8_t *)payload, len);
     const uint8_t msg = ssh_get_u8(&in);
+
+    if (rekey_msg(ch, msg)) {
+        return rekey(ch, msg);
+    }
 
     switch (msg) {
     case SSH_MSG_CHANNEL_DATA: {
@@ -591,17 +658,6 @@ static int chan_dispatch(void *ctx, const uint8_t *payload, size_t len)
         }
         return SSH_RX_OK;
     }
-
-    case SSH_MSG_KEXINIT:
-        /* A rekey, which espix does not do: the client waits for its answer for ever otherwise. */
-        espix_klog(ESPIX_KLOG_WARN, TAG, "client asked to rekey, which is not supported; disconnecting");
-        if (chan_tx_take(ch)) {
-            (void)ssh_send_disconnect(ch->conn, SSH_DISCONNECT_KEY_EXCHANGE_FAILED,
-                                      "rekeying is not supported");
-            chan_tx_give(ch);
-        }
-        chan_gone(ch);
-        return SSH_RX_STOP;
 
     default:
         /* An unknown message mid-session is better ignored than a reason to drop someone's shell. */
@@ -1471,7 +1527,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
     xSemaphoreGive(ch->tx_lock);        /* created taken */
 
     /* CHANNEL_OPEN */
-    if (ssh_packet_read(c) != ESP_OK) {
+    if (read_request(ch) != ESP_OK) {
         err = ESP_FAIL;
         goto out;
     }
@@ -1560,7 +1616,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
 
     /* Requests until the client asks for a shell. */
     while (!ch->want_shell && !ch->want_sftp && !ch->want_exec && !ch->closed) {
-        if (ssh_packet_read(c) != ESP_OK) {
+        if (read_request(ch) != ESP_OK) {
             err = ESP_FAIL;
             goto out;
         }

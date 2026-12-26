@@ -8,8 +8,11 @@
  * field here is written through the same ssh_put_* helpers the wire uses.
  */
 
+#include <stdlib.h>
 #include <string.h>
 
+#include "esp_heap_caps.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "monocypher.h"
 #include "psa/crypto.h"
@@ -18,6 +21,196 @@
 #include "ssh_priv.h"
 
 #define TAG "sshkex"
+
+/* ------------------------------------------------------------------ */
+/* KEXINIT — what we are willing to speak                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Exactly one algorithm per role. A single choice means no negotiation logic to
+ * get wrong, and every one of these is backed by PSA Crypto, which is already
+ * linked for TLS.
+ */
+/*
+ * The strict-KEX marker is advertised as a pseudo "algorithm" alongside the
+ * real one — that is how OpenSSH signals it. It enables the Terrapin
+ * (CVE-2023-48795) mitigation: sequence numbers reset after NEWKEYS, so an
+ * attacker cannot delete packets from the unauthenticated prefix undetected.
+ * Terrapin attacks exactly the packet layer this file implements, so it is
+ * worth the handful of lines.
+ */
+static const char *const KEX_ALGS      = "curve25519-sha256,"
+                                         "kex-strict-s-v00@openssh.com";
+#define KEX_ALG_PRIMARY  "curve25519-sha256"
+#define KEX_STRICT_CLIENT "kex-strict-c-v00@openssh.com"
+static const char *const CIPHER_ALGS   = "aes256-ctr";
+static const char *const MAC_ALGS      = "hmac-sha2-256-etm@openssh.com";
+static const char *const COMP_ALGS     = "none";
+
+/* The heap the connection itself comes from, see conn_alloc() in ssh_server.c. */
+static void *conn_mem(size_t n)
+{
+#if CONFIG_ESPIX_SSH_CONN_IN_PSRAM
+    /*
+     * Aligned and DMA-capable, because mbedtls drives SHA and AES by DMA over
+     * buffers inside this allocation. ESP-IDF requires MALLOC_CAP_DMA for a DMA
+     * buffer in external RAM, and warns that synchronising the cache for an
+     * unaligned region can silently corrupt memory around it. The struct's
+     * crypto buffers are cache-line aligned within it (see ssh_priv.h); this is
+     * the other half, aligning the base so those offsets land where they claim.
+     */
+    void *p = heap_caps_aligned_alloc(SSH_DMA_ALIGN, n,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT |
+                                      MALLOC_CAP_DMA);
+    if (p != NULL) {
+        return p;
+    }
+#endif
+    /* Internal RAM is DMA-capable and cache-coherent, so the fallback needs
+     * only the alignment. */
+    return heap_caps_aligned_alloc(SSH_DMA_ALIGN, n,
+                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+}
+
+/* This exchange's state, made by whichever KEXINIT is first. */
+static ssh_kex_t *kex_state(ssh_conn_t *c)
+{
+    if (c->kex == NULL && (c->kex = conn_mem(sizeof(*c->kex))) != NULL) {
+        memset(c->kex, 0, sizeof(*c->kex));
+    }
+    return c->kex;
+}
+
+static void kex_state_free(ssh_conn_t *c)
+{
+    if (c->kex != NULL) {
+        free(c->kex->theirs);
+        crypto_wipe(c->kex, sizeof(*c->kex));
+        free(c->kex);
+        c->kex = NULL;
+    }
+}
+
+esp_err_t ssh_kex_send_init(ssh_conn_t *c)
+{
+    ssh_kex_t *const x = kex_state(c);
+    if (x == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    ssh_buf_t b;
+    ssh_buf_init(&b, c->out_buf, sizeof(c->out_buf));
+
+    uint8_t cookie[16];
+    /* esp_fill_random rather than PSA here: this is a nonce with no secrecy
+     * requirement, and it avoids needing psa_crypto_init() before the banner. */
+    esp_fill_random(cookie, sizeof(cookie));
+
+    ssh_put_u8(&b, SSH_MSG_KEXINIT);
+    ssh_put_raw(&b, cookie, sizeof(cookie));
+    ssh_put_cstr(&b, KEX_ALGS);
+    ssh_put_cstr(&b, ssh_hostkey_algs);
+    ssh_put_cstr(&b, CIPHER_ALGS);      /* client to server */
+    ssh_put_cstr(&b, CIPHER_ALGS);      /* server to client */
+    ssh_put_cstr(&b, MAC_ALGS);
+    ssh_put_cstr(&b, MAC_ALGS);
+    ssh_put_cstr(&b, COMP_ALGS);
+    ssh_put_cstr(&b, COMP_ALGS);
+    ssh_put_cstr(&b, "");               /* languages, client to server */
+    ssh_put_cstr(&b, "");               /* languages, server to client */
+    ssh_put_u8(&b, 0);                  /* no guessed KEX packet follows */
+    ssh_put_u32(&b, 0);                 /* reserved */
+
+    if (b.bad || b.len > sizeof(x->ours)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    /* Kept because the exchange hash covers it verbatim. */
+    memcpy(x->ours, b.buf, b.len);
+    x->ours_len = b.len;
+
+    return ssh_packet_write(c, &b);
+}
+
+/* Does `list`, a comma-separated name-list, contain `want`? */
+static bool name_list_has(const uint8_t *list, size_t len, const char *want)
+{
+    const size_t want_len = strlen(want);
+    size_t       start = 0;
+
+    for (size_t i = 0; i <= len; i++) {
+        if (i == len || list[i] == ',') {
+            if (i - start == want_len &&
+                memcmp(list + start, want, want_len) == 0) {
+                return true;
+            }
+            start = i + 1;
+        }
+    }
+    return false;
+}
+
+esp_err_t ssh_kex_take_init(ssh_conn_t *c)
+{
+    if (c->in_payload[0] != SSH_MSG_KEXINIT) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "expected KEXINIT, got msg %u",
+                   c->in_payload[0]);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+
+    /* Kept verbatim for the exchange hash. */
+    ssh_kex_t *const x = kex_state(c);
+    if (x == NULL || x->theirs != NULL || (x->theirs = conn_mem(c->in_len)) == NULL) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "no memory for client KEXINIT (%u bytes)", (unsigned)c->in_len);
+        return ESP_ERR_NO_MEM;
+    }
+    memcpy(x->theirs, c->in_payload, c->in_len);
+    x->theirs_len = c->in_len;
+
+    ssh_buf_t b;
+    ssh_buf_read_from(&b, c->in_payload, c->in_len);
+    ssh_skip(&b, 1);        /* message id */
+    ssh_skip(&b, 16);       /* cookie */
+
+    struct { const char *what; const char *need; } checks[] = {
+        { "kex",      KEX_ALG_PRIMARY },
+        { "host key", NULL },            /* the client's first that is ours */
+        { "cipher",   CIPHER_ALGS },
+        { "cipher",   CIPHER_ALGS },
+        { "mac",      MAC_ALGS },
+        { "mac",      MAC_ALGS },
+    };
+
+    for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
+        size_t         len = 0;
+        const uint8_t *list = ssh_get_string(&b, &len);
+        if (b.bad) {
+            return ESP_ERR_INVALID_SIZE;
+        }
+        if (i == 0 && !c->have_session_id) {        /* the first exchange settles both */
+            c->strict_kex = name_list_has(list, len, KEX_STRICT_CLIENT);
+            c->ext_info   = name_list_has(list, len, "ext-info-c");
+        }
+        if (checks[i].need == NULL) {
+            c->hostkey = -1;
+            for (size_t at = 0; at < len && c->hostkey < 0; ) {
+                const uint8_t *const comma = memchr(list + at, ',', len - at);
+                const size_t         n     = (comma != NULL) ? (size_t)(comma - list) - at : len - at;
+                c->hostkey = ssh_hostkey_find(list + at, n);
+                at += n + 1;
+            }
+        }
+        if (checks[i].need == NULL ? c->hostkey < 0 : !name_list_has(list, len, checks[i].need)) {
+            espix_klog(ESPIX_KLOG_WARN, TAG,
+                       "client offers no %s we support (need %s)",
+                       checks[i].what, checks[i].need != NULL ? checks[i].need : ssh_hostkey_algs);
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+    }
+
+    espix_klog(ESPIX_KLOG_INFO, TAG, "algorithms agreed%s",
+               c->strict_kex ? ", strict kex" : "");
+    return ESP_OK;
+}
 
 /* ------------------------------------------------------------------ */
 /* Exchange hash                                                       */
@@ -68,8 +261,8 @@ static esp_err_t exchange_hash(ssh_conn_t *c,
 
     HASH_STRING(c->client_version, strlen(c->client_version));
     HASH_STRING(ssh_server_version, strlen(ssh_server_version));
-    HASH_STRING(c->kexinit_c, c->kexinit_c_len);
-    HASH_STRING(c->kexinit_s, c->kexinit_s_len);
+    HASH_STRING(c->kex->theirs, c->kex->theirs_len);
+    HASH_STRING(c->kex->ours, c->kex->ours_len);
     HASH_STRING(host_blob, host_blob_len);
     HASH_STRING(qc, SSH_X25519_LEN);
     HASH_STRING(qs, SSH_X25519_LEN);
@@ -178,10 +371,19 @@ static esp_err_t import_sym(const uint8_t *key, size_t len,
     return (st == PSA_SUCCESS) ? ESP_OK : ESP_FAIL;
 }
 
+static void dir_release(ssh_dir_t *d)
+{
+    psa_cipher_abort(&d->cipher);
+    psa_destroy_key(d->cipher_key);
+    d->cipher_key = MBEDTLS_SVC_KEY_ID_INIT;
+    d->active     = false;
+}
+
 static esp_err_t install_dir(ssh_dir_t *d, const uint8_t *iv,
                              const uint8_t *ckey, const uint8_t *mkey,
                              bool encrypt)
 {
+    dir_release(d);         /* a rekey's old keys */
     if (import_sym(ckey, SSH_AES_KEY_LEN, PSA_KEY_TYPE_AES, PSA_ALG_CTR,
                    encrypt ? PSA_KEY_USAGE_ENCRYPT : PSA_KEY_USAGE_DECRYPT,
                    &d->cipher_key) != ESP_OK) {
@@ -196,7 +398,7 @@ static esp_err_t install_dir(ssh_dir_t *d, const uint8_t *iv,
 
     /*
      * CTR is a stream cipher, so one operation runs for the life of the
-     * connection and the counter advances with it. Setting up per packet would
+     * keys and the counter advances with it. Setting up per packet would
      * restart the keystream and produce garbage after the first.
      */
     d->cipher = psa_cipher_operation_init();
@@ -216,7 +418,7 @@ static esp_err_t install_dir(ssh_dir_t *d, const uint8_t *iv,
 
 /* ------------------------------------------------------------------ */
 
-esp_err_t ssh_kex_run(ssh_conn_t *c)
+esp_err_t ssh_kex_reply(ssh_conn_t *c)
 {
     /* KEX_ECDH_INIT already read by the caller: string Q_C. */
     ssh_buf_t in;
@@ -280,8 +482,8 @@ esp_err_t ssh_kex_run(ssh_conn_t *c)
     espix_klog(ESPIX_KLOG_DEBUG, TAG,
                "H %02x%02x%02x%02x%02x%02x%02x%02x, K_S %u, I_C %u, I_S %u",
                h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
-               (unsigned)host_blob_len, (unsigned)c->kexinit_c_len,
-               (unsigned)c->kexinit_s_len);
+               (unsigned)host_blob_len, (unsigned)c->kex->theirs_len,
+               (unsigned)c->kex->ours_len);
 
     espix_klog(ESPIX_KLOG_DEBUG, TAG, "timing: exchange hash %lld ms",
                (long long)((esp_timer_get_time() - t_mark) / 1000));
@@ -320,72 +522,26 @@ esp_err_t ssh_kex_run(ssh_conn_t *c)
         }
     }
 
-    /*
-     * Derive before reading the client's NEWKEYS: our own outbound direction
-     * becomes encrypted immediately after we sent NEWKEYS, and the client's
-     * NEWKEYS is still in the clear. Order matters and the two are not
-     * symmetric.
-     */
-    uint8_t iv_c2s[SSH_HASH_LEN], iv_s2c[SSH_HASH_LEN];
-    uint8_t key_c2s[SSH_HASH_LEN], key_s2c[SSH_HASH_LEN];
-    uint8_t mac_c2s[SSH_HASH_LEN], mac_s2c[SSH_HASH_LEN];
-
-    if (derive_key(c, secret, sizeof(secret), h, 'A', iv_c2s, SSH_AES_IV_LEN)
-            != ESP_OK ||
-        derive_key(c, secret, sizeof(secret), h, 'B', iv_s2c, SSH_AES_IV_LEN)
-            != ESP_OK ||
-        derive_key(c, secret, sizeof(secret), h, 'C', key_c2s, SSH_AES_KEY_LEN)
-            != ESP_OK ||
-        derive_key(c, secret, sizeof(secret), h, 'D', key_s2c, SSH_AES_KEY_LEN)
-            != ESP_OK ||
-        derive_key(c, secret, sizeof(secret), h, 'E', mac_c2s, SSH_MAC_KEY_LEN)
-            != ESP_OK ||
-        derive_key(c, secret, sizeof(secret), h, 'F', mac_s2c, SSH_MAC_KEY_LEN)
-            != ESP_OK) {
-        goto out;
+    /* What we send is under the new keys from here; what the client sends, once its NEWKEYS is here. */
+    uint8_t iv[SSH_HASH_LEN], ckey[SSH_HASH_LEN], mkey[SSH_HASH_LEN];
+    const bool keys =
+        derive_key(c, secret, sizeof(secret), h, 'A', c->kex->rx_iv, SSH_AES_IV_LEN) == ESP_OK &&
+        derive_key(c, secret, sizeof(secret), h, 'B', iv, SSH_AES_IV_LEN) == ESP_OK &&
+        derive_key(c, secret, sizeof(secret), h, 'C', c->kex->rx_key, SSH_AES_KEY_LEN) == ESP_OK &&
+        derive_key(c, secret, sizeof(secret), h, 'D', ckey, SSH_AES_KEY_LEN) == ESP_OK &&
+        derive_key(c, secret, sizeof(secret), h, 'E', c->kex->rx_mac, SSH_MAC_KEY_LEN) == ESP_OK &&
+        derive_key(c, secret, sizeof(secret), h, 'F', mkey, SSH_MAC_KEY_LEN) == ESP_OK;
+    if (keys && install_dir(&c->tx, iv, ckey, mkey, true) == ESP_OK) {
+        ret = ESP_OK;
     }
+    crypto_wipe(ckey, sizeof(ckey));
+    crypto_wipe(mkey, sizeof(mkey));
 
-    /* Outbound first: everything we send from here is encrypted. */
-    if (install_dir(&c->tx, iv_s2c, key_s2c, mac_s2c, true) != ESP_OK) {
-        goto out;
-    }
-
-    /*
-     * Distinguish "peer hung up" from "peer sent something else". The first
-     * means the client rejected something we sent and the fault is upstream of
-     * here; the second is a real protocol disagreement. Reporting both as
-     * "expected NEWKEYS" hides which.
-     */
-    {
-        const esp_err_t rd = ssh_packet_read(c);
-        if (rd != ESP_OK) {
-            espix_klog(ESPIX_KLOG_WARN, TAG,
-                       "client closed before NEWKEYS (%s) — it rejected our "
-                       "KEX_ECDH_REPLY", esp_err_to_name(rd));
-            goto out;
-        }
-        if (c->in_payload[0] != SSH_MSG_NEWKEYS) {
-            espix_klog(ESPIX_KLOG_WARN, TAG, "expected NEWKEYS, got msg %u",
-                       c->in_payload[0]);
-            goto out;
-        }
-    }
-
-    if (install_dir(&c->rx, iv_c2s, key_c2s, mac_c2s, false) != ESP_OK) {
-        goto out;
-    }
-
+    /* Terrapin mitigation: each side's sequence numbers restart after its NEWKEYS, so nothing can be
+     * dropped or inserted unseen. */
     if (c->strict_kex) {
-        /* Terrapin mitigation: both sequence numbers restart at zero after
-         * NEWKEYS, so an attacker cannot silently drop or insert packets
-         * during the unauthenticated phase. */
-        c->seq_in  = 0;
         c->seq_out = 0;
     }
-
-    espix_klog(ESPIX_KLOG_INFO, TAG, "key exchange complete%s",
-               c->strict_kex ? " (strict)" : "");
-    ret = ESP_OK;
 
 out:
     /* The ephemeral key has served its purpose either way; forward secrecy
@@ -393,6 +549,23 @@ out:
     crypto_wipe(eph, sizeof(eph));
     crypto_wipe(secret, sizeof(secret));
     return ret;
+}
+
+esp_err_t ssh_kex_new_keys(ssh_conn_t *c)
+{
+    if (c->in_payload[0] != SSH_MSG_NEWKEYS) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "expected NEWKEYS, got msg %u", c->in_payload[0]);
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+    const esp_err_t err = install_dir(&c->rx, c->kex->rx_iv, c->kex->rx_key, c->kex->rx_mac, false);
+    kex_state_free(c);
+    if (c->strict_kex) {
+        c->seq_in = 0;
+    }
+    if (err == ESP_OK) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "key exchange complete%s", c->strict_kex ? " (strict)" : "");
+    }
+    return err;
 }
 
 /*
@@ -415,17 +588,9 @@ out:
  * Not the host key. That one is imported once in ssh_hostkey.c and belongs to
  * the process, not to a connection.
  */
-void ssh_kex_release_keys(ssh_conn_t *c)
+void ssh_kex_release(ssh_conn_t *c)
 {
-    ssh_dir_t *const dirs[] = { &c->rx, &c->tx };
-
-    for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
-        ssh_dir_t *d = dirs[i];
-
-        psa_cipher_abort(&d->cipher);
-        psa_destroy_key(d->cipher_key);
-
-        d->cipher_key = MBEDTLS_SVC_KEY_ID_INIT;
-        d->active     = false;
-    }
+    dir_release(&c->rx);
+    dir_release(&c->tx);
+    kex_state_free(c);
 }

@@ -79,13 +79,12 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | WiFi station, DHCP lease, default route | **yes** | `wlan0`, reconnects on boot |
 | `ip`, `ifconfig`, `route`, `ping` | **yes** | `ping` resolves names, and exits 1 when nothing answers |
 | Raw sockets | **yes** | root's to open, as `CAP_NET_RAW` is |
-| SSH server | **yes** | password auth — [read this first](../README.md#a-word-on-the-ssh-server) |
+| SSH server | **yes** | by password or key, with new session keys whenever the client asks — [read this first](../README.md#a-word-on-the-ssh-server) |
 | `scp` / `sftp` | **yes** | SFTP subsystem, permission-checked like the shell; starts in your home |
 | NFSv3 server | **yes** | the stick is a mount on a Linux or macOS client: the portmapper, mountd, nfsd and statd, an export writable unless it says `ro`, and an enforced squash that governs access rather than ownership — [NFS](NFS.md) |
 | Ethernet | **yes** on S31 | `eth0` over RGMII, DHCP and the Ethernet-first route; the S3 has no wired peripheral |
 | USB-NCM | **yes** | device role only: `usb0`, plug into a computer and it is an Ethernet adapter, `ssh esp@192.168.7.1` with no WiFi at all — [USB-NETWORKING](USB-NETWORKING.md) |
 | USB host (storage) | **yes** | the OTG port's default role: a stick attaches on its own, `lsblk`/`blkid` report it, `mount sda1 /mnt` mounts its FAT volume, `lsusb` lists everything including hubs, `usbscan`/`usbprobe` claim by hand. Four device slots, for a hub; two FAT volumes at once, bounded by `CONFIG_FATFS_VOLUME_COUNT` — [USB-HOST](USB-HOST.md) |
-| SSH publickey auth, rekeying | **planned** | a long session is dropped today |
 | Apps on sockets — `socket` to `shutdown`, `poll`, `select`, `getaddrinfo` | **yes** | lwIP's, with Linux's options, flags and addresses. `select` and `poll` take any descriptor, and a handler ends them with EINTR; a signal that does nothing leaves them waiting, and a stop parks them. A U-mode app's (S31) blocking socket calls are cut short the same way, restarted under `SA_RESTART`, and a send to a gone peer raises SIGPIPE |
 | `getifaddrs`, `syslog` | **yes** | the interfaces by the names `ip` prints, with their IPv4 and IPv6 addresses; `syslog` lands in the kernel log `dmesg` reads |
 | Raw lwIP / `netconn` for the SSH transport | **planned** | BSD sockets today, deliberately: apps get the same API. Cut calls before changing API — one `send()` per packet instead of three was worth 1.7× |

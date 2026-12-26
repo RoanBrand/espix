@@ -154,28 +154,19 @@ void           ssh_skip(ssh_buf_t *b, size_t len);
 #define SSH_P256_POINT    65    /* 0x04 || X || Y */
 
 /*
- * The exchange hash covers both complete KEXINIT payloads, so both must be kept
- * from the moment they cross the wire until KEX completes — and not one moment
- * longer.
- *
- * The server's is ours, fixed by the single algorithm set we offer, and small
- * enough to hold inline. The client's is neither. This was a 1600-byte array,
- * sized when "OpenSSH offers long name-lists, ~1.3KB in practice" was true;
- * OpenSSH 10.3 sends 1656, having added post-quantum key exchange and a
- * 560-byte host-key list, and every connection from it was refused. Those lists
- * grow with every release, so a larger fixed number would only move the date.
- *
- * It is therefore a heap buffer, allocated at the size actually received and
- * released the moment KEX is done. There is no rekey path — SSH_MSG_KEXINIT is
- * read exactly once per connection — so nothing reads it again, and holding it
- * inline meant a session carried 1600 bytes from login to logout to serve
- * something live for a few hundred milliseconds.
- *
- * The bound is now the one ssh_packet_read() already enforces: a KEXINIT that
- * reaches recv_kexinit() arrived in a buffer of SSH_MAX_PACKET, so it fits by
- * construction and there is no second limit left to outgrow.
+ * What a key exchange needs until it is over, on the heap only while one is under way: a connection may
+ * be up for days between two. The exchange hash covers both complete KEXINIT payloads. Ours is small;
+ * the client's grows with every OpenSSH, 1656 bytes in 10.3, and is kept at the size it came in.
  */
 #define SSH_KEXINIT_MAX_S 256
+
+typedef struct {
+    uint8_t  ours[SSH_KEXINIT_MAX_S];
+    size_t   ours_len;
+    uint8_t *theirs;
+    size_t   theirs_len;
+    uint8_t  rx_iv[SSH_HASH_LEN], rx_key[SSH_HASH_LEN], rx_mac[SSH_HASH_LEN];   /* until the client's NEWKEYS */
+} ssh_kex_t;
 
 typedef struct {
     bool                  active;
@@ -204,10 +195,7 @@ typedef struct {
 
     char     client_version[SSH_VERSION_MAX];
 
-    uint8_t *kexinit_c;      /* heap, KEX only; see kexinit_c_release() */
-    size_t   kexinit_c_len;
-    uint8_t  kexinit_s[SSH_KEXINIT_MAX_S];
-    size_t   kexinit_s_len;
+    ssh_kex_t *kex;          /* NULL between exchanges */
 
     /* Terrapin (CVE-2023-48795) mitigation, when the client offers it. */
     bool     strict_kex;
@@ -292,9 +280,8 @@ typedef struct {
     void             *chan;         /* the channel, for sftp's raw calls */
 } ssh_conn_t;
 
-/* The reader's ring and stack. The stack decrypts, dispatches, and sends what
- * the line discipline echoes; the connection task keeps the 8192 because
- * commands run inline on it. */
+/* The reader's ring and stack. The stack decrypts, dispatches, sends what the
+ * line discipline echoes, and does a rekey's public-key arithmetic. */
 #define SSH_RX_RING   4096
 #define SSH_RX_STACK  6144
 
@@ -368,20 +355,27 @@ esp_err_t      ssh_hostkey_sign(int key, const uint8_t *hash, size_t hash_len,
 /* ------------------------------------------------------------------ */
 
 /*
- * Runs from a received KEX_ECDH_INIT through NEWKEYS in both directions,
- * leaving c->rx and c->tx active. The next packet read or written is encrypted.
+ * A key exchange, the first and every later one the client asks for: our
+ * KEXINIT out, the client's in (either order), then its KEX_ECDH_INIT answered
+ * with the reply and our NEWKEYS, then its NEWKEYS. The last three work on the
+ * packet just read. What is sent after ssh_kex_reply() is under the new keys,
+ * and what is read after ssh_kex_new_keys(). No other packet may be sent
+ * between ssh_kex_send_init() and the end of ssh_kex_reply().
  */
-esp_err_t ssh_kex_run(ssh_conn_t *c);
+esp_err_t ssh_kex_send_init(ssh_conn_t *c);
+esp_err_t ssh_kex_take_init(ssh_conn_t *c);
+esp_err_t ssh_kex_reply(ssh_conn_t *c);
+esp_err_t ssh_kex_new_keys(ssh_conn_t *c);
 
 /*
- * Destroy the session keys and cipher operations ssh_kex_run() installed.
+ * Destroy the session keys and cipher operations.
  *
  * The connection owns them, and free(c) releases only the identifiers -- the
  * slots themselves live in the PSA key store. Call on every path that ends a
  * connection, whether or not the handshake got as far as installing anything;
  * it is a no-op on a connection that did not.
  */
-void ssh_kex_release_keys(ssh_conn_t *c);
+void ssh_kex_release(ssh_conn_t *c);
 
 /* ------------------------------------------------------------------ */
 /* Authentication (ssh_auth.c)                                         */

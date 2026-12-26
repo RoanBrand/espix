@@ -347,9 +347,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## SSH
 
-- **A client that rekeys is disconnected.** OpenSSH's default limit is 64 GiB for
-  `aes256-ctr`, but `RekeyLimit 1G 1h` gets there in an hour.
-- **One host key algorithm**, `ecdsa-sha2-nistp256`.
+- **sshd does not ask for new keys itself**; it takes them whenever the client does.
 - **A program that ignores SIGHUP keeps its connection's slot** after the client
   has gone, where Linux closes the connection and leaves the program. Eight of
   them, and sshd refuses the next login.

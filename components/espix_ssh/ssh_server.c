@@ -87,67 +87,6 @@ _Static_assert(CONFIG_LWIP_MAX_ACTIVE_TCP >= 2 * CONFIG_ESPIX_SSH_MAX_SESSIONS,
 static int                s_listen_fd = -1;
 static espix_ssh_status_t s_status;
 
-/* ------------------------------------------------------------------ */
-/* KEXINIT — what we are willing to speak                              */
-/* ------------------------------------------------------------------ */
-
-/*
- * Exactly one algorithm per role. A single choice means no negotiation logic to
- * get wrong, and every one of these is backed by PSA Crypto, which is already
- * linked for TLS.
- */
-/*
- * The strict-KEX marker is advertised as a pseudo "algorithm" alongside the
- * real one — that is how OpenSSH signals it. It enables the Terrapin
- * (CVE-2023-48795) mitigation: sequence numbers reset after NEWKEYS, so an
- * attacker cannot delete packets from the unauthenticated prefix undetected.
- * Terrapin attacks exactly the packet layer this file implements, so it is
- * worth the handful of lines.
- */
-static const char *const KEX_ALGS      = "curve25519-sha256,"
-                                         "kex-strict-s-v00@openssh.com";
-#define KEX_ALG_PRIMARY  "curve25519-sha256"
-#define KEX_STRICT_CLIENT "kex-strict-c-v00@openssh.com"
-static const char *const CIPHER_ALGS   = "aes256-ctr";
-static const char *const MAC_ALGS      = "hmac-sha2-256-etm@openssh.com";
-static const char *const COMP_ALGS     = "none";
-
-static esp_err_t send_kexinit(ssh_conn_t *c)
-{
-    ssh_buf_t b;
-    ssh_buf_init(&b, c->out_buf, sizeof(c->out_buf));
-
-    uint8_t cookie[16];
-    /* esp_fill_random rather than PSA here: this is a nonce with no secrecy
-     * requirement, and it avoids needing psa_crypto_init() before the banner. */
-    esp_fill_random(cookie, sizeof(cookie));
-
-    ssh_put_u8(&b, SSH_MSG_KEXINIT);
-    ssh_put_raw(&b, cookie, sizeof(cookie));
-    ssh_put_cstr(&b, KEX_ALGS);
-    ssh_put_cstr(&b, ssh_hostkey_algs);
-    ssh_put_cstr(&b, CIPHER_ALGS);      /* client to server */
-    ssh_put_cstr(&b, CIPHER_ALGS);      /* server to client */
-    ssh_put_cstr(&b, MAC_ALGS);
-    ssh_put_cstr(&b, MAC_ALGS);
-    ssh_put_cstr(&b, COMP_ALGS);
-    ssh_put_cstr(&b, COMP_ALGS);
-    ssh_put_cstr(&b, "");               /* languages, client to server */
-    ssh_put_cstr(&b, "");               /* languages, server to client */
-    ssh_put_u8(&b, 0);                  /* no guessed KEX packet follows */
-    ssh_put_u32(&b, 0);                 /* reserved */
-
-    if (b.bad || b.len > sizeof(c->kexinit_s)) {
-        return ESP_ERR_INVALID_SIZE;
-    }
-
-    /* Kept because the exchange hash covers it verbatim. */
-    memcpy(c->kexinit_s, b.buf, b.len);
-    c->kexinit_s_len = b.len;
-
-    return ssh_packet_write(c, &b);
-}
-
 /* Which signatures a user's key may make (RFC 8308): without it a client does not try an RSA key. It has to
  * be the first packet after NEWKEYS. */
 static esp_err_t send_ext_info(ssh_conn_t *c)
@@ -159,138 +98,6 @@ static esp_err_t send_ext_info(ssh_conn_t *c)
     ssh_put_cstr(&b, "server-sig-algs");
     ssh_put_cstr(&b, ssh_pubkey_algs);
     return ssh_packet_write(c, &b);
-}
-
-/* Does `list`, a comma-separated name-list, contain `want`? */
-static bool name_list_has(const uint8_t *list, size_t len, const char *want)
-{
-    const size_t want_len = strlen(want);
-    size_t       start = 0;
-
-    for (size_t i = 0; i <= len; i++) {
-        if (i == len || list[i] == ',') {
-            if (i - start == want_len &&
-                memcmp(list + start, want, want_len) == 0) {
-                return true;
-            }
-            start = i + 1;
-        }
-    }
-    return false;
-}
-
-/*
- * The same heap the connection itself comes from — see conn_alloc(). PSRAM when
- * the build asks for it, falling back to internal so a KEXINIT cannot fail to
- * allocate merely because PSRAM is full.
- */
-static void *conn_mem(size_t n)
-{
-#if CONFIG_ESPIX_SSH_CONN_IN_PSRAM
-    /*
-     * Aligned and DMA-capable, because mbedtls drives SHA and AES by DMA over
-     * buffers inside this allocation. ESP-IDF requires MALLOC_CAP_DMA for a DMA
-     * buffer in external RAM, and warns that synchronising the cache for an
-     * unaligned region can silently corrupt memory around it. The struct's
-     * crypto buffers are cache-line aligned within it (see ssh_priv.h); this is
-     * the other half, aligning the base so those offsets land where they claim.
-     */
-    void *p = heap_caps_aligned_alloc(SSH_DMA_ALIGN, n,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT |
-                                      MALLOC_CAP_DMA);
-    if (p != NULL) {
-        return p;
-    }
-#endif
-    /* Internal RAM is DMA-capable and cache-coherent, so the fallback needs
-     * only the alignment. */
-    return heap_caps_aligned_alloc(SSH_DMA_ALIGN, n,
-                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
-
-/* Idempotent, so the teardown path can call it without knowing whether KEX got
- * far enough to allocate or far enough to have already released. */
-static void kexinit_c_release(ssh_conn_t *c)
-{
-    free(c->kexinit_c);
-    c->kexinit_c     = NULL;
-    c->kexinit_c_len = 0;
-}
-
-static esp_err_t recv_kexinit(ssh_conn_t *c)
-{
-    if (ssh_packet_read(c) != ESP_OK) {
-        return ESP_FAIL;
-    }
-    if (c->in_payload[0] != SSH_MSG_KEXINIT) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "expected KEXINIT, got msg %u",
-                   c->in_payload[0]);
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-
-    /*
-     * Kept verbatim for the exchange hash, before any parsing consumes it, and
-     * released as soon as KEX is over. There is no size of our own to check:
-     * ssh_packet_read() has already refused anything that would not fit the
-     * buffer this arrived in.
-     */
-    kexinit_c_release(c);
-    c->kexinit_c = conn_mem(c->in_len);
-    if (c->kexinit_c == NULL) {
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "no memory for client KEXINIT (%u bytes)",
-                   (unsigned)c->in_len);
-        return ESP_ERR_NO_MEM;
-    }
-    memcpy(c->kexinit_c, c->in_payload, c->in_len);
-    c->kexinit_c_len = c->in_len;
-
-    ssh_buf_t b;
-    ssh_buf_read_from(&b, c->in_payload, c->in_len);
-    ssh_skip(&b, 1);        /* message id */
-    ssh_skip(&b, 16);       /* cookie */
-
-    struct { const char *what; const char *need; } checks[] = {
-        { "kex",      KEX_ALG_PRIMARY },
-        { "host key", NULL },            /* the client's first that is ours */
-        { "cipher",   CIPHER_ALGS },
-        { "cipher",   CIPHER_ALGS },
-        { "mac",      MAC_ALGS },
-        { "mac",      MAC_ALGS },
-    };
-
-    for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
-        size_t         len = 0;
-        const uint8_t *list = ssh_get_string(&b, &len);
-        if (b.bad) {
-            return ESP_ERR_INVALID_SIZE;
-        }
-        if (i == 0 && name_list_has(list, len, KEX_STRICT_CLIENT)) {
-            c->strict_kex = true;
-        }
-        if (i == 0 && name_list_has(list, len, "ext-info-c")) {
-            c->ext_info = true;
-        }
-        if (checks[i].need == NULL) {
-            c->hostkey = -1;
-            for (size_t at = 0; at < len && c->hostkey < 0; ) {
-                const uint8_t *const comma = memchr(list + at, ',', len - at);
-                const size_t         n     = (comma != NULL) ? (size_t)(comma - list) - at : len - at;
-                c->hostkey = ssh_hostkey_find(list + at, n);
-                at += n + 1;
-            }
-        }
-        if (checks[i].need == NULL ? c->hostkey < 0 : !name_list_has(list, len, checks[i].need)) {
-            espix_klog(ESPIX_KLOG_WARN, TAG,
-                       "client offers no %s we support (need %s)",
-                       checks[i].what, checks[i].need != NULL ? checks[i].need : ssh_hostkey_algs);
-            return ESP_ERR_NOT_SUPPORTED;
-        }
-    }
-
-    espix_klog(ESPIX_KLOG_INFO, TAG, "algorithms agreed%s",
-               c->strict_kex ? ", strict kex" : "");
-    return ESP_OK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -530,17 +337,17 @@ static void connection_task(void *arg)
             espix_klog(ESPIX_KLOG_WARN, TAG, "version exchange failed");
             break;
         }
-        if (send_kexinit(c) != ESP_OK) {
+        if (ssh_kex_send_init(c) != ESP_OK) {
             break;
         }
-        const esp_err_t kex_err = recv_kexinit(c);
+        const esp_err_t kex_err = (ssh_packet_read(c) != ESP_OK) ? ESP_FAIL : ssh_kex_take_init(c);
         if (kex_err != ESP_OK) {
             /*
              * Say which one. Every failure here used to report "no common
              * algorithm", so an oversized KEXINIT from a newer OpenSSH was
              * indistinguishable from a genuine cipher mismatch — and got
              * diagnosed as one, slowly, by pinning algorithms until it worked.
-             * recv_kexinit() has already logged the detail locally; this is
+             * ssh_kex_take_init() has already logged the detail locally; this is
              * what the client is told.
              */
             const char *why = "no common algorithm";
@@ -561,7 +368,7 @@ static void connection_task(void *arg)
                                 "expected KEX_ECDH_INIT");
             break;
         }
-        if (ssh_kex_run(c) != ESP_OK) {
+        if (ssh_kex_reply(c) != ESP_OK || ssh_packet_read(c) != ESP_OK || ssh_kex_new_keys(c) != ESP_OK) {
             ssh_send_disconnect(c, SSH_DISCONNECT_KEY_EXCHANGE_FAILED,
                                 "key exchange failed");
             break;
@@ -574,10 +381,6 @@ static void connection_task(void *arg)
         t_kex = esp_timer_get_time();
         espix_klog(ESPIX_KLOG_DEBUG, TAG, "timing: kex %lld ms",
                    (long long)((t_kex - t_start) / 1000));
-
-        /* ssh_kex_run() is the last reader. What follows — authentication, then
-         * a shell that owns the connection until logout — has no use for it. */
-        kexinit_c_release(c);
 
         if (ssh_auth_run(c) != ESP_OK) {
             /* ssh_auth_run has already sent whatever disconnect is warranted;
@@ -603,8 +406,7 @@ static void connection_task(void *arg)
         return;
     }
     close_gracefully(c->fd);
-    kexinit_c_release(c);   /* no-op on the happy path, which released earlier */
-    ssh_kex_release_keys(c);/* the PSA slots free(c) cannot reach */
+    ssh_kex_release(c);     /* the PSA slots free(c) cannot reach */
     free(c);
 
     sessions_release();

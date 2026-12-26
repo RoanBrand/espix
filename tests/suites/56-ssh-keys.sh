@@ -71,6 +71,22 @@ assert_eq "which still work" "$ESPIX_USER" "$(key_login ed25519)"
 dev_run "sudo rm $CONF" >/dev/null 2>&1
 assert_contains "without it a password does again" "(publickey,password)" "$(key_login stranger)"
 
+# New session keys while data flows, as PuTTY asks for every hour and OpenSSH after its RekeyLimit.
+head -c 300000 /dev/urandom > "$SK/rekey"
+printf 'put %s /tmp/sk-sftp\nget /tmp/sk-sftp %s\n' "$SK/rekey" "$SK/rekey.back" > "$SK/batch"
+SSH_AUTH_SOCK='' espix_timeout 60 sftp $DEV_SSH_OPTS -v -o RekeyLimit=32K -o BatchMode=yes -o IdentitiesOnly=yes \
+    -i "$SK/ed25519" -b "$SK/batch" "$ESPIX_USER@$ESPIX_HOST" >"$SK/rekey.log" 2>&1
+assert_eq "a transfer outlives its session keys" "$(cksum < "$SK/rekey")" "$(cksum < "$SK/rekey.back")"
+n=$(grep -c "SSH2_MSG_NEWKEYS received" "$SK/rekey.log")
+if [ "$n" -gt 10 ]; then
+    espix_pass "which were replaced on the way"
+else
+    espix_fail "which were replaced on the way" "$n key exchanges"
+fi
+assert_contains "a command's output too" "rekeyed" "$(SSH_AUTH_SOCK='' espix_timeout 30 ssh $DEV_SSH_OPTS \
+    -o LogLevel=ERROR -o RekeyLimit=1K -o BatchMode=yes -o IdentitiesOnly=yes -i "$SK/ed25519" \
+    "$ESPIX_USER@$ESPIX_HOST" 'dmesg; ls -l /lib; echo rekeyed' 2>&1 | tail -1)"
+
 hostkeys=$(ssh-keyscan -T 10 "$ESPIX_HOST" 2>/dev/null | awk '!/^#/ {print $2}' | sort | tr '\n' ' ')
 assert_eq "the host has an ed25519 key, and the ecdsa one it had" "ecdsa-sha2-nistp256 ssh-ed25519 " "$hostkeys"
 
