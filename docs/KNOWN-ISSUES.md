@@ -291,9 +291,6 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 - **Two FAT volumes at a time**, and logical partitions inside an extended
   partition are not read ([USB-HOST.md](USB-HOST.md#storage)).
-- **A directory's mode does not hide what is inside it**: search permission is
-  checked on the final component and on the parent of what is created or
-  removed, not on every directory on the path.
 - **Permission checks apply to processes and sessions, not to espix itself**: a
   task that is neither (SNTP, WiFi, an SSH connection before login) is root.
   `espix_fs_priv_begin()` grants the same to `espix_auth` and the ELF-magic

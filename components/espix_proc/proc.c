@@ -2445,26 +2445,12 @@ int espix_proc_set_root(const char *abs_dir)
     return 0;
 }
 
-esp_err_t espix_proc_chdir(const char *abs_path)
+esp_err_t espix_proc_chdir(const char *real)
 {
-    espix_proc_slot_t *slot = espix_proc_self();
-
-    if (abs_path == NULL || abs_path[0] != '/') {
-        return ESP_ERR_INVALID_ARG;
-    }
+    espix_proc_slot_t *const slot = espix_proc_self();
     if (slot == NULL || slot->app == NULL) {
-        /* A kernel task has nowhere to record one, and the sessions that do
-         * have a cwd manage it themselves. */
         return ESP_ERR_INVALID_STATE;
     }
-
-    /* Kept without links: a `..` from it is then its own parent. */
-    char        real[ESPIX_PATH_MAX];
-    struct stat st;
-    if (stat(abs_path, &st) != 0 || !S_ISDIR(st.st_mode) || espix_fs_real(abs_path, real, sizeof(real)) != 0) {
-        return ESP_ERR_NOT_FOUND;
-    }
-
     strlcpy(slot->app->cwd, real, sizeof(slot->app->cwd));
     return ESP_OK;
 }

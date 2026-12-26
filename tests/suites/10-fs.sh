@@ -272,7 +272,7 @@ else
 
         # 0700 root, so the rule's 0755 for a directory would have let this through.
         assert_contains "a directory the volume keeps private is refused to esp" \
-                        "cannot open" "$(dev_run "ls $ext_mnt/lost+found 2>&1")"
+                        "ermission denied" "$(dev_run "ls $ext_mnt/lost+found 2>&1")"
         dev_run "sudo umount $ext_mnt" >/dev/null 2>&1
 
         # Asked for neither ro nor rw: ext writes go through experimental code, so read-only.

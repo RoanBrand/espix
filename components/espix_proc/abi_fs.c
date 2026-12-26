@@ -15,115 +15,52 @@
 
 int espix_abi_chdir(const char *path)
 {
-    if (path == NULL) {
-        errno = EINVAL;
+    /* Kept without links: a `..` from it is then its own parent. */
+    char        real[ESPIX_PATH_MAX];
+    struct stat st;
+    if (espix_fs_real(path, real, sizeof(real)) != 0 || stat(real, &st) != 0) {
         return -1;
     }
-
-    /*
-     * Resolve against where the process already is, so chdir("..") and
-     * chdir("subdir") work rather than only absolute paths. Same normalisation
-     * the shell's `cd` uses, so the two agree.
-     */
-    char abs[ESPIX_PATH_MAX];
-    if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
-        errno = ENAMETOOLONG;
+    if (!S_ISDIR(st.st_mode)) {
+        errno = ENOTDIR;
         return -1;
     }
-
-    /*
-     * No root check here, and it is not an oversight: espix_proc_chdir() stats
-     * the target, that stat goes through espix's VFS, and the VFS refuses a
-     * path outside the process's root with ENOENT -- so a confined process
-     * cannot move out, and gets the same answer it would for a directory that
-     * is not there. espix_abi_chmod() below is the one that needed its own check,
-     * because espix_fs_chmod() never re-enters the VFS.
-     */
-    switch (espix_proc_chdir(abs)) {
-    case ESP_OK:
-        return 0;
-    case ESP_ERR_NOT_FOUND:
-        errno = ENOENT;
+    if (access(real, X_OK) != 0) {
         return -1;
-    case ESP_ERR_INVALID_STATE:
-        /* A kernel task, which has no working directory to move. An app can
-         * never see this; it is here so the behaviour is defined. */
+    }
+    if (espix_proc_chdir(real) != ESP_OK) {
         errno = ENOSYS;
         return -1;
-    default:
-        errno = EINVAL;
-        return -1;
     }
+    return 0;
 }
 
-/*
- * The root applies here through espix_fs_admin_check(), not through the VFS.
- * This resolves its own path and calls espix_fs_chmod() directly, so resolve()
- * never sees it -- the same reason espix_fs_admin_check() exists for ownership.
- * Without that check a confined process could re-mode any file it owns
- * anywhere on the device.
- */
+static int changed(esp_err_t err)
+{
+    errno = (err == ESP_ERR_NOT_FOUND)   ? ENOENT
+          : (err == ESP_ERR_INVALID_ARG) ? EINVAL
+          : (err == ESP_ERR_NOT_ALLOWED) ? EPERM : EIO;
+    return (err == ESP_OK) ? 0 : -1;
+}
+
 int espix_abi_chmod(const char *path, mode_t mode)
 {
-    if (path == NULL) {
-        errno = EINVAL;
-        return -1;
-    }
-
     char abs[ESPIX_PATH_MAX];
-    if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
-        errno = ENAMETOOLONG;
-        return -1;
-    }
-
-    switch (espix_fs_chmod(abs, mode & ESPIX_MODE_BITS)) {
-    case ESP_OK:
-        return 0;
-    case ESP_ERR_NOT_FOUND:
-        errno = ENOENT;
-        return -1;
-    case ESP_ERR_INVALID_ARG:
-        errno = EINVAL;
-        return -1;
-    case ESP_ERR_NOT_ALLOWED:
-        /* A mode change the caller may not make. */
-        errno = EACCES;
-        return -1;
-    default:
-        errno = EIO;
-        return -1;
-    }
+    return (espix_fs_real(path, abs, sizeof(abs)) != 0) ? -1 : changed(espix_fs_chmod(abs, mode & ESPIX_MODE_BITS));
 }
 
 int espix_abi_chown(const char *path, uint32_t uid, uint32_t gid, bool follow)
 {
     char abs[ESPIX_PATH_MAX];
-    if (espix_fs_resolve(espix_proc_cwd(), path, abs, sizeof(abs)) != ESP_OK) {
-        errno = ENAMETOOLONG;
-        return -1;
-    }
     if ((uid != UINT32_MAX && uid >= ESPIX_FS_KEEP_ID) || (gid != UINT32_MAX && gid >= ESPIX_FS_KEEP_ID)) {
         errno = EINVAL;
         return -1;
     }
-    const uint16_t to_uid = (uid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)uid;
-    const uint16_t to_gid = (gid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)gid;
-    switch (follow ? espix_fs_chown(abs, to_uid, to_gid) : espix_fs_lchown(abs, to_uid, to_gid)) {
-    case ESP_OK:
-        return 0;
-    case ESP_ERR_NOT_FOUND:
-        errno = ENOENT;
-        return -1;
-    case ESP_ERR_INVALID_ARG:
-        errno = EINVAL;
-        return -1;
-    case ESP_ERR_NOT_ALLOWED:
-        errno = EPERM;
-        return -1;
-    default:
-        errno = EIO;
+    if ((follow ? espix_fs_real : espix_fs_real_parent)(path, abs, sizeof(abs)) != 0) {
         return -1;
     }
+    return changed(espix_fs_lchown(abs, (uid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)uid,
+                                   (gid == UINT32_MAX) ? ESPIX_FS_KEEP_ID : (uint16_t)gid));
 }
 
 char *espix_abi_getcwd(char *buf, size_t size)

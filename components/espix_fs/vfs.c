@@ -778,6 +778,11 @@ static const char *resolve(const char *path, char *buf, size_t len, follow_t how
         errno = ENOENT;
         return NULL;
     }
+    const int why = espix_fs_search_check(buf);
+    if (why != 0) {
+        errno = why;
+        return NULL;
+    }
     return buf;
 }
 
@@ -1405,12 +1410,6 @@ bool espix_fs_fd_path(int fd, char *out, size_t len)
 /* Directory and path operations                                       */
 /* ------------------------------------------------------------------ */
 
-/*
- * Not gated. POSIX does not require read permission to stat a file -- it
- * requires execute on each parent directory, which is a path traversal check
- * espix does not do. Gating it would be stricter than Unix rather than closer
- * to it, and `ls -l` would start failing on directories you can list.
- */
 static int stat_below(const lower_t *l, const char *p, struct stat *st)
 {
     if (NO_LOWER(l->dir->stat_p)) {
@@ -1535,6 +1534,11 @@ ssize_t espix_fs_readlink(const char *path, char *buf, size_t len)
 int espix_fs_real(const char *path, char *out, size_t len)
 {
     return (resolve(path, out, len, FOLLOW) != NULL) ? 0 : -1;
+}
+
+int espix_fs_real_parent(const char *path, char *out, size_t len)
+{
+    return (resolve(path, out, len, FOLLOW_PARENT) != NULL) ? 0 : -1;
 }
 
 int espix_fs_symlink(const char *target, const char *path)

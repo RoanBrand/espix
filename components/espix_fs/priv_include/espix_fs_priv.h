@@ -14,9 +14,8 @@ extern "C" {
 /*
  * Operations espix's VFS asks about before forwarding them.
  *
- * `stat` is absent on purpose: POSIX gates it on execute permission for each
- * parent directory, not read permission on the file, and espix does no path
- * traversal checks. Gating it would be stricter than Unix rather than closer.
+ * `stat` is absent on purpose: POSIX gates it on search permission for each
+ * parent directory, which resolving the path has checked already.
  */
 typedef enum {
     ESPIX_FS_ACCESS_OPEN,
@@ -35,6 +34,9 @@ typedef enum {
  * `flags` carries the open flags for ESPIX_FS_ACCESS_OPEN and is 0 otherwise.
  */
 int espix_fs_access_check(const char *abs_path, espix_fs_access_t op, int flags);
+
+/* 0, or EACCES when a folder on the way to a path is not the caller's to search. The path is as it was after. */
+int espix_fs_search_check(char *abs_path);
 
 /* access(2) for the caller: R_OK, W_OK and X_OK, or F_OK. 0 or an errno. */
 int espix_fs_may(const char *abs_path, int want);

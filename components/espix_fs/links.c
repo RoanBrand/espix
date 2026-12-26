@@ -140,7 +140,8 @@ static bool walk(const char *from, const char *path, char *out, size_t len, bool
         if ((*p == '\0' && !last) || !espix_links_is(w->out)) {
             continue;
         }
-        why = (--left < 0) ? ELOOP : (espix_vfs_lstat(w->out, &st) != 0) ? errno : espix_fs_link_check(w->out, &st);
+        why = (--left < 0) ? ELOOP : espix_fs_search_check(w->out);
+        why = (why != 0) ? why : (espix_vfs_lstat(w->out, &st) != 0) ? errno : espix_fs_link_check(w->out, &st);
         const ssize_t t = (why == 0) ? target_of(w->out, w->target, sizeof(w->target)) : 0;
         if (why == 0 && t <= 0) {
             why = (t < 0) ? errno : ENOENT;

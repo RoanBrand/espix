@@ -23,14 +23,8 @@
  *      before it has a session. Those are the kernel and are allowed, which is
  *      also what stops boot failing to read its own configuration.
  *
- * What is deliberately not checked: search permission on every intermediate
- * directory. Unix requires `x` on each component of a path; espix checks the
- * final one, and the parent for anything that creates or removes a name. A full
- * walk costs a stat per component on every file operation in the system, and
- * mode_from_rule() already pays an open-and-read per rule-derived file. The gap
- * is written down in docs/KNOWN-ISSUES.md rather than left to be discovered:
- * a directory whose mode says 0700 does not hide what is underneath it from
- * someone who knows the full path.
+ * A path itself is checked as it is resolved: every folder on it needs `x`
+ * (espix_fs_search_check()).
  */
 
 #include <assert.h>
@@ -216,32 +210,51 @@ static void mode_owner(const char *abs_path, const struct stat *st, mode_t *mode
     *gid  = (uint16_t)st->st_gid;
 }
 
-/* Does `uid` hold `want` on `abs_path`? */
-static bool may(const char *abs_path, const subject_t *who, mode_t want)
+/* Whether `st`, what stat() said of abs_path, grants `want` to the caller. */
+static bool grants(const char *abs_path, const struct stat *st, const subject_t *who, mode_t want)
 {
-    struct stat st;
-    if (stat(abs_path, &st) != 0) {
-        /*
-         * Nothing there to have a mode. Let the operation proceed and fail on
-         * its own terms -- reporting EACCES for a path that does not exist
-         * would tell a caller which paths exist, one probe at a time.
-         */
-        return true;
-    }
-
     mode_t   f_mode = 0;
     uint16_t f_uid  = 0;
     uint16_t f_gid  = 0;
-    mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
+    mode_owner(abs_path, st, &f_mode, &f_uid, &f_gid);
 
     return permitted(f_mode, f_uid, f_gid, who, want);
+}
+
+/* Does the caller hold `want` on `abs_path`? For a path that is not there yes: the operation says so itself. */
+static bool may(const char *abs_path, const subject_t *who, mode_t want)
+{
+    struct stat st;
+    return espix_vfs_lstat(abs_path, &st) != 0 || grants(abs_path, &st, who, want);
+}
+
+int espix_fs_search_check(char *abs_path)
+{
+    subject_t who;
+    if (privileged() || !subject(&who) || who.uid == 0) {
+        return 0;
+    }
+    for (char *slash = strchr(abs_path + 1, '/'); slash != NULL; slash = strchr(slash + 1, '/')) {
+        struct stat st;
+        *slash = '\0';
+        const bool there = espix_vfs_lstat(abs_path, &st) == 0;
+        const bool ok    = !there || !S_ISDIR(st.st_mode) || grants(abs_path, &st, &who, S_IXUSR);
+        *slash = '/';
+        if (!ok) {
+            return EACCES;
+        }
+        if (!there) {
+            break;              /* the call to come says so */
+        }
+    }
+    return 0;
 }
 
 /* access(2): 0, or an errno. Root may do all but run what nobody may. */
 int espix_fs_may(const char *abs_path, int want)
 {
     struct stat st;
-    if (stat(abs_path, &st) != 0) {
+    if (espix_vfs_lstat(abs_path, &st) != 0) {
         return errno;
     }
 
@@ -249,16 +262,10 @@ int espix_fs_may(const char *abs_path, int want)
     if (privileged() || !subject(&who)) {
         return 0;
     }
-
-    mode_t   f_mode = 0;
-    uint16_t f_uid  = 0;
-    uint16_t f_gid  = 0;
-    mode_owner(abs_path, &st, &f_mode, &f_uid, &f_gid);
-
     if (who.uid == 0) {
-        return ((want & X_OK) && S_ISREG(st.st_mode) && !(f_mode & 0111)) ? EACCES : 0;
+        return ((want & X_OK) && S_ISREG(st.st_mode) && !(st.st_mode & 0111)) ? EACCES : 0;
     }
-    return permitted(f_mode, f_uid, f_gid, &who, (mode_t)(want & (R_OK | W_OK | X_OK)) << 6) ? 0 : EACCES;
+    return grants(abs_path, &st, &who, (mode_t)(want & (R_OK | W_OK | X_OK)) << 6) ? 0 : EACCES;
 }
 
 /*
@@ -274,7 +281,7 @@ static bool sticky_permits(const char *parent, const char *abs_path,
                            uint16_t uid)
 {
     struct stat pst;
-    if (stat(parent, &pst) != 0) {
+    if (espix_vfs_lstat(parent, &pst) != 0) {
         return true;
     }
     mode_t   d_mode = 0;
@@ -392,7 +399,7 @@ void espix_fs_claim(const char *abs_path, mode_t mode)
      */
     if (espix_vfs_metadata(abs_path) != ESPIX_FS_META_ESPIX) {
         struct stat st;
-        if (stat(abs_path, &st) != 0) {
+        if (espix_vfs_lstat(abs_path, &st) != 0) {
             return;
         }
         mode_t   cur_mode = 0;
@@ -453,7 +460,7 @@ int espix_fs_access_check(const char *abs_path, espix_fs_access_t op, int flags)
             parent_of(abs_path, parent, sizeof(parent));
 
             struct stat st;
-            if (stat(abs_path, &st) != 0 &&
+            if (espix_vfs_lstat(abs_path, &st) != 0 &&
                 !may(parent, &who, S_IWUSR | S_IXUSR)) {
                 goto denied;
             }
@@ -462,10 +469,10 @@ int espix_fs_access_check(const char *abs_path, espix_fs_access_t op, int flags)
 
     case ESPIX_FS_ACCESS_OPENDIR: {
         struct stat st;
-        if (stat(abs_path, &st) == 0 && !S_ISDIR(st.st_mode)) {
+        if (espix_vfs_lstat(abs_path, &st) == 0 && !S_ISDIR(st.st_mode)) {
             return 0;           /* ENOTDIR, whoever asks: the open says so */
         }
-        want = S_IRUSR | S_IXUSR;
+        want = S_IRUSR;
         break;
     }
 

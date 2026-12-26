@@ -53,20 +53,17 @@ static int cmd_cd(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    struct stat st;
-    if (stat(abs, &st) != 0) {
-        espix_eprintf(s, "cd: %s: no such file or directory\n", abs);
-        return 1;
-    }
-    if (!S_ISDIR(st.st_mode)) {
-        espix_eprintf(s, "cd: %s: not a directory\n", abs);
-        return 1;
-    }
-
     /* The directory itself, as a process has it, not the link that led there. */
-    if (espix_fs_real(abs, abs, sizeof(abs)) == 0) {
-        strlcpy(s->cwd, abs, sizeof(s->cwd));
+    char        real[ESPIX_PATH_MAX];
+    struct stat st;
+    const int   why = (espix_fs_real(abs, real, sizeof(real)) != 0 || stat(real, &st) != 0) ? errno
+                    : !S_ISDIR(st.st_mode) ? ENOTDIR
+                    : (access(real, X_OK) != 0) ? errno : 0;
+    if (why != 0) {
+        espix_eprintf(s, "cd: %s: %s\n", abs, strerror(why));
+        return 1;
     }
+    strlcpy(s->cwd, real, sizeof(s->cwd));
     return 0;
 }
 
@@ -392,7 +389,7 @@ static int ls_one(espix_session_t *s, ls_flags_t f, const char *target_arg)
 
     DIR *dir = opendir(abs);
     if (dir == NULL) {
-        espix_eprintf(s, "ls: %s: cannot open\n", abs);
+        espix_eprintf(s, "ls: %s: %s\n", abs, strerror(errno));
         return 1;
     }
 

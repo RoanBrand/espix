@@ -75,6 +75,20 @@ if dev_testapp_present; then
         "$(dev_run "echo x > /tmp/may.$$; $MAY /tmp/may.$$; rm /tmp/may.$$")"
     assert_contains "a missing file is missing" "may f=2 r=2 w=2 x=2 now=2 then=2 dir=2" "$(dev_run "$MAY /tmp/none.$$")"
 
+    # A folder that is not theirs to search hides what is in it, whatever the file's own mode.
+    D=/tmp/shut.$$
+    dev_run "sudo mkdir $D; sudo mkdir $D/in; sudo cp /etc/hostname $D/in/f; sudo chmod 700 $D" >/dev/null
+    assert_contains "nothing under a closed folder is there to a user" "may f=13 r=13 w=13 x=13 now=13 then=13 dir=13" \
+        "$(dev_run "$MAY $D/in/f")"
+    assert_contains "nor can they enter it" "ermission denied" "$(dev_run "cd $D")"
+    assert_contains "nor follow a link into it" "ermission denied" "$(dev_run "ln -s $D/in/f /tmp/into.$$; cat /tmp/into.$$; rm /tmp/into.$$")"
+    assert_not_contains "root can" "denied" "$(dev_run "sudo cat $D/in/f")"
+    dev_run "sudo chmod 711 $D" >/dev/null
+    assert_contains "one they may search but not read opens by name" "may f=0 r=0 w=13 x=13 now=13 then=1 dir=20" \
+        "$(dev_run "$MAY $D/in/f")"
+    assert_contains "and is not listed" "ermission denied" "$(dev_run "ls $D")"
+    dev_run "sudo rm -r $D" >/dev/null
+
     # getgroups() agrees with id's groups, the same list by another road.
     want=$(dev_run 'id' | sed -n 's/.*groups=//p' | tr ',' '\n' | sed 's/(.*//' | sort -n | tr '\n' ' ')
     got=$(printf '%s\n' "$out" | sed -n 's/^caps: groups [0-9]* (count [0-9]*)://p' | tr ' ' '\n' | sed '/^$/d' |

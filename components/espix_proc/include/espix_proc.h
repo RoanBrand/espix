@@ -536,18 +536,8 @@ struct espix_ifaddr;
 typedef size_t (*espix_proc_ifaddrs_fn)(struct espix_ifaddr *out, size_t max);
 void espix_proc_set_ifaddrs(espix_proc_ifaddrs_fn fn);
 
-/*
- * Move the calling process's working directory. `abs_path` must be absolute
- * and must be a directory.
- *
- * Per process, so this does not move the session that spawned it -- an app
- * calling chdir() leaves the shell where it was, as fork/exec does everywhere
- * else.
- *
- * ESP_ERR_NOT_FOUND if the path is not a directory, ESP_ERR_INVALID_STATE for
- * a caller that is not a process (there is nowhere to record it).
- */
-esp_err_t espix_proc_chdir(const char *abs_path);
+/* The calling process's working directory: an absolute path without links. ESP_ERR_INVALID_STATE for a kernel task. */
+esp_err_t espix_proc_chdir(const char *real);
 
 /*
  * State of one process, or ESPIX_PROC_FREE if there is no such pid.

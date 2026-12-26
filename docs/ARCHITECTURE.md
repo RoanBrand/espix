@@ -159,10 +159,8 @@ with no record -- a freshly flashed image, or what espix writes for itself -- is
 answered by a rule until the boot pass stores it: it belongs to the account whose
 home contains it, longest home winning, and to root otherwise; directories are
 `0755` (`/tmp` is `01777`), a file whose first bytes are the ELF magic `0755`,
-and everything else `0644`. It is not the whole of Unix, and the gaps are
-stated: search permission is checked on the final
-component and on the parent of anything that creates or removes a name, not on
-every intermediate directory ([KNOWN-ISSUES.md](KNOWN-ISSUES.md)); a volume that
+and everything else `0644`. Every directory on a path needs its `x`, checked as
+the path is resolved, so a `0700` home hides all that is in it. A volume that
 keeps no metadata refuses `chmod`. `root` on the console and `esp` over SSH are the two identities, and
 all nine mode bits are stored and shown, with setuid a guardrail on the S3 and a
 boundary only where an MMU exists.

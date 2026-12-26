@@ -298,6 +298,7 @@ ssize_t espix_fs_readlink(const char *path, char *buf, size_t len);     /* ended
 int     espix_fs_lutime(const char *path, const struct utimbuf *times);
 /* The path without links that `path` leads to, there or not. */
 int     espix_fs_real(const char *path, char *out, size_t len);
+int     espix_fs_real_parent(const char *path, char *out, size_t len);      /* all but its last name */
 
 /*
  * True if `abs_path` is `dir` or something underneath it. Both must already be
