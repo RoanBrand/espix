@@ -317,15 +317,21 @@ static bool drop_archive(const char *key)
     return true;
 }
 
-bool espix_ota_make_room(size_t bytes, bool drop_good)
+/* Room for `bytes`, at the cost of the oldest image if need be. */
+static bool make_room(size_t bytes)
 {
-    settled_wait();
     if (archive_fits(bytes)) {
         return true;
     }
     prune_strays();
     return archive_fits(bytes) ||
-           (drop_archive("previous") && archive_fits(bytes)) ||
+           (drop_archive("previous") && archive_fits(bytes));
+}
+
+bool espix_ota_make_room(size_t bytes, bool drop_good)
+{
+    settled_wait();
+    return make_room(bytes) ||
            (drop_good && drop_archive("good") && archive_fits(bytes));
 }
 
@@ -357,10 +363,7 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
         return ESP_OK;                  /* already archived, and the right size */
     }
 
-    if (!archive_fits(meta.image_len)) {
-        prune_strays();
-    }
-    if (!archive_fits(meta.image_len)) {
+    if (!make_room(meta.image_len)) {
         espix_fs_info_t fs = {0};
         (void)espix_fs_stat_root(&fs);
         espix_klog(ESPIX_KLOG_WARN, TAG, "no room to archive %s: %u KB free, "

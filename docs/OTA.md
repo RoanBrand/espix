@@ -309,7 +309,8 @@ is two files, `good` and `previous`.
   that is not enough it asks before deleting the good one too, since a kernel
   that then does not start needs a serial flash; with `-y` it refuses instead.
 - Confirming deletes everything but `good` and `previous`; the archive after it
-  copies only if 5% of `/` stays free. Otherwise it warns and skips.
+  deletes `previous` too when it needs the room. 5% of `/` stays free either way,
+  and without that the archive is skipped with a warning.
 - `tools/flash-ota.sh` deletes every kernel but the running one before it pushes.
 
 This is where the loader design is weaker than A/B: two fixed slots always have
