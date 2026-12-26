@@ -523,7 +523,9 @@ ecvtf
 ecvtf_r
 ecvtl
 ecvtl_r
+endgrent
 endmntent
+endpwent
 environ
 envz_add
 envz_entry
@@ -738,6 +740,7 @@ getentropy
 getenv
 geteuid
 getgid
+getgrent
 getgrgid
 getgrgid_r
 getgrnam
@@ -766,6 +769,7 @@ getpgrp
 getpid
 getppid
 getpriority
+getpwent
 getpwnam
 getpwnam_r
 getpwuid
@@ -1285,6 +1289,7 @@ setbuf
 setbuffer
 setenv
 setgid
+setgrent
 setgroups
 setitimer
 setjmp
@@ -1295,6 +1300,7 @@ setmntent
 setpgid
 setpgrp
 setpriority
+setpwent
 setrlimit
 setsid
 setsockopt

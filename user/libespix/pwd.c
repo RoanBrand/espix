@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <grp.h>
 #include <pwd.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -162,6 +163,40 @@ struct group *getgrgid(gid_t gid)
     errno = gr_find(NULL, gid, &s_gr, s_grbuf, sizeof(s_grbuf), &r);
     return r;
 }
+
+/* The whole database, an entry a call; what each file is at is its own. */
+static FILE *s_pwf, *s_grf;
+
+static bool all_open(FILE **f, const char *path)
+{
+    if (*f == NULL) {
+        *f = fopen(path, "re");
+    }
+    return *f != NULL;
+}
+
+static void all_close(FILE **f)
+{
+    if (*f != NULL) {
+        fclose(*f);
+        *f = NULL;
+    }
+}
+
+struct passwd *getpwent(void)
+{
+    return (all_open(&s_pwf, "/etc/passwd") && pw_next(s_pwf, &s_pw, s_pwbuf, sizeof(s_pwbuf)) > 0) ? &s_pw : NULL;
+}
+
+struct group *getgrent(void)
+{
+    return (all_open(&s_grf, "/etc/group") && gr_next(s_grf, &s_gr, s_grbuf, sizeof(s_grbuf)) > 0) ? &s_gr : NULL;
+}
+
+void setpwent(void) { all_close(&s_pwf); }
+void endpwent(void) { all_close(&s_pwf); }
+void setgrent(void) { all_close(&s_grf); }
+void endgrent(void) { all_close(&s_grf); }
 
 /* group first, then the others that name user; -1 when more than *ngroups, which becomes how many. */
 int getgrouplist(const char *user, gid_t group, gid_t *groups, int *ngroups)

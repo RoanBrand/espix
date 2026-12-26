@@ -47,6 +47,12 @@ struct ip_mreq {
     struct in_addr imr_interface;
 };
 
+struct in_pktinfo {
+    int            ipi_ifindex;
+    struct in_addr ipi_spec_dst;
+    struct in_addr ipi_addr;
+};
+
 struct ipv6_mreq {
     struct in6_addr ipv6mr_multiaddr;
     unsigned int    ipv6mr_interface;
