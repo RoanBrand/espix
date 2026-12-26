@@ -493,13 +493,6 @@ typedef struct {
      * way Linux's `user` option does.
      */
     uint16_t              uid;
-    /*
-     * Mounted read-only. Carried on the *view* rather than here: this flag is
-     * only for what `mount` prints, since the enforcement is the block device's
-     * (see espix_fs_partition_view()). A mount record that said "ro" while the
-     * volume below accepted writes would be worse than saying nothing.
-     */
-    bool                  readonly;
 } mount_rec_t;
 
 static mount_rec_t s_mounts[ESPIX_FS_MAX_MOUNTS];
@@ -532,45 +525,6 @@ static mount_rec_t *mount_free_slot(void)
         }
     }
     return NULL;
-}
-
-/*
- * What `df` needs to know about a mount that espix_fs's own table does not hold.
- *
- * `df` walks espix_fs_mount_at(), which yields mount points and nothing else, so
- * these are how a row finds out where its volume came from and what it is.
- * Public within the component rather than reached for directly, because
- * s_mounts is this file's: an accessor keeps the one rule that matters -- a
- * record is only read while it is `used` -- in the file that maintains it.
- */
-bool espix_blk_mount_source(const char *path, char *out, size_t out_len)
-{
-    const mount_rec_t *rec = mount_by_path(path);
-
-    if (rec == NULL || out == NULL || out_len == 0) {
-        return false;
-    }
-
-    /*
-     * "/dev/sda2", which is what this volume is called everywhere else: dev.c
-     * registers exactly that node for it, and `mount`/`umount` already accept
-     * the spelling. GNU df prints the source in this column for the same
-     * reason, so a value read off espix can be typed back into a command.
-     */
-    if (snprintf(out, out_len, "/dev/%s", rec->dev) >= (int)out_len) {
-        return false;
-    }
-    return true;
-}
-
-bool espix_blk_mount_type(const char *path, char *out, size_t out_len)
-{
-    const mount_rec_t *rec = mount_by_path(path);
-
-    if (rec == NULL || rec->fstype[0] == '\0' || out == NULL || out_len == 0) {
-        return false;
-    }
-    return strlcpy(out, rec->fstype, out_len) < out_len;
 }
 
 /*
@@ -819,30 +773,11 @@ static int cmd_mount(espix_session_t *s, int argc, char **argv)
     }
 
     if (argc == 1) {
-        for (size_t i = 0; i < ESPIX_FS_MAX_MOUNTS; i++) {
-            if (s_mounts[i].used) {
-                /*
-                 * The type it was mounted as, with the two FAT spellings folded
-                 * into one name. That fold predates ext and is deliberate: vfat
-                 * and exFAT go through the same driver, and which of the two a
-                 * volume is, is the volume's business rather than the mount's.
-                 *
-                 * Everything else prints what it is. There are three families
-                 * now, so the hardcoded "fat" this used to print would name an
-                 * ext volume wrongly -- which is the one thing a mount table must
-                 * not do.
-                 *
-                 * `ro` appears only when it is set, as `mount(8)` prints things
-                 * that are not the default.
-                 */
-                const bool fat = strcmp(s_mounts[i].fstype, "vfat") == 0 ||
-                                 strcmp(s_mounts[i].fstype, "exfat") == 0;
-
-                espix_printf(s, "%s on %s type %s%s\n", s_mounts[i].dev,
-                             s_mounts[i].path,
-                             fat ? "fat" : s_mounts[i].fstype,
-                             s_mounts[i].readonly ? " (ro)" : "");
-            }
+        espix_fs_mount_t m;
+        for (size_t i = 0; espix_fs_mount_info(i, &m) == ESP_OK; i++) {
+            /* One name for the two FAT has: which of them a volume is, is the volume's business. */
+            const bool fat = strcmp(m.type, "vfat") == 0 || strcmp(m.type, "exfat") == 0;
+            espix_printf(s, "%s on %s type %s%s\n", m.dev, m.path, fat ? "fat" : m.type, m.read_only ? " (ro)" : "");
         }
         return 0;
     }
@@ -921,6 +856,7 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
     if (!espix_cmd_path(s, argv[2], abs, sizeof(abs))) {
         return 1;
     }
+    (void)espix_fs_real(abs, abs, sizeof(abs));     /* a mount is found by its path without links */
     const char *path = abs;
 
     const size_t n = attached(s, "mount", devs);
@@ -1094,10 +1030,10 @@ static int mount_over(espix_session_t *s, int argc, char **argv,
     rec->view = view;
     rec->disk = disk_bdl;
     rec->uid  = (s != NULL) ? s->uid : 0;
-    rec->readonly = readonly;
     snprintf(rec->fstype, sizeof(rec->fstype), "%s", fstype);
     snprintf(rec->dev, sizeof(rec->dev), "%s", devname);
     snprintf(rec->path, sizeof(rec->path), "%s", path);
+    espix_fs_mount_from(rec->path, rec->dev, rec->fstype, readonly);
 
     /* Silent on success, like mount(8) without -v: a command that reports every
      * routine thing is one whose output nobody reads. */
@@ -1115,6 +1051,7 @@ static int umount_one(espix_session_t *s, const char *arg)
     mount_rec_t *rec = NULL;
 
     if (espix_cmd_path(s, arg, abs, sizeof(abs))) {
+        (void)espix_fs_real(abs, abs, sizeof(abs));
         rec = mount_by_path(abs);
     }
     if (rec == NULL) {
@@ -1455,6 +1392,10 @@ static void fstab_mount(const espix_usb_dev_t *disk,
                    "%s: no such directory; not mounting there", path);
         return;
     }
+    char real[ESPIX_PATH_MAX];
+    if (espix_fs_real(path, real, sizeof(real)) == 0) {
+        path = real;
+    }
     if (mount_by_path(path) != NULL) {
         return;                     /* already mounted; nothing to add */
     }
@@ -1519,7 +1460,7 @@ static void fstab_mount(const espix_usb_dev_t *disk,
              (part != NULL) ? part->name : disk->name);
     snprintf(rec->path, sizeof(rec->path), "%s", path);
     snprintf(rec->fstype, sizeof(rec->fstype), "%s", fstype);
-    rec->readonly = readonly;
+    espix_fs_mount_from(rec->path, rec->dev, rec->fstype, readonly);
     /*
      * `uid` is the *owner*, not a mounter, because there is no session here --
      * and that is also who may unmount it, which is what an fstab `user` entry

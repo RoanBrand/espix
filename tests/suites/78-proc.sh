@@ -31,6 +31,7 @@ case "$up" in
 esac
 
 assert_contains "version names espix" "espix" "$(dev_run 'cat /proc/version')"
+assert_contains "mounts lists the root as Linux does" "storage / littlefs rw 0 0" "$(dev_run 'cat /proc/mounts')"
 
 first=$(dev_run 'head -n 1 /proc/meminfo')
 assert_contains "a second read sees the same file" "$first" \

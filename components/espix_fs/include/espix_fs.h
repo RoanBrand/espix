@@ -226,6 +226,18 @@ esp_err_t espix_fs_stat_ext(const char *path, uint64_t *total,
  */
 esp_err_t espix_fs_mount_at(size_t index, char *out, size_t out_len);
 
+/* The same with where it came from: a device's name ("sda1") and lsblk's name for its filesystem. */
+typedef struct {
+    char path[32];
+    char dev[16];
+    char type[12];
+    bool read_only;
+} espix_fs_mount_t;
+esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out);
+
+/* Said by whoever mounts a volume at `path`. */
+void espix_fs_mount_from(const char *path, const char *dev, const char *type, bool read_only);
+
 /*
  * A block device view over a partition of `parent`, for mounting `sda1` rather
  * than `sda`. Released with its own ops->release, which frees the view and

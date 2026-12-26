@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 #include <time.h>
 
 #include "esp_chip_info.h"
@@ -28,6 +29,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_proc.h"
 #include "espix_syscall.h"
@@ -486,6 +488,28 @@ static size_t proc_version(char *buf, size_t cap)
                             espix_chip_model());
 }
 
+static size_t proc_mounts(char *buf, size_t cap)
+{
+    const espix_fs_root_t root = espix_fs_root_state();
+    espix_fs_mount_t      m;
+    size_t                n = 0;
+
+    if (root != ESPIX_FS_ROOT_ABSENT) {
+        n += snprintf(buf, cap, "%s / littlefs %s 0 0\n", ESPIX_FS_ROOT_PARTITION, (root == ESPIX_FS_ROOT_RO) ? "ro" : "rw");
+    }
+    n += snprintf(buf + n, cap - n, "devtmpfs /dev devtmpfs rw 0 0\nproc /proc proc rw 0 0\nsysfs /sys sysfs rw 0 0\n");
+    for (size_t i = 0; n < cap && espix_fs_mount_info(i, &m) == ESP_OK; i++) {
+        n += snprintf(buf + n, cap - n, "/dev/%s %s %s %s 0 0\n", m.dev, m.path, m.type, m.read_only ? "ro" : "rw");
+    }
+    return MIN(n, cap - 1);
+}
+
+static size_t pid_mounts(char *buf, size_t cap, int32_t pid)
+{
+    (void)pid;
+    return proc_mounts(buf, cap);
+}
+
 static const synth_node_t s_proc_nodes[] = {
     { "/proc/meminfo", SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_meminfo, NULL, 0 },
     { "/proc/cpuinfo", SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_cpuinfo, NULL, 0 },
@@ -493,6 +517,7 @@ static const synth_node_t s_proc_nodes[] = {
     { "/proc/loadavg", SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_loadavg, NULL, 0 },
     { "/proc/uptime",  SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_uptime, NULL, 0 },
     { "/proc/version", SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_version, NULL, 0 },
+    { "/proc/mounts",  SYNTH_TEXT, S_IFREG | 0444, 0, 0, proc_mounts, NULL, 0 },
 };
 
 /* ------------------------------------------------------------ /proc/<pid> */
@@ -958,52 +983,41 @@ static const synth_node_t *pool_node(const char *path, synth_kind_t kind,
     return &s_pool[victim].node;
 }
 
+/* The files of /proc/<pid>, and of a thread's directory: its own, or its process's. */
+static const struct {
+    const char *name;
+    size_t    (*process)(char *, size_t, int32_t);
+    size_t    (*thread)(char *, size_t, int32_t);
+} s_pid_files[] = {
+    { "status",  pid_status,  tid_status },
+    { "stat",    pid_stat,    tid_stat   },
+    { "statm",   pid_statm,   tid_statm  },
+    { "comm",    pid_comm,    tid_comm   },
+    { "cmdline", pid_cmdline, NULL       },
+    { "exe",     pid_exe,     NULL       },
+    { "mounts",  pid_mounts,  NULL       },
+};
+#define PID_FILES ((int)(sizeof(s_pid_files) / sizeof(s_pid_files[0])))
+
 static const synth_node_t *proc_dyn_lookup(const char *abs_path)
 {
     proc_path_t pp;
-    if (!parse(abs_path, &pp)) {
+    espix_proc_info_t info;
+    if (!parse(abs_path, &pp) || pp.task_dir) {
         return NULL;
     }
-    const bool is_status  = strcmp(pp.what, "status") == 0;
-    const bool is_stat    = strcmp(pp.what, "stat") == 0;
-    const bool is_statm   = strcmp(pp.what, "statm") == 0;
-    const bool is_comm    = strcmp(pp.what, "comm") == 0;
-    const bool is_cmdline = strcmp(pp.what, "cmdline") == 0;
-    const bool is_exe     = strcmp(pp.what, "exe") == 0;
-    if (!is_status && !is_stat && !is_statm && !is_comm &&
-        !is_cmdline && !is_exe) {
-        return NULL;
-    }
-
-    if (pp.tid != ESPIX_PID_NONE) {
-        if (!tid_of(pp.pid, pp.tid)) {
+    for (int i = 0; i < PID_FILES; i++) {
+        if (strcmp(pp.what, s_pid_files[i].name) != 0) {
+            continue;
+        }
+        if ((pp.tid != ESPIX_PID_NONE) ? !tid_of(pp.pid, pp.tid) : !proc_info(pp.pid, &info)) {
             return NULL;
         }
-        const bool main_task = (pp.tid == pp.pid);
-        size_t (*gen)(char *, size_t, int32_t) =
-            is_status  ? (main_task ? pid_status : tid_status)
-          : is_stat    ? (main_task ? pid_stat   : tid_stat)
-          : is_statm   ? tid_statm
-          : is_cmdline ? pid_cmdline
-          : is_exe     ? pid_exe
-                       : (main_task ? pid_comm   : tid_comm);
-        /* A thread's own files are keyed by its tid, the process's by its pid. */
-        const bool by_tid = gen == tid_status || gen == tid_stat || gen == tid_statm || gen == tid_comm;
-        return pool_node(abs_path, SYNTH_TEXT, S_IFREG | 0444, gen, by_tid ? pp.tid : pp.pid);
+        const bool own = pp.tid != ESPIX_PID_NONE && pp.tid != pp.pid && s_pid_files[i].thread != NULL;
+        return pool_node(abs_path, SYNTH_TEXT, S_IFREG | 0444, own ? s_pid_files[i].thread : s_pid_files[i].process,
+                         own ? pp.tid : pp.pid);
     }
-
-    espix_proc_info_t info;
-    if (pp.task_dir || !proc_info(pp.pid, &info)) {
-        return NULL;
-    }
-    size_t (*gen)(char *, size_t, int32_t) =
-        is_status  ? pid_status
-      : is_stat    ? pid_stat
-      : is_statm   ? pid_statm
-      : is_cmdline ? pid_cmdline
-      : is_exe     ? pid_exe
-                   : pid_comm;
-    return pool_node(abs_path, SYNTH_TEXT, S_IFREG | 0444, gen, pp.pid);
+    return NULL;
 }
 
 static bool proc_dyn_isdir(const char *abs_path)
@@ -1056,28 +1070,11 @@ static const synth_node_t *proc_dyn_dir_at(const char *abs_path, int nth)
     if (!parse(abs_path, &pp)) {
         return NULL;
     }
-    if (pp.tid != ESPIX_PID_NONE) {
-        switch (nth) {
-        case 0:  return list_node(abs_path, "status", SYNTH_TEXT, S_IFREG | 0444);
-        case 1:  return list_node(abs_path, "stat",   SYNTH_TEXT, S_IFREG | 0444);
-        case 2:  return list_node(abs_path, "statm",  SYNTH_TEXT, S_IFREG | 0444);
-        case 3:  return list_node(abs_path, "comm",   SYNTH_TEXT, S_IFREG | 0444);
-        case 4:  return list_node(abs_path, "cmdline", SYNTH_TEXT, S_IFREG | 0444);
-        case 5:  return list_node(abs_path, "exe",    SYNTH_TEXT, S_IFREG | 0444);
-        default: return NULL;
-        }
-    }
     if (!pp.task_dir) {
-        switch (nth) {
-        case 0:  return list_node(abs_path, "status", SYNTH_TEXT, S_IFREG | 0444);
-        case 1:  return list_node(abs_path, "stat",   SYNTH_TEXT, S_IFREG | 0444);
-        case 2:  return list_node(abs_path, "statm",  SYNTH_TEXT, S_IFREG | 0444);
-        case 3:  return list_node(abs_path, "comm",   SYNTH_TEXT, S_IFREG | 0444);
-        case 4:  return list_node(abs_path, "cmdline", SYNTH_TEXT, S_IFREG | 0444);
-        case 5:  return list_node(abs_path, "exe",    SYNTH_TEXT, S_IFREG | 0444);
-        case 6:  return list_node(abs_path, "task", SYNTH_DIR, S_IFDIR | 0555);
-        default: return NULL;
+        if (nth >= 0 && nth < PID_FILES) {
+            return list_node(abs_path, s_pid_files[nth].name, SYNTH_TEXT, S_IFREG | 0444);
         }
+        return (nth == PID_FILES && pp.tid == ESPIX_PID_NONE) ? list_node(abs_path, "task", SYNTH_DIR, S_IFDIR | 0555) : NULL;
     }
 
     espix_proc_info_t info;

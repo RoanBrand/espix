@@ -66,6 +66,7 @@ typedef struct {
     int                      waiting;
     StaticSemaphore_t        lock_mem, turn_mem;
     uint8_t                  id;        /* its place in the table, +1 */
+    espix_fs_mount_t         from;      /* espix_fs_mount_info()'s answer */
 } lower_t;
 
 /*

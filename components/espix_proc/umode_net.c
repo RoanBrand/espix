@@ -926,7 +926,7 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
             k[i].fd = e->sock->kfd;
         } else if (e->kind == ESPIX_UM_FD_FILE) {
             files[i] = e->kfd;
-        } else if (e->kind == ESPIX_UM_FD_STD && e->std != 0) {
+        } else if (e->kind == ESPIX_UM_FD_STD && e->std != 0 && e->std != ESPIX_UM_TTY) {
             u[i].revents = u[i].events & (POLLOUT | POLLWRNORM);
         } else if (e->kind == ESPIX_UM_FD_STD && c->t->slot->std_tty != NULL &&
                    espix_tty_fileno(c->t->slot->std_tty) >= 0) {

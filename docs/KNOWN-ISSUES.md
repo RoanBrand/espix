@@ -308,9 +308,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   caller's own descriptor, as Linux's links do, but are not listed.
 - **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`
   too asks it to stop, and it ends at its next check.
-- **No `/proc/mounts`, `/dev/tty` or `/proc/<pid>/fd`**, and a process's
-  `status` has no signal masks: `df` lists nothing, and a shell finds its
-  terminal on fds 0-2 instead.
+- **No `/proc/<pid>/fd`**, and a process's `status` has no signal masks.
 - **`/dev/uart` works but is not listed**: it is IDF's VFS, matched before
   espix's, with no `stat`. `chmod` and `chown` on a device are refused: its mode
   is in the table.
@@ -325,8 +323,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 ## Users and permissions
 
 - **`sudo` asks for no password**: it authorises on `/etc/sudoers` membership,
-  so an unattended authenticated session is a way in. There is no password
-  prompt in espix yet (`passwd` takes the password as an argument), and no `su`.
+  so an unattended authenticated session is a way in. There is no `su`.
 - **Firmware from before `/etc/shadow` cannot read the accounts.** It finds none
   it knows and makes `esp` again, with the default password. The first
   confirmed boot keeps the old files as `/etc/passwd-` and `/etc/group-`: copy

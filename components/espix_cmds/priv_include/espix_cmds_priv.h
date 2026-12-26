@@ -98,17 +98,6 @@ int espix_cmd_program(espix_session_t *s, const char *word, char *abs, size_t le
 /* Register a NULL-terminated array of commands, logging any duplicates. */
 void espix_cmds_register_table(espix_cmd_t *table, size_t count);
 
-/*
- * The device and filesystem type a mounted path came from, for `df`.
- *
- * `df` walks espix_fs_mount_at(), which yields mount points only; these are how
- * a row gets the rest. `source` is written as "/dev/sda2" -- the node dev.c
- * registers, and the name `mount`/`umount` take. Both return false when nothing
- * is mounted at `path`.
- */
-bool espix_blk_mount_source(const char *path, char *out, size_t out_len);
-bool espix_blk_mount_type(const char *path, char *out, size_t out_len);
-
 #ifdef __cplusplus
 }
 #endif

@@ -27,6 +27,9 @@ typedef struct espix_um_as espix_um_as_t;
 
 enum { ESPIX_UM_FD_FREE, ESPIX_UM_FD_STD, ESPIX_UM_FD_FILE, ESPIX_UM_FD_DIR, ESPIX_UM_FD_SOCK };
 
+/* A std that is the terminal itself, read and written: /dev/tty. */
+#define ESPIX_UM_TTY 3
+
 /* A socket, shared by the descriptors dup made of it. lwIP's is always non-blocking: the app's blocking is ours. */
 typedef struct {
     int      kfd;
@@ -43,7 +46,7 @@ typedef struct {
     uint8_t kind;
     bool    cloexec;
     union {
-        int  std;   /* which of the process's three streams */
+        int  std;   /* which of the process's three streams, or ESPIX_UM_TTY */
         int  kfd;   /* the kernel's descriptor */
         DIR *dir;
         espix_um_sock_t *sock;

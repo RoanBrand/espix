@@ -1499,42 +1499,22 @@ static int cmd_df(espix_session_t *s, int argc, char **argv)
                  "littlefs", c_total, c_used, c_avail, pct, "/");
 
     /*
-     * Then a row per mounted volume, in the same shape.
-     *
-     * df was rootfs-only because nothing could ask a mounted volume how full it
-     * was. Both drivers answer now: espix_fs_stat_fat() for FAT and exFAT,
-     * espix_fs_stat_ext() for ext. A mount that cannot answer -- one whose device
-     * has been pulled, or a type with no driver -- is left out rather than
-     * printed as zero, because a row claiming no space at all is worse than no
-     * row. The first column is the *source*, as GNU df has it, and its type is
-     * kept beside it in the mount record (espix_blk_mount_type()); that is also
-     * what says which of the two to ask.
+     * Then a row per mounted volume, by its device as GNU df has it. One that cannot answer, its
+     * device pulled, is left out: a row claiming no space at all is worse than no row.
      */
-    for (size_t i = 0; ; i++) {
-        char path[ESPIX_PATH_MAX];
-
-        if (espix_fs_mount_at(i, path, sizeof(path)) != ESP_OK) {
-            break;
-        }
-
-        /* The record's type, not the path: by now the path is a mounted volume
-         * and only the record says what is under it. */
-        char type[16];
-        if (!espix_blk_mount_type(path, type, sizeof(type))) {
-            continue;
-        }
-
+    espix_fs_mount_t m;
+    for (size_t i = 0; espix_fs_mount_info(i, &m) == ESP_OK; i++) {
         uint64_t  total  = 0;
         uint64_t  free_b = 0;
         esp_err_t serr;
 
 #if CONFIG_ESPIX_FS_EXT4
-        if (espix_usb_fstype_is_ext(type)) {
-            serr = espix_fs_stat_ext(path, &total, &free_b);
+        if (espix_usb_fstype_is_ext(m.type)) {
+            serr = espix_fs_stat_ext(m.path, &total, &free_b);
         } else
 #endif
         {
-            serr = espix_fs_stat_fat(path, &total, &free_b);
+            serr = espix_fs_stat_fat(m.path, &total, &free_b);
         }
         if (serr != ESP_OK) {
             continue;
@@ -1561,19 +1541,10 @@ static int cmd_df(espix_session_t *s, int argc, char **argv)
                      (unsigned long long)(free_b / 1024));
         }
 
-        /*
-         * The source, not the type: GNU df's first column, and the name that can
-         * be typed back into `mount` or `umount`. A mount with no record here is
-         * one df should not have found, so it says so rather than printing a
-         * volume as if it came from nowhere.
-         */
-        char source[ESPIX_PATH_MAX];
-        if (!espix_blk_mount_source(path, source, sizeof(source))) {
-            snprintf(source, sizeof(source), "-");
-        }
-
+        char source[24];
+        snprintf(source, sizeof(source), "/dev/%s", m.dev);
         espix_printf(s, "%-16s %11s %11s %11s %4u%% %s\n",
-                     source, c_total, c_used, c_avail, pct_v, path);
+                     source, c_total, c_used, c_avail, pct_v, m.path);
     }
 
     return 0;

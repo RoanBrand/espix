@@ -25,6 +25,16 @@ out=$(dev_run "echo hello-stdout > $T/out")
 assert_eq "output goes to the file, not the terminal" "" "$out"
 assert_eq "and the file has it" "hello-stdout" "$(dev_run "cat $T/out")"
 
+# /dev/tty is the terminal whatever became of stdout, and there is none without a pty. 6 is ENXIO.
+if dev_testapp_present; then
+    out=$(dev_run "/home/$ESPIX_USER/testapp tty > $T/tty")
+    assert_contains "/dev/tty reaches the terminal past a redirect" "said to /dev/tty" "$out"
+    out=$(dev_run "cat $T/tty")
+    assert_contains "and is a terminal, read and written" "/dev/tty isatty 1, rdwr 1, wrote 1, writable 1" "$out"
+    assert_contains "which a process that left its session has not got" "after setsid errno 6" "$out"
+    assert_contains "nor one without a pty" "/dev/tty errno 6" "$(dev_once "/home/$ESPIX_USER/testapp tty")"
+fi
+
 # ---------------------------------------------------------------------------
 # `2>` captures diagnostics and leaves output alone.
 # ---------------------------------------------------------------------------

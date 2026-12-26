@@ -267,6 +267,11 @@ int espix_synth_open(const void *handle, int flags)
         return -1;
     }
 
+    if (n->kind == SYNTH_TTY) {
+        errno = ENXIO;
+        return -1;
+    }
+
     /* Read-only nodes refuse a writable open outright, the way a read-only
      * filesystem does, rather than accepting it and failing every write. */
     if (n->kind == SYNTH_APP || n->kind == SYNTH_TEXT) {
@@ -575,6 +580,7 @@ int espix_synth_readdir_r(DIR *pdir, struct dirent *entry, struct dirent **out)
     memset(entry, 0, sizeof(*entry));
     switch (n->kind) {
     case SYNTH_NULL:
+    case SYNTH_TTY:
     case SYNTH_ZERO:
     case SYNTH_RANDOM: entry->d_type = DT_CHR; break;
     case SYNTH_BLOCK: entry->d_type = DT_BLK; break;

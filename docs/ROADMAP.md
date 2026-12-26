@@ -230,7 +230,7 @@ picolibc stays the kernel's libc.
   its directory entry, with no inode for two names to share.
 - **Named pipes**: `S_IFIFO` in the same attribute (`mknod` on ext4), the pipe
   itself on the one node an open file has.
-- **`/proc/mounts`, then `mount(2)`**: espix's rules for who may mount what, and
+- **`mount(2)`**: espix's rules for who may mount what, and
   how, are in the `mount` command; in the kernel they would serve any program's.
 - **Fewer ext writes per `write()`.** On a USB stick an ext volume reads at
   11 MB/s and writes at 1.6 MB/s in 64 KB calls, but at 230 KB/s in 4 KB calls.
@@ -270,7 +270,7 @@ picolibc stays the kernel's libc.
 
 - **BusyBox, an optional app** (`apps/busybox`, built when named): ash on the
   S31, hush on the S3. Its shell tests and tools are what show the next missing
-  interface: `/proc/mounts` for `df`, `sysinfo()` for `uptime`, and on the S3 its
+  interface: `sysinfo()` for `uptime`, and on the S3 its
   `timeout`, which restarts itself with arguments its own parser stops short of.
 - **A shell and standard tools in the kernel image**, in `/bin` as the kernel's
   commands are, so there is one with no rootfs. It has to be free of the GPL,

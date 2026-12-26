@@ -272,28 +272,19 @@ static void print_disks(motd_ctx_t *ctx)
     const bool ansi = (ctx->s != NULL && ctx->s->ansi);
     char       value[VALUE_MAX];
 
-    for (size_t i = 0; ; i++) {
-        char path[ESPIX_PATH_MAX];
-        if (espix_fs_mount_at(i, path, sizeof(path)) != ESP_OK) {
-            break;
-        }
-
-        char type[16];
-        if (!espix_blk_mount_type(path, type, sizeof(type))) {
-            continue;
-        }
-
+    espix_fs_mount_t m;
+    for (size_t i = 0; espix_fs_mount_info(i, &m) == ESP_OK; i++) {
         uint64_t  total  = 0;
         uint64_t  free_b = 0;
         esp_err_t err;
 
 #if CONFIG_ESPIX_FS_EXT4
-        if (espix_usb_fstype_is_ext(type)) {
-            err = espix_fs_stat_ext(path, &total, &free_b);
+        if (espix_usb_fstype_is_ext(m.type)) {
+            err = espix_fs_stat_ext(m.path, &total, &free_b);
         } else
 #endif
         {
-            err = espix_fs_stat_fat(path, &total, &free_b);
+            err = espix_fs_stat_fat(m.path, &total, &free_b);
         }
         if (err != ESP_OK || total == 0) {
             continue;
@@ -302,7 +293,7 @@ static void print_disks(motd_ctx_t *ctx)
         const uint64_t used_b = (total > free_b) ? (total - free_b) : 0;
         char used_s[12], total_s[12], path_s[33];
 
-        snprintf(path_s, sizeof(path_s), "%.32s", path);
+        snprintf(path_s, sizeof(path_s), "%.32s", m.path);
         size_h(used_b, used_s, sizeof(used_s));
         size_h(total, total_s, sizeof(total_s));
         snprintf(value, sizeof(value), "%s %s / %s", path_s, used_s, total_s);

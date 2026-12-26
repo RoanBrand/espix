@@ -484,7 +484,7 @@ static int32_t um_sys_read(um_call_t *c)
         return -EBADF;
     }
     if (e->kind == ESPIX_UM_FD_STD) {
-        if (e->std != 0) {
+        if (e->std != 0 && e->std != ESPIX_UM_TTY) {
             return -EBADF;
         }
         espix_tty_t *const tty = c->t->slot->std_tty;
@@ -506,7 +506,7 @@ static int32_t um_sys_read(um_call_t *c)
 static int32_t kread(um_call_t *c, uint32_t fd, char *buf, uint32_t n)
 {
     const espix_um_fd_t *const e = um_fd_get(c->p, fd);
-    if (e == NULL || (e->kind == ESPIX_UM_FD_STD && e->std != 0)) {
+    if (e == NULL || (e->kind == ESPIX_UM_FD_STD && e->std != 0 && e->std != ESPIX_UM_TTY)) {
         return -EBADF;
     }
     if (e->kind == ESPIX_UM_FD_SOCK) {
@@ -671,7 +671,11 @@ static int32_t um_sys_write(um_call_t *c)
     if (e->kind != ESPIX_UM_FD_STD) {
         return file_rw(c, e->kfd, uva, len, true, -1);
     }
-    FILE *const out = um_std_stream(c, e->std);
+    espix_tty_t *const tty = (e->std == ESPIX_UM_TTY) ? c->t->slot->std_tty : NULL;
+    if (e->std == ESPIX_UM_TTY && tty == NULL) {
+        return -EIO;
+    }
+    FILE *const out = (tty == NULL) ? um_std_stream(c, e->std) : NULL;
     uint32_t done = 0;
     while (done < len) {
         const uint32_t va = uva + done;
@@ -683,11 +687,11 @@ static int32_t um_sys_write(um_call_t *c)
             break;
         }
         const uint32_t want = MIN(len - done, PG - (va & (PG - 1)));
-        const ssize_t put = (ssize_t)fwrite(k, 1, want, out);
+        const ssize_t put = (tty != NULL) ? espix_tty_write(tty, k, want) : (ssize_t)fwrite(k, 1, want, out);
         espix_um_user_unpin(c->p->as);
         if (put < 0) {
             if (done == 0) {
-                return -errno;
+                return (tty != NULL) ? (int32_t)put : -errno;
             }
             break;
         }
@@ -696,7 +700,9 @@ static int32_t um_sys_write(um_call_t *c)
             break;
         }
     }
-    fflush(out);
+    if (out != NULL) {
+        fflush(out);
+    }
     return (int32_t)done;
 }
 
@@ -794,7 +800,14 @@ static int32_t um_sys_openat(um_call_t *c)
         return (s == NULL) ? -ENOENT : fd_dup_from(c->p, s, 0, cloexec);
     }
     espix_um_fd_t e = { .cloexec = cloexec };
-    if (flags & LX_O_DIRECTORY) {
+    if (strcmp(path, "/dev/tty") == 0 && !(flags & LX_O_DIRECTORY)) {
+        const espix_proc_slot_t *const slot = c->t->slot;
+        if (slot->std_tty == NULL || slot->detached || espix_tty_is_pipe(slot->std_tty)) {
+            return -ENXIO;      /* no controlling terminal */
+        }
+        e.kind = ESPIX_UM_FD_STD;
+        e.std  = ESPIX_UM_TTY;
+    } else if (flags & LX_O_DIRECTORY) {
         struct stat own;
         if ((flags & LX_O_NOFOLLOW) && espix_fs_lstat(path, &own) == 0 && S_ISLNK(own.st_mode)) {
             return -ENOTDIR;
@@ -1037,6 +1050,10 @@ static int32_t statfs_out(um_call_t *c, const char *abs, uint32_t size, uint32_t
     struct espix_statfs s = { .bsize = FS_BLOCK, .frsize = FS_BLOCK, .namelen = 255 };
     if (size != sizeof(s)) {
         return -EINVAL;
+    }
+    if (strncmp(abs, "/proc", 5) == 0 && (abs[5] == '/' || abs[5] == '\0')) {
+        s.type = 0x9fa0;        /* PROC_SUPER_MAGIC */
+        return espix_um_copyout(c->p->as, uout, &s, sizeof(s));
     }
     char mount[ESPIX_PATH_MAX] = "", at[ESPIX_PATH_MAX];
     for (size_t i = 0; espix_fs_mount_at(i, at, sizeof(at)) == ESP_OK; i++) {
@@ -1299,7 +1316,7 @@ static int32_t um_sys_fcntl(um_call_t *c)
             const int fl = fcntl(e->kfd, F_GETFL);
             return (fl < 0) ? -errno : (int32_t)lx_open_out(fl);
         }
-        return (e->kind == ESPIX_UM_FD_STD && e->std != 0) ? O_WRONLY : O_RDONLY;
+        return (e->kind != ESPIX_UM_FD_STD || e->std == 0) ? O_RDONLY : (e->std == ESPIX_UM_TTY) ? O_RDWR : O_WRONLY;
     case LX_F_GETLK:
     case LX_F_SETLK:
     case LX_F_SETLKW:

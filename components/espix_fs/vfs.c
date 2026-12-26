@@ -305,27 +305,43 @@ bool espix_vfs_mount_dead(const char *path)
  */
 esp_err_t espix_fs_mount_at(size_t index, char *out, size_t out_len)
 {
+    espix_fs_mount_t m;
     if (out == NULL || out_len == 0) {
         return ESP_ERR_INVALID_ARG;
     }
+    const esp_err_t err = espix_fs_mount_info(index, &m);
+    if (err == ESP_OK) {
+        strlcpy(out, m.path, out_len);
+    }
+    return err;
+}
 
-    size_t    seen  = 0;
+esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out)
+{
     esp_err_t found = ESP_ERR_NOT_FOUND;
 
     portENTER_CRITICAL(&s_mount_lock);
-    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
-        if (!s_mounts[i].used) {
-            continue;
-        }
-        if (seen++ == index) {
-            strlcpy(out, s_mounts[i].prefix, out_len);
+    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS && found != ESP_OK; i++) {
+        if (s_mounts[i].used && index-- == 0) {
+            *out  = s_mounts[i].from;
             found = ESP_OK;
-            break;
         }
     }
     portEXIT_CRITICAL(&s_mount_lock);
-
     return found;
+}
+
+void espix_fs_mount_from(const char *path, const char *dev, const char *type, bool read_only)
+{
+    portENTER_CRITICAL(&s_mount_lock);
+    for (size_t i = 1; i < ESPIX_FS_MAX_MOUNTS; i++) {
+        if (s_mounts[i].used && strcmp(s_mounts[i].prefix, path) == 0) {
+            strlcpy(s_mounts[i].from.dev, dev, sizeof(s_mounts[i].from.dev));
+            strlcpy(s_mounts[i].from.type, type, sizeof(s_mounts[i].from.type));
+            s_mounts[i].from.read_only = read_only;
+        }
+    }
+    portEXIT_CRITICAL(&s_mount_lock);
 }
 
 /*
@@ -2196,6 +2212,8 @@ esp_err_t espix_vfs_add_mount(const char *prefix,
     slot->owner_uid = owner_uid;
     slot->owner_gid = owner_gid;
     slot->id       = (uint8_t)((slot - s_mounts) + 1);
+    slot->from     = (espix_fs_mount_t){ 0 };
+    strlcpy(slot->from.path, prefix, sizeof(slot->from.path));
     slot->used     = true;
 
     portEXIT_CRITICAL(&s_mount_lock);

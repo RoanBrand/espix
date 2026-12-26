@@ -238,6 +238,7 @@ bool espix_vfs_mount_dead(const char *path);
 typedef enum {
     SYNTH_NULL,     /* /dev/null: reads EOF, writes are swallowed */
     SYNTH_ZERO,     /* /dev/zero: reads zeros, writes are swallowed */
+    SYNTH_TTY,      /* /dev/tty: a name; a process's own open of it is umode_sys.c's */
     SYNTH_RANDOM,   /* /dev/random and /dev/urandom: the hardware RNG; writes are swallowed */
     SYNTH_APP,      /* an application partition: read-only raw image */
     SYNTH_BLOCK,    /* a named block device: a name, open refuses */

@@ -2102,6 +2102,27 @@ static int cmd_tty(void)
     gettimeofday(&t1, NULL);
     const long ms = (t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_usec - t0.tv_usec) / 1000;
     printf("tty: poll %d after %s\n", r, ms >= 250 ? "the timeout" : "less");
+
+    /* The terminal itself, wherever the standard descriptors lead. */
+    const int fd = open("/dev/tty", O_RDWR);
+    if (fd < 0) {
+        printf("tty: /dev/tty errno %d\n", errno);
+        return 0;
+    }
+    static const char say[] = "said to /dev/tty\n";
+    const int put = (int)write(fd, say, sizeof(say) - 1);
+    p = (struct pollfd){ .fd = fd, .events = POLLOUT };
+    printf("tty: /dev/tty isatty %d, rdwr %d, wrote %d, writable %d\n", isatty(fd),
+           (fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDWR, put == (int)sizeof(say) - 1, poll(&p, 1, 0) == 1);
+    close(fd);
+    fflush(stdout);
+    int st = 0;
+    const pid_t child = vfork();
+    if (child == 0) {
+        setsid();
+        _exit(open("/dev/tty", O_RDWR) < 0 ? errno : 0);
+    }
+    printf("tty: after setsid errno %d\n", (waitpid(child, &st, 0) == child && WIFEXITED(st)) ? WEXITSTATUS(st) : -1);
     return 0;
 }
 
