@@ -754,6 +754,14 @@ static void appdata_prepare(const char *path)
     vTaskDelay(pdMS_TO_TICKS(4000));
 }
 
+/* A program that cannot be run says why on a terminal, which one started here has not. */
+static void say_refused(const char *path)
+{
+    char line[64];
+    snprintf(line, sizeof(line), "%.44s did not start", base_name(path));
+    post_progress(line, "Run it in the Terminal to see why.", -1);
+}
+
 /* What a launch carries to its task: argv, its strings after it in the same block. */
 typedef struct {
     bool  stop;
@@ -764,7 +772,7 @@ typedef struct {
 /*
  * On a task of its own: a download must not stop the desktop drawing its progress. An app that
  * needs the desktop's memory has the desktop stopped for it and started again after; any other
- * runs beside it, opening a window or taking the screen as it goes, and is not waited for.
+ * runs beside it, opening a window or taking the screen as it goes, and is watched only as it starts.
  */
 static void launch_task(void *arg)
 {
@@ -778,8 +786,14 @@ static void launch_task(void *arg)
         espix_desktop_stop();
     }
     const esp_err_t err = espix_proc_spawn_elf(l->argv[0], l->argc, l->argv, NULL, NULL, false, &pid);
+    int status = 126;
     if (err != ESP_OK) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "cannot run %s: %s", l->argv[0], esp_err_to_name(err));
+    } else if (l->stop || espix_proc_wait(pid, &status, pdMS_TO_TICKS(3000)) != ESP_OK) {
+        status = 0;
+    }
+    if (status == 126 || status == 127) {
+        say_refused(l->argv[0]);
     }
     if (l->stop) {
         s_launching = false;

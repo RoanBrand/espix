@@ -15,5 +15,7 @@ On the board it is under Start > Applications, and opens as a window of the
 project's size; where no desktop runs it takes the screen. Ctrl-C, `kill` or the
 window's close button ends it.
 
+When a board says it was "built for an older espix", deploy it again.
+
 The built-in Montserrat sizes are all enabled in `lv_conf.h`, and the link keeps
 only those the UI uses. Images and fonts made in SquareLine are compiled in.
