@@ -52,6 +52,8 @@ set(MOSQ_DEFS
     WITH_CONTROL
     WITH_PERSISTENCE
     WITH_SYS_TREE
+    WITH_SYSTEMD
+    WITH_UNIX_SOCKETS
     HAVE_GETRANDOM)
 
 # Upstream's warnings are not this app's to fix, and its code is not modified.

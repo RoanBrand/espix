@@ -61,16 +61,24 @@ The keys mean what they mean in
 | Section | Keys |
 |---|---|
 | `[Unit]` | `Description`, `After`, `Before`, `Requires`, `Wants`, `ConditionPathExists`, `StartLimitIntervalSec`, `StartLimitBurst` |
-| `[Service]` | `Type` (`simple`, `exec`, `oneshot`), `ExecStartPre`, `ExecStart`, `ExecStop`, `RemainAfterExit`, `Restart`, `RestartSec`, `RestartMaxDelaySec`, `SuccessExitStatus`, `TimeoutStopSec`, `User`, `Group`, `DynamicUser`, `StateDirectory`, `WorkingDirectory`, `Environment` |
+| `[Service]` | `Type` (`simple`, `exec`, `notify`, `oneshot`), `NotifyAccess` (`main`, `all`), `ExecStartPre`, `ExecStart`, `ExecStop`, `RemainAfterExit`, `Restart`, `RestartSec`, `RestartMaxDelaySec`, `SuccessExitStatus`, `TimeoutStartSec`, `TimeoutStopSec`, `User`, `Group`, `DynamicUser`, `StateDirectory`, `RuntimeDirectory`, `WorkingDirectory`, `Environment` |
 | `[Timer]` | `OnBootSec`, `OnUnitActiveSec`, `OnUnitInactiveSec`, `Unit` |
 | `[Install]` | any, which makes the unit one that can be enabled |
 
 A key espix does not have is named in the log and skipped, so a file written for
-Linux usually works as it is; `Type=notify` and `Type=forking` run as `simple`.
+Linux usually works as it is; `Type=forking` runs as `simple`.
+
+A `Type=notify` service is up when it says so, and what is `After=` it waits for
+that: it sends `READY=1` to the socket `$NOTIFY_SOCKET` names, as
+[sd_notify(3)](https://www.freedesktop.org/software/systemd/man/latest/sd_notify.html)
+does. A `STATUS=` line is what `systemctl status` shows. The rest of that protocol
+is read past.
 
 `DynamicUser=yes` runs the service as a user of its own that no other has, with no
 account to make first; `StateDirectory=` gives it a folder in `/var/lib` that it
-may write. That is the way to run anything that needs neither root nor a login.
+may write, and `RuntimeDirectory=` one in `/run`, in memory, which is gone once the
+service has stopped: the place for its Unix socket. That is the way to run anything
+that needs neither root nor a login.
 
 A command is a program, or one of the kernel's by its path in `/bin`. It is not
 run by a shell: no pipes, `$VARIABLES` or `;`, though quotes and a leading `-` (its

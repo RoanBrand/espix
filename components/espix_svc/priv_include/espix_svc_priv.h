@@ -29,15 +29,19 @@ typedef struct {
     char *paths;                /* ConditionPathExists=, a line for each */
 
     bool           oneshot;
+    bool           notify;      /* Type=notify: it says itself when it is up */
+    bool           notify_all;  /* NotifyAccess=all: or any process of its session */
     bool           remain;      /* RemainAfterExit= */
     char          *exec_pre, *exec_start, *exec_stop;
     char          *user, *group, *dir;
     bool           dynamic;     /* DynamicUser= */
     char          *state;       /* StateDirectory= */
+    char          *runtime;     /* RuntimeDirectory= */
     char          *env;         /* NAME=value lines */
     unit_restart_t restart;
     int64_t        restart_us;
     int64_t        restart_max_us;      /* a delay doubles up to this */
+    int64_t        start_us;            /* TimeoutStartSec=, 0 for ever */
     int64_t        stop_us;             /* TimeoutStopSec= */
     int64_t        limit_us;            /* StartLimitIntervalSec=, StartLimitBurst= */
     uint32_t       limit_burst;

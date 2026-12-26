@@ -4,9 +4,11 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
+Type=notify
 ExecStart=/bin/mosquitto -c /etc/mosquitto.conf
 DynamicUser=yes
 StateDirectory=mosquitto
+RuntimeDirectory=mosquitto
 Restart=on-failure
 
 [Install]

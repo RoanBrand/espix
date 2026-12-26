@@ -9,7 +9,8 @@
  *
  * A unit's process is a program, or a command of the kernel's run as a DAEMON
  * (espix_proc_spawn_fn()). It has no terminal: its output goes to the klog, under
- * the unit's name.
+ * the unit's name. One that is Type=notify says when it is up, on a socket of the
+ * kernel's: that runs on the unit's own task, and leaves init a note to read.
  */
 
 #include <errno.h>
@@ -38,6 +39,7 @@
 #include "espix_shell.h"
 #include "espix_svc.h"
 #include "espix_svc_priv.h"
+#include "espix_syscall.h"
 #include "espix_task.h"
 
 #define TAG "init"
@@ -46,9 +48,12 @@
 #define SVC_STACK     8192      /* it copies an image's argv and environment */
 #define COMMAND_STACK 8192      /* a kernel command's that does not say */
 #define SVC_WAITERS   8
+#define NOTES_MAX     64
 #define KILLED_US     1000000LL /* what SIGKILL is given to work */
 #define SVC_UNMET     "condition"       /* the result of a start that was skipped, which is no failure */
 #define ONLINE        "network-online.target"
+#define RUN           "/run/"
+#define NOTIFY_SOCKET RUN "systemd/notify"
 #define ONLINE_US     30000000LL        /* since boot: a unit after it then starts without a network */
 
 typedef enum { JOB_NONE, JOB_START, JOB_STOP, JOB_RESTART } job_t;
@@ -74,7 +79,7 @@ typedef struct unit {
     int64_t           since_us;
     int64_t           started_us;       /* its last start, and its last end */
     int64_t           ended_us;
-    int64_t           at_us;            /* STOPPING: SIGKILL; RESTARTING: the start; a timer: its next */
+    int64_t           at_us;            /* STARTING, STOPPING: SIGKILL; RESTARTING: the start; a timer: its next */
 
     espix_pid_t       pid;
     espix_pid_t       control;          /* ExecStop='s */
@@ -90,6 +95,7 @@ typedef struct unit {
 
     espix_session_t  *session;
     line_t            out;              /* what one of the kernel's commands prints */
+    char             *says;             /* its STATUS=, or NULL */
 } unit_t;
 
 static unit_t           *s_units;       /* in order of name */
@@ -235,18 +241,15 @@ static uint16_t dynamic_uid(const unit_t *u)
     }
 }
 
-/* StateDirectory=: a place of the unit's own in /var/lib, which $STATE_DIRECTORY names. */
-static esp_err_t state_ready(const unit_t *u, espix_session_t *s)
+/* StateDirectory= and RuntimeDirectory=: places of the unit's own under `root`, which `var` names to it. */
+static esp_err_t dirs_ready(const unit_t *u, espix_session_t *s, const char *names, const char *root, const char *var)
 {
-    char        all[ESPIX_PATH_MAX] = "", path[ESPIX_PATH_MAX] = "/var/lib/";
-    const size_t root = strlen(path);
-    const char *names = u->conf.state;
+    char         all[ESPIX_PATH_MAX] = "", path[ESPIX_PATH_MAX];
+    const size_t at = strlcpy(path, root, sizeof(path));
 
-    (void)mkdir("/var", 0755);
-    (void)mkdir("/var/lib", 0755);
-    while (unit_word(&names, path + root, sizeof(path) - root)) {
+    while (names != NULL && unit_word(&names, path + at, sizeof(path) - at)) {
         struct stat st;
-        if (strchr(path + root, '/') != NULL || path[root] == '.' ||
+        if (strchr(path + at, '/') != NULL || path[at] == '.' ||
             (mkdir(path, 0755) != 0 && errno != EEXIST) || stat(path, &st) != 0 ||
             ((st.st_uid != s->uid || st.st_gid != s->gid) && espix_fs_chown(path, s->uid, s->gid) != ESP_OK)) {
             espix_klog(ESPIX_KLOG_ERROR, TAG, "%s: cannot make %s", u->name, path);
@@ -255,8 +258,22 @@ static esp_err_t state_ready(const unit_t *u, espix_session_t *s)
         strlcat(all, (all[0] != '\0') ? ":" : "", sizeof(all));
         strlcat(all, path, sizeof(all));
     }
-    (void)espix_env_set(s, "STATE_DIRECTORY", all, true);
+    if (all[0] != '\0') {
+        (void)espix_env_set(s, var, all, true);
+    }
     return ESP_OK;
+}
+
+/* What was in RuntimeDirectory= goes with the service. */
+static void runtime_gone(const unit_t *u)
+{
+    const char *names = u->conf.runtime;
+    char        path[ESPIX_PATH_MAX] = RUN;
+    while (names != NULL && unit_word(&names, path + strlen(RUN), sizeof(path) - strlen(RUN))) {
+        if (strchr(path + strlen(RUN), '/') == NULL && path[strlen(RUN)] != '.') {
+            espix_fs_remove_tree(path);
+        }
+    }
 }
 
 /* Who the unit runs as, where, and with which environment: read at each start. */
@@ -309,7 +326,13 @@ static esp_err_t session_ready(unit_t *u)
         (void)espix_env_set(s, line, eq + 1, true);
         e += len + (e[len] == '\n');
     }
-    return (c->state != NULL) ? state_ready(u, s) : ESP_OK;
+    if (c->notify) {
+        (void)espix_env_set(s, "NOTIFY_SOCKET", NOTIFY_SOCKET, true);
+    }
+    (void)mkdir("/var", 0755);
+    (void)mkdir("/var/lib", 0755);
+    const esp_err_t err = dirs_ready(u, s, c->state, "/var/lib/", "STATE_DIRECTORY");
+    return (err == ESP_OK) ? dirs_ready(u, s, c->runtime, RUN, "RUNTIME_DIRECTORY") : err;
 }
 
 static esp_err_t run(unit_t *u, const char *line, espix_pid_t *pid)
@@ -397,7 +420,12 @@ static bool limited(unit_t *u, int64_t now)
     return u->conf.limit_burst != 0 && u->limit_n++ >= u->conf.limit_burst;
 }
 
-/* Run the command it is at. A service is up with its last one; a oneshot once that has ended. */
+static bool at_last(const unit_t *u)
+{
+    return command_at(&u->conf, u->line + 1) == NULL;
+}
+
+/* Run the command it is at. A service is up with its last one, or when that says so; a oneshot once that has ended. */
 static void run_line(unit_t *u)
 {
     const char *line = command_at(&u->conf, u->line);
@@ -409,8 +437,7 @@ static void run_line(unit_t *u)
         ended(u, "resources");
         return;
     }
-    const bool last = command_at(&u->conf, u->line + 1) == NULL;
-    set_state(u, (last && !u->conf.oneshot) ? ESPIX_SVC_ACTIVE : ESPIX_SVC_STARTING);
+    set_state(u, (at_last(u) && !u->conf.oneshot && !u->conf.notify) ? ESPIX_SVC_ACTIVE : ESPIX_SVC_STARTING);
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s: started, pid %d", u->name, (int)u->pid);
 }
 
@@ -439,6 +466,9 @@ static void start(unit_t *u)
         return;
     }
     u->started_us = now;
+    u->at_us      = (u->conf.start_us != 0) ? now + u->conf.start_us : INT64_MAX;
+    free(u->says);
+    u->says = NULL;
     if (command_at(&u->conf, 0) == NULL || session_ready(u) != ESP_OK) {
         if (command_at(&u->conf, 0) == NULL) {
             espix_klog(ESPIX_KLOG_ERROR, TAG, "%s: no ExecStart=", u->name);
@@ -468,11 +498,12 @@ static void ended(unit_t *u, const char *result)
     if (u->session != NULL) {
         (void)espix_proc_hangup(u->session);
     }
+    runtime_gone(u);
 
     const bool again = !stop && !s_leaving && u->tries != UINT32_MAX && u->job == JOB_NONE &&
                        (c->restart == RESTART_ALWAYS || (c->restart == RESTART_ON_SUCCESS && ok) ||
                         (c->restart == RESTART_ON_FAILURE && !ok) ||
-                        (c->restart == RESTART_ON_ABNORMAL && strcmp(result, "signal") == 0));
+                        (c->restart == RESTART_ON_ABNORMAL && (strcmp(result, "signal") == 0 || strcmp(result, "timeout") == 0)));
     if (!again) {
         set_state(u, ok ? ESPIX_SVC_INACTIVE : ESPIX_SVC_FAILED);
         if (u->job == JOB_STOP || u->job == JOB_RESTART) {
@@ -525,11 +556,12 @@ static void stop(unit_t *u)
     }
 }
 
-/* It has not stopped in its time. */
-static void stop_late(unit_t *u, int64_t now)
+/* It has not started or stopped in its time. */
+static void too_late(unit_t *u, int64_t now)
 {
     if (!u->killed) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "%s: did not stop in time, killing it", u->name);
+        espix_klog(ESPIX_KLOG_WARN, TAG, "%s: did not %s in time, killing it", u->name,
+                   (u->state == ESPIX_SVC_STARTING) ? "start" : "stop");
         u->killed = true;
         u->at_us  = now + KILLED_US;
         if (u->control != ESPIX_PID_NONE) {
@@ -570,11 +602,13 @@ static void child_ended(unit_t *u, espix_pid_t pid, int st)
         espix_klog(ESPIX_KLOG_INFO, TAG, "%s: pid %d exited (%d)", u->name, (int)pid, code);
 
         if (u->state != ESPIX_SVC_STOPPING) {
-            if (ok && u->state == ESPIX_SVC_STARTING && command_at(&u->conf, u->line + 1) != NULL) {
+            const bool starting = u->state == ESPIX_SVC_STARTING;
+            if (ok && starting && !u->killed && !at_last(u)) {
                 u->line++;
                 run_line(u);
             } else {
-                ended(u, ok ? "success" : WIFSIGNALED(st) ? "signal" : "exit-code");
+                ended(u, u->killed ? "timeout" : (ok && starting && u->conf.notify) ? "protocol" : ok ? "success"
+                         : WIFSIGNALED(st) ? "signal" : "exit-code");
             }
             return;
         }
@@ -735,12 +769,13 @@ static int64_t step(unit_t *u, int64_t now)
         stop(u);
     }
 
-    if (u->state == ESPIX_SVC_STOPPING || u->state == ESPIX_SVC_RESTARTING) {
-        if (now < u->at_us) {
-            return u->at_us;
+    if (u->state == ESPIX_SVC_STARTING || u->state == ESPIX_SVC_STOPPING) {
+        if (now >= u->at_us) {
+            too_late(u, now);
         }
-        if (u->state == ESPIX_SVC_STOPPING) {
-            stop_late(u, now);
+        return u->at_us;
+    } else if (u->state == ESPIX_SVC_RESTARTING) {
+        if (now < u->at_us) {
             return u->at_us;
         }
         if (u->job == JOB_NONE) {
@@ -777,6 +812,90 @@ static void break_cycle(void)
         } else {
             stop(first);
         }
+    }
+}
+
+static void init_wake(void)
+{
+    if (s_init != NULL) {
+        (void)xTaskNotifyGiveIndexed(s_init, ESPIX_NOTIFY_SIG_IDX);
+    }
+}
+
+/* ---------------------------------------------------------- what a unit says --- */
+
+typedef struct note {
+    struct note           *next;
+    espix_pid_t            pid;
+    const espix_session_t *session;     /* only to compare */
+    char                   text[];
+} note_t;
+
+static note_t      *s_notes, **s_notes_end = &s_notes;
+static int          s_notes_n;
+static portMUX_TYPE s_notes_lock = portMUX_INITIALIZER_UNLOCKED;
+
+/* sd_notify(), on the task that calls it. Without init's lock, which it may hold while it waits for that task to end. */
+static void notified(char *text, size_t len, const struct espix_ucred *who)
+{
+    note_t *const n = svc_calloc(sizeof(*n) + len + 1);
+    if (n == NULL) {
+        return;
+    }
+    n->pid     = who->pid;
+    n->session = espix_shell_current();
+    memcpy(n->text, text, len);
+
+    portENTER_CRITICAL(&s_notes_lock);
+    const bool room = s_notes_n < NOTES_MAX;
+    if (room) {
+        s_notes_n++;
+        *s_notes_end = n;
+        s_notes_end  = &n->next;
+    }
+    portEXIT_CRITICAL(&s_notes_lock);
+    if (!room) {
+        free(n);
+    }
+    init_wake();
+}
+
+/* A line for each thing said. */
+static void read_note(note_t *n)
+{
+    char   *text = n->text;
+    unit_t *u    = s_units;
+    while (u != NULL && (!u->conf.notify || u->pid == ESPIX_PID_NONE ||
+                         (u->pid != n->pid && !(u->conf.notify_all && u->session == n->session)))) {
+        u = u->next;
+    }
+    for (char *line; u != NULL && (line = strsep(&text, "\n")) != NULL; ) {
+        if (strcmp(line, "READY=1") == 0 && u->state == ESPIX_SVC_STARTING && at_last(u) && !u->killed) {
+            espix_klog(ESPIX_KLOG_INFO, TAG, "%s: is up", u->name);
+            set_state(u, ESPIX_SVC_ACTIVE);
+        } else if (strncmp(line, "STATUS=", 7) == 0) {
+            char *const says = svc_calloc(strlen(line + 7) + 1);
+            if (says != NULL) {
+                free(u->says);
+                u->says = strcpy(says, line + 7);
+            }
+        }
+    }
+}
+
+static void read_notes(void)
+{
+    portENTER_CRITICAL(&s_notes_lock);
+    note_t *n = s_notes;
+    s_notes     = NULL;
+    s_notes_end = &s_notes;
+    s_notes_n   = 0;
+    portEXIT_CRITICAL(&s_notes_lock);
+    while (n != NULL) {
+        note_t *const next = n->next;
+        read_note(n);
+        free(n);
+        n = next;
     }
 }
 
@@ -844,6 +963,7 @@ static int init_main(void *arg)
 
     for (;;) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
+        read_notes();           /* what one said before it ended */
         reap();
         int64_t wake, now;
         bool    any = s_moved;
@@ -870,13 +990,6 @@ static int init_main(void *arg)
         (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE, ticks);
     }
     return 0;
-}
-
-static void init_wake(void)
-{
-    if (s_init != NULL) {
-        (void)xTaskNotifyGiveIndexed(s_init, ESPIX_NOTIFY_SIG_IDX);
-    }
 }
 
 static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -945,6 +1058,7 @@ static void units_load(void)
         }
         *at = u->next;
         unit_conf_free(&u->conf);
+        free(u->says);
         if (u->session != NULL) {
             espix_env_free(u->session);
             free(u->session);
@@ -1030,6 +1144,7 @@ esp_err_t espix_svc_init(void)
         start_enabled();
     }
     (void)espix_shutdown_add(ESPIX_SHUTDOWN_SERVICES, leave, "services");
+    (void)espix_proc_serve_unix(NOTIFY_SOCKET, notified);
     (void)esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, on_ip_event, NULL);
 
     const espix_proc_fn_opts_t opts = {
@@ -1051,6 +1166,7 @@ static void info_fill(const unit_t *u, espix_svc_info_t *out)
     strlcpy(out->description, (u->conf.description != NULL) ? u->conf.description : u->name,
             sizeof(out->description));
     strlcpy(out->waiting, u->waiting, sizeof(out->waiting));
+    strlcpy(out->says, (u->says != NULL) ? u->says : "", sizeof(out->says));
     out->found    = u->found;
     out->timer    = u->conf.timer;
     out->etc      = u->conf.etc;

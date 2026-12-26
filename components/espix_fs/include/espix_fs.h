@@ -110,6 +110,9 @@ void espix_fs_stat_mem(uint64_t *total, uint64_t *avail);
 /* An open file there that has no name, or -1 with errno: memfd_create(). */
 int espix_fs_memfile(void);
 
+/* rm -r, as far as it goes; no link is followed. */
+void espix_fs_remove_tree(const char *path);
+
 bool espix_fs_is_mounted(void);
 
 /* One more for every change the VFS makes to a name or a file's contents: a poller that sees

@@ -23,7 +23,9 @@ in `/etc/systemd/system`, where a rootfs image has it:
     sudo systemctl enable --now mosquitto
 
 The service runs as a user of its own, with nothing to set up, and may write only
-in `/var/lib/mosquitto`: that is the place for `persistence_location`.
+in `/var/lib/mosquitto`: that is the place for `persistence_location`. Programs on
+the board can reach it without the network, by a Unix socket in the folder it has
+in `/run`, which `listener 0 /run/mosquitto/mqtt.sock` opens.
 
 Copying the binary by hand has one trap: sftp lands it mode 0644, so after
 `sudo mv /tmp/mosquitto /bin/mosquitto` it needs `sudo chmod 755`, or the
@@ -56,8 +58,8 @@ fix for cJSON's layout. Everything else (sockets, `poll`, name lookup,
 
 ## What is off
 
-No TLS, no websockets, no unix sockets, no epoll/kqueue, no http_api listener,
+No TLS, no websockets, no epoll/kqueue, no http_api listener,
 no plugins loaded from disk (elf_loader has a `dlopen`, but a plugin's calls
-back into the broker would not resolve), no systemd/DLT/libwrap. The built-in password-file
+back into the broker would not resolve), no DLT/libwrap. The built-in password-file
 and acl-file security checks are compiled in and do work. See the feature list
 in `sources.cmake`.

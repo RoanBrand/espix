@@ -168,7 +168,7 @@ static bool log_visit(void *arg, const espix_klog_entry_t *e)
     log_ctx_t *const c  = arg;
     const size_t tag  = strlen(c->tag);
     const size_t name = strlen(c->name);
-    if ((strncmp(e->text, c->tag, tag) == 0 && e->text[tag] == ':') ||
+    if ((strncmp(e->text, c->tag, tag) == 0 && (e->text[tag] == ':' || e->text[tag] == '[')) ||
         (strncmp(e->text, "init: ", 6) == 0 && strncmp(e->text + 6, c->name, name) == 0 && e->text[6 + name] == ':')) {
         c->seq[c->n++ % LOG_LINES] = e->seq;
     }
@@ -234,6 +234,9 @@ static int status(espix_session_t *s, const char *name)
     } else if (u.ran) {
         espix_printf(s, "    Process: %s=%d\n", WIFSIGNALED(u.status) ? "killed, signal" : "exited, status",
                      WIFSIGNALED(u.status) ? WTERMSIG(u.status) : WEXITSTATUS(u.status));
+    }
+    if (u.says[0] != '\0') {
+        espix_printf(s, "     Status: \"%s\"\n", u.says);
     }
     if (u.restarts > 0) {
         espix_printf(s, "   Restarts: %u\n", (unsigned)u.restarts);

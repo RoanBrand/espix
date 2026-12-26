@@ -64,73 +64,55 @@ bool espix_fs_is_mounted(void)
     return s_mounted;
 }
 
+/* The first name in a directory, added to its path. False when there is none, or it cannot be read. */
+static bool first_in(char path[ESPIX_PATH_MAX])
+{
+    DIR *const d = opendir(path);
+    const struct dirent *e = NULL;
+    while (d != NULL && (e = readdir(d)) != NULL && (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)) {
+    }
+    const size_t len = strlen(path);
+    const bool   ok  = e != NULL && snprintf(path + len, ESPIX_PATH_MAX - len, "/%s", e->d_name) < (int)(ESPIX_PATH_MAX - len);
+    if (d != NULL) {
+        closedir(d);
+    }
+    return ok;
+}
+
+void espix_fs_remove_tree(const char *path)
+{
+    char at[ESPIX_PATH_MAX];
+    strlcpy(at, path, sizeof(at));
+    const size_t top = strlen(at);
+    for (;;) {
+        if (unlink(at) != 0 && rmdir(at) != 0) {
+            if (!first_in(at)) {
+                return;
+            }
+        } else if (strlen(at) == top) {
+            return;
+        } else {
+            *strrchr(at, '/') = '\0';
+        }
+    }
+}
+
 /*
  * /tmp has to survive as a place, not as contents. A failed OTA leaves its
  * image there -- 3.6 MB on a 12 MB filesystem -- and nothing in it is meant to
  * outlive a boot, so it is emptied here, right after the mount and before
  * anything can use it.
  */
-static void remove_tree(const char *path)
-{
-    DIR *d = opendir(path);
-    if (d == NULL) {
-        unlink(path);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
-            continue;
-        }
-        char child[320];
-        snprintf(child, sizeof(child), "%s/%s", path, de->d_name);
-        struct stat st;
-        if (espix_fs_lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
-            remove_tree(child);
-        } else {
-            unlink(child);
-        }
-    }
-    closedir(d);
-    rmdir(path);
-}
-
-/* In batches of 32 names, until a batch removes nothing. */
 static void clear_tmp(void)
 {
-    char names[32][64];
-
-    for (;;) {
-        size_t n = 0;
-        DIR *d = opendir("/tmp");
-        if (d == NULL) {
-            return;
+    char        at[ESPIX_PATH_MAX] = "/tmp";
+    struct stat st;
+    while (first_in(at)) {
+        espix_fs_remove_tree(at);
+        if (espix_fs_lstat(at, &st) == 0) {
+            return;             /* it will not go */
         }
-        struct dirent *de;
-        while ((de = readdir(d)) != NULL && n < 32) {
-            if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) {
-                continue;
-            }
-            strlcpy(names[n], de->d_name, sizeof(names[n]));
-            n++;
-        }
-        closedir(d);
-
-        size_t removed = 0;
-        for (size_t i = 0; i < n; i++) {
-            char child[320];
-            snprintf(child, sizeof(child), "/tmp/%s", names[i]);
-            struct stat st;
-            if (espix_fs_lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
-                remove_tree(child);
-            } else {
-                unlink(child);
-            }
-            removed += (espix_fs_lstat(child, &st) != 0);
-        }
-        if (n < 32 || removed == 0) {
-            return;
-        }
+        strcpy(at, "/tmp");
     }
 }
 

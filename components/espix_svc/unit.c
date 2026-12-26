@@ -260,8 +260,8 @@ static bool parse_bool(const char *v)
 
 /* ------------------------------------------------------------- the format --- */
 
-typedef enum { K_TEXT, K_NAMES, K_COMMANDS, K_ENV, K_SPAN, K_BOOL, K_COUNT, K_TYPE, K_RESTART, K_SUCCESS,
-               K_IGNORED } key_kind_t;
+typedef enum { K_TEXT, K_NAMES, K_COMMANDS, K_ENV, K_SPAN, K_BOOL, K_COUNT, K_TYPE, K_ACCESS, K_RESTART,
+               K_SUCCESS, K_IGNORED } key_kind_t;
 
 #define OFF(m) offsetof(unit_conf_t, m)
 
@@ -288,11 +288,14 @@ static const struct {
     { "Service", "RestartSec",            K_SPAN,     OFF(restart_us) },
     { "Service", "RestartMaxDelaySec",    K_SPAN,     OFF(restart_max_us) },
     { "Service", "SuccessExitStatus",     K_SUCCESS,  0 },
+    { "Service", "NotifyAccess",          K_ACCESS,   0 },
+    { "Service", "TimeoutStartSec",       K_SPAN,     OFF(start_us) },
     { "Service", "TimeoutStopSec",        K_SPAN,     OFF(stop_us) },
     { "Service", "User",                  K_TEXT,     OFF(user) },
     { "Service", "Group",                 K_TEXT,     OFF(group) },
     { "Service", "DynamicUser",           K_BOOL,     OFF(dynamic) },
     { "Service", "StateDirectory",        K_NAMES,    OFF(state) },
+    { "Service", "RuntimeDirectory",      K_NAMES,    OFF(runtime) },
     { "Service", "WorkingDirectory",      K_TEXT,     OFF(dir) },
     { "Service", "Environment",           K_ENV,      OFF(env) },
     { "Timer",   "OnBootSec",             K_SPAN,     OFF(on_boot_us) },
@@ -349,7 +352,11 @@ static bool set_key(unit_conf_t *c, key_kind_t kind, size_t off, const char *v)
         return true;
     case K_TYPE:
         c->oneshot = strcmp(v, "oneshot") == 0;
-        return c->oneshot || strcmp(v, "simple") == 0 || strcmp(v, "exec") == 0;
+        c->notify  = strcmp(v, "notify") == 0;
+        return c->oneshot || c->notify || strcmp(v, "simple") == 0 || strcmp(v, "exec") == 0;
+    case K_ACCESS:
+        c->notify_all = strcmp(v, "all") == 0;
+        return c->notify_all || strcmp(v, "main") == 0;
     case K_RESTART: {
         static const char *const names[] = {
             [RESTART_NO] = "no", [RESTART_ON_SUCCESS] = "on-success", [RESTART_ON_FAILURE] = "on-failure",
@@ -441,7 +448,7 @@ static void parse(const char *name, char *text, unit_conf_t *c)
 void unit_conf_free(unit_conf_t *c)
 {
     char *const strings[] = { c->description, c->after, c->before, c->requires, c->wants, c->paths, c->exec_pre,
-                              c->exec_start, c->exec_stop, c->user, c->group, c->dir, c->state, c->env,
+                              c->exec_start, c->exec_stop, c->user, c->group, c->dir, c->state, c->runtime, c->env,
                               c->timer_unit };
     for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); i++) {
         free(strings[i]);
@@ -455,12 +462,16 @@ static void conf_parse(const char *name, char *text, unit_conf_t *c)
     c->success[0]     = 1;                      /* 0 */
     c->restart_us     = -1;
     c->restart_max_us = -1;
+    c->start_us       = -1;
     c->stop_us        = 5 * S;
     c->limit_us       = 10 * S;
     c->limit_burst    = 5;
     c->timer          = strstr(name, ".timer") != NULL;
     parse(name, text, c);
 
+    if (c->start_us < 0) {
+        c->start_us = c->oneshot ? 0 : 90 * S;
+    }
     /* Left to itself the delay grows from a second to a minute; one that is given stays, as systemd's does. */
     if (c->restart_max_us < c->restart_us) {
         c->restart_max_us = c->restart_us;

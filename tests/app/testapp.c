@@ -3414,6 +3414,36 @@ static bool send_to(const char *path, const char *text)
     return ok;
 }
 
+/* A Type=notify service: up after a while, or as `child` says so, or never. */
+static int cmd_notify(const char *self, const char *how)
+{
+    const char *const to = getenv("NOTIFY_SOCKET");
+    if (to == NULL) {
+        printf("no NOTIFY_SOCKET\n");
+        return 1;
+    }
+    if (strcmp(how, "now") == 0) {
+        return !send_to(to, "READY=1");
+    }
+    (void)send_to(to, "STATUS=warming up");
+    sleep(1);
+    if (strcmp(how, "child") == 0) {
+        char *av[] = { (char *)self, "notify", "now", NULL };
+        extern char **environ;
+        pid_t pid;
+        int   st;
+        if (posix_spawn(&pid, self, NULL, NULL, av, environ) == 0) {
+            waitpid(pid, &st, 0);
+        }
+    } else if (strcmp(how, "never") != 0) {
+        (void)send_to(to, "READY=1\nSTATUS=serving");
+    }
+    if (strcmp(how, "exit") != 0) {
+        sleep(60);
+    }
+    return 0;
+}
+
 /* What /dev/log makes of what is sent to it. */
 static int cmd_devlog(void)
 {
@@ -3482,6 +3512,7 @@ static void usage(void)
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
            "  devlog              lines of all kinds to /dev/log\n"
+           "  notify <how>        a Type=notify service: up in a second (up, exit), by a child, or never\n"
            "  shared              the main thread beside two that only compute\n"
            "  mainexit            the main thread leaves; another prints after it\n"
            "  names <dir> [n] [seed]  n random changes to a few names, stat() checked after each\n"
@@ -3563,6 +3594,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "devlog") == 0) {
         return cmd_devlog();
+    }
+    if (strcmp(cmd, "notify") == 0 && argc > 2) {
+        return cmd_notify(argv[0], argv[2]);
     }
     if (strcmp(cmd, "shm") == 0) {
         return cmd_shm(argv[0]);

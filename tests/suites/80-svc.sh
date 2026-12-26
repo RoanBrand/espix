@@ -79,11 +79,16 @@ service t-who   "Type=oneshot" "User=$ESPIX_USER" "WorkingDirectory=/etc" 'Envir
     "ExecStart=/bin/id" "ExecStart=/bin/pwd" "ExecStart=$APP env get T_ONE" \
     "ExecStart=$APP env get T_TWO" "ExecStart=$APP env get HOME"
 service t-nouser "Type=oneshot" "User=nobodyhere" "ExecStart=/bin/true"
-service t-dyn   "Type=oneshot" "DynamicUser=yes" "StateDirectory=t-dyn" "ExecStart=$APP id" "ExecStart=/bin/env" \
+service t-dyn   "Type=oneshot" "DynamicUser=yes" "StateDirectory=t-dyn" "RuntimeDirectory=t-dyn" "ExecStart=$APP id" "ExecStart=/bin/env" \
     "ExecStart=/bin/touch /var/lib/t-dyn/mine" "ExecStart=/bin/ls -l /var/lib/t-dyn" "ExecStart=$APP may /etc/passwd"
 service t-both  "Type=oneshot" "ExecStart=$APP both"
 service t-family "Type=oneshot" "ExecStart=$APP orphan 60 keep"
 service t-odd   "Type=oneshot" "ExecStart=/bin/true" "ProtectSystem=strict"
+service t-up    "Type=notify" "ExecStart=$APP notify up"
+unit t-later.service "[Unit]" "After=t-up.service" "Wants=t-up.service" "" "[Service]" "Type=oneshot" "ExecStart=/bin/echo later"
+service t-child "Type=notify" "NotifyAccess=all" "ExecStart=$APP notify child"
+service t-other "Type=notify" "TimeoutStartSec=3" "ExecStart=$APP notify child"
+service t-mute  "Type=notify" "ExecStart=$APP exit 0"
 service t-nofile "ExecStart=/bin/nosuchprogram" "Restart=always"
 service t-tick  "Type=oneshot" "ExecStart=/bin/echo tick"
 unit t-tick.timer "[Timer]" "OnBootSec=1s" "OnUnitActiveSec=2s" "" "[Install]" "WantedBy=timers.target"
@@ -228,6 +233,23 @@ assert_contains "and nobody's rights to others' files" "f=0 r=0 w=13 x=13 now=13
 assert_contains "StateDirectory= is named to it" "STATE_DIRECTORY=/var/lib/t-dyn" "$dyn"
 assert_contains "and is its own to write" " $uid $uid 0 " "$(printf '%s\n' "$dyn" | grep mine | tr -s ' ')"
 dev_run "sudo rm -r /var/lib/t-dyn" >/dev/null 2>&1
+assert_contains "RuntimeDirectory= is one in /run" "RUNTIME_DIRECTORY=/run/t-dyn" "$dyn"
+assert_not_contains "which goes with the service" "t-dyn" "$(dev_run 'ls /run')"
+
+# --- a service that says when it is up -------------------------------------------------------
+
+assert_eq "what comes after a Type=notify service starts" 0 "$(rc_of 'sudo systemctl start t-later')"
+log=$(dev_run dmesg | tr -d '\r' | grep -n 't-up.service: is up\|t-later.service: started' | tail -2)
+assert_contains "once that says READY=1" "t-up.service: is up" "$(printf '%s\n' "$log" | head -1)"
+assert_contains "and no sooner" "t-later.service: started" "$(printf '%s\n' "$log" | tail -1)"
+assert_contains "its STATUS= is shown" 'Status: "serving"' "$(dev_run 'systemctl status t-up')"
+assert_eq "it stops" 0 "$(rc_of 'sudo systemctl stop t-up')"
+assert_eq "a child may say it with NotifyAccess=all" 0 "$(rc_of 'sudo systemctl start t-child')"
+dev_run "sudo systemctl stop t-child" >/dev/null 2>&1
+assert_eq "and not without: it is given up on" 1 "$(rc_of 'sudo systemctl start t-other')"
+assert_contains "after TimeoutStartSec=" "failed (timeout)" "$(dev_run 'systemctl status t-other')"
+assert_eq "one that ends without a word has failed" 1 "$(rc_of 'sudo systemctl start t-mute')"
+assert_contains "though its status is 0" "failed (protocol)" "$(dev_run 'systemctl status t-mute')"
 
 # /dev/log, which every libc's syslog() sends to.
 dev_run "$APP devlog" >/dev/null 2>&1

@@ -279,7 +279,7 @@ picolibc stays the kernel's libc.
   coreutils, procps and bash.
 - **More of systemd's keys** ([SERVICES.md](SERVICES.md)): a filesystem view
   (`ProtectSystem=`, `ReadWritePaths=`, over Landlock), `OnCalendar=`,
-  `ExecReload=`, and `Type=notify` once there are Unix sockets.
+  `ExecReload=`, and a watchdog (`WatchdogSec=`).
 - **A terminfo database, then ncurses as a system library** (`-lncurses`), so
   htop stops building its own.
 - **A password prompt**, then `sudo` re-asking and `su`.

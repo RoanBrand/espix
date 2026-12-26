@@ -20,7 +20,7 @@
 
 typedef enum {
     ESPIX_SVC_INACTIVE = 0,
-    ESPIX_SVC_STARTING,         /* a oneshot, or what comes before a service, runs */
+    ESPIX_SVC_STARTING,         /* a oneshot or what comes before a service runs, or one has yet to say it is up */
     ESPIX_SVC_ACTIVE,           /* its process runs; a timer waits */
     ESPIX_SVC_EXITED,           /* active without a process: RemainAfterExit= */
     ESPIX_SVC_STOPPING,
@@ -39,6 +39,7 @@ typedef struct {
     espix_svc_state_t state;
     bool              queued;           /* is to start, once what it waits for has */
     char              waiting[ESPIX_SVC_NAME_MAX];
+    char              says[80];         /* what it last said of itself: sd_notify()'s STATUS= */
     const char       *result;           /* "success", "condition", or why it failed, in systemd's words */
     int64_t           since_us;         /* when it came into this state; 0 for never */
     espix_pid_t       pid;              /* its process, or ESPIX_PID_NONE */
