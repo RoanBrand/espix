@@ -28,11 +28,35 @@ struct msghdr {
     void         *msg_name;
     socklen_t     msg_namelen;
     struct iovec *msg_iov;
-    size_t        msg_iovlen;
+    int           msg_iovlen;
     void         *msg_control;
-    size_t        msg_controllen;
+    socklen_t     msg_controllen;
     int           msg_flags;
 };
+
+/* A control record; its data follows. */
+struct cmsghdr {
+    socklen_t cmsg_len;
+    int       cmsg_level;
+    int       cmsg_type;
+};
+
+#define CMSG_ALIGN(len) (((len) + sizeof(long) - 1) & ~(sizeof(long) - 1))
+#define CMSG_LEN(len)   (CMSG_ALIGN(sizeof(struct cmsghdr)) + (len))
+#define CMSG_SPACE(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(len))
+#define CMSG_DATA(c)    ((unsigned char *)((struct cmsghdr *)(c) + 1))
+#define CMSG_FIRSTHDR(m) \
+    ((size_t)(m)->msg_controllen >= sizeof(struct cmsghdr) ? (struct cmsghdr *)(m)->msg_control : (struct cmsghdr *)0)
+/* The next one, if all of its header is there. */
+#define CMSG_NXTHDR(m, c)                                                                        \
+    ((c)->cmsg_len < sizeof(struct cmsghdr) ||                                                   \
+     (size_t)((char *)(m)->msg_control + (m)->msg_controllen - (char *)(c)) <                    \
+         CMSG_ALIGN((c)->cmsg_len) + sizeof(struct cmsghdr)                                      \
+         ? (struct cmsghdr *)0 : (struct cmsghdr *)((char *)(c) + CMSG_ALIGN((c)->cmsg_len)))
+
+/* What a Unix socket's records hold: descriptors, and who sent them. */
+#define SCM_RIGHTS      1
+#define SCM_CREDENTIALS 2
 
 struct linger {
     int l_onoff;
@@ -66,13 +90,16 @@ struct ucred {
 #define SOCK_CLOEXEC   0x80000  /* O_CLOEXEC */
 
 #define SOL_SOCKET       1
+#define SO_DEBUG         1
 #define SO_REUSEADDR     2
 #define SO_TYPE          3
 #define SO_ERROR         4
+#define SO_DONTROUTE     5
 #define SO_BROADCAST     6
 #define SO_SNDBUF        7
 #define SO_RCVBUF        8
 #define SO_KEEPALIVE     9
+#define SO_OOBINLINE     10
 #define SO_NO_CHECK      11
 #define SO_LINGER        13
 #define SO_REUSEPORT     15
@@ -87,14 +114,17 @@ struct ucred {
 #define SO_RCVTIMEO      66     /* with a 64-bit time_t */
 #define SO_SNDTIMEO      67
 
-#define MSG_OOB      0x0001
-#define MSG_PEEK     0x0002
-#define MSG_CTRUNC   0x0008
-#define MSG_TRUNC    0x0020
-#define MSG_DONTWAIT 0x0040
-#define MSG_WAITALL  0x0100
-#define MSG_NOSIGNAL 0x4000
-#define MSG_MORE     0x8000
+#define MSG_OOB          0x0001
+#define MSG_PEEK         0x0002
+#define MSG_DONTROUTE    0x0004
+#define MSG_CTRUNC       0x0008
+#define MSG_TRUNC        0x0020
+#define MSG_DONTWAIT     0x0040
+#define MSG_EOR          0x0080
+#define MSG_WAITALL      0x0100
+#define MSG_NOSIGNAL     0x4000
+#define MSG_MORE         0x8000
+#define MSG_CMSG_CLOEXEC 0x40000000
 
 #define SHUT_RD   0
 #define SHUT_WR   1
@@ -120,6 +150,7 @@ ssize_t recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *from
 ssize_t sendmsg(int fd, const struct msghdr *msg, int flags);
 ssize_t recvmsg(int fd, struct msghdr *msg, int flags);
 int     shutdown(int fd, int how);
+int     sockatmark(int fd);
 
 #ifdef __cplusplus
 }

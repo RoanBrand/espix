@@ -127,6 +127,8 @@ int um_fd_release(espix_um_fd_t *e)
         free(e->dir_path);
     } else if (e->kind == ESPIX_UM_FD_SOCK) {
         r = um_sock_close(e->sock);
+    } else if (e->kind == ESPIX_UM_FD_STD && e->tty != NULL) {
+        espix_tty_put(e->tty);
     }
     *e = (espix_um_fd_t){ 0 };
     return r;
@@ -241,8 +243,46 @@ static int32_t fd_dup(const espix_um_fd_t *e, espix_um_fd_t *d)
         __atomic_add_fetch(e->refs, 1, __ATOMIC_RELAXED);
     } else if (e->kind == ESPIX_UM_FD_DIR) {
         return -EINVAL;
+    } else if (e->tty != NULL) {
+        (void)espix_tty_get(e->tty);
     }
     return 0;
+}
+
+int32_t um_fd_share(um_call_t *c, uint32_t fd, espix_um_fd_t *out)
+{
+    char path[ESPIX_PATH_MAX] = "";
+    int32_t r = -EBADF;
+    xSemaphoreTake(c->p->lock, portMAX_DELAY);
+    const espix_um_fd_t *const e = um_fd_get(c->p, fd);
+    if (e != NULL && e->kind == ESPIX_UM_FD_DIR) {
+        strlcpy(path, e->dir_path, sizeof(path));
+    } else if (e != NULL && e->kind == ESPIX_UM_FD_STD) {
+        /* A stream is this process's alone; what can be another's is the terminal behind it. */
+        espix_tty_t *const tty = um_fd_tty(c->t->slot, e);
+        r = (tty != NULL) ? 0 : -EINVAL;
+        if (r == 0) {
+            *out = (espix_um_fd_t){ .kind = ESPIX_UM_FD_STD, .std = ESPIX_UM_TTY, .tty = espix_tty_get(tty) };
+        }
+    } else if (e != NULL) {
+        r = fd_dup(e, out);
+        if (e->kind == ESPIX_UM_FD_FILE) {
+            espix_fs_fd_disown(e->kfd);
+        }
+    }
+    xSemaphoreGive(c->p->lock);
+    if (path[0] != '\0') {
+        /* A directory is opened again, so where each has read to is its own. */
+        *out = (espix_um_fd_t){ .kind = ESPIX_UM_FD_DIR, .dir = opendir(path), .dir_path = strdup(path) };
+        r = (out->dir != NULL && out->dir_path != NULL) ? 0 : (out->dir == NULL) ? -errno : -ENOMEM;
+        if (r != 0) {
+            free(out->dir_path);
+            if (out->dir != NULL) {
+                closedir(out->dir);
+            }
+        }
+    }
+    return r;
 }
 
 int32_t espix_um_fds_fork(espix_um_proc_t *from, espix_um_proc_t *to)
@@ -500,7 +540,7 @@ static int32_t um_sys_read(um_call_t *c)
         if (e->std != 0 && e->std != ESPIX_UM_TTY) {
             return -EBADF;
         }
-        espix_tty_t *const tty = c->t->slot->std_tty;
+        espix_tty_t *const tty = um_fd_tty(c->t->slot, e);
         return (tty != NULL) ? read_tty(c, tty, uva, len) : read_std(c, um_std_stream(c, 0), uva, len);
     }
     if (e->kind == ESPIX_UM_FD_SOCK) {
@@ -529,8 +569,8 @@ static int32_t kread(um_call_t *c, uint32_t fd, char *buf, uint32_t n)
         const ssize_t got = read(e->kfd, buf, n);
         return (got < 0) ? -errno : (int32_t)got;
     }
-    espix_tty_t *const tty = c->t->slot->std_tty;
-    if (e->kind != ESPIX_UM_FD_STD || tty == NULL) {
+    espix_tty_t *const tty = (e->kind == ESPIX_UM_FD_STD) ? um_fd_tty(c->t->slot, e) : NULL;
+    if (tty == NULL) {
         return (e->kind == ESPIX_UM_FD_STD) ? -EAGAIN : -EISDIR;
     }
     ssize_t got;
@@ -564,7 +604,7 @@ static int32_t um_sys_readv(um_call_t *c)
     }
     struct espix_iovec v;
     const bool in_turn = (e->kind == ESPIX_UM_FD_FILE && !espix_pipe_is(e->kfd)) ||
-                         (e->kind == ESPIX_UM_FD_STD && c->t->slot->std_tty == NULL);
+                         (e->kind == ESPIX_UM_FD_STD && um_fd_tty(c->t->slot, e) == NULL);
     if (in_turn) {
         int32_t done = 0;
         for (uint32_t i = 0; i < n; i++) {
@@ -695,7 +735,7 @@ static int32_t um_sys_write(um_call_t *c)
     if (e->kind != ESPIX_UM_FD_STD) {
         return file_rw(c, e->kfd, uva, len, true, -1);
     }
-    espix_tty_t *const tty = (e->std == ESPIX_UM_TTY) ? c->t->slot->std_tty : NULL;
+    espix_tty_t *const tty = (e->std == ESPIX_UM_TTY) ? um_fd_tty(c->t->slot, e) : NULL;
     if (e->std == ESPIX_UM_TTY && tty == NULL) {
         return -EIO;
     }

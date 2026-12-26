@@ -42,6 +42,8 @@ struct espix_unix_msg {
     int      refs;          /* its queue, and readers copying from it */
     uint32_t len, pos;      /* a stream's readers have it up to pos */
     name_t  *from;
+    struct espix_ucred who;
+    espix_unix_load_t *load;
     uint8_t  data[];
 };
 
@@ -49,6 +51,7 @@ struct espix_unix {
     int      refs;          /* its owner, its peer, a listener's queue, and calls waiting on it */
     uint8_t  type, state;
     bool     binding;
+    bool     waiting;       /* in a listener's queue: nobody's yet */
     bool     rd_shut, wr_shut;
     int      err;           /* SO_ERROR */
     name_t  *name;
@@ -60,10 +63,18 @@ struct espix_unix {
     uint32_t           queued, backlog;
     struct espix_ucred own, peers;
     espix_unix_wait_t *waits;
+    struct espix_unix *next_all;
+    const int         *holds;           /* espix_unix_held_by() */
+    int                loaded;          /* holds that are loads in some queue */
+    bool               lost, seen;      /* collect()'s */
 };
 
 static SemaphoreHandle_t s_lock;
-static espix_unix_t     *s_bound;
+static espix_unix_t     *s_bound, *s_all;
+static int               s_loaded;      /* sockets in a queue, all told */
+
+static espix_unix_load_t *s_dropped;    /* loads to let go of, once the lock is given */
+static TaskHandle_t       s_dropper;    /* who is doing it: letting go of a socket can drop more */
 
 esp_err_t espix_unix_init(void)
 {
@@ -82,6 +93,17 @@ static void lock(void)
 
 static void unlock(void)
 {
+    if (s_dropped != NULL && s_dropper == NULL) {
+        s_dropper = xTaskGetCurrentTaskHandle();
+        while (s_dropped != NULL) {
+            espix_unix_load_t *const l = s_dropped;
+            s_dropped = l->next;
+            xSemaphoreGive(s_lock);
+            l->drop(l);
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+        }
+        s_dropper = NULL;
+    }
     xSemaphoreGive(s_lock);
     espix_proc_nokill_leave();
 }
@@ -110,10 +132,24 @@ static void name_unref(name_t *n)
     }
 }
 
+/* A load goes into a queue, or out of one. */
+static void load_count(const espix_unix_load_t *l, int by)
+{
+    for (uint32_t i = 0; l != NULL && i < l->nsocks; i++) {
+        l->socks[i]->loaded += by;
+        s_loaded += by;
+    }
+}
+
 static void msg_unref(espix_unix_msg_t *m)
 {
     if (--m->refs == 0) {
         name_unref(m->from);
+        if (m->load != NULL) {
+            load_count(m->load, -1);
+            m->load->next = s_dropped;
+            s_dropped     = m->load;
+        }
         free(m);
     }
 }
@@ -123,6 +159,12 @@ static void unref(espix_unix_t *u)
     if (u != NULL && --u->refs == 0) {
         name_unref(u->name);
         espix_unix_t *const peer = u->peer;
+        for (espix_unix_t **pp = &s_all; *pp != NULL; pp = &(*pp)->next_all) {
+            if (*pp == u) {
+                *pp = u->next_all;
+                break;
+            }
+        }
         free(u);
         unref(peer);
     }
@@ -233,8 +275,22 @@ espix_unix_t *espix_unix_new(int type)
     if (u != NULL) {
         *u = (espix_unix_t){ .refs = 1, .type = (uint8_t)type, .state = FRESH, .own = caller(),
                              .peers = { .uid = UINT32_MAX, .gid = UINT32_MAX } };
+        lock();
+        u->next_all = s_all;
+        s_all       = u;
+        unlock();
     }
     return u;
+}
+
+/* One that was never anybody's. */
+static void discard(espix_unix_t *u)
+{
+    if (u != NULL) {
+        lock();
+        unref(u);
+        unlock();
+    }
 }
 
 static void join(espix_unix_t *a, espix_unix_t *b)
@@ -253,12 +309,14 @@ int espix_unix_pair(int type, espix_unix_t *out[2])
     out[0] = espix_unix_new(type);
     out[1] = espix_unix_new(type);
     if (out[0] == NULL || out[1] == NULL) {
-        free(out[0]);
-        free(out[1]);
+        discard(out[0]);
+        discard(out[1]);
         return -ENOMEM;
     }
+    lock();
     join(out[0], out[1]);
     out[0]->peers = out[1]->peers = out[0]->own;
+    unlock();
     return 0;
 }
 
@@ -302,10 +360,62 @@ static void close_locked(espix_unix_t *u, bool reset)
     unref(u);
 }
 
+/*
+ * Every socket only loads hold is lost, unless its load is in the queue of one that is not. A lost one's queue
+ * is emptied, which gives up what it holds.
+ */
+static void collect(void)
+{
+    if (s_loaded == 0) {
+        return;
+    }
+    for (espix_unix_t *u = s_all; u != NULL; u = u->next_all) {
+        /* A connection not yet accepted is its listener's to keep. */
+        u->lost = u->waiting || (u->loaded > 0 && u->holds != NULL && __atomic_load_n(u->holds, __ATOMIC_ACQUIRE) == u->loaded);
+        u->seen = false;
+    }
+    for (bool more = true; more; ) {
+        more = false;
+        for (espix_unix_t *u = s_all; u != NULL; u = u->next_all) {
+            if (u->lost || u->seen) {
+                continue;
+            }
+            u->seen = more = true;
+            for (espix_unix_t *q = u->queue; q != NULL; q = q->next) {
+                q->lost = false;
+            }
+            for (const espix_unix_msg_t *m = u->head; m != NULL; m = m->next) {
+                for (uint32_t i = 0; m->load != NULL && i < m->load->nsocks; i++) {
+                    m->load->socks[i]->lost = false;
+                }
+            }
+        }
+    }
+    for (espix_unix_t *u = s_all; u != NULL; u = u->next_all) {
+        if (u->lost) {
+            flush(u);
+        }
+    }
+}
+
+void espix_unix_held_by(espix_unix_t *u, const int *refs)
+{
+    u->holds = refs;
+}
+
+void espix_unix_collect(void)
+{
+    lock();
+    collect();
+    unlock();
+}
+
 void espix_unix_close(espix_unix_t *u)
 {
     lock();
+    u->holds = NULL;
     close_locked(u, false);
+    collect();
     unlock();
 }
 
@@ -431,6 +541,7 @@ static int32_t try_connect(void *op, espix_unix_t **other)
         last = &(*last)->next;
     }
     *last = end;                /* its owner's reference is the queue's until it is accepted */
+    end->waiting = true;
     to->queued++;
     wake(to, NEWS);
     wake(u, NEWS);
@@ -454,7 +565,7 @@ int espix_unix_connect(espix_unix_t *u, const espix_unix_name_t *to, bool block,
         return -ENOMEM;
     }
     const int r = until(u, try_connect, &c, block, deadline);
-    free(c.end);
+    discard(c.end);
     return r;
 }
 
@@ -475,7 +586,8 @@ static int32_t try_accept(void *op, espix_unix_t **other)
     }
     a->got   = u->queue;
     u->queue = a->got->next;
-    a->got->next = NULL;
+    a->got->next    = NULL;
+    a->got->waiting = false;
     u->queued--;
     wake(u, ROOM);
     return 0;
@@ -500,7 +612,7 @@ espix_unix_msg_t *espix_unix_msg_new(uint32_t len)
 {
     espix_unix_msg_t *const m = mem(sizeof(*m) + len);
     if (m != NULL) {
-        *m = (espix_unix_msg_t){ .refs = 1, .len = len };
+        *m = (espix_unix_msg_t){ .refs = 1, .len = len, .who = caller() };
     }
     return m;
 }
@@ -508,6 +620,12 @@ espix_unix_msg_t *espix_unix_msg_new(uint32_t len)
 uint8_t *espix_unix_msg_data(espix_unix_msg_t *m)
 {
     return m->data;
+}
+
+void espix_unix_msg_load(espix_unix_msg_t *m, espix_unix_load_t *l, const struct espix_ucred *who)
+{
+    m->load = l;
+    m->who  = (who != NULL) ? *who : m->who;
 }
 
 void espix_unix_msg_free(espix_unix_msg_t *m)
@@ -564,6 +682,7 @@ static int32_t try_send(void *op, espix_unix_t **other)
         return -EAGAIN;
     }
     s->m->from = name_ref(u->name);
+    load_count(s->m->load, 1);
     if (to->tail != NULL) {
         to->tail->next = s->m;
     } else {
@@ -591,7 +710,9 @@ typedef struct {
     espix_unix_t     *u;
     uint32_t          want, skip;       /* skip: what a peek has had already */
     bool              peek, more;       /* more: there is some to give back already */
-    espix_unix_msg_t *m;                /* held; NULL at the end */
+    const struct espix_ucred *after;    /* whose, when it is not to be mixed with another's */
+    espix_unix_msg_t *m;                /* held; NULL at the end, or where another sender's begin */
+    espix_unix_load_t *load;
     bool              mine;             /* no queue and no other reader has it */
     uint32_t          at, n;
 } recv_t;
@@ -609,6 +730,9 @@ static int32_t try_recv(void *op, espix_unix_t **other)
     for (; m != NULL && r->skip >= m->len - m->pos && r->skip > 0; m = m->next) {
         r->skip -= m->len - m->pos;
     }
+    if (m != NULL && r->after != NULL && memcmp(r->after, &m->who, sizeof(m->who)) != 0) {
+        return 0;
+    }
     if (m == NULL && r->more) {
         return -EAGAIN;         /* an error or the end is for the next call */
     }
@@ -624,6 +748,9 @@ static int32_t try_recv(void *op, espix_unix_t **other)
     if (r->peek) {
         return 0;
     }
+    r->load = m->load;
+    m->load = NULL;
+    load_count(r->load, -1);
     m->pos += stream ? r->n : m->len;
     if (m->pos == m->len) {
         u->head = m->next;
@@ -642,16 +769,19 @@ int32_t espix_unix_recv(espix_unix_t *u, espix_unix_rx_t *rx, bool block, int64_
     uint32_t done = 0;
     rx->whole    = 0;
     rx->from.len = 0;
+    rx->load     = NULL;
     do {
         recv_t r = { .u = u, .want = rx->want - done, .skip = rx->peek ? done : 0, .peek = rx->peek,
-                     .more = done > 0 && !rx->all };
+                     .more = done > 0 && !rx->all, .after = (done > 0 && rx->one) ? &rx->who : NULL };
         int32_t err = until(u, try_recv, &r, block && (done == 0 || rx->all), deadline);
         if (err != 0 || r.m == NULL) {
             return (done > 0) ? (int32_t)done : err;
         }
         err = (r.n > 0) ? rx->put(rx->ctx, done, r.m->data + r.at, r.n) : 0;
+        rx->load = r.load;
         if (done == 0) {
             rx->whole = r.m->len;
+            rx->who   = r.m->who;
             if (r.m->from != NULL) {
                 rx->from = r.m->from->n;
             }
@@ -667,7 +797,7 @@ int32_t espix_unix_recv(espix_unix_t *u, espix_unix_rx_t *rx, bool block, int64_
             return (done > 0) ? (int32_t)done : err;
         }
         done += r.n;
-    } while (stream && done < rx->want);
+    } while (stream && done < rx->want && rx->load == NULL);
     return (int32_t)done;
 }
 

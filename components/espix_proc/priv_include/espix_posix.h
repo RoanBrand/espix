@@ -34,6 +34,7 @@ enum { ESPIX_UM_FD_FREE, ESPIX_UM_FD_STD, ESPIX_UM_FD_FILE, ESPIX_UM_FD_DIR, ESP
 typedef struct {
     int      kfd;           /* lwIP's, or -1 */
     struct espix_unix *un;  /* or a Unix one */
+    bool     creds;         /* SO_PASSCRED */
     int      refs;          /* atomic */
     int      type;          /* SOCK_STREAM, SOCK_DGRAM or SOCK_RAW */
     bool     nonblock;
@@ -52,7 +53,10 @@ typedef struct {
         DIR *dir;
         espix_um_sock_t *sock;
     };
-    char   *dir_path;   /* a directory's absolute path, for openat(); this entry's own */
+    union {
+        char             *dir_path; /* a directory's absolute path, for openat(); this entry's own */
+        struct espix_tty *tty;      /* a std's terminal, held, when it came from another process; NULL for the process's */
+    };
     int    *refs;       /* a file's: the descriptors sharing kfd, across dup and fork, as Linux's open file */
 } espix_um_fd_t;
 

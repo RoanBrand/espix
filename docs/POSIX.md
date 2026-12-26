@@ -86,7 +86,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | USB-NCM | **yes** | device role only: `usb0`, plug into a computer and it is an Ethernet adapter, `ssh esp@192.168.7.1` with no WiFi at all — [USB-NETWORKING](USB-NETWORKING.md) |
 | USB host (storage) | **yes** | the OTG port's default role: a stick attaches on its own, `lsblk`/`blkid` report it, `mount sda1 /mnt` mounts its FAT volume, `lsusb` lists everything including hubs, `usbscan`/`usbprobe` claim by hand. Four device slots, for a hub; two FAT volumes at once, bounded by `CONFIG_FATFS_VOLUME_COUNT` — [USB-HOST](USB-HOST.md) |
 | Apps on sockets — `socket` to `shutdown`, `poll`, `select`, `getaddrinfo` | **yes** | lwIP's, with Linux's options, flags and addresses. `select` and `poll` take any descriptor, and a handler ends them with EINTR; a signal that does nothing leaves them waiting, and a stop parks them. A U-mode app's (S31) blocking socket calls are cut short the same way, restarted under `SA_RESTART`, and a send to a gone peer raises SIGPIPE |
-| Unix sockets — `socketpair`, named and abstract ones, `SO_PEERCRED` | **yes** | streams, datagrams and `SOCK_SEQPACKET`, by Linux's rules. A name is a file on `/` or on ext, and needs write permission to connect to; not on FAT |
+| Unix sockets — `socketpair`, named and abstract ones, `SO_PEERCRED`, `SCM_RIGHTS` | **yes** | streams, datagrams and `SOCK_SEQPACKET`, by Linux's rules, but for out-of-band data. A program passes another its files, pipes, sockets, directories and terminal. A name is a file on `/` or on ext, and needs write permission to connect to; not on FAT |
 | `getifaddrs`, `syslog` | **yes** | the interfaces by the names `ip` prints, with their IPv4 and IPv6 addresses; `syslog` lands in the kernel log `dmesg` reads |
 | Raw lwIP / `netconn` for the SSH transport | **planned** | BSD sockets today, deliberately: apps get the same API. Cut calls before changing API — one `send()` per packet instead of three was worth 1.7× |
 | Time of day, over NTP | **yes** | `date`, `timedatectl`; server from DHCP option 42, else `pool.ntp.org` |
@@ -282,8 +282,8 @@ price of re-merging ~58 KB of core code at every IDF upgrade.
 | `setsockopt` | 208 | the same | (fd, level, name, val, len) |
 | `getsockopt` | 209 | the same | (fd, level, name, val, socklen_t *len) |
 | `shutdown` | 210 | the same | (fd, how) |
-| `sendmsg` | 211 | the same | (fd, const struct espix_msghdr *, flags): no control data |
-| `recvmsg` | 212 | the same | (fd, struct espix_msghdr *, flags): no control data |
+| `sendmsg` | 211 | the same | (fd, const struct espix_msghdr *, flags) |
+| `recvmsg` | 212 | the same | (fd, struct espix_msghdr *, flags) |
 | `brk` | 214 | the same | (addr): the break, moved there if it could be |
 | `munmap` | 215 | the same | (addr, len) |
 | `clone` | 220 | the same | (flags, stack or 0, uint32_t *ptid, tls, uint32_t *ctid): fork, vfork or a thread; the child returns 0 |

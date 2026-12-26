@@ -9,6 +9,7 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -483,6 +484,166 @@ static void waits(void)
     unlink("srv");
 }
 
+/* ---------------------------------------------------------------- descriptors in messages */
+
+/* A byte or more with descriptors beside it, and what came: how many, in fds; the flags in *flags. */
+static ssize_t pass(int fd, const char *text, const int *fds, int n)
+{
+    char ctl[CMSG_SPACE(8 * sizeof(int))] = { 0 };
+    struct iovec v = { (void *)(uintptr_t)text, strlen(text) };
+    struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = CMSG_SPACE((size_t)n * sizeof(int)) };
+    struct cmsghdr *const c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type  = SCM_RIGHTS;
+    c->cmsg_len   = CMSG_LEN((size_t)n * sizeof(int));
+    memcpy(CMSG_DATA(c), fds, (size_t)n * sizeof(int));
+    return sendmsg(fd, &m, MSG_NOSIGNAL);
+}
+
+static ssize_t take(int fd, char *buf, size_t len, int *fds, int room, int *n, int flags, int *got)
+{
+    char ctl[CMSG_SPACE(8 * sizeof(int)) + CMSG_SPACE(sizeof(struct ucred))];
+    struct iovec v = { buf, len };
+    struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = room ? CMSG_LEN((size_t)room * sizeof(int)) : 0 };
+    const ssize_t r = recvmsg(fd, &m, flags);
+    *n = 0;
+    for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); r >= 0 && c != NULL; c = CMSG_NXTHDR(&m, c)) {
+        if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+            *n = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+            memcpy(fds, CMSG_DATA(c), (size_t)*n * sizeof(int));
+        }
+    }
+    *got = m.msg_flags;
+    return r;
+}
+
+/* Whether nobody has the other end of a pipe any more, within a while. */
+static bool ends(int fd)
+{
+    char c;
+    return (polls(fd, POLLIN, 2000) & POLLHUP) && read(fd, &c, 1) == 0;
+}
+
+static void passing(void)
+{
+    char buf[64];
+    int fd[2], p[2], q[2], in[8], n, fl;
+
+    socketpair(AF_UNIX, SOCK_STREAM, 0, fd);
+    int f = open("passed", O_CREAT | O_RDWR | O_TRUNC, 0644);
+    (void)!write(f, "0123456789", 10);
+    lseek(f, 4, SEEK_SET);
+    check("an open file goes along with a byte", pass(fd[0], "f", &f, 1) == 1 && take(fd[1], buf, 8, in, 8, &n, 0, &fl) == 1 && buf[0] == 'f' && n == 1 && fl == 0
+              && in[0] != f);
+    check("it is the same open file: its place is shared", read(in[0], buf, 2) == 2 && memcmp(buf, "45", 2) == 0 && lseek(f, 0, SEEK_CUR) == 6);
+    close(f);
+    check("and stays open without the sender's", read(in[0], buf, 8) == 4 && memcmp(buf, "6789", 4) == 0 && fcntl(in[0], F_GETFD) == 0);
+    close(in[0]);
+
+    (void)!pipe(p);
+    (void)!pipe(q);
+    int two[2] = { p[1], q[0] };
+    check("several at once, and MSG_CMSG_CLOEXEC", pass(fd[0], "pp", two, 2) == 2 && take(fd[1], buf, 8, in, 8, &n, MSG_CMSG_CLOEXEC, &fl) == 2 && n == 2
+              && fcntl(in[0], F_GETFD) == FD_CLOEXEC && fcntl(in[1], F_GETFD) == FD_CLOEXEC);
+    close(p[1]);
+    check("a pipe's ends work from there", write(in[0], "thru", 4) == 4 && read(p[0], buf, 8) == 4 && write(q[1], "back", 4) == 4 && read(in[1], buf, 8) == 4);
+    close(in[0]);
+    close(in[1]);
+    check("the last of its writers gone, the pipe ends", ends(p[0]));
+    close(p[0]);
+    both(q);
+
+    (void)!pipe(p);
+    check("a read that does not ask for it closes it", pass(fd[0], "x", &p[1], 1) == 1 && close(p[1]) == 0 && read(fd[1], buf, 8) == 1 && ends(p[0]));
+    close(p[0]);
+    (void)!pipe(p);
+    (void)!pipe(q);
+    two[0] = p[1];
+    two[1] = q[1];
+    check("without room for all, the rest is closed: MSG_CTRUNC", pass(fd[0], "x", two, 2) == 1 && close(p[1]) == 0 && close(q[1]) == 0
+              && take(fd[1], buf, 8, in, 1, &n, 0, &fl) == 1 && n == 1 && (fl & MSG_CTRUNC) && ends(q[0]) && polls(p[0], POLLIN, 0) == 0);
+    close(in[0]);
+    check("and with none, all", ends(p[0]));
+    close(p[0]);
+    close(q[0]);
+
+    f = open("passed", O_RDONLY);
+    check("a stream's read stops at the message that has one", puts_to(fd[0], "ab") && pass(fd[0], "c", &f, 1) == 1 && puts_to(fd[0], "de")
+              && take(fd[1], buf, 16, in, 8, &n, 0, &fl) == 3 && n == 1 && gets(fd[1], "de"));
+    close(in[0]);
+    check("a number that is not open is EBADF, and nothing is sent", ({ const int bad = 999; FAILS(EBADF, pass(fd[0], "x", &bad, 1)); })
+              && FAILS(EAGAIN, recv(fd[1], buf, 1, MSG_DONTWAIT)));
+    close(f);
+    f = open(".", O_RDONLY | O_DIRECTORY);
+    check("a directory, for the at-calls", pass(fd[0], "d", &f, 1) == 1 && close(f) == 0 && take(fd[1], buf, 8, in, 8, &n, 0, &fl) == 1 && n == 1
+              && (f = openat(in[0], "passed", O_RDONLY)) >= 0 && read(f, buf, 4) == 4 && memcmp(buf, "0123", 4) == 0);
+    close(f);
+    close(in[0]);
+    f = 0;
+    check("standard input, a terminal or not", pass(fd[0], "t", &f, 1) == 1 && take(fd[1], buf, 8, in, 8, &n, 0, &fl) == 1 && n == 1 && isatty(in[0]) == isatty(0));
+    close(in[0]);
+
+    socketpair(AF_UNIX, SOCK_DGRAM, 0, q);
+    check("a socket, which goes on working", pass(fd[0], "s", &q[0], 1) == 1 && close(q[0]) == 0 && take(fd[1], buf, 8, in, 8, &n, 0, &fl) == 1 && n == 1
+              && puts_to(in[0], "sock") && gets(q[1], "sock"));
+    check("by datagram too, from a program to itself", pass(in[0], "", &q[1], 1) == 0 && take(q[1], buf, 8, &in[1], 7, &n, 0, &fl) == 0 && n == 1 && puts_to(in[0], "me") && gets(in[1], "me"));
+    close(in[0]);
+    close(in[1]);
+    close(q[1]);
+
+    (void)!pipe(p);
+    check("closed unread, what was on its way is closed", pass(fd[0], "x", &p[1], 1) == 1 && close(p[1]) == 0 && close(fd[1]) == 0 && ends(p[0]));
+    close(p[0]);
+    close(fd[0]);
+
+    /* Two that only each other's queues hold are no one's: what they carry is let go. */
+    int g[2], h[2];
+    (void)!pipe(p);
+    socketpair(AF_UNIX, SOCK_STREAM, 0, g);
+    socketpair(AF_UNIX, SOCK_STREAM, 0, h);
+    const int one[2] = { h[1], p[1] };
+    check("two sockets sent into each other, and forgotten, are closed", pass(g[0], "x", one, 2) == 1 && pass(h[0], "x", &g[1], 1) == 1
+              && (both(g), both(h), close(p[1])) == 0 && ends(p[0]));
+    close(p[0]);
+    (void)!pipe(p);
+    socketpair(AF_UNIX, SOCK_STREAM, 0, g);
+    const int self[2] = { g[1], p[1] };
+    check("and one sent into itself", pass(g[0], "x", self, 2) == 1 && (close(p[1]), close(g[1]), close(g[0])) == 0 && ends(p[0]));
+    close(p[0]);
+    socketpair(AF_UNIX, SOCK_STREAM, 0, g);
+    socketpair(AF_UNIX, SOCK_STREAM, 0, h);
+    check("but not one that can still be reached", pass(g[0], "x", &h[1], 1) == 1 && close(h[1]) == 0 && close(g[0]) == 0 && puts_to(h[0], "wait")
+              && take(g[1], buf, 8, in, 8, &n, 0, &fl) == 1 && n == 1 && gets(in[0], "wait"));
+    close(in[0]);
+    close(g[1]);
+    close(h[0]);
+}
+
+static void credentials(void)
+{
+    char buf[8], ctl[CMSG_SPACE(sizeof(struct ucred))] = { 0 };
+    struct iovec v = { buf, sizeof(buf) };
+    struct msghdr m = { .msg_iov = &v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof(ctl) };
+    struct ucred who = { 0 };
+    int fd[2], on = 1;
+
+    socketpair(AF_UNIX, SOCK_DGRAM, 0, fd);
+    check("SO_PASSCRED says who sent a message", option(fd[1], SO_PASSCRED) == 0 && setsockopt(fd[1], SOL_SOCKET, SO_PASSCRED, &on, sizeof(on)) == 0
+              && option(fd[1], SO_PASSCRED) == 1 && puts_to(fd[0], "a") && recvmsg(fd[1], &m, 0) == 1 && m.msg_controllen == CMSG_SPACE(sizeof(who))
+              && CMSG_FIRSTHDR(&m)->cmsg_type == SCM_CREDENTIALS && CMSG_FIRSTHDR(&m)->cmsg_len == CMSG_LEN(sizeof(who)));
+    memcpy(&who, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(who));
+    check("by number", who.pid == getpid() && who.uid == (uint32_t)getuid() && who.gid == (uint32_t)getgid());
+    v.iov_len = 1;
+    check("they can be given", sendmsg(fd[0], &m, 0) == 1 && recv(fd[1], buf, 8, 0) == 1);
+    who.pid = 1;
+    memcpy(CMSG_DATA(CMSG_FIRSTHDR(&m)), &who, sizeof(who));
+    check("but another's only by root", getuid() == 0 || FAILS(EPERM, sendmsg(fd[0], &m, 0)));
+    m.msg_controllen = 0;
+    v.iov_len = sizeof(buf);
+    check("no room for them is MSG_CTRUNC", puts_to(fd[0], "b") && recvmsg(fd[1], &m, 0) == 1 && m.msg_flags == MSG_CTRUNC);
+    both(fd);
+}
+
 static unsigned sum(unsigned h, const char *p, ssize_t n)
 {
     while (n-- > 0) {
@@ -513,6 +674,13 @@ int cmd_unixpeer(const char *dir)
     }
     n = snprintf(line, sizeof(line), "%u.", h);
     (void)!write(fd, line, (size_t)n);
+    /* And a pipe, to write in and give back. */
+    int in[8], got, fl;
+    if (take(fd, buf, 1, in, 8, &got, 0, &fl) == 1 && got == 1) {
+        (void)!write(in[0], "from the peer", 13);
+        pass(fd, "r", in, 1);
+        close(in[0]);
+    }
     while (read(fd, buf, 1) > 0) {
     }
     return 7;
@@ -559,6 +727,12 @@ static void processes(void)
         left -= put;
     }
     check("half a megabyte arrives as it was sent", left == 0 && number(c) == h);
+    int p[2], in[8], n, fl;
+    (void)!pipe(p);
+    check("a pipe passed to it is written there", pass(c, "p", &p[1], 1) == 1 && close(p[1]) == 0 && read(p[0], buf, 64) == 13 && memcmp(buf, "from the peer", 13) == 0);
+    check("and comes back", take(c, buf, 1, in, 8, &n, 0, &fl) == 1 && n == 1 && write(in[0], "home", 4) == 4 && read(p[0], buf, 64) == 4);
+    close(p[0]);
+    close(in[0]);
     close(c);
     int st = 0;
     check("and the close ends the other", waitpid(s_peer.pid, &st, 0) == s_peer.pid && WIFEXITED(st) && WEXITSTATUS(st) == 7);
@@ -589,6 +763,8 @@ int cmd_unixsock(const char *self, const char *dir)
     abstract();
     datagrams();
     waits();
+    passing();
+    credentials();
     processes();
     return check_end();
 }

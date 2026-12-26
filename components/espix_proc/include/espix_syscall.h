@@ -105,8 +105,8 @@
     X(SETSOCKOPT,             setsockopt,               208)  /* (fd, level, name, val, len) */ \
     X(GETSOCKOPT,             getsockopt,               209)  /* (fd, level, name, val, socklen_t *len) */ \
     X(SHUTDOWN,               shutdown,                 210)  /* (fd, how) */ \
-    X(SENDMSG,                sendmsg,                  211)  /* (fd, const struct espix_msghdr *, flags): no control data */ \
-    X(RECVMSG,                recvmsg,                  212)  /* (fd, struct espix_msghdr *, flags): no control data */ \
+    X(SENDMSG,                sendmsg,                  211)  /* (fd, const struct espix_msghdr *, flags) */ \
+    X(RECVMSG,                recvmsg,                  212)  /* (fd, struct espix_msghdr *, flags) */ \
     X(BRK,                    brk,                      214)  /* (addr): the break, moved there if it could be */ \
     X(MUNMAP,                 munmap,                   215)  /* (addr, len) */ \
     X(CLONE,                  clone,                    220)  /* (flags, stack or 0, uint32_t *ptid, tls, uint32_t *ctid): fork, vfork or a thread; the child returns 0 */ \
@@ -315,10 +315,16 @@ struct espix_iovec {
     uint32_t base, len;
 };
 
-/* Who is at the other end of a Unix socket: SO_PEERCRED's answer. */
+/* Who is at the other end of a Unix socket: SO_PEERCRED's answer, and SCM_CREDENTIALS'. */
 struct espix_ucred {
     int32_t  pid;
     uint32_t uid, gid;
+};
+
+/* One of a message's control records: its data follows, and the next at a multiple of 4. */
+struct espix_cmsghdr {
+    uint32_t len;
+    int32_t  level, type;
 };
 
 struct espix_msghdr {

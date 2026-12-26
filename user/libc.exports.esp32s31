@@ -1322,6 +1322,7 @@ sinhl
 sinl
 sleep
 snprintf
+sockatmark
 socket
 socketpair
 sprintf

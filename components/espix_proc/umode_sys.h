@@ -40,6 +40,13 @@ static inline int32_t um_kret(int r)
 }
 
 espix_um_fd_t *um_fd_get(espix_um_proc_t *p, uint32_t fd);
+/* The terminal behind a std descriptor, or NULL. */
+static inline struct espix_tty *um_fd_tty(const espix_proc_slot_t *slot, const espix_um_fd_t *e)
+{
+    return (e->tty != NULL) ? e->tty : slot->std_tty;
+}
+/* A descriptor's twin for another process to have: 0, or -errno. */
+int32_t um_fd_share(um_call_t *c, uint32_t fd, espix_um_fd_t *out);
 /* e into the lowest free number from `from`; the number, or -EMFILE. */
 int um_fd_install(espix_um_proc_t *p, const espix_um_fd_t *e, uint32_t from);
 int um_fd_release(espix_um_fd_t *e);
@@ -81,11 +88,13 @@ int32_t um_unix_accept(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_
 int32_t um_unix_name(um_call_t *c, espix_um_sock_t *s, bool peer, uint32_t uaddr, uint32_t ulen);
 int32_t um_unix_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
                      uint32_t uto, uint32_t tolen);
+int32_t um_unix_sendmsg(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                        const struct espix_msghdr *m);
 int32_t um_unix_recvfrom(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
                          uint32_t ufrom, uint32_t ufromlen);
 int32_t um_unix_recvmsg(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
                         struct espix_msghdr *m);
-int32_t um_unix_setopt(int level, int name);
+int32_t um_unix_setopt(espix_um_sock_t *s, int level, int name, int32_t v);
 int32_t um_unix_getopt(espix_um_sock_t *s, int level, int name, void *v, uint32_t *len);
 
 /* A poll() with Unix sockets among the rest, in k with room for one more: 0, or -errno. Their events are left in p. */

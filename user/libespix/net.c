@@ -101,6 +101,12 @@ int shutdown(int fd, int how)
     return (int)espix_ret(espix_sys2(ESPIX_SYS_SHUTDOWN, fd, how));
 }
 
+int sockatmark(int fd)
+{
+    int at;
+    return (ioctl(fd, SIOCATMARK, &at) < 0) ? -1 : at;
+}
+
 int ioctl(int fd, unsigned long req, ...)
 {
     va_list ap;

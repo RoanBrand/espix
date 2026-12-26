@@ -79,11 +79,16 @@
 #define LX_SOCK_CLOEXEC  LX_O_CLOEXEC
 
 /* send()'s and recv()'s flags, for the sockets that are not lwIP's. */
-#define LX_MSG_PEEK     0x0002
-#define LX_MSG_TRUNC    0x0020
-#define LX_MSG_DONTWAIT 0x0040
-#define LX_MSG_WAITALL  0x0100
-#define LX_MSG_NOSIGNAL 0x4000
+#define LX_MSG_PEEK         0x0002
+#define LX_MSG_CTRUNC       0x0008
+#define LX_MSG_TRUNC        0x0020
+#define LX_MSG_DONTWAIT     0x0040
+#define LX_MSG_WAITALL      0x0100
+#define LX_MSG_NOSIGNAL     0x4000
+#define LX_MSG_CMSG_CLOEXEC 0x40000000
+
+#define LX_SCM_RIGHTS      1
+#define LX_SCM_CREDENTIALS 2
 
 /* A kernel errno as Linux's, and a syscall's result with it: -errno, or anything else as it is. */
 int lx_errno(int e);

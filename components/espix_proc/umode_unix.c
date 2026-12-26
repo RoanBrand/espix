@@ -131,6 +131,7 @@ static espix_um_sock_t *wrap(espix_unix_t *un, bool nonblock)
         return NULL;
     }
     *s = (espix_um_sock_t){ .kfd = -1, .un = un, .refs = 1, .type = espix_unix_type(un), .nonblock = nonblock };
+    espix_unix_held_by(un, &s->refs);
     return s;
 }
 
@@ -259,8 +260,163 @@ int32_t um_unix_name(um_call_t *c, espix_um_sock_t *s, bool peer, uint32_t uaddr
     return (r == 0) ? name_reply(c, uaddr, ulen, &n) : r;
 }
 
-int32_t um_unix_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
-                     uint32_t uto, uint32_t tolen)
+/* ------------------------------------------------------------------ */
+/* What goes beside the bytes                                          */
+/* ------------------------------------------------------------------ */
+
+#define CONTROL_MAX 4096u
+#define PASSED_MAX  253         /* descriptors in one message, as Linux has it */
+#define ALIGNED(n)  (((n) + 3u) & ~3u)
+#define HDR         ((uint32_t)sizeof(struct espix_cmsghdr))
+
+typedef struct {
+    espix_unix_load_t l;        /* first: it is all unix.c sees */
+    uint32_t          n;
+    espix_unix_t     *socks[PASSED_MAX];
+    espix_um_fd_t     fds[];
+} load_t;
+
+typedef struct {
+    load_t            *load;
+    struct espix_ucred who;
+    bool               has_who;
+} control_t;
+
+static void load_drop(espix_unix_load_t *l)
+{
+    load_t *const load = (load_t *)l;
+    for (uint32_t i = 0; i < load->n; i++) {
+        (void)um_fd_release(&load->fds[i]);
+    }
+    free(load);
+}
+
+/* The descriptors of one SCM_RIGHTS, added to those of any before it. */
+static int32_t rights_in(um_call_t *c, control_t *ctl, const int32_t *fds, uint32_t n)
+{
+    const uint32_t had = (ctl->load != NULL) ? ctl->load->n : 0;
+    if (had + n > PASSED_MAX) {
+        return -EINVAL;
+    }
+    load_t *const load = heap_caps_realloc(ctl->load, sizeof(*load) + (had + n) * sizeof(load->fds[0]), MALLOC_CAP_SPIRAM);
+    if (load == NULL) {
+        return -ENOMEM;
+    }
+    if (had == 0) {
+        *load = (load_t){ .l = { .drop = load_drop } };
+    }
+    load->l.socks = load->socks;
+    ctl->load     = load;
+    int32_t r = 0;
+    for (uint32_t i = 0; r == 0 && i < n; i++) {
+        espix_um_fd_t *const e = &load->fds[load->n];
+        r = um_fd_share(c, (uint32_t)fds[i], e);
+        if (r == 0) {
+            load->n++;
+            if (e->kind == ESPIX_UM_FD_SOCK && e->sock->un != NULL) {
+                load->socks[load->l.nsocks++] = e->sock->un;
+            }
+        }
+    }
+    return r;
+}
+
+/* Only root may be someone else. */
+static int32_t who_in(um_call_t *c, control_t *ctl, const void *data)
+{
+    const espix_proc_slot_t *const slot = c->t->slot;
+    memcpy(&ctl->who, data, sizeof(ctl->who));
+    ctl->has_who = true;
+    return (slot->info.uid == 0 || (ctl->who.pid == slot->info.pid && ctl->who.uid == slot->info.uid && ctl->who.gid == slot->info.gid))
+               ? 0 : -EPERM;
+}
+
+static int32_t control_in(um_call_t *c, uint32_t uva, uint32_t len, control_t *ctl)
+{
+    *ctl = (control_t){ 0 };
+    if (uva == 0 || len == 0) {
+        return 0;
+    }
+    if (len > CONTROL_MAX) {
+        return -ENOBUFS;
+    }
+    uint8_t *const buf = malloc(len);
+    if (buf == NULL) {
+        return -ENOMEM;
+    }
+    int32_t r = espix_um_copyin(c->p->as, buf, uva, len);
+    for (uint32_t at = 0; r == 0 && len - at >= HDR; ) {
+        const struct espix_cmsghdr *const h = (const void *)(buf + at);
+        const void *const data = buf + at + HDR;
+        if (h->len < HDR || h->len > len - at) {
+            r = -EINVAL;
+        } else if (h->level != LX_SOL_SOCKET) {
+            /* for another protocol */
+        } else if (h->type == LX_SCM_RIGHTS) {
+            r = rights_in(c, ctl, data, (h->len - HDR) / 4);
+        } else {
+            r = (h->type == LX_SCM_CREDENTIALS && h->len == HDR + sizeof(ctl->who)) ? who_in(c, ctl, data) : -EINVAL;
+        }
+        at += (r == 0) ? MIN(ALIGNED(h->len), len - at) : 0;
+    }
+    free(buf);
+    if (r != 0 && ctl->load != NULL) {
+        load_drop(&ctl->load->l);
+    }
+    return r;
+}
+
+/* The app's room for control records, and how much of it is used. */
+typedef struct {
+    uint32_t uva, room, used;
+    uint32_t flags;             /* MSG_CTRUNC, when something had none */
+} records_t;
+
+static int32_t record_out(um_call_t *c, records_t *o, int32_t type, const void *data, uint32_t len)
+{
+    const uint32_t left = o->room - o->used;
+    if (left < HDR) {
+        o->flags |= LX_MSG_CTRUNC;
+        return 0;
+    }
+    if (left - HDR < len) {
+        o->flags |= LX_MSG_CTRUNC;
+        len = left - HDR;
+    }
+    const struct espix_cmsghdr h = { .len = HDR + len, .level = LX_SOL_SOCKET, .type = type };
+    int32_t r = espix_um_copyout(c->p->as, o->uva + o->used, &h, sizeof(h));
+    r = (r == 0) ? espix_um_copyout(c->p->as, o->uva + o->used + HDR, data, len) : r;
+    o->used += MIN(ALIGNED(HDR + len), left);
+    return r;
+}
+
+/* What of a load there is room for becomes the process's own; the rest is closed. */
+static int32_t rights_out(um_call_t *c, records_t *o, load_t *load, bool cloexec)
+{
+    const uint32_t left = o->room - o->used;
+    const uint32_t fit  = (left < HDR) ? 0 : MIN((left - HDR) / 4, load->n);
+    int32_t  fds[ESPIX_UM_FDS];
+    uint32_t n = 0;
+    while (n < MIN(fit, (uint32_t)ESPIX_UM_FDS)) {
+        load->fds[n].cloexec = cloexec;
+        fds[n] = um_fd_install(c->p, &load->fds[n], 0);
+        if (fds[n] < 0) {
+            break;
+        }
+        load->fds[n++] = (espix_um_fd_t){ 0 };
+    }
+    const int32_t r = (n > 0) ? record_out(c, o, LX_SCM_RIGHTS, fds, n * 4) : 0;
+    o->flags |= (n < load->n) ? LX_MSG_CTRUNC : 0;
+    load_drop(&load->l);
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Moving data                                                         */
+/* ------------------------------------------------------------------ */
+
+static int32_t send_with(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                         uint32_t uto, uint32_t tolen, control_t *ctl)
 {
     const bool stream = s->type == SOCK_STREAM;
     const bool block  = !s->nonblock && !(flags & LX_MSG_DONTWAIT);
@@ -284,18 +440,42 @@ int32_t um_unix_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint3
             r = -ENOMEM;
             break;
         }
+        espix_unix_msg_load(m, (ctl->load != NULL) ? &ctl->load->l : NULL, ctl->has_who ? &ctl->who : NULL);
         r = um_data_copy(c, d, done, espix_unix_msg_data(m), n, true);
         r = (r == 0) ? espix_unix_send(s->un, (uto != 0) ? &to : NULL, m, block, deadline) : r;
         if (r != 0) {
             espix_unix_msg_free(m);
             break;
         }
+        ctl->load = NULL;           /* with the first of a stream's pieces */
         done += n;
     } while (done < len);
     if (done == 0 && r == -EPIPE && stream && !(flags & LX_MSG_NOSIGNAL)) {
         um_raise(c, SIGPIPE);
     }
     return (done > 0) ? (int32_t)done : r;
+}
+
+int32_t um_unix_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                     uint32_t uto, uint32_t tolen)
+{
+    control_t none = { 0 };
+    return send_with(c, s, d, len, flags, uto, tolen, &none);
+}
+
+int32_t um_unix_sendmsg(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                        const struct espix_msghdr *m)
+{
+    control_t ctl;
+    int32_t r = control_in(c, m->control, m->controllen, &ctl);
+    if (r != 0) {
+        return r;
+    }
+    r = send_with(c, s, d, len, flags, m->name, m->namelen, &ctl);
+    if (ctl.load != NULL) {
+        load_drop(&ctl.load->l);
+    }
+    return r;
 }
 
 static int put(void *ctx, uint32_t at, const void *src, uint32_t n)
@@ -309,7 +489,7 @@ static int32_t receive(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uin
 {
     place_t at = { c, d };
     *rx = (espix_unix_rx_t){ .want = len, .peek = (flags & LX_MSG_PEEK) != 0, .all = (flags & LX_MSG_WAITALL) != 0,
-                             .put = put, .ctx = &at };
+                             .one = s->creds, .put = put, .ctx = &at };
     const int32_t n = espix_unix_recv(s->un, rx, !s->nonblock && !(flags & LX_MSG_DONTWAIT), until(s->rcv_us));
     return (n >= 0 && (flags & LX_MSG_TRUNC) && s->type != SOCK_STREAM) ? (int32_t)rx->whole : n;
 }
@@ -320,6 +500,9 @@ int32_t um_unix_recvfrom(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, u
     espix_unix_rx_t rx;
     const uint32_t none = 0;
     const int32_t n = receive(c, s, d, len, flags, &rx);
+    if (rx.load != NULL) {
+        load_drop(rx.load);         /* nobody asked for them */
+    }
     const int32_t r = (n < 0 || ufrom == 0 || ufromlen == 0) ? 0
                     : (rx.from.len > 0) ? name_reply(c, ufrom, ufromlen, &rx.from)
                                         : espix_um_copyout(c->p->as, ufromlen, &none, sizeof(none));
@@ -330,17 +513,23 @@ int32_t um_unix_recvmsg(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, ui
                         struct espix_msghdr *m)
 {
     espix_unix_rx_t rx;
+    records_t o = { .uva = m->control, .room = (m->control != 0) ? m->controllen : 0 };
     const int32_t n = receive(c, s, d, len, flags, &rx);
-    if (n < 0) {
-        return n;
-    }
     int32_t r = 0;
-    if (m->name != 0) {
+    if (n >= 0 && m->name != 0) {
         r = name_out(c, m->name, m->namelen, &rx.from, &m->namelen);
         m->namelen = (rx.from.len > 0) ? m->namelen : 0;
     }
-    m->controllen = 0;
-    m->flags      = (s->type != SOCK_STREAM && rx.whole > len) ? LX_MSG_TRUNC : 0;
+    if (n >= 0 && r == 0 && s->creds) {
+        r = record_out(c, &o, LX_SCM_CREDENTIALS, &rx.who, sizeof(rx.who));
+    }
+    if (rx.load != NULL && (n < 0 || r != 0)) {
+        load_drop(rx.load);
+    } else if (rx.load != NULL) {
+        r = rights_out(c, &o, (load_t *)rx.load, (flags & LX_MSG_CMSG_CLOEXEC) != 0);
+    }
+    m->controllen = o.used;
+    m->flags      = o.flags | (flags & LX_MSG_CMSG_CLOEXEC) | ((n >= 0 && s->type != SOCK_STREAM && rx.whole > len) ? LX_MSG_TRUNC : 0);
     return (r != 0) ? r : n;
 }
 
@@ -350,7 +539,7 @@ int32_t um_unix_recvmsg(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, ui
 
 enum {
     REUSEADDR = 2, TYPE = 3, SOCK_ERR = 4, BROADCAST = 6, SNDBUF = 7, RCVBUF = 8, KEEPALIVE = 9, LINGER = 13,
-    REUSEPORT = 15, PEERCRED = 17, ACCEPTCONN = 30, PROTOCOL = 38, DOMAIN = 39,
+    REUSEPORT = 15, PASSCRED = 16, PEERCRED = 17, ACCEPTCONN = 30, PROTOCOL = 38, DOMAIN = 39,
 };
 
 /* One the socket has no use for, and Linux takes. */
@@ -360,8 +549,12 @@ static bool taken(int name)
            name == LINGER || name == REUSEPORT;
 }
 
-int32_t um_unix_setopt(int level, int name)
+int32_t um_unix_setopt(espix_um_sock_t *s, int level, int name, int32_t v)
 {
+    if (level == LX_SOL_SOCKET && name == PASSCRED) {
+        s->creds = v != 0;
+        return 0;
+    }
     return (level != LX_SOL_SOCKET) ? -EOPNOTSUPP : taken(name) ? 0 : -ENOPROTOOPT;
 }
 
@@ -383,6 +576,7 @@ int32_t um_unix_getopt(espix_um_sock_t *s, int level, int name, void *v, uint32_
     case SOCK_ERR:   is = lx_errno(espix_unix_error(s->un)); break;
     case ACCEPTCONN: is = espix_unix_listening(s->un); break;
     case DOMAIN:     is = LX_AF_UNIX; break;
+    case PASSCRED:   is = s->creds; break;
     case SNDBUF:
     case RCVBUF:     is = BUF_SIZE; break;
     case PROTOCOL:   is = 0; break;

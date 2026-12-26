@@ -23,6 +23,7 @@
 #include "espix_proc_priv.h"
 #include "espix_shell.h"
 #include "espix_tty.h"
+#include "umode_sys.h"
 
 typedef struct {
     espix_session_t    s;       /* first: the hooks below are given its address */
@@ -128,7 +129,7 @@ static int kcmd_exec(espix_session_t *s, const char *path, int argc, char *const
 static espix_tty_t *fd_tty(const kcmd_t *k, int fd)
 {
     const espix_um_fd_t *const e = &k->t->proc->fds[fd];
-    espix_tty_t *const t = (e->kind == ESPIX_UM_FD_STD) ? k->slot->std_tty : NULL;
+    espix_tty_t *const t = (e->kind == ESPIX_UM_FD_STD) ? um_fd_tty(k->slot, e) : NULL;
     return (t != NULL && !espix_tty_is_pipe(t)) ? t : NULL;
 }
 

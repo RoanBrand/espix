@@ -58,7 +58,11 @@ static espix_um_sock_t *sock_new(int kfd, int type)
 
 int um_sock_close(espix_um_sock_t *s)
 {
+    const bool un = s->un != NULL;
     if (__atomic_sub_fetch(&s->refs, 1, __ATOMIC_ACQ_REL) != 0) {
+        if (un) {
+            espix_unix_collect();
+        }
         return 0;
     }
     int r = 0;
@@ -667,7 +671,7 @@ static int32_t unix_msg(um_call_t *c, espix_um_sock_t *s, struct espix_msghdr *m
     int32_t r = vec_in(c, m->iov, m->iovlen, &v, &total);
     if (r == 0) {
         const um_data_t d = { .v = v, .n = m->iovlen };
-        r = out ? um_unix_send(c, s, &d, total, flags, m->name, m->namelen) : um_unix_recvmsg(c, s, &d, total, flags, m);
+        r = out ? um_unix_sendmsg(c, s, &d, total, flags, m) : um_unix_recvmsg(c, s, &d, total, flags, m);
     }
     free(v);
     return r;
@@ -807,7 +811,8 @@ int32_t um_sys_setsockopt(um_call_t *c)
     const int ulevel = level, uname = name;
     const bool lw = lx_sockopt(&level, &name);
     if (s->un != NULL && !(lw && is_timeo(level, name))) {
-        r = um_unix_setopt(ulevel, uname);
+        r = (len < sizeof(int32_t)) ? -EINVAL : espix_um_copyin(c->p->as, v, c->a[3], sizeof(int32_t));
+        r = (r == 0) ? um_unix_setopt(s, ulevel, uname, (int32_t)v[0]) : r;
         um_sock_close(s);
         return r;
     }
@@ -968,7 +973,7 @@ int32_t um_sys_ioctl(um_call_t *c)
     int32_t r;
     const espix_um_fd_t *std = um_fd_get(c->p, c->a[0]);
     if (std != NULL && std->kind == ESPIX_UM_FD_STD) {
-        espix_tty_t *const t = c->t->slot->std_tty;
+        espix_tty_t *const t = um_fd_tty(c->t->slot, std);
         return (t != NULL) ? tty_ioctl(c, t, req, c->a[2]) : -ENOTTY;
     }
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
@@ -1035,9 +1040,9 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
             files[i] = e->kfd;
         } else if (e->kind == ESPIX_UM_FD_STD && e->std != 0 && e->std != ESPIX_UM_TTY) {
             u[i].revents = u[i].events & (POLLOUT | POLLWRNORM);
-        } else if (e->kind == ESPIX_UM_FD_STD && c->t->slot->std_tty != NULL &&
-                   espix_tty_fileno(c->t->slot->std_tty) >= 0) {
-            k[i].fd = espix_tty_fileno(c->t->slot->std_tty);
+        } else if (e->kind == ESPIX_UM_FD_STD && um_fd_tty(c->t->slot, e) != NULL &&
+                   espix_tty_fileno(um_fd_tty(c->t->slot, e)) >= 0) {
+            k[i].fd = espix_tty_fileno(um_fd_tty(c->t->slot, e));
         } else {
             u[i].revents = u[i].events & POLL_ANY;
         }
