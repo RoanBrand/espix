@@ -1107,7 +1107,7 @@ static int cmd_mv(espix_session_t *s, int argc, char **argv)
     return 0;
 }
 
-/* ln -s [-f] <target> <link>: into <link> when that is a directory, as ln(1) does. */
+/* ln [-sf] <target> <link>: into <link> when that is a directory, as ln(1) does. */
 static int cmd_ln(espix_session_t *s, int argc, char **argv)
 {
     bool symbolic = false, force = false;
@@ -1123,34 +1123,38 @@ static int cmd_ln(espix_session_t *s, int argc, char **argv)
         }
     }
     if (argc - i != 2) {
-        espix_eprintf(s, "usage: ln -s [-f] <target> <link>\n");
-        return 1;
-    }
-    if (!symbolic) {
-        espix_eprintf(s, "ln: only symbolic links: ln -s\n");
+        espix_eprintf(s, "usage: ln [-sf] <target> <link>\n");
         return 1;
     }
 
     const char *const target = argv[i];
-    char abs[ESPIX_PATH_MAX];
-    if (!espix_cmd_path(s, argv[i + 1], abs, sizeof(abs))) {
+    char abs[ESPIX_PATH_MAX], from[ESPIX_PATH_MAX], made[ESPIX_PATH_MAX];
+    if (!espix_cmd_path(s, argv[i + 1], abs, sizeof(abs)) || (!symbolic && !espix_cmd_path(s, target, from, sizeof(from)))) {
         return 1;
     }
     struct stat st;
-    if (stat(abs, &st) == 0 && S_ISDIR(st.st_mode)) {
-        const char *const base = strrchr(target, '/');
-        if (strlcat(abs, "/", sizeof(abs)) >= sizeof(abs) ||
-            strlcat(abs, (base != NULL) ? base + 1 : target, sizeof(abs)) >= sizeof(abs)) {
-            espix_eprintf(s, "ln: %s: %s\n", target, strerror(ENAMETOOLONG));
-            return 1;
-        }
+    const char *const base = strrchr(target, '/');
+    const bool into = stat(abs, &st) == 0 && S_ISDIR(st.st_mode);
+    if ((into && (strlcat(abs, "/", sizeof(abs)) >= sizeof(abs) ||
+                  strlcat(abs, (base != NULL) ? base + 1 : target, sizeof(abs)) >= sizeof(abs))) ||
+        snprintf(made, sizeof(made), "%s%s", abs, force ? ".ln" : "") >= (int)sizeof(made)) {
+        espix_eprintf(s, "ln: %s: %s\n", target, strerror(ENAMETOOLONG));
+        return 1;
+    }
+    /* With -f made beside the old one, which stays if this is refused. */
+    if ((symbolic ? espix_fs_symlink(target, made) : link(from, made)) != 0) {
+        const bool refused = !symbolic && errno == EPERM;
+        espix_eprintf(s, "ln: %s to %s: %s\n", abs, target,
+                      refused ? "not for a directory or another user's file, nor on / or FAT" : strerror(errno));
+        return 1;
     }
     if (force) {
-        (void)unlink(abs);
-    }
-    if (espix_fs_symlink(target, abs) != 0) {
-        espix_eprintf(s, "ln: %s: %s\n", abs, strerror(errno));
-        return 1;
+        const int why = (rename(made, abs) == 0) ? 0 : errno;
+        (void)unlink(made);             /* still there if both were names of one file */
+        if (why != 0) {
+            espix_eprintf(s, "ln: %s: %s\n", abs, strerror(why));
+            return 1;
+        }
     }
     return 0;
 }
@@ -1647,7 +1651,7 @@ static espix_cmd_t s_fs_cmds[] = {
       .help = "move or rename a file",           .usage = "mv <src> <dst>",
       .stack = 8192 },
     { .name = "ln",    .fn = cmd_ln,
-      .help = "make a symbolic link",           .usage = "ln -s [-f] <target> <link>",
+      .help = "give a file another name, or link to it", .usage = "ln [-sf] <target> <link>",
       .stack = 8192 },
     { .name = "readlink", .fn = cmd_readlink,
       .help = "print where a symbolic link leads", .usage = "readlink [-f] <path>...",

@@ -379,6 +379,18 @@ int espix_fs_link_check(const char *link, const struct stat *st)
             (dir.st_mode & (S_ISVTX | S_IWOTH)) != (S_ISVTX | S_IWOTH)) ? 0 : EACCES;
 }
 
+int espix_fs_hardlink_check(const char *path, const struct stat *st)
+{
+    uint16_t uid, gid;
+
+    espix_fs_creator(&uid, &gid);
+    if (uid == 0 || st->st_uid == uid) {
+        return 0;
+    }
+    const bool lends = (st->st_mode & S_ISUID) || (st->st_mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP);
+    return (S_ISREG(st->st_mode) && !lends && espix_fs_may(path, R_OK | W_OK) == 0) ? 0 : EPERM;
+}
+
 void espix_fs_claim(const char *abs_path, mode_t mode)
 {
     subject_t who;

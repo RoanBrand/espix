@@ -76,6 +76,10 @@ void espix_fs_creator(uint16_t *uid, uint16_t *gid);
  * made: Linux's fs.protected_symlinks. `st` is the link's own. */
 int espix_fs_link_check(const char *link, const struct stat *st);
 
+/* 0, or EPERM where the caller may not give the file at `path` another name: it is somebody else's and not one
+ * to read and write, or a program with rights of its own. Linux's fs.protected_hardlinks. */
+int espix_fs_hardlink_check(const char *path, const struct stat *st);
+
 /* What stat() last said of a path (names.c). A miss gives the count to hand back with the answer. */
 void espix_names_init(void);
 bool espix_names_get(const char *path, struct stat *st, int *err, uint32_t *gen);

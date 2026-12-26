@@ -336,7 +336,8 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   one `node_t` for the file (`node.c`), which has it open below once. LittleFS
   and FatFs give two opens of their own a view each, and the last to close wins.
   A file is closed below for the moment its name changes, and a removed one
-  waits in `.unlinked` at the top of its mount for its last close.
+  waits in `.unlinked` at the top of its mount for its last close. An open by
+  another of a file's names joins its node by number.
 - The kernel's `st_ino` and `d_ino` have 16 bits of a file's number. Compare
   `espix_fs_ino()`, which has 64, with `st_dev`, the mount. A file of LittleFS or
   FAT is numbered by a hash of its path.
@@ -344,7 +345,7 @@ say otherwise; the S31's own are in [USER-MODE.md](USER-MODE.md), USB's in
   not there included), since LittleFS walks from the root for each lookup, 4-10 ms
   a time. Whoever changes a file calls `espix_names_forget()` once the change is
   made; a new way to change one has to. FAT is left out, where one file answers to
-  many spellings. `testapp names` checks it against random changes.
+  many spellings, and so is a file with more names than one. `testapp names` checks it against random changes.
 - File locks (`locks.c`) are a list on the file's `node_t`, so every open of the
   file sees them and they go with its last close. The owner is a pointer: the
   process, or the `file_t` for `flock()` and the `F_OFD_` commands. The filesystem

@@ -999,44 +999,35 @@ static int ext_unlink(void *ctx, const char *path)
     return 0;
 }
 
+/* A call on two names, both on one mount. */
+static int two_names(int (*call)(const char *, const char *), const char *from, const char *to)
+{
+    ext_route_t a, b;
+    int rc = ext_resolve(from, &a);
+    rc = (rc == 0) ? ext_resolve(to, &b) : rc;
+    rc = (rc == 0 && a.m != b.m) ? EXDEV : rc;
+    if (rc == 0 && a.m->read_only) {
+        return refusero();
+    }
+    if (rc == 0) {
+        ext_lock();
+        rc = call(a.path, b.path);
+        ext_unlock();
+    }
+    errno = rc;
+    return (rc == EOK) ? 0 : -1;
+}
+
 static int ext_rename(void *ctx, const char *src, const char *dst)
 {
     (void)ctx;
+    return two_names(ext4_frename, src, dst);
+}
 
-    ext_route_t a;
-    ext_route_t b;
-
-    const int err = ext_resolve(src, &a);
-    if (err != 0) {
-        errno = err;
-        return -1;
-    }
-    const int err2 = ext_resolve(dst, &b);
-    if (err2 != 0) {
-        errno = err2;
-        return -1;
-    }
-
-    /* lwext4 has no rename across mounts, and a caller who asked for one wants
-     * EXDEV: that is the answer POSIX names for it, and it is the one mv(1)
-     * falls back from by copying. */
-    if (a.m != b.m) {
-        errno = EXDEV;
-        return -1;
-    }
-    if (a.m->read_only) {
-        return refusero();
-    }
-
-    ext_lock();
-    const int rc = ext4_frename(a.path, b.path);
-    ext_unlock();
-
-    if (rc != EOK) {
-        errno = rc;
-        return -1;
-    }
-    return 0;
+static int ext_link(void *ctx, const char *from, const char *to)
+{
+    (void)ctx;
+    return two_names(ext4_flink, from, to);
 }
 
 static int ext_ftruncate(void *ctx, int fd, off_t length)
@@ -1223,13 +1214,8 @@ static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid
 
 static const esp_vfs_dir_ops_t s_ext_dir_ops = {
     .stat_p      = ext_stat,
-    /*
-     * NULL, as in espix's own root ops: hard links are not there yet, and the access
-     * check is espix's, not a lower filesystem's. espix's VFS guards every op with
-     * NO_LOWER, so these answer ENOSYS rather than being called.
-     */
-    .link_p      = NULL,
-    .access_p    = NULL,
+    .link_p      = ext_link,
+    .access_p    = NULL,        /* espix's to check */
     .unlink_p    = ext_unlink,
     .rename_p    = ext_rename,
     .opendir_p   = ext_opendir,

@@ -189,6 +189,13 @@ static bool walk(const char *from, const char *path, char *out, size_t len, bool
     return why == 0;
 }
 
+/* Something no path goes on below. LittleFS says so itself; lwext4 has ENOENT for that too. */
+static bool is_file(const char *p)
+{
+    struct stat st;
+    return espix_vfs_mount_of(p)->metadata != ESPIX_FS_META_ESPIX && espix_vfs_lstat(p, &st) == 0 && !S_ISDIR(st.st_mode);
+}
+
 /* The links on p, absolute and normalised, followed in place; *type is what it leads to. */
 bool espix_links_follow(char *p, size_t len, mode_t *type)
 {
@@ -209,11 +216,8 @@ bool espix_links_follow(char *p, size_t len, mode_t *type)
     }
     for (char *slash = strrchr(p, '/'); slash != NULL && slash != p; ) {
         *slash = '\0';
-        struct stat st;
         is = look(p);
-        /* LittleFS says so itself; lwext4 has ENOENT for both. */
-        const bool file = is >= 0 && is != S_IFLNK && espix_vfs_mount_of(p)->metadata != ESPIX_FS_META_ESPIX &&
-                          espix_vfs_lstat(p, &st) == 0 && !S_ISDIR(st.st_mode);
+        const bool file = is >= 0 && is != S_IFLNK && is_file(p);
         char *const up = strrchr(p, '/');
         *slash = '/';
         if (file) {
@@ -240,6 +244,10 @@ bool espix_links_follow_parent(char *p, size_t len)
     *slash = '\0';
     mode_t type;
     if (!espix_links_follow(p, len, &type)) {
+        return false;
+    }
+    if (has_links(p) && is_file(p)) {
+        errno = ENOTDIR;
         return false;
     }
     if (strcmp(p, "/") == 0) {

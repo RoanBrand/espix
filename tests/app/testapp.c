@@ -3569,6 +3569,7 @@ static void usage(void)
            "  locks <file>        file locks between two processes (locks.c)\n"
            "  mapped <file>       a file two processes map shared (mapped.c)\n"
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
+           "  hardlinks <dir>     and files with more than one name\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
            "  sync                locks between threads and between processes (sync.c)\n"
@@ -3600,6 +3601,7 @@ int cmd_locks(const char *self, const char *file);    /* locks.c */
 int locks_peer(const char *file);
 int cmd_mapped(const char *self, const char *file);   /* mapped.c */
 int mapped_peer(const char *file);
+int cmd_hardlinks(const char *self, const char *dir);
 int cmd_links(const char *self, const char *dir);     /* links.c */
 int cmd_unixsock(const char *self, const char *dir);  /* unixsock.c */
 int cmd_unixpeer(const char *dir);
@@ -3682,6 +3684,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "links") == 0 && argc > 2) {
         return cmd_links(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "hardlinks") == 0 && argc > 2) {
+        return cmd_hardlinks(argv[0], argv[2]);
     }
     if (strcmp(cmd, "mapped") == 0 && argc > 2) {
         return cmd_mapped(argv[0], argv[2]);

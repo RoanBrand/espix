@@ -1093,6 +1093,17 @@ static int32_t um_sys_symlinkat(um_call_t *c)
     return (r < 0) ? r : um_kret(espix_fs_symlink(target, path));
 }
 
+static int32_t um_sys_linkat(um_call_t *c)
+{
+    char from[ESPIX_PATH_MAX], to[ESPIX_PATH_MAX];
+    int32_t r = (c->a[4] & ~LX_AT_FOLLOW) ? -EINVAL : at_path(c, (int)c->a[0], c->a[1], from);
+    if (r == 0 && (c->a[4] & LX_AT_FOLLOW)) {
+        r = um_kret(espix_fs_real(from, from, sizeof(from)));
+    }
+    r = (r == 0) ? at_path(c, (int)c->a[2], c->a[3], to) : r;
+    return (r < 0) ? r : um_kret(link(from, to));
+}
+
 static int32_t um_sys_faccessat(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];

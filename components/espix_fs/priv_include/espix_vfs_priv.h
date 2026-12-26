@@ -107,6 +107,7 @@ void espix_mount_leave(const lower_t *l);
 /* FAT: one file answers to spellings that differ by more than case. */
 bool espix_names_fold(const lower_t *l);
 node_t *espix_node_find(const lower_t *l, const char *path);
+node_t *espix_node_at(const lower_t *l, const char *path, const struct stat *st);   /* open by any of its names; `st` is what is below */
 node_t *espix_node_open(const lower_t *l, const char *path, int flags, int mode, bool *created);
 int     espix_node_close(const lower_t *l, node_t *n, bool writer);
 void    espix_node_drop(node_t *n);             /* one open fewer on a mount whose device has gone */

@@ -298,7 +298,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **Replacing a file that is open is two steps**: `rename` moves the old one
   aside for its holders, then puts the new one in place. A power cut between
   them leaves the new file under its first name and none under the second.
-- **No hard links, device nodes or FIFOs**: `link` and `mknod` answer EPERM.
+- **Hard links are on ext and `/run` only**: a file of LittleFS or FAT is its
+  directory entry, so `ln` without `-s` is refused on `/`.
+- **No device nodes or FIFOs**: `mknod` answers EPERM.
   `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and `/dev/fd/N` open the
   caller's own descriptor, as Linux's links do, but are not listed.
 - **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`

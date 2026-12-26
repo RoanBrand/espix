@@ -143,6 +143,12 @@ static node_t *node_by_ino(const lower_t *l, uint64_t ino)
     return NULL;
 }
 
+node_t *espix_node_at(const lower_t *l, const char *path, const struct stat *st)
+{
+    node_t *const n = espix_node_find(l, path);
+    return (n == NULL && st->st_nlink > 1) ? node_by_ino(l, espix_fs_ino(st)) : n;
+}
+
 /* n opened below, by its path. Its size comes from there. */
 static bool node_reopen(const lower_t *l, node_t *n, int flags, int mode)
 {

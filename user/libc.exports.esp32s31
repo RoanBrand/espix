@@ -938,6 +938,7 @@ lgammaf_r
 lgammal
 lgammal_r
 link
+linkat
 listen
 llabs
 lldiv

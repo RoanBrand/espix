@@ -36,6 +36,7 @@
 #define LX_AT_FDCWD      (-100)
 #define LX_AT_NOFOLLOW   0x100
 #define LX_AT_REMOVEDIR  0x200
+#define LX_AT_FOLLOW     0x400
 #define LX_AT_EMPTY_PATH 0x1000
 
 #define LX_RENAME_NOREPLACE 1u

@@ -185,6 +185,8 @@ if dev_testapp_present; then
     assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped /dev/shm/mapped-$ESPIX_WORKER")"
     dev_run "mkdir /dev/shm/links" >/dev/null 2>&1
     assert_contains "and have links" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links /dev/shm/links")"
+    dev_run "rm -r /dev/shm/links; mkdir /dev/shm/links" >/dev/null 2>&1
+    assert_contains "and more names than one" "hardlinks: 37 of 37" "$(dev_run "$DEV_TESTAPP hardlinks /dev/shm/links")"
     dev_run "rm -r /dev/shm/links" >/dev/null 2>&1
 fi
 
@@ -197,6 +199,9 @@ assert_eq "cat goes through two of them" "kept" "$(dev_run "cat $links/go/dir/fi
 assert_eq "readlink -f gives the file itself" "$links/keep/file" "$(dev_run "readlink -f $links/go/dir/file")"
 assert_not_contains "find does not walk through one" "go/dir/file" "$(dev_run "find $links/go")"
 assert_eq "cd to a link is to the directory" "$links/keep" "$(dev_run "cd $links/go/dir; pwd; cd" | head -1)"
+dev_run "echo old > $links/go/old" >/dev/null 2>&1
+assert_status "ln without -s is refused on LittleFS" 1 dev_status "ln -f $links/keep/file $links/go/old"
+assert_eq "and what it was to replace is still there" "old" "$(dev_run "cat $links/go/old")"
 dev_run "rm -r $links/go" >/dev/null 2>&1
 assert_eq "rm -r takes the links and leaves what they lead to" "kept" "$(dev_run "cat $links/keep/file")"
 assert_status "and the directory of links is gone" 1 dev_status "ls $links/go"

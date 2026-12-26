@@ -319,6 +319,16 @@ int fchownat(int dirfd, const char *path, uid_t uid, gid_t gid, int flags)
 int chown(const char *path, uid_t uid, gid_t gid)  { return fchownat(AT_FDCWD, path, uid, gid, 0); }
 int lchown(const char *path, uid_t uid, gid_t gid) { return fchownat(AT_FDCWD, path, uid, gid, AT_SYMLINK_NOFOLLOW); }
 
+int linkat(int fromfd, const char *from, int tofd, const char *to, int flags)
+{
+    return espix_ret(espix_sys5(ESPIX_SYS_LINKAT, fromfd, from, tofd, to, flags));
+}
+
+int link(const char *from, const char *to)
+{
+    return linkat(AT_FDCWD, from, AT_FDCWD, to, 0);
+}
+
 int symlinkat(const char *target, int dirfd, const char *path)
 {
     return espix_ret(espix_sys3(ESPIX_SYS_SYMLINKAT, target, dirfd, path));

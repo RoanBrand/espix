@@ -1236,9 +1236,7 @@ static int vfs_fstat(void *ctx, int fd, struct stat *st)
     }
     if (r == 0) {
         stat_fill(u.l, path, st);
-        if (unlinked) {
-            st->st_nlink = 0;
-        }
+        st->st_nlink -= unlinked;
     }
     return r;
 }
@@ -1446,8 +1444,10 @@ bool espix_fs_fd_path(int fd, char *out, size_t len)
 /* Directory and path operations                                       */
 /* ------------------------------------------------------------------ */
 
-static int stat_below(const lower_t *l, const char *p, struct stat *st)
+/* *keep: whether names.c may have it. Not of a file with another name to change it by. */
+static int stat_below(const lower_t *l, const char *p, struct stat *st, bool *keep)
 {
+    *keep = false;
     if (NO_LOWER(l->dir->stat_p)) {
         return espix_vfs_nolower(l);
     }
@@ -1457,9 +1457,11 @@ static int stat_below(const lower_t *l, const char *p, struct stat *st)
     }
     const int rc = l->dir->stat_p(l->ctx, p, st);
     if (rc == 0) {
-        const node_t *const n = espix_node_find(l, p);
+        *keep = S_ISDIR(st->st_mode) || st->st_nlink <= 1;
+        const node_t *const n = espix_node_at(l, p, st);
         if (n != NULL) {
-            st->st_size = n->size;      /* with what is written and not yet synced */
+            st->st_size   = n->size;    /* with what is written and not yet synced */
+            st->st_nlink -= n->unlinked && st->st_nlink > 1;    /* the name it waits under */
         }
     }
     espix_mount_leave(l);
@@ -1469,6 +1471,7 @@ static int stat_below(const lower_t *l, const char *p, struct stat *st)
             return -1;
         }
         espix_bin_stat(prog, st);
+        *keep = true;
         number_fill(l, p, st);
         return 0;
     }
@@ -1527,9 +1530,10 @@ int espix_vfs_lstat(const char *p, struct stat *st)
     int why;
     uint32_t gen;
     if (!espix_names_get(p, st, &why, &gen)) {
-        why = (stat_below(l, p, st) == 0) ? 0 : errno;
-        /* Not on FAT, where one file answers to many spellings, nor a file with another name to change it by. */
-        if (!espix_names_fold(l) && ((why == 0) ? S_ISDIR(st->st_mode) || st->st_nlink <= 1 : why == ENOENT)) {
+        bool keep;
+        why = (stat_below(l, p, st, &keep) == 0) ? 0 : errno;
+        /* Not on FAT, where one file answers to many spellings. */
+        if (!espix_names_fold(l) && ((why == 0) ? keep : why == ENOENT)) {
             espix_names_put(p, st, why, gen);
         }
     }
@@ -1613,6 +1617,38 @@ int espix_fs_symlink(const char *target, const char *path)
     }
     const lower_t *const l = place_for(p);
     return (l == NULL) ? -1 : espix_links_make(l, target, p);
+}
+
+#define NAMES_MAX 65000        /* of one file, as ext4 has it */
+
+static int vfs_link(void *ctx, const char *from, const char *to)
+{
+    char old[ESPIX_PATH_MAX];
+    if (resolve(from, old, sizeof(old), FOLLOW_PARENT) == NULL) {
+        return -1;
+    }
+    RESOLVE_NAME_OR_FAIL(to, -1);
+    CHANGES(p);
+
+    struct stat st;
+    const lower_t *const l = (espix_vfs_lstat(old, &st) == 0) ? place_for(p) : NULL;
+    if (l == NULL) {
+        return -1;
+    }
+    const int why = (mount_by_path(old) != l || espix_synth_isdir(old) || espix_synth_under(old)) ? EXDEV
+                  : (S_ISDIR(st.st_mode) || l->dir->link_p == NULL) ? EPERM
+                  : (st.st_nlink >= NAMES_MAX) ? EMLINK : espix_fs_hardlink_check(old, &st);
+    if (why != 0) {
+        errno = why;
+        return -1;
+    }
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    const int r = l->dir->link_p(l->ctx, old, p);
+    espix_mount_leave(l);
+    espix_names_forget_file(old);
+    return r;
 }
 
 int espix_fs_mksock(const char *path, mode_t mode, uint64_t *id)
@@ -2117,13 +2153,11 @@ int espix_fs_lutime(const char *path, const struct utimbuf *times)
 /* ------------------------------------------------------------------ */
 
 /*
- * `link_p` stays NULL: LittleFS has no link type.
- *
  * No termios or select: this is a filesystem, not a device.
  */
 static const esp_vfs_dir_ops_t s_espix_vfs_dir = {
     .stat_p      = &vfs_stat,
-    .link_p      = NULL,
+    .link_p      = &vfs_link,
     .unlink_p    = &vfs_unlink,
     .rename_p    = &vfs_rename,
     .opendir_p   = &vfs_opendir,
