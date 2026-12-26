@@ -394,6 +394,14 @@ descriptor, directory or socket. `dup2` onto 0-2 redirects them; a socket's
 descriptors share it and its `O_NONBLOCK`. The table is closed before the
 kernel's owned-descriptor sweep, while its numbers are still the process's.
 
+**A Unix socket is the kernel's own** (`unix.c`), with no descriptor of lwIP's or
+IDF's behind it. A message waits in its receiver's queue in memory of its own, so
+an idle connection holds some 200 bytes, and a queue takes 64 KB before its senders
+wait. Its name on `/` is a file that holds a number, marked as a socket in the mode
+attribute, as a symbolic link is; on ext it is the inode. A rename keeps the number,
+and a name whose socket has gone is refused. `poll()` on Unix sockets alone waits
+without `esp_vfs_select()`, in 35 µs rather than 450.
+
 **A blocking call waits where a signal can end it.** lwIP's socket is always
 non-blocking; a call the app made blocking waits in `esp_vfs_select()` beside the
 process's wake eventfd, as an M-mode app's `select` and `poll` do. A signal

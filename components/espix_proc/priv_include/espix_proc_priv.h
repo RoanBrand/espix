@@ -755,6 +755,14 @@ struct timeval;
 struct pollfd;
 int   espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *errorfds, struct timeval *timeout);
 int   espix_abi_poll(struct pollfd *fds, unsigned int nfds, int timeout);
+/* poll() beside something that has no descriptor: `begin` and `end` are called around each wait, and say
+ * whether it is ready, which ends the call. */
+typedef struct {
+    bool (*begin)(void *arg);
+    bool (*end)(void *arg);
+    void  *arg;
+} espix_poll_also_t;
+int   espix_abi_poll_also(struct pollfd *fds, unsigned int nfds, int timeout, const espix_poll_also_t *also);
 
 /* Processes, for both kinds of app: the result, or -errno. */
 int  espix_proc_setsid(void);
@@ -802,6 +810,7 @@ bool espix_proc_fault_handler(espix_proc_slot_t *slot, int sig, uintptr_t addr);
 int32_t espix_tick_age_us(void);
 
 /* Pipes (pipe.c): two kernel descriptors, fds[0] read and fds[1] written; O_NONBLOCK in flags. */
+esp_err_t espix_unix_init(void);        /* unix.c; the rest is in espix_unix.h */
 esp_err_t espix_pipe_init(void);
 int       espix_pipe(int fds[2], int flags);
 bool      espix_pipe_is(int fd);

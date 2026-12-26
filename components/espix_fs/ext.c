@@ -1189,6 +1189,41 @@ static ssize_t ext_readlink(void *ctx, const char *abs_path, char *buf, size_t l
     return (rc == EOK) ? (ssize_t)n : -1;
 }
 
+static int ext_inode(void *ctx, const char *abs_path, uint32_t *ino)
+{
+    (void)ctx;
+    ext_route_t r;
+    struct ext4_inode inode;
+    int rc = ext_resolve(abs_path, &r);
+    if (rc == 0) {
+        ext_lock();
+        rc = ext4_raw_inode_fill(r.path, ino, &inode);
+        ext_unlock();
+    }
+    errno = rc;
+    return (rc == EOK) ? 0 : -1;
+}
+
+static int ext_mksock(void *ctx, const char *abs_path, mode_t mode, uint16_t uid, uint16_t gid, uint32_t *ino)
+{
+    ext_route_t r;
+    int rc = ext_resolve(abs_path, &r);
+    if (rc != 0) {
+        errno = rc;
+        return -1;
+    }
+    if (r.m->read_only) {
+        return refusero();
+    }
+    ext_lock();
+    rc = ext4_mknod(r.path, EXT4_DE_SOCK, 0);
+    rc = (rc == EOK) ? ext4_mode_set(r.path, (uint32_t)mode) : rc;
+    rc = (rc == EOK) ? ext4_owner_set(r.path, uid, gid) : rc;
+    ext_unlock();
+    errno = rc;
+    return (rc == EOK) ? ext_inode(ctx, abs_path, ino) : -1;
+}
+
 /* ------------------------------------------------------------------ */
 /* The VFS ops                                                         */
 /* ------------------------------------------------------------------ */
@@ -1759,6 +1794,8 @@ esp_err_t espix_fs_mount_ext(const char *path, esp_blockdev_handle_t dev,
     m->meta.setattr  = ext_setattr;
     m->meta.symlink  = ext_symlink;
     m->meta.readlink = ext_readlink;
+    m->meta.mksock   = ext_mksock;
+    m->meta.inode    = ext_inode;
     m->meta.ctx     = m;
 
     err = espix_vfs_add_mount(path, &s_ext_ops, m, ESPIX_FS_META_LOWER, &m->meta,

@@ -71,9 +71,19 @@
 #define LX_SCHED_FIFO  1
 #define LX_SCHED_RR    2
 
+#define LX_AF_UNIX        1
+#define LX_SOCK_SEQPACKET 5
+#define LX_SOL_SOCKET     1
 /* socket()'s and accept4()'s type flags are the open flags'. */
 #define LX_SOCK_NONBLOCK LX_O_NONBLOCK
 #define LX_SOCK_CLOEXEC  LX_O_CLOEXEC
+
+/* send()'s and recv()'s flags, for the sockets that are not lwIP's. */
+#define LX_MSG_PEEK     0x0002
+#define LX_MSG_TRUNC    0x0020
+#define LX_MSG_DONTWAIT 0x0040
+#define LX_MSG_WAITALL  0x0100
+#define LX_MSG_NOSIGNAL 0x4000
 
 /* A kernel errno as Linux's, and a syscall's result with it: -errno, or anything else as it is. */
 int lx_errno(int e);
@@ -92,7 +102,16 @@ bool lx_clock(uint32_t clock, clockid_t *k);
 
 uint8_t lx_dirent_type(uint8_t type);
 
-#define LX_POLL_ERRS 0x38       /* POLLERR, POLLHUP, POLLNVAL: reported unasked */
+#define LX_POLLIN     0x001
+#define LX_POLLPRI    0x002
+#define LX_POLLOUT    0x004
+#define LX_POLLERR    0x008
+#define LX_POLLHUP    0x010
+#define LX_POLLNVAL   0x020
+#define LX_POLLRDNORM 0x040
+#define LX_POLLWRNORM 0x100
+#define LX_POLLRDHUP  0x2000
+#define LX_POLL_ERRS  0x038     /* POLLERR, POLLHUP, POLLNVAL: reported unasked */
 short lx_poll_in(short events);
 short lx_poll_out(short events);
 

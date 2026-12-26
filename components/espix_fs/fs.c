@@ -555,7 +555,8 @@ esp_err_t espix_fs_resolve(const char *cwd, const char *path,
     }
     normalise(out);
     if (len > 1 && path[len - 1] == '/') {
-        (void)espix_links_follow(out, out_len);
+        mode_t type;
+        (void)espix_links_follow(out, out_len, &type);
     }
     return ESP_OK;
 }

@@ -313,6 +313,13 @@ int     espix_fs_real(const char *path, char *out, size_t len);
 int     espix_fs_real_parent(const char *path, char *out, size_t len);      /* all but its last name */
 
 /*
+ * A Unix socket's name: made, with a number of its own, and the number behind one the caller may write to.
+ * 0, or -1 with errno: EEXIST for a name that is taken, ECONNREFUSED for a file that is no socket.
+ */
+int     espix_fs_mksock(const char *path, mode_t mode, uint64_t *id);
+int     espix_fs_sock(const char *path, uint64_t *id);
+
+/*
  * True if `abs_path` is `dir` or something underneath it. Both must already be
  * absolute and normalised -- espix_fs_resolve() output, in other words.
  *

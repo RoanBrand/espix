@@ -32,7 +32,8 @@ enum { ESPIX_UM_FD_FREE, ESPIX_UM_FD_STD, ESPIX_UM_FD_FILE, ESPIX_UM_FD_DIR, ESP
 
 /* A socket, shared by the descriptors dup made of it. lwIP's is always non-blocking: the app's blocking is ours. */
 typedef struct {
-    int      kfd;
+    int      kfd;           /* lwIP's, or -1 */
+    struct espix_unix *un;  /* or a Unix one */
     int      refs;          /* atomic */
     int      type;          /* SOCK_STREAM, SOCK_DGRAM or SOCK_RAW */
     bool     nonblock;

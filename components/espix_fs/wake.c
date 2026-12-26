@@ -22,14 +22,14 @@ esp_err_t espix_fs_wake_init(void)
 {
     /*
      * One per process, so a full table can still arm every one, plus a little
-     * slack for an app that creates its own.
+     * slack: an app's own, and one a poll() takes for Unix sockets beside others.
      */
 #if CONFIG_ESPIX_THREAD
     /* OpenThread's netif glue, its task queue and the native radio driver each
      * take one, so the thread build keeps three more in reserve. */
-    const int slack = 7;
+    const int slack = 15;
 #else
-    const int slack = 4;
+    const int slack = 12;
 #endif
     const esp_vfs_eventfd_config_t config = {
         .max_fds = CONFIG_ESPIX_PROC_MAX + slack,

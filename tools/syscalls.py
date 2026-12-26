@@ -37,7 +37,7 @@ RV32 = {
     "rt_sigpending": 136, "rt_sigreturn": 139, "sigaltstack": 132, "times": 153, "setgid": 144, "setuid": 146, "setpgid": 154, "getpgid": 155,
     "getsid": 156, "setsid": 157, "getgroups": 158, "setgroups": 159, "uname": 160, "umask": 166,
     "getcpu": 168, "getpid": 172, "getppid": 173, "getuid": 174, "geteuid": 175, "getgid": 176,
-    "getegid": 177, "gettid": 178, "sysinfo": 179, "socket": 198, "bind": 200, "listen": 201, "accept": 202, "pselect6_time64": 413, "connect": 203,
+    "getegid": 177, "gettid": 178, "sysinfo": 179, "socket": 198, "socketpair": 199, "bind": 200, "listen": 201, "accept": 202, "pselect6_time64": 413, "connect": 203,
     "getsockname": 204, "getpeername": 205, "sendto": 206, "recvfrom": 207, "setsockopt": 208,
     "getsockopt": 209, "shutdown": 210, "brk": 214, "munmap": 215, "clone": 220, "execve": 221, "mmap2": 222,
     "mprotect": 226, "msync": 227, "mincore": 232, "madvise": 233, "accept4": 242, "renameat2": 276,

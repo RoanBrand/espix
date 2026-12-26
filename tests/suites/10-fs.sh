@@ -235,7 +235,9 @@ else
         case "$vol_type" in ext*)
             dev_run "mkdir $vol_mnt/espix-names/links" >/dev/null 2>&1
             assert_contains "and its links are Linux's" "links: 34 of 34" "$(dev_run "$DEV_TESTAPP links $vol_mnt/espix-names/links")"
-            dev_run "rm -r $vol_mnt/espix-names/links" >/dev/null 2>&1 ;;
+            dev_run "rm -r $vol_mnt/espix-names/links; mkdir $vol_mnt/espix-names/sock" >/dev/null 2>&1
+            assert_contains "and its sockets" "unixsock: 102 of 102" "$(dev_run "$DEV_TESTAPP unixsock $vol_mnt/espix-names/sock")"
+            dev_run "rm -r $vol_mnt/espix-names/sock" >/dev/null 2>&1 ;;
         esac
         dev_run "sudo rmdir $vol_mnt/espix-names" >/dev/null 2>&1
         dev_run "sudo rm $vol_file" >/dev/null 2>&1

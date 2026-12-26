@@ -34,8 +34,6 @@
 
 #define PG 4096u
 
-/* The largest datagram, and so the bounce buffer one passes through. */
-#define UM_DGRAM_MAX 65535u
 #define UM_OPT_MAX   64
 /* Linux's struct sockaddr_storage, the most an app names an address with. */
 #define LX_SOCKADDR_MAX 128u
@@ -63,7 +61,12 @@ int um_sock_close(espix_um_sock_t *s)
     if (__atomic_sub_fetch(&s->refs, 1, __ATOMIC_ACQ_REL) != 0) {
         return 0;
     }
-    const int r = um_kret(lwip_close(s->kfd));
+    int r = 0;
+    if (s->un != NULL) {
+        espix_unix_close(s->un);
+    } else {
+        r = um_kret(lwip_close(s->kfd));
+    }
     free(s);
     return r;
 }
@@ -85,7 +88,7 @@ static espix_um_sock_t *sock_get(um_call_t *c, uint32_t fd, int32_t *err)
     return s;
 }
 
-static int32_t sock_install(um_call_t *c, espix_um_sock_t *s, bool cloexec)
+int32_t um_sock_install(um_call_t *c, espix_um_sock_t *s, bool cloexec)
 {
     const espix_um_fd_t e = { .kind = ESPIX_UM_FD_SOCK, .cloexec = cloexec, .sock = s };
     const int fd = um_fd_install(c->p, &e, 0);
@@ -360,7 +363,9 @@ int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, fd, &r);
     if (s != NULL) {
-        r = sock_recv(c, s, uva, len, 0, 0, 0);
+        const struct espix_iovec v = { uva, len };
+        r = (s->un != NULL) ? um_unix_recvfrom(c, s, &(um_data_t){ .v = &v, .n = 1 }, len, 0, 0, 0)
+                            : sock_recv(c, s, uva, len, 0, 0, 0);
         um_sock_close(s);
     }
     return r;
@@ -374,7 +379,8 @@ int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len)
         struct sockaddr_storage from;
         socklen_t fromlen;
         int mflags;
-        r = sock_krecv(s, buf, len, 0, &from, &fromlen, &mflags);
+        r = (s->un != NULL) ? um_unix_recvfrom(c, s, &(um_data_t){ .k = buf }, len, 0, 0, 0)
+                            : sock_krecv(s, buf, len, 0, &from, &fromlen, &mflags);
         um_sock_close(s);
     }
     return r;
@@ -385,7 +391,8 @@ int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, fd, &r);
     if (s != NULL) {
-        r = sock_ksend(c, s, buf, len, 0, NULL, 0);
+        r = (s->un != NULL) ? um_unix_send(c, s, &(um_data_t){ .k = (void *)(uintptr_t)buf }, len, 0, 0, 0)
+                            : sock_ksend(c, s, buf, len, 0, NULL, 0);
         um_sock_close(s);
     }
     return r;
@@ -396,7 +403,9 @@ int32_t um_sock_write(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, fd, &r);
     if (s != NULL) {
-        r = sock_send(c, s, uva, len, 0, NULL, 0);
+        const struct espix_iovec v = { uva, len };
+        r = (s->un != NULL) ? um_unix_send(c, s, &(um_data_t){ .v = &v, .n = 1 }, len, 0, 0, 0)
+                            : sock_send(c, s, uva, len, 0, NULL, 0);
         um_sock_close(s);
     }
     return r;
@@ -426,6 +435,9 @@ int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg)
 int32_t um_sys_socket(um_call_t *c)
 {
     const int type = (int)(c->a[1] & ~(LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC));
+    if (c->a[0] == LX_AF_UNIX) {
+        return um_unix_socket(c);
+    }
     if (c->a[0] != AF_INET && c->a[0] != AF_INET6) {
         return -EAFNOSUPPORT;
     }
@@ -443,7 +455,7 @@ int32_t um_sys_socket(um_call_t *c)
         return -ENOMEM;
     }
     s->nonblock = (c->a[1] & LX_SOCK_NONBLOCK) != 0;
-    return sock_install(c, s, (c->a[1] & LX_SOCK_CLOEXEC) != 0);
+    return um_sock_install(c, s, (c->a[1] & LX_SOCK_CLOEXEC) != 0);
 }
 
 int32_t um_sys_bind(um_call_t *c)
@@ -455,8 +467,8 @@ int32_t um_sys_bind(um_call_t *c)
     }
     struct sockaddr_storage a;
     socklen_t alen;
-    r = addr_in(c, c->a[1], c->a[2], &a, &alen);
-    if (r == 0) {
+    r = (s->un != NULL) ? um_unix_bind(c, s, c->a[1], c->a[2]) : addr_in(c, c->a[1], c->a[2], &a, &alen);
+    if (r == 0 && s->un == NULL) {
         r = um_kret(lwip_bind(s->kfd, (struct sockaddr *)&a, alen));
     }
     um_sock_close(s);
@@ -468,7 +480,7 @@ int32_t um_sys_listen(um_call_t *c)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s != NULL) {
-        r = um_kret(lwip_listen(s->kfd, (int)c->a[1]));
+        r = (s->un != NULL) ? espix_unix_listen(s->un, (int)c->a[1]) : um_kret(lwip_listen(s->kfd, (int)c->a[1]));
         um_sock_close(s);
     }
     return r;
@@ -482,6 +494,11 @@ static int32_t accept_flags(um_call_t *c, uint32_t flags)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s == NULL) {
+        return r;
+    }
+    if (s->un != NULL) {
+        r = um_unix_accept(c, s, c->a[1], c->a[2], flags);
+        um_sock_close(s);
         return r;
     }
     const int64_t deadline = deadline_of(s->rcv_us);
@@ -510,7 +527,7 @@ static int32_t accept_flags(um_call_t *c, uint32_t flags)
     }
     n->nonblock  = (flags & LX_SOCK_NONBLOCK) != 0;
     n->connected = true;
-    return sock_install(c, n, (flags & LX_SOCK_CLOEXEC) != 0);
+    return um_sock_install(c, n, (flags & LX_SOCK_CLOEXEC) != 0);
 }
 
 int32_t um_sys_accept(um_call_t *c)  { return accept_flags(c, 0); }
@@ -527,6 +544,11 @@ int32_t um_sys_connect(um_call_t *c)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s == NULL) {
+        return r;
+    }
+    if (s->un != NULL) {
+        r = um_unix_connect(c, s, c->a[1], c->a[2]);
+        um_sock_close(s);
         return r;
     }
     struct sockaddr_storage a;
@@ -569,6 +591,12 @@ int32_t um_sys_sendto(um_call_t *c)
     if (s == NULL) {
         return r;
     }
+    if (s->un != NULL) {
+        const struct espix_iovec v = { c->a[1], c->a[2] };
+        r = um_unix_send(c, s, &(um_data_t){ .v = &v, .n = 1 }, c->a[2], c->a[3], c->a[4], c->a[5]);
+        um_sock_close(s);
+        return r;
+    }
     struct sockaddr_storage to;
     socklen_t tolen = 0;
     r = (c->a[4] != 0) ? addr_in(c, c->a[4], c->a[5], &to, &tolen) : 0;
@@ -585,7 +613,9 @@ int32_t um_sys_recvfrom(um_call_t *c)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s != NULL) {
-        r = sock_recv(c, s, c->a[1], c->a[2], lx_msg_in((int)c->a[3]), c->a[4], c->a[5]);
+        const struct espix_iovec v = { c->a[1], c->a[2] };
+        r = (s->un != NULL) ? um_unix_recvfrom(c, s, &(um_data_t){ .v = &v, .n = 1 }, c->a[2], c->a[3], c->a[4], c->a[5])
+                            : sock_recv(c, s, c->a[1], c->a[2], lx_msg_in((int)c->a[3]), c->a[4], c->a[5]);
         um_sock_close(s);
     }
     return r;
@@ -593,14 +623,13 @@ int32_t um_sys_recvfrom(um_call_t *c)
 
 #define MSG_IOV_MAX 64
 
-/* A message's header and segments, and a kernel buffer for all of them; the bytes, or -errno. */
-static int32_t msg_in(um_call_t *c, uint32_t umsg, struct espix_msghdr *m, struct espix_iovec v[MSG_IOV_MAX], void **buf)
+/* A message's segments, and a kernel buffer for all of them; the bytes, or -errno. */
+static int32_t msg_in(um_call_t *c, const struct espix_msghdr *m, struct espix_iovec v[MSG_IOV_MAX], void **buf)
 {
-    int32_t r = espix_um_copyin(c->p->as, m, umsg, sizeof(*m));
-    if (r != 0 || m->iovlen > MSG_IOV_MAX) {
-        return (r != 0) ? r : -EMSGSIZE;
+    if (m->iovlen > MSG_IOV_MAX) {
+        return -EMSGSIZE;
     }
-    r = espix_um_copyin(c->p->as, v, m->iov, m->iovlen * sizeof(v[0]));
+    int32_t r = espix_um_copyin(c->p->as, v, m->iov, m->iovlen * sizeof(v[0]));
     uint32_t total = 0;
     for (uint32_t i = 0; r == 0 && i < m->iovlen; i++) {
         if (v[i].len > UM_DGRAM_MAX - total) {
@@ -615,70 +644,129 @@ static int32_t msg_in(um_call_t *c, uint32_t umsg, struct espix_msghdr *m, struc
     return (*buf != NULL) ? (int32_t)total : -ENOMEM;
 }
 
-int32_t um_sys_sendmsg(um_call_t *c)
+/* The same for a Unix socket, which takes the segments as they are: those, on the heap, and their bytes. */
+static int32_t vec_in(um_call_t *c, uint32_t uiov, uint32_t n, struct espix_iovec **v, uint32_t *total)
 {
-    struct espix_msghdr m;
-    struct espix_iovec v[MSG_IOV_MAX];
-    void *buf = NULL;
-    int32_t r;
-    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
-    if (s == NULL) {
-        return r;
+    *v = (n <= UM_IOV_MAX) ? malloc(MAX(n, 1u) * sizeof(**v)) : NULL;
+    if (*v == NULL) {
+        return (n <= UM_IOV_MAX) ? -ENOMEM : -EMSGSIZE;
     }
-    const int32_t total = r = msg_in(c, c->a[1], &m, v, &buf);
-    struct sockaddr_storage to;
-    socklen_t tolen = 0;
-    if (r >= 0) {
-        r = (m.name != 0) ? addr_in(c, m.name, m.namelen, &to, &tolen) : 0;
+    *total = 0;
+    const int32_t r = espix_um_copyin(c->p->as, *v, uiov, n * sizeof(**v));
+    for (uint32_t i = 0; r == 0 && i < n; i++) {
+        (*v)[i].len = MIN((*v)[i].len, INT32_MAX - *total);
+        *total += (*v)[i].len;
     }
-    for (uint32_t i = 0, at = 0; r == 0 && i < m.iovlen; at += v[i++].len) {
-        r = espix_um_copyin(c->p->as, (char *)buf + at, v[i].base, v[i].len);
-    }
-    if (r == 0) {
-        r = sock_ksend(c, s, buf, (uint32_t)total, lx_msg_in((int)c->a[2]),
-                       (m.name != 0) ? (struct sockaddr *)&to : NULL, tolen);
-    }
-    free(buf);
-    um_sock_close(s);
     return r;
 }
 
-int32_t um_sys_recvmsg(um_call_t *c)
+static int32_t unix_msg(um_call_t *c, espix_um_sock_t *s, struct espix_msghdr *m, uint32_t flags, bool out)
 {
-    struct espix_msghdr m;
+    struct espix_iovec *v;
+    uint32_t total;
+    int32_t r = vec_in(c, m->iov, m->iovlen, &v, &total);
+    if (r == 0) {
+        const um_data_t d = { .v = v, .n = m->iovlen };
+        r = out ? um_unix_send(c, s, &d, total, flags, m->name, m->namelen) : um_unix_recvmsg(c, s, &d, total, flags, m);
+    }
+    free(v);
+    return r;
+}
+
+static int32_t send_msg(um_call_t *c, espix_um_sock_t *s, struct espix_msghdr *m, uint32_t flags)
+{
+    if (s->un != NULL) {
+        return unix_msg(c, s, m, flags, true);
+    }
     struct espix_iovec v[MSG_IOV_MAX];
     void *buf = NULL;
-    int32_t r;
-    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
-    if (s == NULL) {
-        return r;
+    const int32_t total = msg_in(c, m, v, &buf);
+    int32_t r = total;
+    struct sockaddr_storage to;
+    socklen_t tolen = 0;
+    if (r >= 0) {
+        r = (m->name != 0) ? addr_in(c, m->name, m->namelen, &to, &tolen) : 0;
     }
+    for (uint32_t i = 0, at = 0; r == 0 && i < m->iovlen; at += v[i++].len) {
+        r = espix_um_copyin(c->p->as, (char *)buf + at, v[i].base, v[i].len);
+    }
+    if (r == 0) {
+        r = sock_ksend(c, s, buf, (uint32_t)total, lx_msg_in((int)flags), (m->name != 0) ? (struct sockaddr *)&to : NULL, tolen);
+    }
+    free(buf);
+    return r;
+}
+
+/* What came is in m's buffers, and the rest of m as the app is to have it. */
+static int32_t recv_msg(um_call_t *c, espix_um_sock_t *s, struct espix_msghdr *m, uint32_t flags)
+{
+    if (s->un != NULL) {
+        return unix_msg(c, s, m, flags, false);
+    }
+    struct espix_iovec v[MSG_IOV_MAX];
+    void *buf = NULL;
     struct sockaddr_storage from = { 0 };
     socklen_t fromlen = 0;
     int mflags = 0;
-    int32_t got = r = msg_in(c, c->a[1], &m, v, &buf);
-    if (r >= 0) {
-        got = r = sock_krecv(s, buf, (uint32_t)r, lx_msg_in((int)c->a[2]), &from, &fromlen, &mflags);
+    int32_t got = msg_in(c, m, v, &buf);
+    if (got >= 0) {
+        got = sock_krecv(s, buf, (uint32_t)got, lx_msg_in((int)flags), &from, &fromlen, &mflags);
     }
-    um_sock_close(s);
-    for (uint32_t i = 0, at = 0; r >= 0 && i < m.iovlen && at < (uint32_t)got; at += v[i++].len) {
+    int32_t r = got;
+    for (uint32_t i = 0, at = 0; r >= 0 && i < m->iovlen && at < (uint32_t)got; at += v[i++].len) {
         r = espix_um_copyout(c->p->as, v[i].base, (char *)buf + at, MIN(v[i].len, (uint32_t)got - at));
     }
     free(buf);
     if (r < 0) {
         return r;
     }
-    if (m.name != 0) {
+    if (m->name != 0) {
         lx_sockaddr_out(&from);
-        r = espix_um_copyout(c->p->as, m.name, &from, MIN(m.namelen, fromlen));
-        m.namelen = fromlen;
+        r = espix_um_copyout(c->p->as, m->name, &from, MIN(m->namelen, fromlen));
+        m->namelen = fromlen;
     }
-    m.controllen = 0;
-    m.flags = (mflags & MSG_TRUNC) ? 0x20 : 0;      /* Linux's MSG_TRUNC */
-    if (r >= 0) {
-        r = espix_um_copyout(c->p->as, c->a[1], &m, sizeof(m));
-    }
+    m->controllen = 0;
+    m->flags = (mflags & MSG_TRUNC) ? LX_MSG_TRUNC : 0;
     return (r < 0) ? r : got;
+}
+
+int32_t um_sys_sendmsg(um_call_t *c)
+{
+    struct espix_msghdr m;
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
+    if (s != NULL) {
+        r = espix_um_copyin(c->p->as, &m, c->a[1], sizeof(m));
+        r = (r == 0) ? send_msg(c, s, &m, c->a[2]) : r;
+        um_sock_close(s);
+    }
+    return r;
+}
+
+int32_t um_sys_recvmsg(um_call_t *c)
+{
+    struct espix_msghdr m;
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
+    if (s != NULL) {
+        r = espix_um_copyin(c->p->as, &m, c->a[1], sizeof(m));
+        r = (r == 0) ? recv_msg(c, s, &m, c->a[2]) : r;
+        um_sock_close(s);
+    }
+    const int32_t out = (r >= 0) ? espix_um_copyout(c->p->as, c->a[1], &m, sizeof(m)) : 0;
+    return (out < 0) ? out : r;
+}
+
+int32_t um_sock_vec(um_call_t *c, uint32_t fd, uint32_t uiov, uint32_t n, bool out)
+{
+    int32_t r;
+    espix_um_sock_t *s = sock_get(c, fd, &r);
+    if (s != NULL) {
+        struct espix_msghdr m = { .iov = uiov, .iovlen = n };
+        r = (s->un == NULL && s->type == SOCK_STREAM) ? -ENOTSOCK : out ? send_msg(c, s, &m, 0) : recv_msg(c, s, &m, 0);
+        um_sock_close(s);
+    }
+    return r;
 }
 
 int32_t um_sys_shutdown(um_call_t *c)
@@ -686,7 +774,7 @@ int32_t um_sys_shutdown(um_call_t *c)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s != NULL) {
-        r = um_kret(lwip_shutdown(s->kfd, (int)c->a[1]));
+        r = (s->un != NULL) ? espix_unix_shutdown(s->un, (int)c->a[1]) : um_kret(lwip_shutdown(s->kfd, (int)c->a[1]));
         um_sock_close(s);
     }
     return r;
@@ -716,7 +804,14 @@ int32_t um_sys_setsockopt(um_call_t *c)
         return r;
     }
     uint32_t v[UM_OPT_MAX / 4] = { 0 };
-    r = lx_sockopt(&level, &name) ? espix_um_copyin(c->p->as, v, c->a[3], len) : -ENOPROTOOPT;
+    const int ulevel = level, uname = name;
+    const bool lw = lx_sockopt(&level, &name);
+    if (s->un != NULL && !(lw && is_timeo(level, name))) {
+        r = um_unix_setopt(ulevel, uname);
+        um_sock_close(s);
+        return r;
+    }
+    r = lw ? espix_um_copyin(c->p->as, v, c->a[3], len) : -ENOPROTOOPT;
     if (r == 0 && is_timeo(level, name)) {
         /* The timeouts are ours to keep: lwIP's never block. */
         timeo_t tv;
@@ -754,7 +849,11 @@ int32_t um_sys_getsockopt(um_call_t *c)
     }
     uint32_t v[UM_OPT_MAX / 4] = { 0 };
     socklen_t len = MIN(ulen, (socklen_t)UM_OPT_MAX);
-    if (!lx_sockopt(&level, &name)) {
+    const int ulevel = level, uname = name;
+    const bool lw = lx_sockopt(&level, &name);
+    if (s->un != NULL && !(lw && is_timeo(level, name))) {
+        r = um_unix_getopt(s, ulevel, uname, v, &len);
+    } else if (!lw) {
         r = -ENOPROTOOPT;
     } else if (is_timeo(level, name)) {
         r = 0;
@@ -781,6 +880,11 @@ static int32_t sock_name(um_call_t *c, int (*fn)(int, struct sockaddr *, socklen
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s == NULL) {
+        return r;
+    }
+    if (s->un != NULL) {
+        r = um_unix_name(c, s, fn == lwip_getpeername, c->a[1], c->a[2]);
+        um_sock_close(s);
         return r;
     }
     struct sockaddr_storage a;
@@ -878,7 +982,8 @@ int32_t um_sys_ioctl(um_call_t *c)
             s->nonblock = v != 0;
         }
     } else if (req == ESPIX_FIONREAD) {
-        r = um_kret(lwip_ioctl(s->kfd, FIONREAD, &v));
+        r = (s->un != NULL) ? (v = espix_unix_unread(s->un)) : um_kret(lwip_ioctl(s->kfd, FIONREAD, &v));
+        r = MIN(r, 0);
         if (r == 0) {
             r = espix_um_copyout(c->p->as, c->a[2], &v, sizeof(v));
         }
@@ -901,10 +1006,11 @@ int32_t um_sys_ioctl(um_call_t *c)
  */
 static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
 {
-    struct pollfd k[nfds ? nfds : 1];
+    struct pollfd k[nfds + 1];
     espix_um_sock_t *held[nfds ? nfds : 1];
     int files[nfds ? nfds : 1];
     short asked[nfds ? nfds : 1];
+    um_unix_poll_t un = { 0 };
 
     xSemaphoreTake(c->p->lock, portMAX_DELAY);
     for (uint32_t i = 0; i < nfds; i++) {
@@ -924,6 +1030,7 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
             held[i] = e->sock;
             __atomic_add_fetch(&e->sock->refs, 1, __ATOMIC_RELAXED);
             k[i].fd = e->sock->kfd;
+            un.n += e->sock->un != NULL;
         } else if (e->kind == ESPIX_UM_FD_FILE) {
             files[i] = e->kfd;
         } else if (e->kind == ESPIX_UM_FD_STD && e->std != 0 && e->std != ESPIX_UM_TTY) {
@@ -952,8 +1059,23 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
         ready += u[i].revents != 0;
     }
 
-    const int rc = espix_abi_poll(k, nfds, ready ? 0 : ms);
-    const int32_t r = (rc < 0) ? -errno : 0;
+    int32_t r = 0;
+    if (un.n > 0) {
+        un.p = heap_caps_calloc((size_t)un.n, sizeof(*un.p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        for (uint32_t i = 0, at = 0; un.p != NULL && i < nfds; i++) {
+            if (held[i] != NULL && held[i]->un != NULL) {
+                un.p[at++] = (espix_unix_poll_t){ .u = held[i]->un, .events = asked[i] };
+            }
+        }
+        r = (un.p != NULL) ? um_unix_poll(&un, k, nfds, ready ? 0 : ms) : -ENOMEM;
+    } else {
+        r = (espix_abi_poll(k, nfds, ready ? 0 : ms) < 0) ? -errno : 0;
+    }
+    short got[nfds ? nfds : 1];
+    for (uint32_t i = 0, at = 0; i < nfds; i++) {
+        got[i] = (un.p != NULL && held[i] != NULL && held[i]->un != NULL) ? un.p[at++].revents : 0;
+    }
+    free(un.p);
     for (uint32_t i = 0; i < nfds; i++) {
         if (held[i] != NULL) {
             um_sock_close(held[i]);
@@ -968,7 +1090,7 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
         if (k[i].fd >= 0) {
             u[i].revents = (files[i] >= 0 && espix_pipe_is(files[i])) ? espix_pipe_events(files[i]) : k[i].revents;
         }
-        u[i].revents = lx_poll_out(u[i].revents) & (asked[i] | LX_POLL_ERRS);
+        u[i].revents = got[i] | (lx_poll_out(u[i].revents) & (asked[i] | LX_POLL_ERRS));
         ready += u[i].revents != 0;
     }
     return ready;
@@ -990,13 +1112,6 @@ static int32_t poll_fds(um_call_t *c, int ms)
     }
     return (r == 0) ? ready : r;
 }
-
-#define LX_POLLIN   0x01
-#define LX_POLLPRI  0x02
-#define LX_POLLOUT  0x04
-#define LX_POLLERR  0x08
-#define LX_POLLHUP  0x10
-#define LX_POLLNVAL 0x20
 
 /* What a set of select()'s asks of poll, and which of poll's answers put a descriptor in it. */
 static const struct {

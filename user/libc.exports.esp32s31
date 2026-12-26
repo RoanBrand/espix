@@ -1323,6 +1323,7 @@ sinl
 sleep
 snprintf
 socket
+socketpair
 sprintf
 sprintf_s
 sqrt

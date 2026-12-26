@@ -80,6 +80,7 @@
 #define SYS_gettid 178
 #define SYS_sysinfo 179
 #define SYS_socket 198
+#define SYS_socketpair 199
 #define SYS_bind 200
 #define SYS_listen 201
 #define SYS_accept 202

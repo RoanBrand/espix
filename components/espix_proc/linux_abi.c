@@ -111,6 +111,7 @@ uint8_t lx_dirent_type(uint8_t type)
     case DT_DIR: return 4;
     case DT_CHR: return 2;
     case DT_LNK: return 10;
+    case DT_SOCK: return 12;
     default:     return 0;
     }
 }
@@ -190,8 +191,6 @@ typedef struct {
     uint8_t  level, name;
     uint16_t klevel, kname;
 } opt_t;
-
-#define LX_SOL_SOCKET 1
 
 static const opt_t s_opts[] = {
     { LX_SOL_SOCKET,  2, SOL_SOCKET,   SO_REUSEADDR },

@@ -26,6 +26,11 @@ int socket(int domain, int type, int protocol)
     return (int)espix_ret(espix_sys3(ESPIX_SYS_SOCKET, domain, type, protocol));
 }
 
+int socketpair(int domain, int type, int protocol, int fds[2])
+{
+    return (int)espix_ret(espix_sys4(ESPIX_SYS_SOCKETPAIR, domain, type, protocol, fds));
+}
+
 int bind(int fd, const struct sockaddr *addr, socklen_t len)
 {
     return (int)espix_ret(espix_sys3(ESPIX_SYS_BIND, fd, addr, len));

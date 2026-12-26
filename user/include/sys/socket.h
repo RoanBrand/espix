@@ -24,7 +24,6 @@ struct sockaddr_storage {
     uint32_t    __ss_align;
 };
 
-/* Control data is refused: espix passes none. */
 struct msghdr {
     void         *msg_name;
     socklen_t     msg_namelen;
@@ -40,8 +39,15 @@ struct linger {
     int l_linger;
 };
 
+/* The other end of a Unix socket (SO_PEERCRED); picolibc's uid_t is narrower than Linux's. */
+struct ucred {
+    pid_t    pid;
+    uint32_t uid;
+    uint32_t gid;
+};
+
 #define AF_UNSPEC 0
-#define AF_UNIX   1     /* Linux's number; socket() refuses it, as espix has no Unix sockets */
+#define AF_UNIX   1
 #define AF_LOCAL  AF_UNIX
 #define AF_INET   2
 #define AF_INET6  10
@@ -70,15 +76,21 @@ struct linger {
 #define SO_NO_CHECK      11
 #define SO_LINGER        13
 #define SO_REUSEPORT     15
+#define SO_PASSCRED      16
+#define SO_PEERCRED      17
 #define SO_RCVLOWAT      18
 #define SO_SNDLOWAT      19
 #define SO_BINDTODEVICE  25
 #define SO_ACCEPTCONN    30
+#define SO_PROTOCOL      38
+#define SO_DOMAIN        39
 #define SO_RCVTIMEO      66     /* with a 64-bit time_t */
 #define SO_SNDTIMEO      67
 
 #define MSG_OOB      0x0001
 #define MSG_PEEK     0x0002
+#define MSG_CTRUNC   0x0008
+#define MSG_TRUNC    0x0020
 #define MSG_DONTWAIT 0x0040
 #define MSG_WAITALL  0x0100
 #define MSG_NOSIGNAL 0x4000
@@ -91,6 +103,7 @@ struct linger {
 #define SOMAXCONN 255
 
 int     socket(int domain, int type, int protocol);
+int     socketpair(int domain, int type, int protocol, int fds[2]);
 int     bind(int fd, const struct sockaddr *addr, socklen_t len);
 int     listen(int fd, int backlog);
 int     accept(int fd, struct sockaddr *addr, socklen_t *len);

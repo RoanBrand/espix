@@ -133,3 +133,13 @@ print(s.recv(64).decode().strip())' "$ESPIX_HOST" "$NET_PORT" 2>/dev/null)
 else
     espix_skip "an app serves TCP: test app not built -- run 'make test-app'"
 fi
+
+# Unix sockets, by tests that say the same of Linux (tests/app/unixsock.c).
+if dev_testapp_present; then
+    U=/tmp/unix-$ESPIX_WORKER
+    dev_run "rm -r $U; mkdir $U" >/dev/null 2>&1
+    assert_contains "Unix sockets are Linux's" "unixsock: 102 of 102" "$(dev_run "$DEV_TESTAPP unixsock $U")"
+    assert_contains "ls shows one for what it is" "srwxr-xr-x" "$(dev_run "ls -l $U/stale")"
+    assert_eq "and test -S knows it" "0 1" "$(dev_run "test -S $U/stale; echo \$? > $U/a; test -S $U/file; echo \$? >> $U/a; cat $U/a" | tr '\n' ' ' | sed 's/ $//')"
+    dev_run "rm -r $U" >/dev/null 2>&1
+fi

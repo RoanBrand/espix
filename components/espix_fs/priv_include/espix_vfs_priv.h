@@ -125,13 +125,23 @@ void    espix_node_clear_unlinked(const lower_t *l);
 const lower_t *espix_vfs_mount_of(const char *p);
 int     espix_vfs_lstat(const char *p, struct stat *st);
 
+/* The type of a file that stands for something else, of which the rootfs keeps the type itself; 0 for any other. */
+static inline mode_t espix_fs_special(mode_t mode)
+{
+    const mode_t type = mode & S_IFMT;
+    return (type == S_IFLNK || type == S_IFSOCK) ? type : 0;
+}
+
 /* Symbolic links (links.c). A path is absolute and normalised, and followed in place. Errors are in errno. */
-bool    espix_links_follow(char *p, size_t len);
+bool    espix_links_follow(char *p, size_t len, mode_t *type);      /* espix_fs_special() of what is there */
 bool    espix_links_follow_parent(char *p, size_t len);     /* all but the last name */
 bool    espix_links_walk(const char *from, const char *path, char *out, size_t len);
-bool    espix_links_is(const char *p);
+mode_t  espix_links_type(const char *p);                    /* of p itself */
 int     espix_links_make(const lower_t *l, const char *target, const char *p);
 ssize_t espix_links_read(const char *p, char *buf, size_t len);
+/* A Unix socket's name and the number behind it. */
+int     espix_links_mksock(const lower_t *l, const char *p, mode_t mode, uint64_t *id);
+int     espix_links_sock(const char *p, uint64_t *id);
 
 /* The locks on a file in use (locks.c), with its mount entered: `start` to `end`, the last byte, for `owner`. */
 int  espix_locks_set(node_t *n, const espix_fs_lock_t *l, const void *owner, int64_t start, int64_t end,

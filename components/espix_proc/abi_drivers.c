@@ -168,8 +168,8 @@ static struct timeval select_wait(int64_t us, bool socket)
  * cleared again before the caller sees it. The kernel's own U-mode syscalls
  * wait here too.
  */
-int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
-                     fd_set *errorfds, struct timeval *timeout)
+static int select_also(int nfds, fd_set *readfds, fd_set *writefds, fd_set *errorfds, struct timeval *timeout,
+                       const espix_poll_also_t *also)
 {
     const int64_t end = (timeout != NULL)
         ? esp_timer_get_time() + (int64_t)timeout->tv_sec * 1000000 + timeout->tv_usec
@@ -219,8 +219,15 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
             tvp = &left;
         }
 
+        const bool there = also != NULL && also->begin(also->arg);
+        if (there) {
+            left = (struct timeval){ 0 };
+            tvp  = &left;
+            (void)espix_fs_wake_notify(wake);
+        }
         int rc = esp_vfs_select(n, rd, writefds, errorfds, tvp);
         const int err = errno;
+        const bool came = also != NULL && also->end(also->arg);
 
         bool woken = false;
         if (rc > 0 && rd != NULL && wake >= 0 && wake < FD_SETSIZE && FD_ISSET(wake, rd)) {
@@ -233,6 +240,9 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
         /* Cleared before delivery: a handler may call select() again. */
         espix_proc_select_end();
 
+        if (came && rc >= 0) {
+            return rc;
+        }
         if (!woken && (rc != 0 || end < 0 || esp_timer_get_time() + EARLY_US >= end)) {
             errno = err;
             return rc;
@@ -275,6 +285,12 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
     }
 }
 
+int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
+                     fd_set *errorfds, struct timeval *timeout)
+{
+    return select_also(nfds, readfds, writefds, errorfds, timeout, NULL);
+}
+
 /*
  * poll(), over espix_abi_select().
  *
@@ -286,6 +302,11 @@ int espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds,
  * the sets cannot hold answered with POLLNVAL) and the wait is espix_abi_select().
  */
 int espix_abi_poll(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+    return espix_abi_poll_also(fds, nfds, timeout, NULL);
+}
+
+int espix_abi_poll_also(struct pollfd *fds, nfds_t nfds, int timeout, const espix_poll_also_t *also)
 {
     fd_set readfds, writefds, errorfds;
     int max_fd = -1;
@@ -335,7 +356,7 @@ int espix_abi_poll(struct pollfd *fds, nfds_t nfds, int timeout)
         tvp = &behind;
     }
 
-    const int rc = espix_abi_select(max_fd + 1, &readfds, &writefds, &errorfds, tvp);
+    const int rc = select_also(max_fd + 1, &readfds, &writefds, &errorfds, tvp, also);
     if (rc < 0) {
         /* Includes the signal case: espix_abi_select returned EINTR having already
          * delivered the handler, which is what poll() should report. */

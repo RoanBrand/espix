@@ -7,6 +7,8 @@
 #include <signal.h>
 
 #include "espix_posix.h"
+#include "espix_syscall.h"
+#include "espix_unix.h"
 
 typedef struct {
     espix_um_thread_t *t;
@@ -45,6 +47,19 @@ int um_fd_release(espix_um_fd_t *e);
 int32_t um_fd_add(espix_um_proc_t *p, int kfd, bool cloexec);
 int um_fd_close(espix_um_proc_t *p, uint32_t fd);
 
+/* What a call moves: the app's buffers, or the kernel's own when k is set. */
+typedef struct {
+    const struct espix_iovec *v;
+    uint32_t                  n;
+    void                     *k;
+} um_data_t;
+/* n bytes at `at` of it, into k or out of it. */
+int32_t um_data_copy(um_call_t *c, const um_data_t *d, uint32_t at, void *k, uint32_t n, bool in);
+
+/* The largest datagram. */
+#define UM_DGRAM_MAX 65535u
+#define UM_IOV_MAX   1024
+
 /* Sockets (umode_net.c): read, write and fcntl on descriptor fd, and a descriptor's reference dropped. */
 int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len);
 int32_t um_sock_write(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len);
@@ -53,9 +68,38 @@ int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len);
 int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len);
 int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg);
 int     um_sock_close(espix_um_sock_t *s);
+/* A descriptor for s, or s closed. */
+int32_t um_sock_install(um_call_t *c, espix_um_sock_t *s, bool cloexec);
+/* readv() and writev() on a socket whose messages have to stay whole, or a Unix one; -ENOTSOCK for others. */
+int32_t um_sock_vec(um_call_t *c, uint32_t fd, uint32_t uiov, uint32_t n, bool out);
+
+/* A Unix socket's part of the calls below (umode_unix.c); flags, levels and names are Linux's. */
+int32_t um_unix_socket(um_call_t *c);
+int32_t um_unix_bind(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t len);
+int32_t um_unix_connect(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t len);
+int32_t um_unix_accept(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t ulen, uint32_t flags);
+int32_t um_unix_name(um_call_t *c, espix_um_sock_t *s, bool peer, uint32_t uaddr, uint32_t ulen);
+int32_t um_unix_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                     uint32_t uto, uint32_t tolen);
+int32_t um_unix_recvfrom(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                         uint32_t ufrom, uint32_t ufromlen);
+int32_t um_unix_recvmsg(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len, uint32_t flags,
+                        struct espix_msghdr *m);
+int32_t um_unix_setopt(int level, int name);
+int32_t um_unix_getopt(espix_um_sock_t *s, int level, int name, void *v, uint32_t *len);
+
+/* A poll() with Unix sockets among the rest, in k with room for one more: 0, or -errno. Their events are left in p. */
+struct pollfd;
+typedef struct {
+    espix_unix_poll_t *p;
+    int                n;
+    int                fd;
+} um_unix_poll_t;
+int um_unix_poll(um_unix_poll_t *p, struct pollfd *k, uint32_t nfds, int ms);
 
 #define UM_NET_SYS_DECL_(lname) int32_t um_sys_##lname(um_call_t *c);
 UM_NET_SYS_DECL_(socket)
+UM_NET_SYS_DECL_(socketpair)
 UM_NET_SYS_DECL_(bind)
 UM_NET_SYS_DECL_(listen)
 UM_NET_SYS_DECL_(accept)

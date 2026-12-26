@@ -93,6 +93,7 @@
     X(GETTID,                 gettid,                   178)  /* () */ \
     X(SYSINFO,                sysinfo,                  179)  /* (struct espix_sysinfo *): the memory apps are given, in mem_unit bytes */ \
     X(SOCKET,                 socket,                   198)  /* (domain, type | SOCK_NONBLOCK | SOCK_CLOEXEC, protocol) */ \
+    X(SOCKETPAIR,             socketpair,               199)  /* (AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, int fds[2]) */ \
     X(BIND,                   bind,                     200)  /* (fd, addr, len) */ \
     X(LISTEN,                 listen,                   201)  /* (fd, backlog) */ \
     X(ACCEPT,                 accept,                   202)  /* (fd, addr or 0, socklen_t *len) */ \
@@ -312,6 +313,12 @@ struct espix_flock {
 
 struct espix_iovec {
     uint32_t base, len;
+};
+
+/* Who is at the other end of a Unix socket: SO_PEERCRED's answer. */
+struct espix_ucred {
+    int32_t  pid;
+    uint32_t uid, gid;
 };
 
 struct espix_msghdr {

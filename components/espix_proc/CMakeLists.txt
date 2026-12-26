@@ -18,6 +18,8 @@ idf_component_register(
         "spawn_fn.c"
         "fg.c"
         "pipe.c"
+        "unix.c"
+        "umode_unix.c"
         "posix_uaccess.c"
         "posix.c"
         "app_fault.c"

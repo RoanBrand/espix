@@ -48,6 +48,7 @@
 #include "espix_kernel.h"
 
 #include "espix_fs_priv.h"
+#include "espix_vfs_priv.h"
 #include "espix_proc.h"
 
 /* A call into littlefs, which takes its lock: a kill waits for it to return. */
@@ -416,7 +417,7 @@ int espix_fs_mode_owner(const char *abs_path, const struct stat *st, mode_t *mod
     }
     (void)attr_effective(abs_path, st, &attr, &probe_err);
     *mode = espix_synth_mode(abs_path, &dev_mode) ? dev_mode
-          : (mode_t)(attr.mode & ESPIX_MODE_BITS) | (S_ISLNK(attr.mode) ? S_IFLNK : 0);
+          : (mode_t)(attr.mode & ESPIX_MODE_BITS) | espix_fs_special(attr.mode);
     *uid  = attr.uid;
     *gid  = attr.gid;
     return probe_err;
@@ -475,7 +476,7 @@ esp_err_t espix_fs_chmod(const char *path, mode_t mode)
 
     espix_fs_posix_attr_t attr;
     (void)attr_effective(abs_path, &st, &attr, NULL);
-    attr.mode = (uint16_t)mode;
+    attr.mode = (uint16_t)(espix_fs_special(attr.mode) | mode);
 
     return attr_store(abs_path, &st, &attr);
 }
@@ -648,7 +649,7 @@ void espix_fs_mode_str(mode_t mode, bool is_dir, char *out, size_t len)
      * ordinary file, which is a small lie in the one place people look to find
      * out what something is.
      */
-    s[0] = is_dir ? 'd' : S_ISLNK(mode) ? 'l' : S_ISCHR(mode) ? 'c' : '-';
+    s[0] = is_dir ? 'd' : S_ISLNK(mode) ? 'l' : S_ISCHR(mode) ? 'c' : S_ISSOCK(mode) ? 's' : '-';
     for (int i = 0; i < 9; i++) {
         /* Bit 8 is owner-read, bit 0 is other-execute. */
         s[1 + i] = (mode & (mode_t)(1u << (8 - i))) ? "rwx"[i % 3] : '-';

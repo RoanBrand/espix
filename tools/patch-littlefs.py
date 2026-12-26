@@ -521,8 +521,8 @@ esp_err_t esp_littlefs_remount(const char *partition_label)
 
 ''' + MOUNT_ANCHOR),
 
-    # A symbolic link is a file whose mode attribute says so: the listing reads it from the
-    # block it has at hand.
+    # A symbolic link or a socket's name is a file whose mode attribute says so: the listing reads
+    # it from the block it has at hand.
     ("dir attr", "lfs", '''int lfs_dir_read(lfs_t *lfs, lfs_dir_t *dir, struct lfs_info *info) {''',
      '''/* espix: an attribute of the entry lfs_dir_read() returned last */
 lfs_ssize_t lfs_dir_readattr(lfs_t *lfs, lfs_dir_t *dir, uint8_t type, void *buffer, lfs_size_t size) {
@@ -551,8 +551,8 @@ static int vfs_littlefs_readdir_r(void* ctx, DIR* pdir,
         ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to readdir \\"%s\\". Error %s (%d)",''',
      '''    }while( res>0 && (strcmp(info.name, ".") == 0 || strcmp(info.name, "..") == 0));
     uint8_t posix[6] = { 0 };   /* espix: ESPIX_FS_ATTR_POSIX, its mode first */
-    const bool link = res > 0 && info.type == LFS_TYPE_REG &&
-                      lfs_dir_readattr(efs->fs, &dir->d, 0x70, posix, sizeof(posix)) >= 2 && (posix[1] & 0xf0) == 0xa0;
+    const uint8_t special = (res > 0 && info.type == LFS_TYPE_REG &&
+                             lfs_dir_readattr(efs->fs, &dir->d, 0x70, posix, sizeof(posix)) >= 2) ? posix[1] >> 4 : 0;
     sem_give(efs);
     if (res < 0) {
         errno = lfs_errno_remap(res);
@@ -560,7 +560,7 @@ static int vfs_littlefs_readdir_r(void* ctx, DIR* pdir,
         ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to readdir \\"%s\\". Error %s (%d)",'''),
 
     ("dirent type", "src", '''        entry->d_type = info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;''',
-     '''        entry->d_type = link ? DT_LNK : info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;   /* espix: links */'''),
+     '''        entry->d_type = special ? special : info.type == LFS_TYPE_REG ? DT_REG : DT_DIR;   /* espix: DT_LNK, DT_SOCK */'''),
 
     ("info error", "src", '''    err = esp_littlefs_by_label(partition_label, &index);
     if(err != ESP_OK) return err;

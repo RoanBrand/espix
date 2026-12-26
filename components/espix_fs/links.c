@@ -7,6 +7,9 @@
  * No filesystem below follows a link itself, so a lookup through one fails. A path that is there and is
  * no link is therefore done after one look at it; only for others is the deepest part that does exist
  * looked at, and only when that is a link the path taken by component.
+ *
+ * A Unix socket's name is kept the same way, a file that holds a number: the one its socket has while it
+ * is open, which a rename does not change and no later socket has. On ext it is the inode's.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +19,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_littlefs.h"
+#include "esp_random.h"
 
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
@@ -39,8 +43,8 @@ static bool has_links(const char *p)
 }
 
 /*
- * 1 for a link, 0 for anything else that is there, -1 with errno. On the rootfs the mode attribute alone
- * answers, which every link has: a stat() of a file without one opens it (mode.c), and an open asks this.
+ * espix_fs_special() of what is there, or -1 with errno. On the rootfs the mode attribute alone answers,
+ * which every special file has: a stat() of a file without one opens it (mode.c), and an open asks this.
  */
 static int look(const char *p)
 {
@@ -50,21 +54,33 @@ static int look(const char *p)
 
     if (espix_names_get(p, &st, &why, &gen)) {
         errno = why;
-        return (why != 0) ? -1 : S_ISLNK(st.st_mode);
+        return (why != 0) ? -1 : (int)espix_fs_special(st.st_mode);
     }
     if (espix_vfs_mount_of(p)->metadata != ESPIX_FS_META_ESPIX) {
-        return (espix_vfs_lstat(p, &st) != 0) ? -1 : S_ISLNK(st.st_mode);
+        return (espix_vfs_lstat(p, &st) != 0) ? -1 : (int)espix_fs_special(st.st_mode);
     }
     espix_fs_posix_attr_t attr;
     espix_proc_nokill_enter();
     const esp_err_t r = esp_littlefs_getattr(ESPIX_FS_ROOT_PARTITION, p, ESPIX_FS_ATTR_POSIX, &attr, sizeof(attr), NULL);
     espix_proc_nokill_leave();
-    return (r == ESP_OK) ? S_ISLNK(attr.mode) : (r == ESP_ERR_NOT_FOUND) ? 0 : -1;
+    return (r == ESP_OK) ? (int)espix_fs_special(attr.mode) : (r == ESP_ERR_NOT_FOUND) ? 0 : -1;
 }
 
-bool espix_links_is(const char *p)
+mode_t espix_links_type(const char *p)
 {
-    return has_links(p) && look(p) == 1;
+    const int type = has_links(p) ? look(p) : 0;
+    return (type > 0) ? (mode_t)type : 0;
+}
+
+/* What a special file on the rootfs holds: its length, or -1 with errno. */
+static ssize_t content_of(const lower_t *l, const char *p, void *buf, size_t len)
+{
+    const int     fd = l->ops->open_p(l->ctx, p, O_RDONLY, 0);
+    const ssize_t n  = (fd < 0) ? -1 : l->ops->read_p(l->ctx, fd, buf, len);
+    if (fd >= 0) {
+        (void)l->ops->close_p(l->ctx, fd);
+    }
+    return n;
 }
 
 /* The target of the link at p, itself followed already. */
@@ -81,11 +97,7 @@ static ssize_t target_of(const char *p, char *buf, size_t len)
     }
     ssize_t n;
     if (l->metadata == ESPIX_FS_META_ESPIX) {
-        const int fd = l->ops->open_p(l->ctx, p, O_RDONLY, 0);
-        n = (fd < 0) ? -1 : l->ops->read_p(l->ctx, fd, buf, len - 1);
-        if (fd >= 0) {
-            (void)l->ops->close_p(l->ctx, fd);
-        }
+        n = content_of(l, p, buf, len - 1);
     } else {
         n = l->meta->readlink(l->meta->ctx, p, buf, len - 1);
     }
@@ -137,7 +149,7 @@ static bool walk(const char *from, const char *path, char *out, size_t len, bool
         w->out[at + 1 + n] = '\0';
 
         struct stat st;
-        if ((*p == '\0' && !last) || !espix_links_is(w->out)) {
+        if ((*p == '\0' && !last) || espix_links_type(w->out) != S_IFLNK) {
             continue;
         }
         why = (--left < 0) ? ELOOP : espix_fs_search_check(w->out);
@@ -166,15 +178,20 @@ static bool walk(const char *from, const char *path, char *out, size_t len, bool
     return why == 0;
 }
 
-/* The links on p, absolute and normalised, followed in place. */
-bool espix_links_follow(char *p, size_t len)
+/* The links on p, absolute and normalised, followed in place; *type is what it leads to. */
+bool espix_links_follow(char *p, size_t len, mode_t *type)
 {
+    *type = 0;
     if (!has_links(p)) {
         return true;
     }
     int is = look(p);
+    if (is == S_IFLNK) {
+        return walk("/", p, p, len, true) && espix_links_follow(p, len, type);
+    }
     if (is >= 0) {
-        return is == 0 || (walk("/", p, p, len, true) && espix_links_follow(p, len));
+        *type = (mode_t)is;
+        return true;
     }
     if (errno != ENOENT && errno != ENOTDIR) {
         return true;            /* the call to come says why */
@@ -184,7 +201,7 @@ bool espix_links_follow(char *p, size_t len)
         struct stat st;
         is = look(p);
         /* LittleFS says so itself; lwext4 has ENOENT for both. */
-        const bool file = is == 0 && espix_vfs_mount_of(p)->metadata != ESPIX_FS_META_ESPIX &&
+        const bool file = is >= 0 && is != S_IFLNK && espix_vfs_mount_of(p)->metadata != ESPIX_FS_META_ESPIX &&
                           espix_vfs_lstat(p, &st) == 0 && !S_ISDIR(st.st_mode);
         char *const up = strrchr(p, '/');
         *slash = '/';
@@ -193,7 +210,7 @@ bool espix_links_follow(char *p, size_t len)
             return false;
         }
         if (is >= 0) {
-            return is == 0 || (walk("/", p, p, len, true) && espix_links_follow(p, len));
+            return is != S_IFLNK || (walk("/", p, p, len, true) && espix_links_follow(p, len, type));
         }
         slash = up;
     }
@@ -210,7 +227,8 @@ bool espix_links_follow_parent(char *p, size_t len)
     char name[ESPIX_PATH_MAX];
     strlcpy(name, slash, sizeof(name));
     *slash = '\0';
-    if (!espix_links_follow(p, len)) {
+    mode_t type;
+    if (!espix_links_follow(p, len, &type)) {
         return false;
     }
     if (strcmp(p, "/") == 0) {
@@ -229,47 +247,99 @@ bool espix_links_walk(const char *from, const char *path, char *out, size_t len)
     return walk(from, path, out, len, false);
 }
 
+/* A special file on the rootfs, with its mount entered. */
+static int make(const lower_t *l, const char *p, const espix_fs_posix_attr_t *attr, const void *data, size_t n)
+{
+    const int fd = l->ops->open_p(l->ctx, p, O_WRONLY | O_CREAT | O_EXCL, 0);
+    if (fd < 0) {
+        return -1;
+    }
+    int why = 0;
+    if (esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, p, ESPIX_FS_ATTR_POSIX, attr, sizeof(*attr)) != ESP_OK) {
+        why = EIO;
+    } else if (l->ops->write_p(l->ctx, fd, data, n) != (ssize_t)n) {
+        why = (errno != 0) ? errno : ENOSPC;
+    }
+    if (l->ops->close_p(l->ctx, fd) != 0 && why == 0) {
+        why = errno;
+    }
+    if (why != 0) {
+        (void)l->dir->unlink_p(l->ctx, p);
+    }
+    errno = why;
+    return (why == 0) ? 0 : -1;
+}
+
 int espix_links_make(const lower_t *l, const char *target, const char *p)
 {
     uint16_t uid, gid;
     espix_fs_creator(&uid, &gid);
+    const espix_fs_posix_attr_t attr = { .mode = (uint16_t)(S_IFLNK | 0777), .uid = uid, .gid = gid };
 
-    if (l->metadata != ESPIX_FS_META_ESPIX) {
-        if (l->meta == NULL || l->meta->symlink == NULL) {
-            errno = EPERM;
-            return -1;
-        }
-        if (!espix_mount_enter(l)) {
-            return -1;
-        }
-        const int r = l->meta->symlink(l->meta->ctx, target, p, uid, gid);
-        espix_mount_leave(l);
-        return r;
+    const bool ours = l->metadata == ESPIX_FS_META_ESPIX;
+    if (!ours && (l->meta == NULL || l->meta->symlink == NULL)) {
+        errno = EPERM;
+        return -1;
     }
-
     if (!espix_mount_enter(l)) {
         return -1;
     }
-    const size_t n  = strlen(target);
-    const int    fd = l->ops->open_p(l->ctx, p, O_WRONLY | O_CREAT | O_EXCL, 0);
-    int why = (fd < 0) ? errno : 0;
-    if (fd >= 0) {
-        const espix_fs_posix_attr_t attr = { .mode = (uint16_t)(S_IFLNK | 0777), .uid = uid, .gid = gid };
-        if (esp_littlefs_setattr(ESPIX_FS_ROOT_PARTITION, p, ESPIX_FS_ATTR_POSIX, &attr, sizeof(attr)) != ESP_OK) {
-            why = EIO;
-        } else if (l->ops->write_p(l->ctx, fd, target, n) != (ssize_t)n) {
-            why = (errno != 0) ? errno : ENOSPC;
-        }
-        if (l->ops->close_p(l->ctx, fd) != 0 && why == 0) {
-            why = errno;
-        }
-        if (why != 0) {
-            (void)l->dir->unlink_p(l->ctx, p);
-        }
+    const int r = ours ? make(l, p, &attr, target, strlen(target))
+                       : l->meta->symlink(l->meta->ctx, target, p, uid, gid);
+    espix_mount_leave(l);
+    return r;
+}
+
+/* Numbers from the two do not meet: a random one has its top bit, an inode's has not. */
+static uint64_t id_of_inode(const lower_t *l, uint32_t ino)
+{
+    return (uint64_t)l->id << 32 | ino;
+}
+
+int espix_links_mksock(const lower_t *l, const char *p, mode_t mode, uint64_t *id)
+{
+    uint16_t uid, gid;
+    espix_fs_creator(&uid, &gid);
+    const espix_fs_posix_attr_t attr = { .mode = (uint16_t)(S_IFSOCK | (mode & 0777)), .uid = uid, .gid = gid };
+
+    const bool ours = l->metadata == ESPIX_FS_META_ESPIX;
+    if (!ours && (l->meta == NULL || l->meta->mksock == NULL)) {
+        errno = EPERM;
+        return -1;
+    }
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    int r;
+    if (ours) {
+        esp_fill_random(id, sizeof(*id));
+        *id |= 1ull << 63;
+        r = make(l, p, &attr, id, sizeof(*id));
+    } else {
+        uint32_t ino = 0;
+        r   = l->meta->mksock(l->meta->ctx, p, mode & 0777, uid, gid, &ino);
+        *id = id_of_inode(l, ino);
     }
     espix_mount_leave(l);
-    errno = why;
-    return (why == 0) ? 0 : -1;
+    return r;
+}
+
+int espix_links_sock(const char *p, uint64_t *id)
+{
+    const lower_t *const l = espix_vfs_mount_of(p);
+    if (!espix_mount_enter(l)) {
+        return -1;
+    }
+    int r;
+    if (l->metadata == ESPIX_FS_META_ESPIX) {
+        r = (content_of(l, p, id, sizeof(*id)) == (ssize_t)sizeof(*id)) ? 0 : -1;
+    } else {
+        uint32_t ino = 0;
+        r   = l->meta->inode(l->meta->ctx, p, &ino);
+        *id = id_of_inode(l, ino);
+    }
+    espix_mount_leave(l);
+    return r;
 }
 
 ssize_t espix_links_read(const char *p, char *buf, size_t len)

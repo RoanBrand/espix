@@ -1,0 +1,817 @@
+/*
+ * Unix sockets: programs on the board talking to each other. A stream, whose bytes run together, or
+ * messages, with a connection (SOCK_SEQPACKET) or without (SOCK_DGRAM).
+ *
+ * What is sent waits in its receiver's queue, each piece in memory of its own from the sender's call to
+ * the reader's, so a quiet connection holds none. A sender waits while the queue is full.
+ *
+ * One lock covers every socket. It is held for a few pointers at a time: a message is filled in before it
+ * is queued, and read out after it is taken.
+ */
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/param.h>
+#include <sys/socket.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+
+#include "espix_fs.h"
+#include "espix_kernel.h"
+#include "espix_proc_priv.h"
+#include "espix_unix.h"
+#include "linux_abi.h"
+
+#define QUEUE_MAX   (64u * 1024u)   /* bytes a socket holds unread, their records included; one message always fits */
+#define BACKLOG_MAX 4096u
+
+enum { FRESH, LISTENS, CONNECTED, CLOSED };
+
+typedef struct {
+    int               refs;
+    espix_unix_name_t n;
+} name_t;
+
+struct espix_unix_msg {
+    struct espix_unix_msg *next;
+    int      refs;          /* its queue, and readers copying from it */
+    uint32_t len, pos;      /* a stream's readers have it up to pos */
+    name_t  *from;
+    uint8_t  data[];
+};
+
+struct espix_unix {
+    int      refs;          /* its owner, its peer, a listener's queue, and calls waiting on it */
+    uint8_t  type, state;
+    bool     binding;
+    bool     rd_shut, wr_shut;
+    int      err;           /* SO_ERROR */
+    name_t  *name;
+    struct espix_unix *peer;            /* whom it sends to; a stream's stays when it has closed, for its name */
+    struct espix_unix *next_bound;
+    espix_unix_msg_t  *head, *tail;
+    uint32_t           used;
+    struct espix_unix *queue, *next;    /* a listener's connections not yet accepted */
+    uint32_t           queued, backlog;
+    struct espix_ucred own, peers;
+    espix_unix_wait_t *waits;
+};
+
+static SemaphoreHandle_t s_lock;
+static espix_unix_t     *s_bound;
+
+esp_err_t espix_unix_init(void)
+{
+    if (s_lock == NULL) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    return (s_lock != NULL) ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* Killed only outside these, so none is left locked, nor a wait in a list. */
+static void lock(void)
+{
+    espix_proc_nokill_enter();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+}
+
+static void unlock(void)
+{
+    xSemaphoreGive(s_lock);
+    espix_proc_nokill_leave();
+}
+
+static void *mem(size_t n)
+{
+    return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+}
+
+/* ------------------------------------------------------------------ */
+/* References; all with the lock                                       */
+/* ------------------------------------------------------------------ */
+
+static name_t *name_ref(name_t *n)
+{
+    if (n != NULL) {
+        n->refs++;
+    }
+    return n;
+}
+
+static void name_unref(name_t *n)
+{
+    if (n != NULL && --n->refs == 0) {
+        free(n);
+    }
+}
+
+static void msg_unref(espix_unix_msg_t *m)
+{
+    if (--m->refs == 0) {
+        name_unref(m->from);
+        free(m);
+    }
+}
+
+static void unref(espix_unix_t *u)
+{
+    if (u != NULL && --u->refs == 0) {
+        name_unref(u->name);
+        espix_unix_t *const peer = u->peer;
+        free(u);
+        unref(peer);
+    }
+}
+
+/* What a wait is for: something to read or a change of the socket's state, or room in its queue. */
+enum { NEWS = 1, ROOM = 2 };
+
+static void wake(const espix_unix_t *u, unsigned what)
+{
+    for (const espix_unix_wait_t *w = u->waits; w != NULL; w = w->next) {
+        if (!(w->what & what)) {
+            continue;
+        }
+        if (w->fd >= 0) {
+            (void)espix_fs_wake_notify(w->fd);
+        } else {
+            (void)xTaskNotifyGiveIndexed(w->task, ESPIX_NOTIFY_SIG_IDX);
+        }
+    }
+}
+
+static void wait_link(espix_unix_t *u, espix_unix_wait_t *w)
+{
+    u->refs++;
+    w->next  = u->waits;
+    u->waits = w;
+}
+
+static void wait_unlink(espix_unix_t *u, espix_unix_wait_t *w)
+{
+    for (espix_unix_wait_t **pp = &u->waits; *pp != NULL; pp = &(*pp)->next) {
+        if (*pp == w) {
+            *pp = w->next;
+            break;
+        }
+    }
+    unref(u);
+}
+
+/* ------------------------------------------------------------------ */
+/* Waiting                                                             */
+/* ------------------------------------------------------------------ */
+
+typedef int32_t (*attempt_t)(void *op, espix_unix_t **other);
+
+/* `attempt` with the lock, until it says other than -EAGAIN: it waits for news of u, and for room in *other if it names one. */
+static int32_t until(espix_unix_t *u, attempt_t attempt, void *op, bool block, int64_t deadline)
+{
+    bool asked = false, late = false;
+    lock();
+    for (;;) {
+        espix_unix_t *other = NULL;
+        const int32_t r = attempt(op, &other);
+        if (r != -EAGAIN || !block || late) {
+            unlock();
+            return r;
+        }
+        if (!asked) {
+            /* Outside the lock, as a handler may run in it; one sent from here on ends the wait below. */
+            unlock();
+            if (espix_sigcheck_io()) {
+                return -EINTR;
+            }
+            asked = true;
+            lock();
+            continue;
+        }
+        espix_unix_wait_t on_u     = { .task = xTaskGetCurrentTaskHandle(), .fd = -1, .what = NEWS };
+        espix_unix_wait_t on_other = { .task = on_u.task, .fd = -1, .what = ROOM };
+        wait_link(u, &on_u);
+        if (other != NULL) {
+            wait_link(other, &on_other);
+        }
+        xSemaphoreGive(s_lock);
+        const int64_t left = (deadline >= 0) ? MAX(deadline - esp_timer_get_time(), 0) : 1000000;
+        (void)ulTaskNotifyTakeIndexed(ESPIX_NOTIFY_SIG_IDX, pdTRUE,
+                                      (TickType_t)espix_ticks_from_us(MIN(left, 1000000), configTICK_RATE_HZ, portMAX_DELAY));
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        wait_unlink(u, &on_u);
+        if (other != NULL) {
+            wait_unlink(other, &on_other);
+        }
+        late  = deadline >= 0 && esp_timer_get_time() >= deadline;
+        asked = false;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Sockets and names                                                   */
+/* ------------------------------------------------------------------ */
+
+static bool connects(const espix_unix_t *u)
+{
+    return u->type != SOCK_DGRAM;
+}
+
+static struct espix_ucred caller(void)
+{
+    const espix_proc_slot_t *const slot = espix_proc_self();
+    return (slot != NULL) ? (struct espix_ucred){ .pid = slot->info.pid, .uid = slot->info.uid, .gid = slot->info.gid }
+                          : (struct espix_ucred){ .pid = 1 };
+}
+
+espix_unix_t *espix_unix_new(int type)
+{
+    espix_unix_t *const u = mem(sizeof(*u));
+    if (u != NULL) {
+        *u = (espix_unix_t){ .refs = 1, .type = (uint8_t)type, .state = FRESH, .own = caller(),
+                             .peers = { .uid = UINT32_MAX, .gid = UINT32_MAX } };
+    }
+    return u;
+}
+
+static void join(espix_unix_t *a, espix_unix_t *b)
+{
+    a->peer = b;
+    b->peer = a;
+    a->refs++;
+    b->refs++;
+    if (connects(a)) {
+        a->state = b->state = CONNECTED;
+    }
+}
+
+int espix_unix_pair(int type, espix_unix_t *out[2])
+{
+    out[0] = espix_unix_new(type);
+    out[1] = espix_unix_new(type);
+    if (out[0] == NULL || out[1] == NULL) {
+        free(out[0]);
+        free(out[1]);
+        return -ENOMEM;
+    }
+    join(out[0], out[1]);
+    out[0]->peers = out[1]->peers = out[0]->own;
+    return 0;
+}
+
+static void flush(espix_unix_t *u)
+{
+    for (espix_unix_msg_t *m = u->head, *next; m != NULL; m = next) {
+        next = m->next;
+        msg_unref(m);
+    }
+    u->head = u->tail = NULL;
+    u->used = 0;
+}
+
+/* reset: what it holds is lost to a peer that thought it was read. */
+static void close_locked(espix_unix_t *u, bool reset)
+{
+    for (espix_unix_t **pp = &s_bound; *pp != NULL; pp = &(*pp)->next_bound) {
+        if (*pp == u) {
+            *pp = u->next_bound;
+            break;
+        }
+    }
+    u->state = CLOSED;
+    espix_unix_t *const peer = u->peer;
+    u->peer = NULL;
+    if (peer != NULL && connects(u)) {
+        peer->rd_shut = peer->wr_shut = true;
+        if (reset || u->head != NULL) {
+            peer->err = ECONNRESET;
+        }
+        wake(peer, NEWS | ROOM);
+    }
+    unref(peer);
+    flush(u);
+    for (espix_unix_t *q = u->queue, *next; q != NULL; q = next) {
+        next = q->next;
+        close_locked(q, true);
+    }
+    u->queue = NULL;
+    wake(u, NEWS | ROOM);
+    unref(u);
+}
+
+void espix_unix_close(espix_unix_t *u)
+{
+    lock();
+    close_locked(u, false);
+    unlock();
+}
+
+static espix_unix_t *find(const espix_unix_name_t *n)
+{
+    for (espix_unix_t *u = s_bound; u != NULL; u = u->next_bound) {
+        const espix_unix_name_t *const have = &u->name->n;
+        if (have->id == n->id && (n->id != 0 || (have->len == n->len && memcmp(have->text, n->text, n->len) == 0))) {
+            return u;
+        }
+    }
+    return NULL;
+}
+
+int espix_unix_bind_begin(espix_unix_t *u)
+{
+    lock();
+    const bool may = u->name == NULL && !u->binding && u->state == FRESH;
+    u->binding |= may;
+    unlock();
+    return may ? 0 : -EINVAL;
+}
+
+int espix_unix_bind_end(espix_unix_t *u, const espix_unix_name_t *name)
+{
+    name_t *const n = (name != NULL) ? mem(sizeof(*n)) : NULL;
+    int r = 0;
+    lock();
+    u->binding = false;
+    if (n != NULL && name->id == 0 && find(name) != NULL) {
+        r = -EADDRINUSE;
+    } else if (n != NULL) {
+        *n = (name_t){ .refs = 1, .n = *name };
+        u->name       = n;
+        u->next_bound = s_bound;
+        s_bound       = u;
+    } else if (name != NULL) {
+        r = -ENOMEM;
+    }
+    unlock();
+    if (r == -EADDRINUSE) {
+        free(n);
+    }
+    return r;
+}
+
+int espix_unix_listen(espix_unix_t *u, int backlog)
+{
+    int r = 0;
+    lock();
+    if (!connects(u)) {
+        r = -EOPNOTSUPP;
+    } else if (u->name == NULL || (u->state != FRESH && u->state != LISTENS)) {
+        r = -EINVAL;
+    } else {
+        u->state   = LISTENS;
+        u->backlog = MIN((unsigned)backlog, BACKLOG_MAX);
+        u->own     = caller();
+        wake(u, NEWS);
+    }
+    unlock();
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Connecting                                                          */
+/* ------------------------------------------------------------------ */
+
+/* A datagram socket that has chosen its peer hears no other. */
+static bool may_send(const espix_unix_t *u, const espix_unix_t *to)
+{
+    return to->peer == NULL || to->peer == u;
+}
+
+typedef struct {
+    espix_unix_t            *u, *end;       /* end: what accept() will return */
+    const espix_unix_name_t *to;
+} connect_t;
+
+static int32_t try_connect(void *op, espix_unix_t **other)
+{
+    connect_t *const    c = op;
+    espix_unix_t *const u = c->u;
+    if (connects(u) && u->state != FRESH) {
+        return (u->state == CONNECTED) ? -EISCONN : -EINVAL;
+    }
+    espix_unix_t *const to = find(c->to);
+    if (to == NULL) {
+        return -ECONNREFUSED;
+    }
+    if (to->type != u->type) {
+        return -EPROTOTYPE;
+    }
+    if (!connects(u)) {
+        if (!may_send(u, to)) {
+            return -EPERM;
+        }
+        if (u->peer != to) {
+            unref(u->peer);
+            u->peer = to;
+            to->refs++;
+            flush(u);
+        }
+        wake(u, NEWS | ROOM);
+        return 0;
+    }
+    if (to->state != LISTENS || to->rd_shut) {
+        return -ECONNREFUSED;
+    }
+    if (to->queued > to->backlog) {
+        *other = to;
+        return -EAGAIN;
+    }
+    espix_unix_t *const end = c->end;
+    c->end     = NULL;
+    end->own   = to->own;
+    end->peers = caller();
+    end->name  = name_ref(to->name);
+    u->peers   = to->own;
+    join(u, end);
+    espix_unix_t **last = &to->queue;
+    while (*last != NULL) {
+        last = &(*last)->next;
+    }
+    *last = end;                /* its owner's reference is the queue's until it is accepted */
+    to->queued++;
+    wake(to, NEWS);
+    wake(u, NEWS);
+    return 0;
+}
+
+int espix_unix_connect(espix_unix_t *u, const espix_unix_name_t *to, bool block, int64_t deadline)
+{
+    if (to == NULL) {
+        lock();
+        if (!connects(u)) {
+            unref(u->peer);
+            u->peer = NULL;
+            flush(u);
+        }
+        unlock();
+        return connects(u) ? -EINVAL : 0;
+    }
+    connect_t c = { .u = u, .to = to };
+    if (connects(u) && (c.end = espix_unix_new(u->type)) == NULL) {
+        return -ENOMEM;
+    }
+    const int r = until(u, try_connect, &c, block, deadline);
+    free(c.end);
+    return r;
+}
+
+typedef struct {
+    espix_unix_t *u, *got;
+} accept_t;
+
+static int32_t try_accept(void *op, espix_unix_t **other)
+{
+    (void)other;
+    accept_t *const     a = op;
+    espix_unix_t *const u = a->u;
+    if (u->state != LISTENS || (u->queue == NULL && u->rd_shut)) {
+        return -EINVAL;
+    }
+    if (u->queue == NULL) {
+        return -EAGAIN;
+    }
+    a->got   = u->queue;
+    u->queue = a->got->next;
+    a->got->next = NULL;
+    u->queued--;
+    wake(u, ROOM);
+    return 0;
+}
+
+int espix_unix_accept(espix_unix_t *u, espix_unix_t **out, bool block, int64_t deadline)
+{
+    if (!connects(u)) {
+        return -EOPNOTSUPP;
+    }
+    accept_t a = { .u = u };
+    const int r = until(u, try_accept, &a, block, deadline);
+    *out = a.got;
+    return r;
+}
+
+/* ------------------------------------------------------------------ */
+/* Messages                                                            */
+/* ------------------------------------------------------------------ */
+
+espix_unix_msg_t *espix_unix_msg_new(uint32_t len)
+{
+    espix_unix_msg_t *const m = mem(sizeof(*m) + len);
+    if (m != NULL) {
+        *m = (espix_unix_msg_t){ .refs = 1, .len = len };
+    }
+    return m;
+}
+
+uint8_t *espix_unix_msg_data(espix_unix_msg_t *m)
+{
+    return m->data;
+}
+
+void espix_unix_msg_free(espix_unix_msg_t *m)
+{
+    free(m);
+}
+
+static uint32_t weight(const espix_unix_msg_t *m)
+{
+    return sizeof(*m) + m->len;
+}
+
+typedef struct {
+    espix_unix_t            *u;
+    const espix_unix_name_t *to;
+    espix_unix_msg_t        *m;
+} send_t;
+
+static int32_t try_send(void *op, espix_unix_t **other)
+{
+    const send_t *const s = op;
+    espix_unix_t *const u = s->u;
+    if (u->type == LX_SOCK_SEQPACKET && u->err != 0) {
+        const int err = u->err;
+        u->err = 0;
+        return -err;
+    }
+    if (connects(u) && u->state != CONNECTED) {
+        return -ENOTCONN;
+    }
+    if (u->wr_shut) {
+        return -EPIPE;
+    }
+    espix_unix_t *const to = (s->to != NULL && !connects(u)) ? find(s->to) : u->peer;
+    if (to == NULL) {
+        return (s->to != NULL) ? -ECONNREFUSED : -ENOTCONN;
+    }
+    if (to->state == CLOSED) {
+        u->peer = NULL;         /* a datagram socket's: a stream's has shut it already */
+        unref(to);
+        return -ECONNREFUSED;
+    }
+    if (to->type != u->type) {
+        return -EPROTOTYPE;
+    }
+    if (!connects(u) && !may_send(u, to)) {
+        return -EPERM;
+    }
+    if (to->rd_shut) {
+        return -EPIPE;
+    }
+    if (to->head != NULL && to->used + weight(s->m) > QUEUE_MAX) {
+        *other = to;
+        return -EAGAIN;
+    }
+    s->m->from = name_ref(u->name);
+    if (to->tail != NULL) {
+        to->tail->next = s->m;
+    } else {
+        to->head = s->m;
+    }
+    to->tail  = s->m;
+    to->used += weight(s->m);
+    wake(to, NEWS);
+    return 0;
+}
+
+int espix_unix_send(espix_unix_t *u, const espix_unix_name_t *to, espix_unix_msg_t *m, bool block, int64_t deadline)
+{
+    if (to != NULL && u->type == SOCK_STREAM) {
+        lock();
+        const bool connected = u->state == CONNECTED;
+        unlock();
+        return connected ? -EISCONN : -EOPNOTSUPP;
+    }
+    send_t s = { .u = u, .to = to, .m = m };
+    return until(u, try_send, &s, block, deadline);
+}
+
+typedef struct {
+    espix_unix_t     *u;
+    uint32_t          want, skip;       /* skip: what a peek has had already */
+    bool              peek, more;       /* more: there is some to give back already */
+    espix_unix_msg_t *m;                /* held; NULL at the end */
+    bool              mine;             /* no queue and no other reader has it */
+    uint32_t          at, n;
+} recv_t;
+
+static int32_t try_recv(void *op, espix_unix_t **other)
+{
+    (void)other;
+    recv_t *const       r = op;
+    espix_unix_t *const u = r->u;
+    const bool stream = u->type == SOCK_STREAM;
+    if (connects(u) && u->state != CONNECTED) {
+        return stream ? -EINVAL : -ENOTCONN;
+    }
+    espix_unix_msg_t *m = u->head;
+    for (; m != NULL && r->skip >= m->len - m->pos && r->skip > 0; m = m->next) {
+        r->skip -= m->len - m->pos;
+    }
+    if (m == NULL && r->more) {
+        return -EAGAIN;         /* an error or the end is for the next call */
+    }
+    if (m == NULL) {
+        const int err = u->err;
+        u->err = 0;
+        return (err != 0) ? -err : u->rd_shut ? 0 : -EAGAIN;
+    }
+    m->refs++;
+    r->m  = m;
+    r->at = m->pos + r->skip;
+    r->n  = MIN(r->want, m->len - r->at);
+    if (r->peek) {
+        return 0;
+    }
+    m->pos += stream ? r->n : m->len;
+    if (m->pos == m->len) {
+        u->head = m->next;
+        u->tail = (u->head != NULL) ? u->tail : NULL;
+        u->used -= weight(m);
+        msg_unref(m);
+        r->mine = m->refs == 1 && m->from == NULL;
+        wake(u, ROOM);
+    }
+    return 0;
+}
+
+int32_t espix_unix_recv(espix_unix_t *u, espix_unix_rx_t *rx, bool block, int64_t deadline)
+{
+    const bool stream = u->type == SOCK_STREAM;
+    uint32_t done = 0;
+    rx->whole    = 0;
+    rx->from.len = 0;
+    do {
+        recv_t r = { .u = u, .want = rx->want - done, .skip = rx->peek ? done : 0, .peek = rx->peek,
+                     .more = done > 0 && !rx->all };
+        int32_t err = until(u, try_recv, &r, block && (done == 0 || rx->all), deadline);
+        if (err != 0 || r.m == NULL) {
+            return (done > 0) ? (int32_t)done : err;
+        }
+        err = (r.n > 0) ? rx->put(rx->ctx, done, r.m->data + r.at, r.n) : 0;
+        if (done == 0) {
+            rx->whole = r.m->len;
+            if (r.m->from != NULL) {
+                rx->from = r.m->from->n;
+            }
+        }
+        if (r.mine) {
+            free(r.m);
+        } else {
+            lock();
+            msg_unref(r.m);
+            unlock();
+        }
+        if (err != 0) {
+            return (done > 0) ? (int32_t)done : err;
+        }
+        done += r.n;
+    } while (stream && done < rx->want);
+    return (int32_t)done;
+}
+
+/* ------------------------------------------------------------------ */
+/* The rest                                                            */
+/* ------------------------------------------------------------------ */
+
+int espix_unix_shutdown(espix_unix_t *u, int how)
+{
+    if (how < 0 || how > 2) {
+        return -EINVAL;
+    }
+    const bool rd = how != 1, wr = how != 0;
+    lock();
+    u->rd_shut |= rd;
+    u->wr_shut |= wr;
+    if (connects(u) && u->peer != NULL) {
+        u->peer->rd_shut |= wr;
+        u->peer->wr_shut |= rd;
+        wake(u->peer, NEWS | ROOM);
+    }
+    wake(u, NEWS | ROOM);
+    unlock();
+    return 0;
+}
+
+int espix_unix_type(const espix_unix_t *u)
+{
+    return u->type;
+}
+
+int espix_unix_name(espix_unix_t *u, bool peer, espix_unix_name_t *out)
+{
+    out->len = 0;
+    lock();
+    const espix_unix_t *const of = peer ? u->peer : u;
+    if (of != NULL && of->name != NULL) {
+        *out = of->name->n;
+    }
+    unlock();
+    return (of != NULL) ? 0 : -ENOTCONN;
+}
+
+int32_t espix_unix_unread(espix_unix_t *u)
+{
+    int32_t n = 0;
+    lock();
+    if (u->state == LISTENS) {
+        n = -EINVAL;
+    } else if (u->type != SOCK_STREAM) {
+        n = (u->head != NULL) ? (int32_t)u->head->len : 0;
+    } else {
+        for (const espix_unix_msg_t *m = u->head; m != NULL; m = m->next) {
+            n += (int32_t)(m->len - m->pos);
+        }
+    }
+    unlock();
+    return n;
+}
+
+int espix_unix_error(espix_unix_t *u)
+{
+    lock();
+    const int err = u->err;
+    u->err = 0;
+    unlock();
+    return err;
+}
+
+bool espix_unix_listening(espix_unix_t *u)
+{
+    return u->state == LISTENS;
+}
+
+void espix_unix_peercred(espix_unix_t *u, struct espix_ucred *out)
+{
+    lock();
+    *out = u->peers;
+    unlock();
+}
+
+/* ------------------------------------------------------------------ */
+/* poll                                                                */
+/* ------------------------------------------------------------------ */
+
+static short events_of(const espix_unix_t *u)
+{
+    short ev = 0;
+    if (u->head != NULL || u->queue != NULL || u->rd_shut) {
+        ev |= LX_POLLIN | LX_POLLRDNORM;
+    }
+    if (u->rd_shut) {
+        ev |= LX_POLLRDHUP;
+    }
+    if ((u->rd_shut && u->wr_shut) || (connects(u) && u->state == FRESH)) {
+        ev |= LX_POLLHUP;
+    }
+    if (u->err != 0) {
+        ev |= LX_POLLERR;
+    }
+    /* Half the queue, so a program that writes when told to is not told for every byte read. */
+    if (u->state != LISTENS && (u->peer == NULL || u->peer->used <= QUEUE_MAX / 2)) {
+        ev |= LX_POLLOUT | LX_POLLWRNORM;
+    }
+    return ev;
+}
+
+static bool look(espix_unix_poll_t *p, int n)
+{
+    bool any = false;
+    for (int i = 0; i < n; i++) {
+        p[i].revents = events_of(p[i].u) & (p[i].events | LX_POLL_ERRS);
+        any |= p[i].revents != 0;
+    }
+    return any;
+}
+
+bool espix_unix_poll_begin(espix_unix_poll_t *p, int n, int fd)
+{
+    lock();
+    for (int i = 0; i < n; i++) {
+        p[i].on_u    = (espix_unix_wait_t){ .task = xTaskGetCurrentTaskHandle(), .fd = fd, .what = NEWS };
+        p[i].on_peer = (espix_unix_wait_t){ .task = xTaskGetCurrentTaskHandle(), .fd = fd, .what = ROOM };
+        p[i].peer = p[i].u->peer;
+        wait_link(p[i].u, &p[i].on_u);
+        if (p[i].peer != NULL) {
+            wait_link(p[i].peer, &p[i].on_peer);
+        }
+    }
+    const bool any = look(p, n);
+    xSemaphoreGive(s_lock);         /* and no kill until poll_end() */
+    return any;
+}
+
+bool espix_unix_poll_end(espix_unix_poll_t *p, int n)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (int i = 0; i < n; i++) {
+        wait_unlink(p[i].u, &p[i].on_u);
+        if (p[i].peer != NULL) {
+            wait_unlink(p[i].peer, &p[i].on_peer);
+        }
+    }
+    const bool any = look(p, n);
+    unlock();
+    return any;
+}

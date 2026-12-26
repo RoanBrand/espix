@@ -753,8 +753,10 @@ static int ebadf(void)
  */
 typedef enum { FOLLOW, FOLLOW_PARENT, AS_IT_IS } follow_t;
 
-static const char *resolve(const char *path, char *buf, size_t len, follow_t how)
+/* `type`: espix_fs_special() of what FOLLOW leads to. */
+static const char *resolve_type(const char *path, char *buf, size_t len, follow_t how, mode_t *type)
 {
+    *type = 0;
     if (path == NULL) {
         errno = ENAMETOOLONG;
         return NULL;
@@ -776,7 +778,7 @@ static const char *resolve(const char *path, char *buf, size_t len, follow_t how
         errno = ENAMETOOLONG;
         return NULL;
     }
-    if ((how == FOLLOW && !espix_links_follow(buf, len)) ||
+    if ((how == FOLLOW && !espix_links_follow(buf, len, type)) ||
         (how == FOLLOW_PARENT && !espix_links_follow_parent(buf, len))) {
         return NULL;
     }
@@ -800,6 +802,12 @@ static const char *resolve(const char *path, char *buf, size_t len, follow_t how
         return NULL;
     }
     return buf;
+}
+
+static const char *resolve(const char *path, char *buf, size_t len, follow_t how)
+{
+    mode_t type;
+    return resolve_type(path, buf, len, how, &type);
 }
 
 /* The path ops all start the same way; this keeps that from being eleven
@@ -943,16 +951,23 @@ static void use_end(const use_t *u)
 static int vfs_open(void *ctx, const char *path, int flags, int mode)
 {
     const bool as_named = (flags & O_NOFOLLOW) || (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
-    RESOLVE_AS(path, as_named ? FOLLOW_PARENT : FOLLOW, -1);
-
-    if (as_named && espix_links_is(p)) {
+    char   buf[ESPIX_PATH_MAX];
+    mode_t type;
+    const char *const p = resolve_type(path, buf, sizeof(buf), as_named ? FOLLOW_PARENT : FOLLOW, &type);
+    if (p == NULL) {
+        return -1;
+    }
+    if (as_named) {
+        type = espix_links_type(p);
+    }
+    if (type == S_IFLNK || (type != 0 && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL))) {
         errno = (flags & O_EXCL) ? EEXIST : ELOOP;
         return -1;
     }
 
     const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_OPEN, flags);
-    if (err != 0) {
-        errno = err;
+    if (err != 0 || type == S_IFSOCK) {
+        errno = (err != 0) ? err : ENXIO;
         return -1;
     }
     /*
@@ -1177,7 +1192,11 @@ static int mode_fill(const char *path, struct stat *st)
         errno = -err;
         return -1;
     }
-    st->st_mode = (S_ISLNK(mode) ? S_IFLNK : (st->st_mode & ~(mode_t)ESPIX_MODE_BITS)) | (mode & ESPIX_MODE_BITS);
+    const mode_t special = espix_fs_special(mode);
+    st->st_mode = (special ? special : (st->st_mode & ~(mode_t)ESPIX_MODE_BITS)) | (mode & ESPIX_MODE_BITS);
+    if (S_ISSOCK(st->st_mode)) {
+        st->st_size = 0;            /* what it holds is espix's */
+    }
     st->st_uid  = uid;
     st->st_gid  = gid;
     return 0;
@@ -1557,6 +1576,27 @@ int espix_fs_real_parent(const char *path, char *out, size_t len)
     return (resolve(path, out, len, FOLLOW_PARENT) != NULL) ? 0 : -1;
 }
 
+/* The mount a new name goes on, once it is known that it may: NULL with errno. */
+static const lower_t *place_for(const char *p)
+{
+    struct stat st;
+    if (espix_vfs_lstat(p, &st) == 0) {
+        errno = EEXIST;
+        return NULL;
+    }
+    if (espix_synth_isdir(p) || espix_synth_under(p)) {
+        errno = EROFS;
+        return NULL;
+    }
+    const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_MKDIR, 0);
+    if (err != 0) {
+        errno = err;
+        return NULL;
+    }
+    const lower_t *const l = mount_by_path(p);
+    return espix_vfs_refuse_ro(l) ? NULL : l;
+}
+
 int espix_fs_symlink(const char *target, const char *path)
 {
     RESOLVE_NAME_OR_FAIL(path, -1);
@@ -1566,22 +1606,33 @@ int espix_fs_symlink(const char *target, const char *path)
         errno = (target[0] == '\0') ? ENOENT : ENAMETOOLONG;
         return -1;
     }
+    const lower_t *const l = place_for(p);
+    return (l == NULL) ? -1 : espix_links_make(l, target, p);
+}
+
+int espix_fs_mksock(const char *path, mode_t mode, uint64_t *id)
+{
+    RESOLVE_NAME_OR_FAIL(path, -1);
+    CHANGES(p);
+
+    const lower_t *const l = place_for(p);
+    return (l == NULL) ? -1 : espix_links_mksock(l, p, mode, id);
+}
+
+int espix_fs_sock(const char *path, uint64_t *id)
+{
     struct stat st;
-    if (espix_vfs_lstat(p, &st) == 0) {
-        errno = EEXIST;
+    RESOLVE_OR_FAIL(path, -1);
+
+    if (espix_vfs_lstat(p, &st) != 0) {
         return -1;
     }
-    if (espix_synth_isdir(p) || espix_synth_under(p)) {
-        errno = EROFS;
+    const int why = S_ISSOCK(st.st_mode) ? espix_fs_may(p, W_OK) : ECONNREFUSED;
+    if (why != 0) {
+        errno = why;
         return -1;
     }
-    const int err = espix_fs_access_check(p, ESPIX_FS_ACCESS_MKDIR, 0);
-    if (err != 0) {
-        errno = err;
-        return -1;
-    }
-    const lower_t *const l = mount_by_path(p);
-    return espix_vfs_refuse_ro(l) ? -1 : espix_links_make(l, target, p);
+    return espix_links_sock(p, id);
 }
 
 static int vfs_unlink(void *ctx, const char *path)
@@ -1910,6 +1961,11 @@ static int vfs_truncate(void *ctx, const char *path, off_t length)
 {
     RESOLVE_OR_FAIL(path, -1);
     CHANGES(p);
+
+    if (espix_links_type(p) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
 
     if (espix_synth_isdir(p) || espix_synth_under(p)) {
         errno = EROFS;

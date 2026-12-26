@@ -540,7 +540,6 @@ static int32_t kread(um_call_t *c, uint32_t fd, char *buf, uint32_t n)
     return (int32_t)got;
 }
 
-#define UM_IOV_MAX 1024
 /* The most a readv or a socket's writev moves through the kernel at once: a FILE's buffer and the caller's. */
 #define UM_IOV_CHUNK 4096u
 
@@ -556,6 +555,12 @@ static int32_t um_sys_readv(um_call_t *c)
     const espix_um_fd_t *const e = um_fd_get(c->p, fd);
     if (e == NULL || n > UM_IOV_MAX) {
         return (e == NULL) ? -EBADF : -EINVAL;
+    }
+    if (e->kind == ESPIX_UM_FD_SOCK) {
+        const int32_t r = um_sock_vec(c, fd, uiov, n, false);
+        if (r != -ENOTSOCK) {
+            return r;
+        }
     }
     struct espix_iovec v;
     const bool in_turn = (e->kind == ESPIX_UM_FD_FILE && !espix_pipe_is(e->kfd)) ||
@@ -614,6 +619,12 @@ static int32_t um_sys_writev(um_call_t *c)
     const espix_um_fd_t *const e = um_fd_get(c->p, fd);
     if (e == NULL || n > UM_IOV_MAX) {
         return (e == NULL) ? -EBADF : -EINVAL;
+    }
+    if (e->kind == ESPIX_UM_FD_SOCK) {
+        const int32_t r = um_sock_vec(c, fd, uiov, n, true);
+        if (r != -ENOTSOCK) {
+            return r;
+        }
     }
     struct espix_iovec v;
     if (e->kind == ESPIX_UM_FD_SOCK || (e->kind == ESPIX_UM_FD_FILE && espix_pipe_is(e->kfd))) {
