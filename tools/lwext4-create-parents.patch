@@ -1,0 +1,20 @@
+diff --git a/src/ext4.c b/src/ext4.c
+--- a/src/ext4.c
++++ b/src/ext4.c
+@@ -1006,13 +1006,12 @@
+ 			if (r != ENOENT)
+ 				break;
+ 
+-			if (!(f->flags & O_CREAT))
++			if (!(f->flags & O_CREAT) || !is_goal)
+ 				break;
+ 
+-			/*O_CREAT allows create new entry*/
++			/*O_CREAT allows create new entry, the last alone*/
+ 			struct ext4_inode_ref child_ref;
+-			r = ext4_fs_alloc_inode(fs, &child_ref,
+-					is_goal ? ftype : EXT4_DE_DIR);
++			r = ext4_fs_alloc_inode(fs, &child_ref, ftype);
+ 
+ 			if (r != EOK)
+ 				break;

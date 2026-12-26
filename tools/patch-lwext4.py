@@ -47,6 +47,8 @@ same bytes:
   both at the end of a directory and when a block could not be read, so a
   listing that failed part-way looked like a shorter directory.
   `ext4_dir_entry_get()` says which.
+- **lwext4-create-parents.patch** (core). Creating a/b/c made a and b as well when
+  they were not there, as root's and with mode 0777. It is ENOENT now.
 - **lwext4-times.patch** (core). lwext4 never stamped a time: new inodes, writes,
   links and unlinks left them at zero. With a source set by
   ext4_time_source_set(), it stamps the times Linux does; without one it is
@@ -89,6 +91,7 @@ PATCHES = [
     ("lwext4-journal-replay.patch", "core", "src/ext4_journal.c",
      "espix: always, as JBD2 does."),
     ("lwext4-dir-errors.patch", "core", "src/ext4.c", "int ext4_dir_entry_get("),
+    ("lwext4-create-parents.patch", "core", "src/ext4.c", "the last alone"),
     ("esp_lwext4-extent-csum-seed.patch", "port", "port/lwext4_extent.c",
      "ext4_sb_csum_seed(&inode_ref->fs->sb)"),
     ("esp_lwext4-state-eio.patch", "port", "port/lwext4_port_bdl.c",

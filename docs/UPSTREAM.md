@@ -796,6 +796,15 @@ returns an error code: EOK and no entry at the end, the error otherwise, reporte
 after the last entry that could be read. `ext4_dir_entry_next()` is kept over it.
 **Upstream:** not reported.
 
+### Creating a file makes the directories above it
+
+Every call that creates a name goes through `ext4_generic_open2()`, which makes each
+missing directory on the way, as root's and with mode 0777: `open("a/b", O_CREAT)`
+without an `a` succeeds where POSIX has ENOENT.
+
+**espix:** `tools/lwext4-create-parents.patch`: only the last name is made.
+**Upstream:** not reported.
+
 ### `lwext4-generic` overflows a 128-byte path
 
 `fs_test/lwext4_generic.c` copies `-i` into `char input_name[128]` with
