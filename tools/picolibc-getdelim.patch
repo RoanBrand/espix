@@ -1,0 +1,53 @@
+getdelim() and getline() at the end of a file: -1, and the line is NUL-terminated within its buffer.
+
+diff --git a/newlib/libc/tinystdio/getdelim.c b/newlib/libc/tinystdio/getdelim.c
+index 8de7adc..ad4c3dd 100644
+--- a/newlib/libc/tinystdio/getdelim.c
++++ b/newlib/libc/tinystdio/getdelim.c
+@@ -35,24 +35,28 @@
+ 
+ #include "stdio_private.h"
+ 
+-#define INCR    16
++#define FIRST   120
+ 
+ _ssize_t
+ getdelim (char **restrict lineptr, size_t *restrict nptr,
+           int delim, FILE *restrict stream)
+ {
+     char *line = *lineptr;
+-    size_t n = *nptr;
++    size_t n = line != NULL ? *nptr : 0;
+     _ssize_t count = 0;
+ 
+     __flockfile(stream);
+     for (;;) {
+         int c = getc_unlocked(stream);
+-        if (c == EOF)
++        if (c == EOF) {
++            if (count == 0 || (stream->flags & __SERR))
++                count = -1;
+             break;
++        }
+ 
+-        if (count >= (_ssize_t) n) {
+-            size_t newsize = n + INCR;
++        /* Room for this one, and the NUL. */
++        if ((size_t) count + 2 > n) {
++            size_t newsize = n < FIRST ? FIRST : 2 * n;
+             char *newline = realloc(line, newsize);
+             if (newline == NULL) {
+                 count = -1;
+@@ -63,10 +67,9 @@ getdelim (char **restrict lineptr, size_t *restrict nptr,
+         }
+ 
+         line[count++] = c;
+-        if (c == delim) {
+-            line[count] = '\0';
++        line[count] = '\0';
++        if (c == delim)
+             break;
+-        }
+     }
+ 
+     *lineptr = line;

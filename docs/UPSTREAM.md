@@ -222,6 +222,13 @@ only `mqueue`, and upstream never implemented signals either.
 **espix:** all of it is implemented in `components/espix_proc/abi_signal.c` and
 published to apps under the POSIX names.
 
+### picolibc's `getline()` does not say when a file ends
+
+`getdelim()` (`tinystdio/getdelim.c`) returns 0 at the end of a file, where POSIX has
+-1, so `while (getline(...) != -1)` never ends. A line exactly as long as its buffer
+has its NUL written one byte past it, and a last line without a newline has none.
+**espix:** `tools/picolibc-getdelim.patch`.
+
 ### picolibc's `setvbuf()` does nothing to a `funopen()` stream, and says it worked
 
 picolibc's `funopen()` gives each stream a `BUFSIZ` (128-byte) buffer.

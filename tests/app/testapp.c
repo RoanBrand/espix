@@ -1346,6 +1346,20 @@ static int cmd_iov(void)
     (void)strsep(&p, ":");
     const char *const last = strsep(&p, ":");
     printf("iov: strsep's last field %s\n", last == NULL ? "NULL" : *last == '\0' ? "empty" : last);
+
+    /* A line that fills a buffer to a round size, and a last one without its newline. */
+    static const char text[] = "fifteen letters\n\nend";
+    FILE *const f = fmemopen((void *)text, sizeof(text) - 1, "r");
+    char  *line = NULL;
+    size_t room = 0;
+    printf("iov: getline");
+    for (int i = 0; f != NULL && i < 5; i++) {
+        const ssize_t n = getline(&line, &room, f);
+        printf(" %d%s", (int)n, (n > 0 && (strlen(line) != (size_t)n || room <= (size_t)n)) ? "!" : "");
+    }
+    printf("\n");
+    fclose(f);
+    free(line);
     return 0;
 }
 
