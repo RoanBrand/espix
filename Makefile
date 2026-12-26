@@ -15,6 +15,8 @@
 #   make flash-ota        firmware over the network (SSH), not the cable
 #   make release          tag, build and publish one target's GitHub release
 #   make release-all      every target, one release with combined notes
+#                         [PRERELEASE=1] no board is offered it   [DRY_RUN=1]
+#   make release-promote  offer the pre-release to every board, files unchanged
 #   make monitor          attach, without resetting the board
 #   make monitor-reset    attach, resetting first (to catch boot output)
 #   make coredump         decode the core dump left by the last panic
@@ -118,7 +120,7 @@ PARTITION_CSV = csv=$$(sed -n 's/^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="\([^"]
 	fi
 
 .PHONY: all menu build flash flash-kernel flash-loader flash-monitor flash-fs fs flash-all \
-        release release-all monitor monitor-reset coredump apps test-app test test-panic \
+        release release-all release-promote monitor monitor-reset coredump apps test-app test test-panic \
         stress test-apps unit clean help
 
 all: build
@@ -267,11 +269,16 @@ flash-ota: build
 # to GitHub. The tree must be clean; commit first. See tools/release.sh.
 # Build every target and publish one release serving all of them, with one
 # set of notes covering every board. See tools/release-all.sh.
+RELEASE_ARGS = $(if $(DRY_RUN),--dry-run) $(if $(PRERELEASE),--prerelease)
+
 release-all:
-	./tools/release-all.sh $(if $(DRY_RUN),--dry-run,)
+	./tools/release-all.sh $(RELEASE_ARGS)
 
 release:
-	./tools/release.sh $(if $(DRY_RUN),--dry-run,)
+	./tools/release.sh $(RELEASE_ARGS)
+
+release-promote:
+	./tools/release.sh --promote $(if $(DRY_RUN),--dry-run)
 
 monitor: port-check
 	$(IDF) -p $(PORT_ARG) monitor --no-reset

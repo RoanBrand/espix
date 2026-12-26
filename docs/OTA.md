@@ -391,8 +391,13 @@ exact tag on a clean tree to call it a release; it is deleted again if the build
 fails. `make release-all` loops the targets and is the usual way to cut one;
 running `make release` once per target reaches the same release.
 
-One build covers every flash size of a PSRAM configuration, so assets are named
-for the model:
+A pre-release comes first. `make release-all PRERELEASE=1` publishes one, which no
+board is offered, since they ask for the latest full release. To try it on a board,
+set `ota.url` in `/etc/espix.conf` to that release's own `espix-ota.json`, and run
+`sudo upgrade`. `make release-promote` then makes it the latest, with the same files.
+
+What changed is written in `CHANGELOG.md`, under the version; the release's text
+starts with it. Assets are named for the model:
 
     espix-s3-ota.bin       the kernel, for remote updating        (likewise s31)
     espix-s3-minimal.bin   first flash, no rootfs (the kernel formats one)

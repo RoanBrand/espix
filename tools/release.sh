@@ -4,7 +4,9 @@
 # kernel, the OTA manifest, the loader and one-file flash images to GitHub.
 #
 #   make release
-#   tools/release.sh --dry-run     # everything except push, gh and the tag
+#   tools/release.sh --dry-run      # everything except push, gh and the tag
+#   tools/release.sh --prerelease   # published, but no board is offered it
+#   tools/release.sh --promote      # that pre-release, as it is, for every board
 #
 # The tag is made *before* the build because espix calls a build a release only
 # when the built commit is exactly tagged and clean (espix_kernel's CMakeLists).
@@ -26,9 +28,16 @@ if [ -n "${ESPIX_PROFILE:-}" ]; then
 fi
 
 dry=0
-if [ "$#" -ge 1 ] && [ "$1" = "--dry-run" ]; then
-    dry=1
-fi
+pre=0
+promote=0
+for a in "$@"; do
+    case "$a" in
+        --dry-run) dry=1 ;;
+        --prerelease) pre=1 ;;
+        --promote) promote=1 ;;
+        *) printf 'release: unknown option %s\n' "$a" >&2; exit 1 ;;
+    esac
+done
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -47,6 +56,21 @@ case "$slug" in
     */*) ;;
     *) die "cannot parse a github owner/repo from '$remote'" ;;
 esac
+
+# "true" for a pre-release, "false" for a full release, empty when there is none.
+published=$(gh release view "$tag" --repo "$slug" --json isPrerelease \
+            -q .isPrerelease 2>/dev/null || true)
+
+if [ "$promote" = 1 ]; then
+    [ "$published" = true ] || die "$tag is not a pre-release on GitHub"
+    [ "$dry" = 0 ] || { printf 'release: dry run; would promote %s\n' "$tag"; exit 0; }
+    gh release edit "$tag" --repo "$slug" --prerelease=false --latest
+    printf 'release: every board is offered %s now\n' "$tag"
+    exit 0
+fi
+if [ "$pre" = 1 ] && [ "$published" = false ]; then
+    die "$tag is released already; bump version.txt for a pre-release"
+fi
 
 # A release is cut for whichever target tools/espix has selected: each target
 # has its own build directory and sdkconfig, so nothing is shared but the tag.
@@ -195,7 +219,8 @@ notes="$build/release-notes.md"
 # One set of notes for the whole release, generated from the merged manifest, so
 # a later run that adds a board regenerates them to cover it (see the release
 # edit below).
-"$ESPIX_PYTHON" "$root/tools/release-notes.py" "$manifest" "$ver" > "$notes"
+"$ESPIX_PYTHON" "$root/tools/release-notes.py" "$manifest" "$ver" \
+    "$root/CHANGELOG.md" > "$notes"
 
 trap - ERR
 
@@ -227,7 +252,7 @@ fi
 printf 'release: pushing %s\n' "$tag"
 git -C "$root" push origin "$tag"
 
-if gh release view "$tag" --repo "$slug" >/dev/null 2>&1; then
+if [ -n "$published" ]; then
     printf 'release: adding to the existing release\n'
     # Regenerate the body too: a later run's merged manifest may cover boards the
     # first run did not, and upload alone leaves the notes describing one.
@@ -235,10 +260,22 @@ if gh release view "$tag" --repo "$slug" >/dev/null 2>&1; then
     gh release upload "$tag" --repo "$slug" --clobber $assets
 else
     printf 'release: creating the GitHub release\n'
+    kind=""
+    if [ "$pre" = 1 ]; then
+        kind=--prerelease
+        published=true
+    fi
     gh release create "$tag" --repo "$slug" --title "espix $ver" \
-        --notes-file "$notes" $assets
+        --notes-file "$notes" $kind $assets
 fi
 
-printf 'release: %s is up. Devices ask:\n' "$tag"
-printf 'release:   https://github.com/%s/releases/latest/download/espix-ota.json\n' \
-    "$slug"
+if [ "$published" = true ]; then
+    printf 'release: %s is up as a pre-release. To try it, set in a board'"'"'s /etc/espix.conf\n' "$tag"
+    printf 'release:   ota.url=https://github.com/%s/releases/download/%s/espix-ota.json\n' \
+        "$slug" "$tag"
+    printf 'release: and run: sudo upgrade. Then, for every board: make release-promote\n'
+else
+    printf 'release: %s is up. Devices ask:\n' "$tag"
+    printf 'release:   https://github.com/%s/releases/latest/download/espix-ota.json\n' \
+        "$slug"
+fi

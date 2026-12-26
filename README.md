@@ -204,6 +204,8 @@ make monitor        # attach without resetting
 make test           # the test suite -- see tests/README.md
 make release        # tag, build and publish one target's GitHub release
 make release-all    # every target, one release with combined notes
+make release-all PRERELEASE=1    # published, but not offered to boards
+make release-promote             # that pre-release, unchanged, for every board
 ```
 
 **Those write different things.** `make flash` writes the firmware -- the
