@@ -174,7 +174,7 @@ static void latency_want(bool on)
 
 static uint8_t s_vnc_key[8];
 static bool    s_have_key;      /* a key to check against */
-static bool    s_auth_decided;  /* loaded, made, or chosen by a command */
+static volatile bool s_auth_decided;    /* loaded, made, or chosen by a command */
 
 /* Client -> server message types. */
 enum {
@@ -2893,10 +2893,8 @@ static void vnc_key(const char *pw, uint8_t key[8])
  * password equivalent, weak though it is. */
 static bool vnc_key_save(const uint8_t key[8])
 {
-    espix_fs_priv_begin();          /* whoever runs `vnc start` first */
     const int fd = open(VNC_KEY_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     (void)espix_fs_ensure_mode(VNC_KEY_PATH, 0600);
-    espix_fs_priv_end();
     if (fd < 0) {
         return false;
     }
@@ -2907,16 +2905,39 @@ static bool vnc_key_save(const uint8_t key[8])
 
 static bool vnc_key_load(uint8_t key[8])
 {
-    espix_fs_priv_begin();
     const int fd = open(VNC_KEY_PATH, O_RDONLY);
     (void)espix_fs_ensure_mode(VNC_KEY_PATH, 0600);
-    espix_fs_priv_end();
     if (fd < 0) {
         return false;
     }
     const ssize_t n = read(fd, key, 8);
     close(fd);
     return n == 8;
+}
+
+/*
+ * Settle on a key, once per boot: the saved one, or a new random password. For the
+ * server's task or root, whoever ran `vnc start`: the file is root's alone.
+ */
+static void vnc_auth_begin(void)
+{
+    if (s_auth_decided) {
+        return;
+    }
+    if (vnc_key_load(s_vnc_key)) {
+        s_have_key = true;
+        s_auth_decided = true;
+        return;
+    }
+
+    static const char set[] = "abcdefghijkmnpqrstuvwxyz23456789";      /* 32, none alike */
+    char pw[9] = "";
+    esp_fill_random(pw, 8);
+    for (int i = 0; i < 8; i++) {
+        pw[i] = set[pw[i] & 31];
+    }
+    espix_display_vnc_set_password(pw);
+    espix_klog(ESPIX_KLOG_INFO, TAG, "made a VNC password; 'sudo vnc password' shows it");
 }
 
 static bool vnc_auth(int fd, const uint8_t key[8])
@@ -2941,6 +2962,18 @@ static bool vnc_auth(int fd, const uint8_t key[8])
         diff |= (uint8_t)(response[i] ^ expect[i]);
     }
     return diff == 0;
+}
+
+/* SecurityResult: 0 for yes, 1 for no; from 3.8 a no comes with its reason. */
+static bool security_result(int fd, int minor, bool passed)
+{
+    static const char reason[] = "Wrong password. 'sudo vnc password' on the board shows it.";
+    uint8_t msg[8 + sizeof(reason) - 1];
+
+    wr32(msg, passed ? 0 : 1);
+    wr32(msg + 4, sizeof(reason) - 1);
+    memcpy(msg + 8, reason, sizeof(reason) - 1);
+    return write_full(fd, msg, (passed || minor < 8) ? 4 : sizeof(msg));
 }
 
 static bool rfb_handshake(rfb_conn_t *c, const char **why)
@@ -2999,9 +3032,7 @@ static bool rfb_handshake(rfb_conn_t *c, const char **why)
 
         if (want_auth) {
             if (!vnc_auth(fd, s_vnc_key)) {
-                uint8_t bad[4];
-                wr32(bad, 1);
-                (void)write_full(fd, bad, sizeof(bad));
+                (void)security_result(fd, minor, false);
                 FAIL("VNC authentication");
             }
 
@@ -3018,8 +3049,7 @@ static bool rfb_handshake(rfb_conn_t *c, const char **why)
              * that was never coming, and gave up after ten seconds with
              * "handshake failed at reading ClientInit".
              */
-            const uint32_t ok = 0;          /* SecurityResult: OK */
-            if (!write_full(fd, &ok, 4)) {
+            if (!security_result(fd, minor, true)) {
                 FAIL("writing SecurityResult");
             }
         }
@@ -3038,14 +3068,12 @@ static bool rfb_handshake(rfb_conn_t *c, const char **why)
             FAIL("the client's security choice");
         }
         if (want_auth && !vnc_auth(fd, s_vnc_key)) {
-            const uint32_t bad = 1;
-            (void)write_full(fd, &bad, 4);
+            (void)security_result(fd, minor, false);
             FAIL("VNC authentication");
         }
 
         /* From 3.7 the handshake is confirmed either way. */
-        const uint32_t ok = 0;              /* SecurityResult: OK */
-        if (!write_full(fd, &ok, 4)) {
+        if (!security_result(fd, minor, true)) {
             FAIL("writing SecurityResult");
         }
         espix_klog(ESPIX_KLOG_INFO, TAG, "client speaks RFB 3.%d, security %u",
@@ -3238,6 +3266,7 @@ static void rfb_task(void *arg)
     /* DEBUG, not INFO: 'vnc start' already reports this on the console, and the
      * kernel log echoes, so INFO here printed the same line twice. */
     espix_klog(ESPIX_KLOG_DEBUG, TAG, "listening on port %u", s_port);
+    vnc_auth_begin();
 
     if (s_state_timer == NULL) {
         const esp_timer_create_args_t ta = { .callback = vnc_state_tick,
@@ -3357,36 +3386,11 @@ static void rfb_task(void *arg)
     espix_task_exited(&s_exit);
 }
 
-/* Settle on a key, once per boot: the saved one, or a new random password. `vnc nopassword` settles it too. */
-static void vnc_auth_begin(void)
-{
-    if (s_auth_decided) {
-        return;
-    }
-    s_auth_decided = true;
-    s_have_key = true;
-
-    if (vnc_key_load(s_vnc_key)) {
-        return;
-    }
-
-    static const char set[] = "abcdefghijkmnpqrstuvwxyz23456789";      /* 32, none alike */
-    char pw[9] = "";
-    esp_fill_random(pw, 8);
-    for (int i = 0; i < 8; i++) {
-        pw[i] = set[pw[i] & 31];
-    }
-    espix_display_vnc_set_password(pw);
-    espix_klog(ESPIX_KLOG_INFO, TAG, "made a VNC password; 'sudo vnc password' shows it");
-}
-
 esp_err_t espix_display_rfb_listen(uint16_t port)
 {
     if (s_run) {
         return s_port == port ? ESP_OK : ESP_ERR_INVALID_STATE;
     }
-
-    vnc_auth_begin();
 
     /* The socket is opened here rather than in the task so that "port already
      * in use" is an answer the command can report, not a log line later. */
@@ -3458,6 +3462,9 @@ esp_err_t espix_display_rfb_listen(uint16_t port)
         s_listen_fd = -1;
         return ESP_ERR_NO_MEM;
     }
+    while (!s_auth_decided) {
+        vTaskDelay(1);
+    }
     return ESP_OK;
 }
 
@@ -3478,18 +3485,16 @@ void espix_display_rfb_stop(void)
 
 void espix_display_vnc_set_password(const char *pw)
 {
-    s_auth_decided = true;
     s_have_key = pw != NULL;
-    if (pw == NULL) {
-        return;
+    if (pw != NULL) {
+        vnc_key(pw, s_vnc_key);
+        if (!vnc_key_save(s_vnc_key)) {
+            espix_klog(ESPIX_KLOG_WARN, TAG,
+                       "cannot write %s (errno %d); the password will be forgotten "
+                       "at the next boot", VNC_KEY_PATH, errno);
+        }
     }
-
-    vnc_key(pw, s_vnc_key);
-    if (!vnc_key_save(s_vnc_key)) {
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "cannot write %s (errno %d); the password will be forgotten "
-                   "at the next boot", VNC_KEY_PATH, errno);
-    }
+    s_auth_decided = true;
 }
 
 bool espix_display_vnc_password(char pw[9])
@@ -3502,11 +3507,7 @@ bool espix_display_vnc_password(char pw[9])
     return s_have_key;
 }
 
-bool espix_display_vnc_auth_required(void)
-{
-    vnc_auth_begin();
-    return s_have_key;
-}
+bool espix_display_vnc_auth_required(void) { return s_have_key; }
 
 bool     espix_display_vnc_running(void) { return s_run; }
 uint16_t espix_display_vnc_port(void)    { return s_port; }

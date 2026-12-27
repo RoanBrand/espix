@@ -29,7 +29,7 @@ APP="/home/$ESPIX_USER/testapp"
 KB="/tmp/vc-kb-$ESPIX_WORKER"
 MARK="vc-$ESPIX_WORKER-ok"
 
-out=$("$PY" "$VK" "$ESPIX_HOST" "pump:1.5" "type:ls -l /bin" "pump:3" check \
+out=$("$PY" "$VK" "$ESPIX_HOST" "pump:1.5" "type:ls -l /bin" "pump:6" check \
     "type:echo $MARK" "type:motd" "say:== shell" screen \
     "type:$APP keyburst app $KB" "key:0xFF52" "pump:1" \
     "type:$APP altscreen" "pump:1" "say:== alt" screen \
@@ -61,7 +61,7 @@ except RfbError as e:
 EOF
 )
 assert_contains "a viewer is offered the password and nothing else" "offered 2" "$door"
-assert_contains "and a wrong one is refused" "VNC authentication failed" "$door"
+assert_contains "and a wrong one is refused, with the reason" "VNC authentication failed: Wrong password" "$door"
 assert_contains "only root is told the password" "only root" "$(dev_run 'vnc password' 2>&1)"
 assert_contains "its file is root's alone" "-rw-------" "$(dev_run 'ls -l /etc/vnc.key')"
 

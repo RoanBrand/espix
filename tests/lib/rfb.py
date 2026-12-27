@@ -205,8 +205,11 @@ class Rfb:
             challenge = self._read(16)
             self.sock.sendall(self._vnc_response(challenge))
             result = struct.unpack(">I", self._read(4))[0]
+            if result == 1:             # RFC 6143, 7.1.3: a failure, then its reason
+                reason = self._read(struct.unpack(">I", self._read(4))[0])
+                raise RfbError("VNC authentication failed: " + reason.decode())
             if result != 0:
-                raise RfbError("VNC authentication failed")
+                raise RfbError("unknown security result %#x" % result)
         else:
             raise RfbError("no usable security type in %r" % (types,))
 
