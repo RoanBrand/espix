@@ -172,8 +172,7 @@ void espix_posix_release(espix_proc_slot_t *slot)
         x->spent = v->next;
         free(v);
     }
-    /* Flushed already by an end the process made itself. A killed one's task may have died holding a
-     * stream's lock, and a close would wait on it for ever: those are left, as a kill leaves its others. */
+    /* Flushed already by an end the process made itself; a killed one's task may have died holding its lock. */
     for (int fd = 0; fd < 3; fd++) {
         if (x->std[fd] != NULL) {
             if (slot->std[fd] == x->std[fd]) {
@@ -181,6 +180,8 @@ void espix_posix_release(espix_proc_slot_t *slot)
             }
             if (slot->exiting) {
                 fclose(x->std[fd]);
+            } else {
+                espix_proc_stream_drop(x->std[fd]);
             }
         }
     }

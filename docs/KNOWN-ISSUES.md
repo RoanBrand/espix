@@ -127,18 +127,14 @@ Defects the code allows, with nothing yet observed.
 
 ## Leaks
 
-- **About 28 heap blocks per run** in 40-transfer and 45-throughput. The sftp
-  session measures clean, so their file writes and `sftp -b` are next.
-- **An SSH session whose client vanishes leaks about 500 bytes of PSRAM** (+5 K
-  and +9 blocks over ten `ssh -tt` clients killed); a logout leaks nothing.
-  `profiles/heapdebug.conf` and `heaptasks` name the allocating task.
-- **A force-killed process leaks its `funopen` streams**, about 2.5 KB a kill:
-  closing them is the call that would block.
 - **A hard kill skips an IDF app's `teardown()`**, so an RMT channel or a GPIO
   reservation outlives it (`GPIO 48 is not usable` on the next run). SIGTERM's
   grace runs it; SIGKILL, or a SIGTERM ignored past the grace, does not.
-- **Each killed run of Doom on the S3 leaks about 5 KB of internal RAM**; a
-  killed test app leaks nothing.
+- **A killed run of Doom on the S3 leaked about 5 KB of internal RAM**, 1.8 of them
+  its streams, which are given back now; the rest has not been measured since. A
+  killed test app that holds the screen leaks nothing.
+- **A thread that its process leaves running costs 55 bytes of internal RAM on the
+  S3**: IDF's record of it, which only the thread's own end frees.
 - **A U-mode thread still running 2 s after its process ends is deleted, and
   leaks its ~280-byte record in internal RAM** (`THREADS_GONE_MS` in
   `umode.c`). A SIGKILL's threads leave in time and leak nothing. Freeing the

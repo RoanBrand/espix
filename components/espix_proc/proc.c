@@ -466,6 +466,14 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
     slot->released = true;
     xSemaphoreGive(g_espix_proc_lock);
 
+    /* What a killed process did not close itself; a vfork's child has its parent's. */
+    for (int fd = 0; fd < 3; fd++) {
+        if (slot->app == NULL || slot->app->vfork_jb == NULL) {
+            espix_proc_stream_drop(slot->own_std[fd]);
+        }
+        slot->own_std[fd] = NULL;
+    }
+
     /*
      * First, whatever it left open. A process killed with files open never
      * runs its own close(), and the descriptors IDF allocated for them are a

@@ -585,6 +585,7 @@ void espix_proc_reap_self(espix_proc_slot_t *slot, espix_proc_state_t state,
  * whether espix had installed any. Caller must hold the lock and must have
  * suspended the task: see the note in espix_proc_detach_streams(). */
 bool espix_proc_detach_streams(espix_proc_slot_t *slot);
+void espix_proc_stream_drop(FILE *f);
 
 /* The next pid or tid: ascending, and past the last from the start again, leaving out what is in use. The caller holds
  * the lock. The last fits in a lock's word beside its other bits (ESPIX_FUTEX_WAIT_OWNER). */

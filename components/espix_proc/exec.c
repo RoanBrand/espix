@@ -13,6 +13,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdio-bufio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
@@ -1115,6 +1116,24 @@ void espix_proc_streams_leave(espix_proc_slot_t *slot)
 }
 
 /*
+ * Close a stream of a process whose tasks are all gone. What they had not written is dropped, and so is a lock
+ * that one of them died with: libc makes another. So nothing here waits, for a terminal or for the dead.
+ */
+void espix_proc_stream_drop(FILE *f)
+{
+    if (f == NULL || !(f->flags & __SBUF)) {
+        return;
+    }
+    struct __file_bufio *const b = (struct __file_bufio *)f;
+    if ((uintptr_t)f->lock > 1) {       /* 1 is libc's word for a stream without */
+        vSemaphoreDelete((SemaphoreHandle_t)f->lock);
+        f->lock = NULL;
+    }
+    b->len = b->off = 0;
+    fclose(f);
+}
+
+/*
  * Forget a force-killed process's streams, and say whether espix had made any.
  *
  * Deleting the task closes nothing: the streams are slot->std, not libc's, and
@@ -1124,11 +1143,9 @@ void espix_proc_streams_leave(espix_proc_slot_t *slot)
  * SSH channel's tx_lock -- so the close blocked forever, stranding the session
  * or, on IDLE, taking the board down.
  *
- * They are still deliberately not closed here, for the same reason: a close
- * needs that lock. So a force-killed process leaks its FILE objects, as a hard
- * kill leaks everything else the app held; see docs/KNOWN-ISSUES.md. Pointing
- * the slot back at the kernel's streams is what keeps a thread the reaper has
- * yet to end from writing into a session that is about to go away.
+ * They are closed once its threads have ended too, by espix_proc_stream_drop().
+ * Pointing the slot back at the kernel's streams is what keeps a thread the
+ * reaper has yet to end from writing into a session that is about to go away.
  *
  * Returns whether espix's streams were installed, so the caller can say so once
  * it has dropped the lock. Called with the process suspended and the table lock
