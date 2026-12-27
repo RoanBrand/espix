@@ -67,6 +67,11 @@ assert_contains "an ordinary account cannot read the SSH host key" "denied" \
 assert_contains "world-readable files are still readable" "$ESPIX_TARGET-" \
     "$(dev_run 'cat /etc/hostname')"
 
+# A folder as the target: into it, by the same name.
+dev_run "mkdir $T/into; cp $T/a.txt $T/into; cp $T/a.txt $T/moved; mv $T/moved $T/into/" >/dev/null
+assert_eq "cp and mv put a file into a folder" "a.txt moved" "$(dev_run "ls $T/into" | tr '\n' ' ' | sed 's/ $//')"
+dev_run "rm -r $T/into" >/dev/null
+
 dev_run "mv $T/a.txt $T/b.txt" >/dev/null
 b_out=$(dev_run "ls -l $T")
 assert_contains "mv renames"          "b.txt" "$b_out"

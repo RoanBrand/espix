@@ -988,6 +988,18 @@ static bool copy_arrived(espix_session_t *s, const char *src, const char *dst)
     return same;
 }
 
+/* Where cp, mv and ln put `src`: at `dst`, or inside it when that is a directory. False: too long a name. */
+static bool into_dir(char *dst, size_t len, const char *src)
+{
+    struct stat st;
+    if (stat(dst, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return true;
+    }
+    const char *const slash = strrchr(src, '/');
+    return (dst[strlen(dst) - 1] == '/' || strlcat(dst, "/", len) < len) &&
+           strlcat(dst, (slash != NULL) ? slash + 1 : src, len) < len;
+}
+
 static int cmd_cp(espix_session_t *s, int argc, char **argv)
 {
     if (argc != 3) {
@@ -999,6 +1011,11 @@ static int cmd_cp(espix_session_t *s, int argc, char **argv)
     char dst[ESPIX_PATH_MAX];
     if (!espix_cmd_path(s, argv[1], src, sizeof(src)) ||
         !espix_cmd_path(s, argv[2], dst, sizeof(dst))) {
+        return 1;
+    }
+
+    if (!into_dir(dst, sizeof(dst), src)) {
+        espix_eprintf(s, "cp: %s: %s\n", dst, strerror(ENAMETOOLONG));
         return 1;
     }
 
@@ -1100,12 +1117,13 @@ static int cmd_mv(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    if (rename(src, dst) != 0) {
-        espix_eprintf(s, "mv: %s -> %s: %s\n", src, dst, strerror(errno));
-        return 1;
+    if (!into_dir(dst, sizeof(dst), src)) {
+        errno = ENAMETOOLONG;
+    } else if (rename(src, dst) == 0) {
+        return 0;
     }
-
-    return 0;
+    espix_eprintf(s, "mv: %s -> %s: %s\n", src, dst, strerror(errno));
+    return 1;
 }
 
 /* ln [-sf] <target> <link>: into <link> when that is a directory, as ln(1) does. */
@@ -1133,11 +1151,7 @@ static int cmd_ln(espix_session_t *s, int argc, char **argv)
     if (!espix_cmd_path(s, argv[i + 1], abs, sizeof(abs)) || (!symbolic && !espix_cmd_path(s, target, from, sizeof(from)))) {
         return 1;
     }
-    struct stat st;
-    const char *const base = strrchr(target, '/');
-    const bool into = stat(abs, &st) == 0 && S_ISDIR(st.st_mode);
-    if ((into && (strlcat(abs, "/", sizeof(abs)) >= sizeof(abs) ||
-                  strlcat(abs, (base != NULL) ? base + 1 : target, sizeof(abs)) >= sizeof(abs))) ||
+    if (!into_dir(abs, sizeof(abs), target) ||
         snprintf(made, sizeof(made), "%s%s", abs, force ? ".ln" : "") >= (int)sizeof(made)) {
         espix_eprintf(s, "ln: %s: %s\n", target, strerror(ENAMETOOLONG));
         return 1;
