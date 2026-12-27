@@ -120,8 +120,9 @@ bool espix_ota_previous(char *name, size_t len)
     return true;
 }
 
-/* Keep the named files; drop every other archived image. Steady state is two
- * (good + previous), which is what makes room for the next upgrade. */
+/* Keep the named files; drop every other archived image, and copies that were
+ * cut short. Steady state is two (good + previous), which is what makes room
+ * for the next upgrade. */
 static void prune_boot(const char *good, const char *previous, const char *pending)
 {
     DIR *d = opendir(ESPIX_OTA_BOOT_DIR);
@@ -136,8 +137,9 @@ static void prune_boot(const char *good, const char *previous, const char *pendi
         const char *n = de->d_name;
         const size_t l = strlen(n);
 
-        if (strncmp(n, "espix-", 6) != 0 || l < 5 ||
-            strcmp(n + l - 4, ".bin") != 0) {
+        const bool cut = strncmp(n, ".espix-", 7) == 0;
+        if (!cut && (strncmp(n, "espix-", 6) != 0 || l < 5 ||
+                     strcmp(n + l - 4, ".bin") != 0)) {
             continue;
         }
         if ((good != NULL && strcmp(n, good) == 0) ||

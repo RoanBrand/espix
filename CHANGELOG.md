@@ -9,7 +9,7 @@
 - **Passwords**: a new board lets nobody in over the network until its console has set one (`passwd esp`). VNC always asks for a password now, each board's own: `sudo vnc password` shows it, or changes it.
 - **Safety**: a user signals only their own programs, and what a user mounts runs nothing as root.
 - **SSH** renews its keys when the client asks, so long sessions and large copies go on.
-- **Fixes**: pictures fill their window on the S31, programs killed on the S3 give their memory back, and a parent learns how every child ended.
+- **Fixes**: pictures fill their window on the S31, programs killed on the S3 give their memory back, a parent learns how every child ended, and an update that was cut short leaves nothing behind in `/boot`.
 
 ## 0.5.0
 
