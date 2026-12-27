@@ -695,6 +695,143 @@ static int cmd_bracket(espix_session_t *s, int argc, char **argv)
 }
 
 /* ------------------------------------------------------------------ */
+/* printf                                                               */
+/* ------------------------------------------------------------------ */
+
+/* The character a backslash before p stands for, octal in up to `digits`; and what follows it. */
+static const char *unescape(const char *p, int digits, char *out)
+{
+    static const char from[] = "abefnrtv\\\"'", to[] = "\a\b\033\f\n\r\t\v\\\"'";
+    const char *const at = (*p != '\0') ? strchr(from, *p) : NULL;
+    if (at != NULL) {
+        *out = to[at - from];
+        return p + 1;
+    }
+    if (*p == 'x' && isxdigit((unsigned char)p[1])) {
+        const char hex[3] = { p[1], isxdigit((unsigned char)p[2]) ? p[2] : '\0' };
+        *out = (char)strtol(hex, NULL, 16);
+        return p + 1 + strlen(hex);
+    }
+    int v = 0, n = 0;
+    for (; n < digits && *p >= '0' && *p <= '7'; n++, p++) {
+        v = v * 8 + (*p - '0');
+    }
+    *out = (n > 0) ? (char)v : '\\';
+    return p;
+}
+
+/* What printf writes, a buffer at a time. */
+typedef struct {
+    espix_session_t *s;
+    size_t           n;
+    char             b[128];
+} printf_out_t;
+
+static void out_flush(printf_out_t *o)
+{
+    if (o->n > 0) {
+        espix_session_write(o->s, o->b, o->n, false);
+    }
+    o->n = 0;
+}
+
+static void out_add(printf_out_t *o, const char *p, size_t len)
+{
+    for (; len > 0; len--) {
+        if (o->n == sizeof(o->b)) {
+            out_flush(o);
+        }
+        o->b[o->n++] = *p++;
+    }
+}
+
+/* A number as C writes one, or a quote and a character for its code. */
+static long long printf_number(espix_session_t *s, const char *a, int *status)
+{
+    if (a[0] == '\'' || a[0] == '"') {
+        return (unsigned char)a[1];
+    }
+    char *end;
+    const long long v = (a[0] == '-') ? strtoll(a, &end, 0) : (long long)strtoull(a, &end, 0);
+    if (*end != '\0') {
+        espix_eprintf(s, "printf: %s: not a number\n", a);
+        *status = 1;
+    }
+    return v;
+}
+
+/* The conversion at p, past its '%', of `arg`: written to o, and what follows it; NULL for one there is not. */
+static const char *printf_one(printf_out_t *o, const char *p, const char *arg, int *status)
+{
+    char spec[32] = "%";
+    const size_t n = strspn(p, "-+ #0123456789.");
+    const char c = p[n];
+    if (n > sizeof(spec) - 5 || c == '\0' || strchr("diuxXoscb", c) == NULL) {
+        return NULL;
+    }
+    memcpy(spec + 1, p, n);
+    char *text = NULL;
+    int   len  = 0;
+    if (c == 'b') {
+        for (const char *a = arg; *a != '\0';) {
+            char ch = *a++;
+            if (ch == '\\') {
+                a = unescape(a, (*a == '0') ? 4 : 3, &ch);
+            }
+            out_add(o, &ch, 1);
+        }
+    } else if (c == 's' || c == 'c') {
+        strcpy(spec + 1 + n, (c == 'c') ? ".1s" : "s");
+        len = asprintf(&text, spec, arg);
+    } else {
+        memcpy(spec + 1 + n, (char[]){ 'l', 'l', c, '\0' }, 4);
+        len = asprintf(&text, spec, printf_number(o->s, (arg[0] != '\0') ? arg : "0", status));
+    }
+    if (len > 0) {
+        out_add(o, text, (size_t)len);
+    }
+    free(text);
+    return p + n + 1;
+}
+
+static int cmd_printf(espix_session_t *s, int argc, char **argv)
+{
+    const int first = (argc > 1 && strcmp(argv[1], "--") == 0) ? 2 : 1;
+    if (argc <= first) {
+        espix_eprintf(s, "usage: printf <format> [args...]\n");
+        return 2;
+    }
+    printf_out_t o = { .s = s };
+    int status = 0, a = first + 1, used;
+    /* The format again for as long as it takes arguments and there are some. */
+    do {
+        used = a;
+        for (const char *p = argv[first]; p != NULL && *p != '\0';) {
+            char ch = *p++;
+            if (ch == '%' && *p != '%') {
+                const char *const at = p - 1;
+                p = printf_one(&o, p, (a < argc) ? argv[a] : "", &status);
+                a++;
+                if (p == NULL) {
+                    espix_eprintf(s, "printf: %s: no such conversion\n", at);
+                    status = 1;
+                    a = argc;
+                }
+                continue;
+            }
+            if (ch == '%') {
+                p++;
+            } else if (ch == '\\') {
+                p = unescape(p, 3, &ch);
+            }
+            out_add(&o, &ch, 1);
+        }
+    } while (a < argc && a > used);
+    out_flush(&o);
+    return status;
+}
+
+/* ------------------------------------------------------------------ */
 /* sleep                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -707,13 +844,20 @@ static int cmd_sleep(espix_session_t *s, int argc, char **argv)
 
     char      *end  = NULL;
     long       secs = strtol(argv[1], &end, 10);
-    if (end == argv[1] || *end != '\0' || secs < 0) {
+    long       ms   = 0;
+    const bool bad  = secs < 0 || !isdigit((unsigned char)argv[1][(argv[1][0] == '.')]);
+    if (*end == '.') {
+        for (int unit = 100; isdigit((unsigned char)*++end); unit /= 10) {
+            ms += (*end - '0') * unit;
+        }
+    }
+    if (bad || *end != '\0') {
         espix_eprintf(s, "sleep: bad seconds '%s'\n", argv[1]);
         return 1;
     }
     if (secs > 86400) { secs = 86400; }
 
-    return espix_proc_sleep((uint32_t)secs * 1000) ? 130 : 0;
+    return espix_proc_sleep((uint32_t)(secs * 1000 + ms)) ? 130 : 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -740,6 +884,8 @@ static espix_cmd_t s_text_cmds[] = {
       .help = "evaluate an expression", .usage = "test <expr>" },
     { .name = "[",     .fn = cmd_bracket, .shell = true, .bin = true,
       .help = "test, with a closing ]", .usage = "[ <expr> ]" },
+    { .name = "printf", .fn = cmd_printf, .shell = true, .bin = true,
+      .help = "write arguments as a format says", .usage = "printf <format> [args...]" },
     { .name = "sleep", .fn = cmd_sleep,
       .help = "pause for a number of seconds", .usage = "sleep <seconds>" },
 };

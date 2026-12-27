@@ -315,6 +315,10 @@ else
     espix_skip "test app not built -- run 'make test-app'"
 fi
 
+assert_eq "printf repeats its format, with C's escapes" "1-a|31-b|A" "$(dev_once "printf '%d-%s|' 1 a 0x1f b; printf '\\101'")"
+assert_eq "printf's widths and echo -n" "[   7][ab  ][q]" "$(dev_once "printf '[%4d][%-4s]' 7 ab; echo -n [q]")"
+assert_status "printf says so when a number is not one" 1 dev_status "printf %d x"
+
 # stty changes the session's terminal, and needs one.
 assert_contains "stty shows a flag it changed" "-echo" "$(dev_run 'stty -echo; stty; stty sane')"
 assert_not_contains "and stty sane puts it back" "-echo" "$(dev_run 'stty')"

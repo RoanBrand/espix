@@ -178,10 +178,11 @@ static int cmd_uptime(espix_session_t *s, int argc, char **argv)
 
 static int cmd_echo(espix_session_t *s, int argc, char **argv)
 {
-    for (int i = 1; i < argc; i++) {
+    const bool bare = argc > 1 && strcmp(argv[1], "-n") == 0;
+    for (int i = 1 + bare; i < argc; i++) {
         espix_printf(s, "%s%s", argv[i], (i + 1 < argc) ? " " : "");
     }
-    espix_puts(s, "\n");
+    espix_puts(s, bare ? "" : "\n");
     return 0;
 }
 

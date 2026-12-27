@@ -1160,6 +1160,15 @@ static int cmd_ln(espix_session_t *s, int argc, char **argv)
     return 0;
 }
 
+static int cmd_sync(espix_session_t *s, int argc, char **argv)
+{
+    (void)s;
+    (void)argc;
+    (void)argv;
+    espix_fs_sync_all();
+    return 0;
+}
+
 static int cmd_mkfifo(espix_session_t *s, int argc, char **argv)
 {
     if (argc < 2) {
@@ -1675,6 +1684,9 @@ static espix_cmd_t s_fs_cmds[] = {
       .stack = 8192 },
     { .name = "mkfifo", .fn = cmd_mkfifo,
       .help = "make a named pipe",              .usage = "mkfifo <name>...",
+      .stack = 8192 },
+    { .name = "sync",  .fn = cmd_sync,
+      .help = "write out what the disks have yet to", .usage = "sync",
       .stack = 8192 },
     { .name = "readlink", .fn = cmd_readlink,
       .help = "print where a symbolic link leads", .usage = "readlink [-f] <path>...",

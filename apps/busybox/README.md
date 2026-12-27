@@ -40,8 +40,7 @@ BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`, but not their
 Most failures share a few causes:
 
 - No `SigIgn` in `/proc/<pid>/status` (KNOWN-ISSUES: Filesystem).
-- Tests that need a `printf` or `memleak` program, which this configuration
-  leaves out.
+- Tests of leaks need a `memleak` program, which this configuration leaves out.
 - The configuration has no Unicode.
 - Tests that pipe 100 KB and more through a heredoc run past the time limit.
 - On the S3, a signal does not interrupt a loop that never calls the kernel.
