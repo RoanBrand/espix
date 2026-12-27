@@ -402,18 +402,15 @@ ZRLE unless `--hextile`.
 
 ## Deploying an app
 
-Build it on the host, copy it over, run it by name:
+Build it on the host, copy it over, run it:
 
 ```bash
-# 1. Build the app (a standalone IDF project producing a loadable ELF)
-cd apps/hello
-idf.py -G 'Unix Makefiles' set-target esp32s3    # once; enables `idf.py elf`
-idf.py elf                                       # -> build/hello.app.elf
-
-# 2. Copy it to the device and run it
-scp build/hello.app.elf esp@esp32s3-cb5d74:/bin/hello
-ssh esp@esp32s3-cb5d74 -t 'hello world'
+tools/espix-cc --target=esp32s3 -Os -o hello apps/hello/main/hello.c    # without --target: the S31
+scp hello esp@esp32s3-cb5d74.local:
+ssh esp@esp32s3-cb5d74.local ./hello world
 ```
+
+`sudo mv hello /bin/` on the board makes it a command.
 
 No `-O` flag: espix implements the SFTP subsystem, which is what `scp` uses by
 default from OpenSSH 9 onwards.

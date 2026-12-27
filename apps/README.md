@@ -37,8 +37,11 @@ build. `tools/espix-cc` is its compiler, as `musl-gcc` is for musl, and
 cmake -S apps/hello -B apps/hello/build -DCMAKE_TOOLCHAIN_FILE=cmake/espix-uapp.cmake -DESPIX_TARGET=esp32s3
 cmake --build apps/hello/build
 tools/espix-cc --strip apps/hello/build/hello hello.staged
-scp hello.staged esp@<host>:/bin/hello
+scp hello.staged esp@<host>:hello
+ssh esp@<host> ./hello
 ```
+
+`sudo mv hello /bin/` on the board makes it a command.
 
 The same source builds for both chips. On the S31 it is a U-mode executable that
 needs `/lib/libc.so`, bound by name when it starts, as on Linux. On the S3 it is a
@@ -86,7 +89,7 @@ To build one by hand:
 cd apps/neopixel
 idf.py -G 'Unix Makefiles' set-target esp32s3   # once; enables `idf.py elf`
 idf.py elf
-scp build/neopixel.app.elf esp@<host>:/bin/neopixel
+scp build/neopixel.app.elf esp@<host>:neopixel
 ```
 
 ### What an IDF-project app may call

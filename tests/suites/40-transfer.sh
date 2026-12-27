@@ -29,6 +29,22 @@ dev_push "$TMP/$NOPATH" "" >/dev/null
 assert_eq "scp with no remote path lands in the home" "no-path-marker" \
     "$(dev_run "cat /home/$ESPIX_USER/$NOPATH")"
 
+# A new file has its own mode, less what umask 022 takes, so a copied program runs.
+PROG="prog-$ESPIX_WORKER"
+for mode in 775 640; do
+    echo x > "$TMP/$PROG-$mode"
+    chmod $mode "$TMP/$PROG-$mode"
+    dev_push "$TMP/$PROG-$mode" "" >/dev/null
+done
+mkdir "$TMP/$PROG-dir" && chmod 750 "$TMP/$PROG-dir"
+printf 'mkdir %s-made\nput -r %s/%s-dir\nchmod 700 %s-made\nquit\n' "$PROG" "$TMP" "$PROG" "$PROG" > "$TMP/batch0"
+dev_sftp "$TMP/batch0" >/dev/null
+modes=$(dev_run "ls -la /home/$ESPIX_USER" | awk -v p="$PROG" 'index($NF, p) == 1 { sub("/$", "", $NF); print $NF, $1 }')
+assert_contains "a copied program can be run" "$PROG-775 -rwxr-xr-x" "$modes"
+assert_contains "a private file stays private" "$PROG-640 -rw-r-----" "$modes"
+assert_contains "a copied folder has its mode" "$PROG-dir drwxr-x---" "$modes"
+assert_contains "and sftp's chmod changes a folder's" "$PROG-made drwx------" "$modes"
+
 # sftp is checked against the same rules as the shell.
 printf 'get /etc/shadow %s/stolen\nquit\n' "$TMP" > "$TMP/batch"
 sftp_out=$(dev_sftp "$TMP/batch")
@@ -46,5 +62,6 @@ assert_eq "sftp fetches a file the user owns" "no-path-marker" \
     "$(cat "$TMP/allowed.txt" 2>/dev/null)"
 
 dev_run "rm $BLOB" >/dev/null 2>&1
+dev_run "rm $PROG-775 $PROG-640; rmdir $PROG-dir $PROG-made" >/dev/null 2>&1
 dev_run "rm /home/$ESPIX_USER/$NOPATH" >/dev/null 2>&1
 rm -rf "$TMP"

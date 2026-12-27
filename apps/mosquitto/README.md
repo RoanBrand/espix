@@ -7,7 +7,7 @@ larger upstream broker or cluster.
 
     cmake -S apps/mosquitto -B build -DCMAKE_TOOLCHAIN_FILE=cmake/espix-uapp.cmake
     cmake --build build                               # build/mosquitto; add -DESPIX_TARGET=esp32s3 for the S3
-    scp build/mosquitto esp@<host>:/bin/mosquitto
+    scp build/mosquitto esp@<host>:                   # then, on the board: sudo mv mosquitto /bin/
 
 Configuring runs `fetch-mosquitto.sh`, which pins upstream 2.1.2 and cJSON 1.7.19
 into `third_party/`. `tools/build-apps.sh` does all of this for both targets.
@@ -26,11 +26,6 @@ The service runs as a user of its own, with nothing to set up, and may write onl
 in `/var/lib/mosquitto`: that is the place for `persistence_location`. Programs on
 the board can reach it without the network, by a Unix socket in the folder it has
 in `/run`, which `listener 0 /run/mosquitto/mqtt.sock` opens.
-
-Copying the binary by hand has one trap: sftp lands it mode 0644, so after
-`sudo mv /tmp/mosquitto /bin/mosquitto` it needs `sudo chmod 755`, or the
-shell refuses to run it and nothing says why. `make flash-fs` and a release
-image keep the mode the staging step gave it.
 
 A configuration is required to listen beyond loopback: since 2.0 an empty
 configuration binds only 127.0.0.1. The minimum that works is

@@ -612,6 +612,9 @@ esp_err_t espix_fs_chmod(const char *abs_path, mode_t mode);
  */
 esp_err_t espix_fs_ensure_mode(const char *abs_path, mode_t mode);
 
+/* Does the filesystem `abs_path` is on store modes and owners? FAT does not. */
+bool espix_fs_keeps_modes(const char *abs_path);
+
 /* Render "-rwxr-xr-x" into `out`. Never emits s, S, t or T. */
 void espix_fs_mode_str(mode_t mode, bool is_dir, char *out, size_t len);
 

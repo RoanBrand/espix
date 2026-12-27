@@ -467,6 +467,7 @@ esp_err_t espix_fs_chmod(const char *path, mode_t mode)
         return ESP_ERR_NOT_FOUND;
     }
     if (admin != 0) {
+        errno = admin;
         return ESP_ERR_NOT_ALLOWED;
     }
     if (stat(abs_path, &st) != 0) {
@@ -567,6 +568,13 @@ esp_err_t espix_fs_ensure_mode(const char *abs_path, mode_t mode)
     return espix_fs_chmod(abs_path, mode);
 }
 
+bool espix_fs_keeps_modes(const char *abs_path)
+{
+    const espix_fs_meta_ops_t *ops = espix_vfs_meta_ops(abs_path);
+
+    return (ops != NULL && ops->setattr != NULL) || espix_vfs_metadata(abs_path) == ESPIX_FS_META_ESPIX;
+}
+
 /* `abs_path` as it is: a link's own owner. */
 esp_err_t espix_fs_lchown(const char *abs_path, uint16_t uid, uint16_t gid)
 {
@@ -584,6 +592,7 @@ esp_err_t espix_fs_lchown(const char *abs_path, uint16_t uid, uint16_t gid)
         return ESP_ERR_NOT_FOUND;      /* the root; see espix_fs_chmod() */
     }
     if (admin != 0) {
+        errno = admin;
         return ESP_ERR_NOT_ALLOWED;
     }
     if (espix_fs_lstat(abs_path, &st) != 0) {

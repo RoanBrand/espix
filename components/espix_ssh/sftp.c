@@ -513,6 +513,31 @@ static esp_err_t send_handle(sftp_t *s, uint32_t id, int index)
     return sftp_send(s, &b);
 }
 
+/*
+ * The permissions among a request's attributes; the fields before them are passed
+ * over. Without setuid, setgid and sticky: they are dropped rather than refused,
+ * since a refusal would fail a whole `scp -p` over a bit nobody meant.
+ */
+static bool take_perms(ssh_buf_t *in, mode_t *perms)
+{
+    const uint32_t flags = ssh_get_u32(in);
+
+    for (unsigned bit = SSH_FILEXFER_ATTR_SIZE; bit <= SSH_FILEXFER_ATTR_UIDGID; bit <<= 1) {
+        if (flags & bit) {
+            ssh_get_u32(in);
+            ssh_get_u32(in);
+        }
+    }
+    if ((flags & SSH_FILEXFER_ATTR_PERMISSIONS) == 0) {
+        return false;
+    }
+    *perms = ssh_get_u32(in) & ESPIX_PERM_BITS;
+    return !in->bad;
+}
+
+/* What a new file or folder loses of the mode a client asks for, as under sftp-server. */
+#define SFTP_UMASK 022
+
 static esp_err_t do_open(sftp_t *s, uint32_t id, ssh_buf_t *in)
 {
     char given[ESPIX_PATH_MAX];
@@ -546,11 +571,17 @@ static esp_err_t do_open(sftp_t *s, uint32_t id, ssh_buf_t *in)
         return send_status(s, id, SSH_FX_FAILURE, "already exists");
     }
 
+    mode_t     perms;
+    const bool makes = take_perms(in, &perms) && (flags & SSH_FXF_CREAT) && access(h->path, F_OK) != 0;
+
     h->file = fopen(h->path, mode);
     if (h->file == NULL) {
         const uint32_t code = status_for(errno);
         handle_close(h);
         return send_status(s, id, code, "cannot open");
+    }
+    if (makes) {
+        (void)espix_fs_chmod(h->path, perms & ~SFTP_UMASK);
     }
     return send_handle(s, id, index);
 }
@@ -883,31 +914,8 @@ static esp_err_t do_close(sftp_t *s, uint32_t id, ssh_buf_t *in)
 }
 
 /*
- * SETSTAT and FSETSTAT: apply what espix can store, ignore the rest.
- *
- * Only the permission bits are acted on. Size would mean truncating, times
- * would mean utime(), and neither is what a client sends these for on this
- * device -- but a client that sends them alongside permissions must still find
- * its permissions applied, so the fields before PERMISSIONS are read and
- * skipped rather than causing a refusal.
- *
- * Two things are deliberately not errors. Setting the mode of a directory does
- * nothing, because the rule already gives every directory 0755 and there is no
- * traversal check to make it mean something. And setuid, setgid and sticky are
- * masked off rather than rejected: SFTP has no partial-success status, so
- * failing the request would fail the whole `scp -p` over a bit the client
- * probably copied from the local file without meaning anything by it. The
- * shell's own chmod refuses them out loud instead, where there is a person to
- * tell.
- *
- * The mask is ESPIX_PERM_BITS and not ESPIX_MODE_BITS, and that distinction is
- * now load-bearing rather than tidy. espix acts on setuid, and this code runs
- * on the connection task -- neither a process nor a session -- so
- * espix_fs_access_check() treats it as espix itself and does not gate it.
- * Passing the whole mode through would let anyone with an SFTP login set setuid
- * on a root-owned binary and then run it. See docs/KNOWN-ISSUES.md: SFTP being
- * unchecked is a wider gap than this one line, and this line is what stops that
- * gap from being an escalation.
+ * SETSTAT and FSETSTAT: only the permissions are acted on. Size would mean
+ * truncating and times utime(), and neither is what a client sends these for.
  */
 static esp_err_t do_setstat(sftp_t *s, uint32_t id, ssh_buf_t *in, uint8_t type)
 {
@@ -928,37 +936,22 @@ static esp_err_t do_setstat(sftp_t *s, uint32_t id, ssh_buf_t *in, uint8_t type)
         }
     }
 
-    const uint32_t flags = ssh_get_u32(in);
-
-    /* Fields arrive in flag order, so everything before PERMISSIONS has to be
-     * consumed to find it. */
-    if (flags & SSH_FILEXFER_ATTR_SIZE) {
-        ssh_get_u32(in);
-        ssh_get_u32(in);
-    }
-    if (flags & SSH_FILEXFER_ATTR_UIDGID) {
-        ssh_get_u32(in);
-        ssh_get_u32(in);
-    }
-
-    if ((flags & SSH_FILEXFER_ATTR_PERMISSIONS) == 0) {
-        return send_status(s, id, SSH_FX_OK, "");
-    }
-
-    const uint32_t perms = ssh_get_u32(in);
-    if (in->bad) {
-        return send_status(s, id, SSH_FX_FAILURE, "truncated attributes");
+    mode_t perms;
+    if (!take_perms(in, &perms)) {
+        return in->bad ? send_status(s, id, SSH_FX_FAILURE, "truncated attributes")
+                       : send_status(s, id, SSH_FX_OK, "");
     }
 
     struct stat st;
     if (stat(path, &st) != 0) {
         return send_status(s, id, status_for(errno), "no such file");
     }
-    if (S_ISDIR(st.st_mode)) {
-        return send_status(s, id, SSH_FX_OK, "");
+
+    if (!espix_fs_keeps_modes(path)) {
+        return send_status(s, id, SSH_FX_OK, "");       /* FAT, as mounted with `quiet` */
     }
 
-    const esp_err_t err = espix_fs_chmod(path, (mode_t)perms & ESPIX_PERM_BITS);
+    const esp_err_t err = espix_fs_chmod(path, perms);
     if (err != ESP_OK) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "chmod %s failed: %s",
                    path, esp_err_to_name(err));
@@ -987,10 +980,15 @@ static esp_err_t do_path_op(sftp_t *s, uint32_t id, ssh_buf_t *in, uint8_t type)
         return send_status(s, id, SSH_FX_FAILURE, "bad path");
     }
 
+    mode_t perms = 0755;
+    if (type == SSH_FXP_MKDIR) {
+        (void)take_perms(in, &perms);
+    }
+
     int rc = -1;
     switch (type) {
     case SSH_FXP_REMOVE: rc = unlink(abs);      break;
-    case SSH_FXP_MKDIR:  rc = mkdir(abs, 0755); break;
+    case SSH_FXP_MKDIR:  rc = mkdir(abs, perms & ~SFTP_UMASK); break;
     case SSH_FXP_RMDIR:  rc = rmdir(abs);       break;
     default:             break;
     }

@@ -92,14 +92,17 @@ outside, come in through [the VPN](#a-vpn-server).
 ## Copying files
 
 ```bash
-scp hello esp@esp32s3-cb5d74.local:/bin/hello
+scp hello esp@esp32s3-cb5d74.local:              # into the home directory
 scp esp@esp32s3-cb5d74.local:/etc/hostname .
 sftp esp@esp32s3-cb5d74.local
 ```
 
+A program copied like that runs as `./hello`. `sudo mv hello /bin/` makes it a
+command for everybody.
+
 Graphical SFTP clients work too. A client starts in its home directory, and may
-do what its account may do in a shell. Modes are kept, except setuid, setgid and
-sticky, which are dropped.
+do what its account may do in a shell. A new file or folder has the mode of the
+original, without write access for others, and without setuid, setgid and sticky.
 
 On the board, `fetch <url> <path>` downloads over HTTP or HTTPS. It checks first
 that there is room. A program can name the data it needs in

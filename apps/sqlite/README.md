@@ -5,9 +5,9 @@ with `tools/espix-cc` as an ordinary POSIX app on either chip. Optional: built o
 when named, and never put in the rootfs image.
 
     ./tools/build-apps.sh sqlite                 # for the active target
-    scp apps/sqlite/build-esp32s31/sqlite.staged esp@<board>:/tmp/sqlite3
+    scp apps/sqlite/build-esp32s31/sqlite.staged esp@<board>:sqlite3
 
-then, on the board, `sudo cp /tmp/sqlite3 /bin/` and `chmod 755` it.
+then, on the board, `sudo mv sqlite3 /bin/`.
 
     sqlite3 my.db "create table t(a, b)" "insert into t values(1, 'one')"
     sqlite3 my.db < script.sql

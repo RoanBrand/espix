@@ -28,8 +28,7 @@ One file does for all of it: BusyBox takes the applet from the name it is starte
 Install it as Alpine does, the program once and a link for each name (on the S3, `hush`
 in place of `ash`):
 
-    sudo cp busybox.staged /bin/busybox
-    sudo chmod 755 /bin/busybox
+    sudo mv busybox.staged /bin/busybox
     sudo ln -s busybox /bin/ash
     sudo ln -s ash /bin/sh
 

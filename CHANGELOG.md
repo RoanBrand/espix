@@ -6,10 +6,11 @@
 - **Files**: symbolic and hard links, named pipes, files in memory (`/run`, `/dev/shm`), and locks between processes. SFTP, NFS and SMB know links too.
 - **Programs** get Unix sockets, shared memory, `mount()`, `syslog()`, queued signals and `sigwait()`, and `malloc()` is three times as fast on the S31.
 - **Tools**: `strace`, `printf` and `sync`; with `/proc/net` and netlink, BusyBox's `ip`, `ifconfig` and `netstat` work, and so do its shells.
+- **Copying**: a program copied with `scp` can be run at once, and `cp` and `mv` take a folder as the target.
 - **Passwords**: a new board lets nobody in over the network until its console has set one (`passwd esp`). VNC always asks for a password now, each board's own: `sudo vnc password` shows it, or changes it.
 - **Safety**: a user signals only their own programs, and what a user mounts runs nothing as root.
 - **SSH** renews its keys when the client asks, so long sessions and large copies go on.
-- **Fixes**: pictures fill their window on the S31, programs killed on the S3 give their memory back, a parent learns how every child ended, and an update that was cut short leaves nothing behind in `/boot`.
+- **Fixes**: pictures fill their window on the S31, programs killed on the S3 give their memory back, a parent learns how every child ended, an update that was cut short leaves nothing behind in `/boot`, and a spinlock of `atomic_flag` holds in S3 programs: build those again.
 
 ## 0.5.0
 
