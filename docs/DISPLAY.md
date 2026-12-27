@@ -39,8 +39,8 @@ conformance test.
 ```
 espix> vnc start              # 800x600 canvas, listening on 5900
 espix> vnc status             # port, clients, authentication, the address to use
-espix> vnc password <pw>      # replace the default password
-espix> vnc nopassword         # no authentication for the rest of the boot
+espix> sudo vnc password      # show the password; with an argument, change it
+espix> sudo vnc nopassword    # none for the rest of the boot
 espix> vnc stop               # stop the listener and free the canvas
 
 espix> display start          # the canvas alone: what a panel or local input uses
@@ -96,17 +96,13 @@ display two garbage registers.
 
 ### Passwords, and a network you do not control
 
-The default password is `espix`, and it is public on purpose: macOS Screen
-Sharing will not connect without one.
-- RFB 3.3 (Screen Sharing) has the server dictate the type, so it gets VNC
-  authentication.
-- RFB 3.7+ offers None first and VNC authentication second, so TigerVNC and
-  RealVNC connect without a password.
+A board makes a random password at the first `vnc start`, and `sudo vnc password`
+shows it. `sudo vnc password <pw>` sets one of your own, of which VNC uses eight
+characters. Every viewer must give it: RFB's VNC authentication is the only type on
+offer, to 3.3 (macOS Screen Sharing) and 3.7+ alike.
 
-The password is a compatibility mechanism, not a security boundary: a client
-that can choose picks None. `vnc password <pw>` stores only the eight-byte DES
-key (`/etc/vnc.key`, 0600), which is a password equivalent, as RFB type 2
-requires.
+`/etc/vnc.key` (0600) holds it as the DES key type 2 needs, which is as good as the
+password itself.
 
 On a network you do not control, tunnel it:
 
@@ -146,8 +142,8 @@ channel per connection, so a forward and a shell cannot share one.
   owner takes over rather than being refused. `claim()` pushes the owner it
   displaced and `release()` restores it; a screen released while displaced is
   dropped from that stack.
-- **An app that dies holding the canvas lock** orphans it rather than
-  force-releasing it, because a FreeRTOS mutex walks its holder's TCB on the
+- **A kill waits for an app to give the canvas lock back.** One that faults while it
+  holds it leaves it orphaned, as a FreeRTOS mutex walks its holder's TCB on the
   next give. The desktop resets its pointer state when it gets the screen back,
   since the launching click's release went to the app.
 - **The backend** (`rfb.c`) is a client of the canvas, so a second backend (a
@@ -472,14 +468,11 @@ H.264 is not supported. Measured facts for when it is reconsidered:
 ## Known limitations
 
 - **One client at a time**, like `sshd`.
-- **Authentication is weak and not enforced** against a client that can choose:
-  RFB type 2 is one DES challenge (hand-written in `vnc_des.c`, since mbedtls
-  4.1 has no DES) and protects nothing after the handshake. RFB is unencrypted;
-  tunnel it over SSH off the LAN.
+- **Authentication is weak**: RFB type 2 is one DES challenge over eight
+  characters (hand-written in `vnc_des.c`, since mbedtls 4.1 has no DES), and
+  nothing after it is encrypted. Tunnel it over SSH off the LAN.
 - **The VNC password is separate from the account's.** Type 2 has no username
   and needs a key, not a hash.
-- **A killed app that died holding the canvas** leaves the canvas lock orphaned
-  for the rest of the boot (KNOWN-ISSUES).
 - **Files opens text (nano in a terminal), JPEG (Photo), MP3/WAV/AAC/FLAC
   (Music) and MJPEG/AVI (Video), nothing else.** Directory sizes fill in from
   their own task. Neither Files nor the desktop mounts anything.

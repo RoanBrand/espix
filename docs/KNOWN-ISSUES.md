@@ -314,7 +314,7 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **`sudo` asks for no password**: it authorises on `/etc/sudoers` membership,
   so an unattended authenticated session is a way in. There is no `su`.
 - **Firmware from before `/etc/shadow` cannot read the accounts.** It finds none
-  it knows and makes `esp` again, with the default password. The first
+  it knows and makes `esp` again, with the password `espix`. The first
   confirmed boot keeps the old files as `/etc/passwd-` and `/etc/group-`: copy
   them back before going back.
 - **A group change needs a new login**: groups are resolved when a session
@@ -326,7 +326,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## Shell and console
 
-- **No globbing, scripts or control flow** ([POSIX.md](POSIX.md#shell)).
+- **No globbing or control flow** ([POSIX.md](POSIX.md#shell)): a script's `#!` names a
+  shell that has them, as BusyBox's does.
 - **`FOO=1 cmd &` is refused** for one of the shell's own commands; a program takes it.
 - **Kernel messages land on the console mid-typing**, as on Linux; the prompt is
   reissued underneath, and `dmesg -n` quiets the console.

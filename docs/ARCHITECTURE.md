@@ -11,6 +11,9 @@ MMU), on **ESP-IDF v6.1.1**.
 - [Component graph](#component-graph)
 - [How espix differs from Unix](#how-espix-differs-from-unix)
 - [Decisions](#decisions)
+- [Crashes](#crashes)
+- [The SSH server](#the-ssh-server)
+- [Beside Linux on the same chips](#beside-linux-on-the-same-chips)
 - [Platform rules](#platform-rules)
 
 ## Component graph
@@ -70,13 +73,8 @@ code, `/lib/libc.so`'s, and what espix publishes to it
 ([ROADMAP.md](ROADMAP.md#the-app-abi)); [POSIX.md](POSIX.md) tracks the surface
 against Unix.
 
-Fault handling follows from the same fact. An M-mode app's fault on its own
-task resumes as task code that ends the app (or runs its handler), as an oops
-ends the process on nommu Linux; a U-mode app's fault on the S31 is a signal.
-A kernel task's fault is not resumed: it may hold kernel locks. A panic hook
-records the core, exception, faulting address, task and pid into memory that
-survives the reset, and the next boot reports it.
-[README.md](../README.md#crash-handling-and-isolation) has the behaviour.
+A fault in an app ends that app, not the board, with an MMU or without:
+[Crashes](#crashes) has what is caught and what is not.
 
 ### Tasks are not processes
 
@@ -107,10 +105,10 @@ Two Unix mechanisms are reshaped by having no scheduler you can stop:
   not check that the take succeeded, so a woken lock wait runs on without the
   lock. SIGSTOP parks a process *in itself*, because suspending it from outside
   would freeze whatever mutex it held.
-- **`kill <pid>` escalates** — SIGTERM, a two-second grace, then SIGKILL —
-  because the only console may be the one you are typing into, and an app that
-  ignores SIGTERM there would otherwise be unstoppable. Any signal but SIGSTOP
-  lifts a stop.
+- **`kill <pid>` insists** with a program that leaves SIGTERM at its default —
+  a two-second grace, then SIGKILL — because a compute loop never sees the first.
+  One that catches or ignores it is left to that. Any signal but SIGSTOP lifts a
+  stop, and a user signals only their own processes.
 - **A session's programs end with it.** When its client leaves or its window
   closes, they get SIGHUP, the same grace, then SIGKILL.
 - **A kill waits while its target holds what others need**: a filesystem call,
@@ -128,9 +126,10 @@ A process's working directory is its own, and its credentials are copied from
 the session at spawn (following the session's pointer would be a
 use-after-free, because a backgrounded process outlives the frame that holds
 it), or from the parent at fork. Every thread of a process shares them, and
-`setuid`, `setgid` and `setgroups` change them for all of it. A finished process leaves an entry in a fixed eight-entry ring, separate
-from the live table (`ESPIX_PROC_DONE_MAX`): `wait` consumes it once, `ps`
-shows it until the ring wraps, and a spawn never fails for history.
+`setuid`, `setgid` and `setgroups` change them for all of it. A finished process
+leaves an entry in a ring of eight, separate from the live table
+(`ESPIX_PROC_DONE_MAX`), which `ps` shows until it wraps. A status its parent has yet
+to wait for moves to a list instead of being written over, so none is lost.
 
 ### The filesystem is a VFS with espix's own rules
 
@@ -230,6 +229,68 @@ Settled; revisit only with a measurement.
 - **`fork()` only where there is an MMU.** U-mode apps on the S31 have it on
   copy-on-write; the S3 has `vfork()`, `posix_spawn()` and `daemon()`, which
   are what pipes, services and a shell need.
+
+## Crashes
+
+| What faults | What happens |
+|---|---|
+| a U-mode app (S31) | a signal: its handler runs, or that app ends ([USER-MODE.md](USER-MODE.md#faults)) |
+| an M-mode app, on either chip | the same, by `espix_app_fault()` (`espix_proc/app_fault.c`); a thread's fault ends its whole process |
+| the kernel | a reboot: the task may hold the heap's lock, a driver's or a filesystem's |
+
+**An M-mode app's fault** resumes as task code when it is a load, store, fetch,
+alignment, illegal-instruction or divide fault, outside a critical section and an
+interrupt. It is reported, with whether it was in the app's code or the kernel's; the
+app's handler may `longjmp` out, and without one the process ends with 128 + the
+signal. Xtensa reaches it through the exception table (`xt_set_exception_handler`),
+RISC-V through a wrap of the vectors' panic entry.
+
+What an app wrote before it faulted is not undone, nor is a lock its task held inside
+the kernel. A blown stack, and on Xtensa a `break` (`__builtin_trap()`), still reboot.
+
+**A kernel fault** goes through a hook on the panic path
+(`-Wl,--wrap=esp_panic_handler`): it keeps the core, exception, address, task and pid
+in memory that survives the reset, then lets ESP-IDF's handler write the core dump and
+restart. The next boot says so on the console and in `dmesg`:
+
+```
+espix: fault: previous boot: fault in task 'main' at 0x4200f226 (StoreProhibited), core 0
+```
+
+[DEVELOPING.md](DEVELOPING.md#when-something-crashes) has the commands.
+
+## The SSH server
+
+espix has its own (`components/espix_ssh`). The one on ESP-IDF's component registry
+is GPL or commercial, which would have decided the licence of every firmware built on
+espix. Mbed TLS is linked already and covers most of the protocol;
+[Monocypher](https://monocypher.org) adds X25519 and Ed25519.
+
+| | |
+|---|---|
+| Key exchange | `curve25519-sha256`, with strict key exchange against Terrapin (CVE-2023-48795) |
+| Cipher, MAC | `aes256-ctr`, `hmac-sha2-256-etm@openssh.com` |
+| Host keys | `ssh-ed25519`, `ecdsa-sha2-nistp256` |
+
+One algorithm for each job leaves little to negotiate, and little to get wrong.
+
+**It has not been audited.** That is a fair trade on a home network and a bad one on
+the internet, so do not forward its port. The host's private keys are plain files on
+the flash: whoever can read the flash can pose as the board.
+
+## Beside Linux on the same chips
+
+Linux itself now runs on the [S31 and the P4](https://github.com/GrieferPig/esp32-s31-p4-linux),
+and on the [S3](https://github.com/paulneja/Waiti-Linux). espix takes another road:
+
+- It stays on ESP-IDF, so Espressif's drivers for WiFi, Bluetooth, Thread, USB, audio
+  and graphics are there to use, and one kernel serves chips with and without an MMU.
+- The kernel and the apps share both cores.
+- Linux's system calls are the interface, so a program is recompiled, not rewritten.
+
+What it gives up is Linux's own drivers, modules and ready-made packages.
+[USER-MODE.md](USER-MODE.md#beside-an-s31-linux-port) compares the two on the S31 in
+detail.
 
 ## Platform rules
 

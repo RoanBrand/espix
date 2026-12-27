@@ -3,8 +3,8 @@
 # espix has actually been run on.
 #
 # Other modules are selected by adding a file from boards/ to
-# SDKCONFIG_DEFAULTS, which lands after this one and overrides it — see the
-# Building section of the README.
+# SDKCONFIG_DEFAULTS, which lands after this one and overrides it — see
+# S3 modules in docs/DEVELOPING.md.
 
 CONFIG_IDF_TARGET="esp32s3"
 

@@ -287,8 +287,8 @@ picolibc stays the kernel's libc.
 - **A firewall.**
 - **rtnetlink that sets and tells**: `ip addr add` and the rest from any `ip`, and
   `ip monitor`'s news of changes; IPv6's routes and neighbours in its lists.
-- **VNC that is safe by default** before espix ships as an appliance: a
-  per-device password, and no security type None.
+- **VNC over TLS** (VeNCrypt): RFB's own password is one DES challenge, and what
+  follows is unencrypted.
 - **ESP-NOW as `/dev/espnow`**, espix's first device driver of its own: frames
   in and out, peers as configuration, the file mode as the permission.
 - **WiFi roaming and more than one network.**
@@ -387,9 +387,12 @@ render, 5 to present), the S3 27 FPS.
 From the S31's datasheet v0.6 and TRM v0.2 where it says; the TRM's CPU, cache
 and permission chapters are still unpublished.
 
+- **Every ESP32 model, in time**, the P4 first. The ESP32, S2, C5 and C61 take PSRAM,
+  which espix needs today; the C3, C6 and H2 do not, and need a much smaller espix.
 - **A physical display and touch.** The P4 with a 10.1" MIPI DSI touchscreen:
   the desktop on the panel, VNC beside it, and the console as a framebuffer
-  console. The S31's LCD_CAM drives RGB and i8080 panels; it has no DSI.
+  console. The LCD_CAM of the S3 and the S31 drives RGB and i8080 panels, and SPI
+  the small ones; neither has DSI.
 - **A camera, as Linux exposes one**: a `/dev/video0` with a V4L2-shaped
   interface, so existing software can use it. The S31 takes a DVP sensor through
   LCD_CAM (8- or 16-bit, YUV and RGB conversion in hardware, no MIPI CSI); its
@@ -430,7 +433,7 @@ and permission chapters are still unpublished.
 ## Platform
 
 - **IDF past v6.1.1**: bisect the S31 heap regression on `release/v6.1`
-  ([README](../README.md)) before espix follows the branch again. It has a newer
+  ([DEVELOPING](DEVELOPING.md#esp-idf)) before espix follows the branch again. It has a newer
   OpenThread, fixes to DNS64 and to Thread beside Bluetooth and WiFi, and a border
   router library that no longer depends on `FD_SETSIZE`, so the Thread build could
   have 128 descriptors too.

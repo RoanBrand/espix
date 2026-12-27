@@ -36,7 +36,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | Process tree — `$$`, `$!`, `getppid`, `getpgrp`, `getsid`, `kill -<pgid>`, `killpg` | **yes** | a shell is a process and its apps' parent; each job is its own group |
 | Signals and handlers — `signal()`, `kill -9`, `-STOP`/`-CONT` | **yes** | Linux's numbers, with `sigaction`'s mask and flags, `sigsuspend`, `sigwait` and `pthread_sigmask`, and `sigqueue`'s and `pthread_kill`'s real-time ones in order, 128 waiting at most; an M-mode app takes them when it calls in, under one mask per process, and a U-mode app (S31) at any instruction, with per-thread masks. A caught signal ends a blocking call with `EINTR` unless it has `SA_RESTART` |
 | `kill -l`, `ps` showing `T` for stopped | **yes** | |
-| A crashing app not taking the system down | **yes** | a fault ends the app with 128 + its signal, or runs its handler, in both modes and on both targets; what it wrote before the fault, a lock it held in the kernel and a blown stack are not undone ([crash handling](../README.md#crash-handling-and-isolation)) |
+| A crashing app not taking the system down | **yes** | a fault ends the app with 128 + its signal, or runs its handler, in both modes and on both targets; what it wrote before the fault, a lock it held in the kernel and a blown stack are not undone ([Crashes](ARCHITECTURE.md#crashes)) |
 | `sed` | **planned** | |
 | Apps using the filesystem | **yes** | `fopen`, `opendir`, `stat`, `chmod`, `dup`, `dup2`; `stat` reports the same mode and owner `ls -l` shows. A POSIX app has a descriptor table of its own, so `dup2` onto its stdin replaces it as on Linux |
 | Per-process working directory | **yes** | an app's `chdir()` does not move the shell that ran it |
@@ -47,7 +47,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | The kernel's commands in `/bin` | **yes**, on both | `mount`, `ping`, `service`, `sshd` and the rest are programs to any other: a script, a ported shell, `execve`. Nothing is stored: an entry lists as 0 bytes, as `/proc`'s files do, reads as a line of help, and cannot be removed. A file of the same name is used instead, and removing it brings the kernel's back; `type` says which it is. Each answers `--help` |
 | `pipe`, `pipe2` for apps | **yes**, POSIX apps (`espix-cc`) on both | a kernel pipe of 4 KB between two descriptors, blocking until data, room or the other end's close, with EPIPE and SIGPIPE; `PIPE_BUF` is 512 |
 | `setsid`, `setpgid`, `getpgid`, `umask` | **yes**, POSIX apps on both | `setsid` leaves the shell's session, its streams becoming the terminal's own, so a daemon outlives the login that started it |
-| MMU-backed process isolation | **no** on S3, **yes** on S31 | a U-mode app has its own address space, and its fault ends only it; see [hardware targets](../README.md#targets) and [crash handling](../README.md#crash-handling-and-isolation) |
+| MMU-backed process isolation | **no** on S3, **yes** on S31 | a U-mode app has its own address space, and its fault ends only it; see [ARCHITECTURE](ARCHITECTURE.md#one-address-space-unless-the-chip-has-an-mmu) |
 | setuid / setgid / sticky | **yes** | all three consulted; setuid is a guardrail on S3 and a boundary on S31 |
 | `reboot`, `poweroff` | **yes** | one sequence for both: the services stop in order ([SERVICES.md](SERVICES.md)), every other process is SIGTERM'd and waited for — with no forced kill, because a task deleted while holding a lock is how a clean stop becomes a corrupt volume — every volume is flushed and unmounted, and then the reset. `poweroff` is deep sleep with a 10-minute timer, because the chip cannot cut its own power; both are root only |
 | `shutdown(8)`, `wall`, a scheduled shutdown | **no** | `poweroff [minutes]` is the whole surface. Nothing broadcasts, and no protocol is told: an NFS hard mount just waits for the server to come back — [NFS](NFS.md#limits) |
@@ -83,7 +83,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | WiFi station, DHCP lease, default route | **yes** | `wlan0`, reconnects on boot |
 | `ip`, `ifconfig`, `route`, `ping` | **yes** | `ping` resolves names, and exits 1 when nothing answers |
 | Raw sockets | **yes** | root's to open, as `CAP_NET_RAW` is |
-| SSH server | **yes** | by password or key, with new session keys whenever the client asks — [read this first](../README.md#a-word-on-the-ssh-server) |
+| SSH server | **yes** | by password or key, with new session keys whenever the client asks — [read this first](ARCHITECTURE.md#the-ssh-server) |
 | `scp` / `sftp` | **yes** | SFTP subsystem, permission-checked like the shell; starts in your home |
 | NFSv3 server | **yes** | the stick is a mount on a Linux or macOS client: the portmapper, mountd, nfsd and statd, an export writable unless it says `ro`, and an enforced squash that governs access rather than ownership — [NFS](NFS.md) |
 | Ethernet | **yes** on S31 | `eth0` over RGMII, DHCP and the Ethernet-first route; the S3 has no wired peripheral |
@@ -94,6 +94,11 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | `getifaddrs`, `if_nametoindex`, the `SIOCGIF…` ioctls, `NETLINK_ROUTE` sockets | **yes** | the interfaces by the names `ip` prints, with their addresses, MTU, hardware address, flags and counts, IPv4's routes and neighbours; with `/proc/net`, enough for BusyBox's `ip`, `ifconfig`, `route`, `arp` and `netstat -p`. They show, and espix's `ip` sets: a request to change something is EPERM for a user and EOPNOTSUPP for root. Traffic is counted for all but `lo` and tunnels, in 32 bits |
 | `syslog` | **yes** | sends to `/dev/log`, where the kernel puts it in the log `dmesg` reads; a `syslogd` that takes the name over gets it instead |
 | Raw lwIP / `netconn` for the SSH transport | **planned** | BSD sockets today, deliberately: apps get the same API. Cut calls before changing API — one `send()` per packet instead of three was worth 1.7× |
+| WiFi access point, NAT, bridging, DHCP for clients | **yes** | `wlan1` beside the station, or a bridge `br0` of it and Ethernet; no firewall yet — [ROUTING](ROUTING.md) |
+| IPv6 | **yes** | a link-local address on every interface, `ip -6`, `ping -6` and AAAA names; Thread's border router does NAT64 — [THREAD](THREAD.md) |
+| SMB server | **yes** | SMB 2.0.2 to 3.1.1, one share, for Windows, macOS, Linux and Android — [USING](USING.md#sharing-files-with-smb) |
+| WireGuard | **yes**, as a server | `wg0`, clients added by name and set up by a QR code — [USING](USING.md#a-vpn-server) |
+| mDNS | **yes** | `<hostname>.local` and the services that run — [USING](USING.md#names-on-the-network) |
 | Time of day, over NTP | **yes** | `date`, `timedatectl`; server from DHCP option 42, else `pool.ntp.org` |
 
 ### Users

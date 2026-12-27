@@ -6,7 +6,7 @@
  * loaded off the filesystem — the relocated ELF image it is running.
  *
  * There is no memory isolation between processes on chips without an MMU; see
- * the crash-handling model in the project README. What this table buys is
+ * Crashes in docs/ARCHITECTURE.md. What this table buys is
  * identity: something for `ps` to list, `kill` to target, and the fault path
  * to name when a task dies.
  */

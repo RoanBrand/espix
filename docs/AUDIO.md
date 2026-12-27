@@ -34,6 +34,10 @@ A native command over `esp_bt`, not a BlueZ/D-Bus client:
     quality {0|1|2}
     volume [0..127]
 
+`quality` is SBC's: 0 mono, 1 joint stereo (the default), 2 joint stereo at a bitpool
+of 52, which WiFi on the same antenna may not leave room for. It restarts the
+controller, and the next `connect` uses it.
+
 ### Build options
 
 - `ESPIX_BT` (off by default)
