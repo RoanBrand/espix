@@ -288,9 +288,8 @@ picolibc stays the kernel's libc.
 ## Networking and time
 
 - **A firewall.**
-- **Linux's network interfaces for ported tools**: `/proc/net/dev`,
-  `/proc/net/route` and the `SIOCGIF*` ioctls first, which are what `ifconfig`,
-  `route` and `netstat` read, then as much rtnetlink as `ip` needs to list.
+- **As much rtnetlink as `ip` needs to list**, and musl's `getifaddrs()`. Then which
+  process a socket in `/proc/net/tcp` is, for `netstat -p`.
 - **VNC that is safe by default** before espix ships as an appliance: a
   per-device password, and no security type None.
 - **ESP-NOW as `/dev/espnow`**, espix's first device driver of its own: frames

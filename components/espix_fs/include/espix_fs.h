@@ -164,6 +164,14 @@ bool espix_fs_has_type(const char *type);
 /* "rw", or "ro,nosuid": /proc/mounts' words for flags. */
 const char *espix_fs_flag_names(uint32_t flags, char buf[24]);
 
+/* The files of /proc/net, which are the network's: it hands over what writes one. */
+typedef enum {
+    ESPIX_PROC_NET_ARP, ESPIX_PROC_NET_DEV, ESPIX_PROC_NET_IF_INET6, ESPIX_PROC_NET_ROUTE,
+    ESPIX_PROC_NET_TCP, ESPIX_PROC_NET_TCP6, ESPIX_PROC_NET_UDP, ESPIX_PROC_NET_UDP6,
+} espix_proc_net_t;
+typedef size_t (*espix_proc_net_fn)(espix_proc_net_t which, char *buf, size_t cap);
+void espix_fs_set_proc_net(espix_proc_net_fn fn);
+
 /* The flags of the mount that a stat()ed file is on. */
 uint32_t espix_fs_mount_flags(const struct stat *st);
 

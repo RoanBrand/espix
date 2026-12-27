@@ -11,7 +11,7 @@
 # usb_ncm.c is not built, nothing calls tinyusb_driver_install(), and
 # --gc-sections drops the stack from the image.
 set(espix_net_srcs "net.c" "wifi.c" "bridge.c" "fetch.c" "appdata.c"
-        "redact.c" "resolv.c" "abi.c")
+        "redact.c" "resolv.c" "abi.c" "linux_if.c")
 if(CONFIG_ESPIX_USB_NCM_ENABLED)
     list(APPEND espix_net_srcs "usb_ncm.c")
 endif()
@@ -64,3 +64,7 @@ idf_component_register(
         openthread
         esp_coex
 )
+
+# linux_if.c counts what lwIP and the drivers hand each other.
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_netif_receive" "-Wl,--wrap=esp_netif_transmit"
+                    "-Wl,--wrap=esp_netif_transmit_wrap")

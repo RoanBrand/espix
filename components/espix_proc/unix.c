@@ -987,3 +987,24 @@ bool espix_unix_poll_end(espix_unix_poll_t *p, int n)
     unlock();
     return any;
 }
+
+size_t espix_proc_unix_text(char *buf, size_t cap)
+{
+    size_t n = (size_t)snprintf(buf, cap, "Num       RefCount Protocol Flags    Type St Inode Path\n");
+    unsigned num = 0;           /* not where it is: a program is not told the kernel's addresses */
+    lock();
+    for (const espix_unix_t *u = s_all; u != NULL && n < cap; u = u->next_all) {
+        /* An abstract name's NULs are written as @. */
+        char at[ESPIX_UNIX_PATH + 2] = "";
+        const uint32_t len = (u->name != NULL) ? u->name->n.len : 0;
+        for (uint32_t i = 0; i < len; i++) {
+            const char ch = u->name->n.text[i];
+            at[0]     = ' ';
+            at[i + 1] = (ch != '\0') ? ch : (i + 1 < len || i == 0) ? '@' : '\0';
+        }
+        n += (size_t)snprintf(buf + n, cap - n, "%08x: %08X 00000000 %08X %04X %02X %5d%s\n", num++,
+                              (unsigned)u->refs, (u->state == LISTENS) ? 0x10000u : 0u, u->type, (u->state == CONNECTED) ? 3 : 1, 0, at);
+    }
+    unlock();
+    return MIN(n, cap - 1);
+}

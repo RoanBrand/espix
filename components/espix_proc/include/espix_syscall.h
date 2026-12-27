@@ -19,7 +19,7 @@
     X(DUP,                    dup,                       23)  /* (fd) */ \
     X(DUP3,                   dup3,                      24)  /* (fd, newfd, O_CLOEXEC or 0) */ \
     X(FCNTL,                  fcntl,                     25)  /* (fd, cmd, arg, or struct espix_flock * for a lock); Linux's fcntl64 */ \
-    X(IOCTL,                  ioctl,                     29)  /* (fd, request, arg): a socket's FIONBIO and FIONREAD, and a terminal's */ \
+    X(IOCTL,                  ioctl,                     29)  /* (fd, request, arg): a socket's FIONBIO and FIONREAD, an interface's SIOCGIF ones on any socket, and a terminal's */ \
     X(MKNODAT,                mknodat,                   33)  /* (dirfd or AT_FDCWD, path, mode, dev): a file, a named pipe or a socket's name */ \
     X(MKDIRAT,                mkdirat,                   34)  /* (dirfd or AT_FDCWD, path, mode) */ \
     X(UNLINKAT,               unlinkat,                  35)  /* (dirfd or AT_FDCWD, path, AT_REMOVEDIR or 0) */ \
@@ -246,6 +246,37 @@ struct espix_utsname {
 #define ESPIX_TIOCSWINSZ 0x5414
 #define ESPIX_FIONREAD   0x541B
 #define ESPIX_FIONBIO    0x5421
+
+/* An interface's, on any socket: struct espix_ifreq, and for the first struct espix_ifconf. */
+#define ESPIX_SIOCGIFNAME    0x8910
+#define ESPIX_SIOCGIFCONF    0x8912
+#define ESPIX_SIOCGIFFLAGS   0x8913
+#define ESPIX_SIOCGIFADDR    0x8915
+#define ESPIX_SIOCGIFDSTADDR 0x8917
+#define ESPIX_SIOCGIFBRDADDR 0x8919
+#define ESPIX_SIOCGIFNETMASK 0x891b
+#define ESPIX_SIOCGIFMETRIC  0x891d
+#define ESPIX_SIOCGIFMTU     0x8921
+#define ESPIX_SIOCGIFHWADDR  0x8927
+#define ESPIX_SIOCGIFINDEX   0x8933
+#define ESPIX_SIOCGIFTXQLEN  0x8942
+#define ESPIX_SIOCGIFMAP     0x8970
+
+struct espix_ifreq {
+    char    name[16];
+    uint8_t data[16];           /* a number, or a sockaddr */
+};
+
+struct espix_ifconf {
+    int32_t  len;               /* bytes, there and back */
+    uint32_t req;               /* struct espix_ifreq *, or 0 to ask how many bytes */
+};
+
+struct espix_sockaddr_in {
+    uint16_t family, port;
+    uint32_t addr;
+    uint8_t  zero[8];
+};
 
 #define ESPIX_NCCS 19
 struct espix_termios {

@@ -969,6 +969,51 @@ static int32_t tty_ioctl(um_call_t *c, espix_tty_t *t, uint32_t req, uint32_t ar
     }
 }
 
+/* SIOCGIFCONF: every interface with an IPv4 address. */
+static int32_t if_conf(um_call_t *c, uint32_t uva)
+{
+    struct espix_ifconf conf;
+    int32_t r = espix_um_copyin(c->p->as, &conf, uva, sizeof(conf));
+    if (r != 0) {
+        return r;
+    }
+    struct espix_ifaddr *const e = heap_caps_calloc(32, sizeof(*e), MALLOC_CAP_SPIRAM);
+    if (e == NULL) {
+        return -ENOMEM;
+    }
+    const uint32_t room = (conf.req == 0) ? UINT32_MAX : (uint32_t)MAX(conf.len, 0) / sizeof(struct espix_ifreq);
+    const size_t   n    = espix_proc_ifaddrs(e, 32);
+    uint32_t       k    = 0;
+    for (size_t i = 0; i < n && k < room && r == 0; i++) {
+        const struct sockaddr_in *const a = (const struct sockaddr_in *)e[i].addr;
+        if (a->sin_family != AF_INET) {
+            continue;
+        }
+        struct espix_ifreq q = { 0 };
+        const struct espix_sockaddr_in to = { .family = 2, .addr = a->sin_addr.s_addr };
+        strlcpy(q.name, e[i].name, sizeof(q.name));
+        memcpy(q.data, &to, sizeof(to));
+        r = (conf.req == 0) ? 0 : espix_um_copyout(c->p->as, conf.req + k * sizeof(q), &q, sizeof(q));
+        k++;
+    }
+    free(e);
+    conf.len = (int32_t)(k * sizeof(struct espix_ifreq));
+    return (r == 0) ? espix_um_copyout(c->p->as, uva, &conf, sizeof(conf)) : r;
+}
+
+/* A request about an interface: those that ask are answered. */
+static int32_t if_ioctl(um_call_t *c, uint32_t req, uint32_t uva)
+{
+    struct espix_ifreq q;
+    if (req == ESPIX_SIOCGIFCONF) {
+        return if_conf(c, uva);
+    }
+    int32_t r = espix_um_copyin(c->p->as, &q, uva, sizeof(q));
+    r = (r == 0) ? espix_proc_ifreq(req, &q) : r;
+    r = (r == -EOPNOTSUPP && c->t->slot->info.uid != 0) ? -EPERM : r;
+    return (r == 0) ? espix_um_copyout(c->p->as, uva, &q, sizeof(q)) : r;
+}
+
 int32_t um_sys_ioctl(um_call_t *c)
 {
     const uint32_t req = c->a[1];
@@ -1002,6 +1047,8 @@ int32_t um_sys_ioctl(um_call_t *c)
         if (r == 0) {
             r = espix_um_copyout(c->p->as, c->a[2], &v, sizeof(v));
         }
+    } else if (req >= ESPIX_SIOCGIFNAME && req <= ESPIX_SIOCGIFMAP) {
+        r = if_ioctl(c, req, c->a[2]);
     } else {
         r = -ENOTTY;
     }

@@ -168,6 +168,29 @@ esp_err_t espix_net_register_if(const char *name, espix_if_kind_t kind,
     return ESP_OK;
 }
 
+/* On every packet, so without the lock: an entry, once there, stays where it is. */
+espix_net_count_t *espix_net_counters(const esp_netif_t *netif)
+{
+    for (size_t i = 0; i < s_if_count; i++) {
+        if (s_ifs[i].netif == netif) {
+            return &s_ifs[i].count;
+        }
+    }
+    return NULL;
+}
+
+void espix_net_count_of(const char *name, espix_net_count_t *out)
+{
+    *out = (espix_net_count_t){ 0 };
+    if_lock();
+    for (size_t i = 0; i < s_if_count; i++) {
+        if (strcmp(s_ifs[i].name, name) == 0) {
+            *out = s_ifs[i].count;
+        }
+    }
+    if_unlock();
+}
+
 void espix_net_unregister_if(const char *name)
 {
     if (name == NULL) {
@@ -310,7 +333,7 @@ static void fill_raw_ifinfo(const char *name, struct netif *n, espix_ifinfo_t *o
     strlcpy(out->name, name, sizeof(out->name));
 
     out->kind  = ESPIX_IF_TUN;
-    out->index = n->num;
+    out->index = netif_get_index(n);
     out->mtu   = n->mtu;
     out->up    = netif_is_up(n);      /* a tunnel has no link to come up */
 
@@ -751,6 +774,7 @@ esp_err_t espix_net_init(void)
 
     espix_net_register_if("lo", ESPIX_IF_LO, NULL);
     espix_net_abi_register();
+    espix_net_linux_if_register();
 
     s_inited = true;
 

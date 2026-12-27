@@ -409,6 +409,70 @@ void freeifaddrs(struct ifaddrs *ifa)
     }
 }
 
+/* One request about an interface; false with errno. */
+static bool if_ask(unsigned long req, struct ifreq *r)
+{
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    const bool ok = fd >= 0 && ioctl(fd, req, r) == 0;
+    if (fd >= 0) {
+        const int why = errno;
+        close(fd);
+        errno = why;
+    }
+    return ok;
+}
+
+unsigned int if_nametoindex(const char *name)
+{
+    struct ifreq r = { 0 };
+    strlcpy(r.ifr_name, name, sizeof(r.ifr_name));
+    return if_ask(SIOCGIFINDEX, &r) ? (unsigned int)r.ifr_ifindex : 0;
+}
+
+char *if_indextoname(unsigned int index, char *name)
+{
+    struct ifreq r = { .ifr_ifindex = (int)index };
+    if (!if_ask(SIOCGIFNAME, &r)) {
+        errno = (errno == ENODEV) ? ENXIO : errno;
+        return NULL;
+    }
+    return strcpy(name, r.ifr_name);
+}
+
+/* One allocation: the entries, an empty one after them, and the names. */
+struct if_nameindex *if_nameindex(void)
+{
+    struct ifaddrs *all;
+    size_t n = 0, k = 0;
+    if (getifaddrs(&all) != 0) {
+        return NULL;
+    }
+    for (const struct ifaddrs *a = all; a != NULL; a = a->ifa_next) {
+        n++;
+    }
+    struct if_nameindex *const list = calloc(1, (n + 1) * sizeof(*list) + n * IF_NAMESIZE);
+    char *const names = (char *)(list + n + 1);
+    for (const struct ifaddrs *a = all; a != NULL && list != NULL; a = a->ifa_next) {
+        /* An interface's addresses come together. */
+        if (k > 0 && strcmp(list[k - 1].if_name, a->ifa_name) == 0) {
+            continue;
+        }
+        list[k].if_name  = strcpy(names + k * IF_NAMESIZE, a->ifa_name);
+        list[k].if_index = if_nametoindex(a->ifa_name);
+        k++;
+    }
+    freeifaddrs(all);
+    if (list == NULL) {
+        errno = ENOBUFS;
+    }
+    return list;
+}
+
+void if_freenameindex(struct if_nameindex *list)
+{
+    free(list);
+}
+
 /* ------------------------------------------------------------------ */
 /* Address conversion                                                  */
 /* ------------------------------------------------------------------ */

@@ -3,6 +3,7 @@
  * for every syscall on the S3 (a U-mode app traps instead), /dev/log, which puts
  * what syslog() sends there in the kernel log, and the interface list getifaddrs() reads.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,6 +83,18 @@ static espix_proc_ifaddrs_fn s_ifaddrs;
 void espix_proc_set_ifaddrs(espix_proc_ifaddrs_fn fn)
 {
     s_ifaddrs = fn;
+}
+
+static espix_proc_ifreq_fn s_ifreq;
+
+void espix_proc_set_ifreq(espix_proc_ifreq_fn fn)
+{
+    s_ifreq = fn;
+}
+
+int espix_proc_ifreq(uint32_t req, struct espix_ifreq *r)
+{
+    return (s_ifreq != NULL) ? s_ifreq(req, r) : -ENODEV;
 }
 
 size_t espix_proc_ifaddrs(struct espix_ifaddr *out, size_t max)

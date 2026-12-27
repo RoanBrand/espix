@@ -70,8 +70,7 @@ static size_t net_ifaddrs(struct espix_ifaddr *out, size_t max)
     size_t k = 0;
     for (size_t i = 0; i < n && k < max; i++) {
         const espix_ifinfo_t *f = &ifs[i];
-        const uint32_t flags = (f->up ? IFF_UP | IFF_RUNNING : 0) |
-                               ((f->kind == ESPIX_IF_LO) ? IFF_LOOPBACK : IFF_BROADCAST | IFF_MULTICAST);
+        const uint32_t flags = espix_net_if_flags(f);
         const size_t first = k;
         if (f->has_addr && f->ip != 0) {
             struct espix_ifaddr *e = &out[k++];

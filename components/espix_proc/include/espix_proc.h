@@ -554,6 +554,13 @@ esp_err_t espix_proc_serve_unix(const char *path, espix_proc_sink_t sink);
 struct espix_ifaddr;
 typedef size_t (*espix_proc_ifaddrs_fn)(struct espix_ifaddr *out, size_t max);
 void espix_proc_set_ifaddrs(espix_proc_ifaddrs_fn fn);
+/* And one interface's answer to an ESPIX_SIOCGIF request: 0 or a negative errno. */
+struct espix_ifreq;
+typedef int (*espix_proc_ifreq_fn)(uint32_t req, struct espix_ifreq *r);
+void espix_proc_set_ifreq(espix_proc_ifreq_fn fn);
+
+/* /proc/net/unix. */
+size_t espix_proc_unix_text(char *buf, size_t cap);
 
 /* The calling process's working directory: an absolute path without links. ESP_ERR_INVALID_STATE for a kernel task. */
 esp_err_t espix_proc_chdir(const char *real);

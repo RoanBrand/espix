@@ -639,6 +639,7 @@ void espix_proc_abi_posix_register(void);
 void espix_syslog_init(void);
 /* The interface list espix_net registered, as getifaddrs() entries. */
 size_t espix_proc_ifaddrs(struct espix_ifaddr *out, size_t max);
+int    espix_proc_ifreq(uint32_t req, struct espix_ifreq *r);
 
 /* Publish the POSIX signal surface, and interpose the blocking calls that have
  * to become delivery points. See abi_signal.c: this one installs a symbol

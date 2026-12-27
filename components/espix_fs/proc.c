@@ -1053,8 +1053,38 @@ static const struct {
 };
 #define PID_FILES ((int)(sizeof(s_pid_files) / sizeof(s_pid_files[0])))
 
+/* /proc/net */
+static espix_proc_net_fn s_net;
+
+void espix_fs_set_proc_net(espix_proc_net_fn fn)
+{
+    s_net = fn;
+}
+
+static size_t net_text(char *buf, size_t cap, int32_t which)
+{
+    return (s_net != NULL) ? s_net((espix_proc_net_t)which, buf, cap) : 0;
+}
+
+#define NET_NODE(name, max, which) \
+    { .path = "/proc/net/" name, .kind = SYNTH_TEXT, .mode = S_IFREG | 0444, .size = (max), .gen_key = net_text, .key = (which) }
+
+static const synth_node_t s_net_nodes[] = {
+    NET_NODE("arp", 0, ESPIX_PROC_NET_ARP),       NET_NODE("dev", 2048, ESPIX_PROC_NET_DEV),
+    NET_NODE("if_inet6", 2048, ESPIX_PROC_NET_IF_INET6), NET_NODE("route", 2048, ESPIX_PROC_NET_ROUTE),
+    NET_NODE("tcp", 8192, ESPIX_PROC_NET_TCP),    NET_NODE("tcp6", 8192, ESPIX_PROC_NET_TCP6),
+    NET_NODE("udp", 8192, ESPIX_PROC_NET_UDP),    NET_NODE("udp6", 8192, ESPIX_PROC_NET_UDP6),
+    { .path = "/proc/net/unix", .kind = SYNTH_TEXT, .mode = S_IFREG | 0444, .size = 8192, .gen = espix_proc_unix_text },
+};
+#define NET_FILES ((int)(sizeof(s_net_nodes) / sizeof(s_net_nodes[0])))
+
 static const synth_node_t *proc_dyn_lookup(const char *abs_path)
 {
+    for (int i = 0; strncmp(abs_path, "/proc/net/", 10) == 0 && i < NET_FILES; i++) {
+        if (strcmp(abs_path, s_net_nodes[i].path) == 0) {
+            return &s_net_nodes[i];
+        }
+    }
     proc_path_t pp;
     espix_proc_info_t info;
     if (!parse(abs_path, &pp) || pp.task_dir || pp.fd_dir) {
@@ -1082,6 +1112,9 @@ static const synth_node_t *proc_dyn_lookup(const char *abs_path)
 
 static bool proc_dyn_isdir(const char *abs_path)
 {
+    if (strcmp(abs_path, "/proc/net") == 0) {
+        return true;
+    }
     proc_path_t pp;
     if (!parse(abs_path, &pp) || pp.what[0] != '\0' || pp.fd >= 0) {
         return false;
@@ -1106,9 +1139,12 @@ static const synth_node_t *list_node(const char *dir, const char *name,
     return &s_list_node;
 }
 
-/* /proc itself: one directory per live process, after the static files. */
+/* /proc itself: net, and one directory per live process, after the static files. */
 static const synth_node_t *proc_dyn_at(int nth)
 {
+    if (nth-- == 0) {
+        return list_node("/proc", "net", SYNTH_DIR, S_IFDIR | 0555);
+    }
     const espix_proc_info_t *live;
     size_t                   n;
     if (!proc_cache_acquire_infos(&live, &n)) {
@@ -1126,6 +1162,9 @@ static const synth_node_t *proc_dyn_at(int nth)
 
 static const synth_node_t *proc_dyn_dir_at(const char *abs_path, int nth)
 {
+    if (strcmp(abs_path, "/proc/net") == 0) {
+        return (nth >= 0 && nth < NET_FILES) ? &s_net_nodes[nth] : NULL;
+    }
     proc_path_t pp;
     if (!parse(abs_path, &pp)) {
         return NULL;

@@ -17,10 +17,16 @@ extern "C" {
  */
 #define ESPIX_IF_MAX 8
 
+/* What crossed an interface since the boot, or 4 GB ago: as Linux counts with 32 bits. */
+typedef struct {
+    uint32_t rx_bytes, rx_packets, tx_bytes, tx_packets, tx_dropped;
+} espix_net_count_t;
+
 typedef struct {
     char            name[ESPIX_IF_NAME_MAX];
     espix_if_kind_t kind;
     esp_netif_t    *netif;      /* NULL for synthesised entries */
+    espix_net_count_t count;
     bool            napt;       /* espix turned NAPT on for this one */
     bool            gone;       /* unregistered; the slot waits for its name */
 } espix_if_entry_t;
@@ -73,6 +79,12 @@ void espix_net_eth_link(uint16_t *mbps, bool *full);
 
 /* abi.c: publish the network syscall surface to loadable apps. */
 void espix_net_abi_register(void);
+
+/* /proc/net and the interface ioctls (linux_if.c). */
+void               espix_net_linux_if_register(void);
+uint32_t           espix_net_if_flags(const espix_ifinfo_t *f);     /* IFF_* */
+espix_net_count_t *espix_net_counters(const esp_netif_t *netif);    /* NULL for one that is not in the table */
+void               espix_net_count_of(const char *name, espix_net_count_t *out);
 
 /* Rewrite /etc/wifi.conf. Reading it back is espix_fs_conf_get(). */
 esp_err_t espix_net_conf_write_wifi(const char *ssid, const char *psk);

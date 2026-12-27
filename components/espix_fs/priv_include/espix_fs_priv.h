@@ -264,7 +264,7 @@ typedef struct synth_node {
     const char  *path;
     synth_kind_t kind;
     mode_t       mode;
-    uint64_t     size;      /* SYNTH_BLOCK only */
+    uint64_t     size;      /* SYNTH_BLOCK; of SYNTH_TEXT the most it may be, where that is over 1 KB */
     uint8_t      subtype;   /* SYNTH_APP only */
     /* SYNTH_TEXT only: fill buf with up to cap bytes and return the length.
      * Called on every read, which is what makes the file cost nothing at rest

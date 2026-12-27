@@ -29,13 +29,16 @@
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_partition.h"
 #include "esp_random.h"
 
@@ -393,17 +396,19 @@ static ssize_t read_at(const synth_node_t *n, void *dst, size_t size, off_t off)
     }
 
     if (n->kind == SYNTH_TEXT) {
-        char         buf[SYNTH_TEXT_MAX];
-        const size_t len = espix_synth_text(n, buf, sizeof(buf));
-
-        if (off < 0 || off >= (off_t)len) {
-            return 0;
+        char         small[SYNTH_TEXT_MAX];
+        const size_t cap = MAX((size_t)n->size, sizeof(small));
+        char *const  buf = (cap > sizeof(small)) ? heap_caps_malloc(cap, MALLOC_CAP_SPIRAM) : small;
+        if (buf == NULL) {
+            errno = ENOMEM;
+            return -1;
         }
-        size_t want = size;
-        if (off + (off_t)want > (off_t)len) {
-            want = (size_t)((off_t)len - off);
+        const size_t len  = espix_synth_text(n, buf, cap);
+        const size_t want = (off < 0 || off >= (off_t)len) ? 0 : MIN(size, len - (size_t)off);
+        memcpy(dst, buf + ((want > 0) ? off : 0), want);
+        if (buf != small) {
+            free(buf);
         }
-        memcpy(dst, buf + off, want);
         return (ssize_t)want;
     }
 
