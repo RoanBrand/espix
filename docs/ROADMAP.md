@@ -177,9 +177,6 @@ picolibc stays the kernel's libc.
   functions are the kernel's copies, saving up to `libc.so`'s size (180 KB on
   the S3, 393 KB on the S31) while apps run. Only an M-mode app can call them;
   an S31 app cannot reach kernel code.
-- **Apps without AMOs (S31)**: a toolchain with GCC's Zalrsc-only exchange fix,
-  so `espix-cc`, picolibc and libstdc++ build without Zaamo and the AMO trap
-  ([USER-MODE.md](USER-MODE.md#what-the-s31-demands)) goes unused.
 - **A vDSO on the S31**: `clock_gettime` without a trap, from a page the kernel
   keeps current. A syscall costs 2.9 µs.
 - **picolibc towards a whole Linux libc**, on every chip: what an app or musl's

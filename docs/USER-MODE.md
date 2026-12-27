@@ -48,7 +48,9 @@ espix and IDF around every driver, to buy only what a software page walk gives.
   them. The cache controller counts I-cache hits, misses and fills per core
   (`0x2C000180` on): check them before moving code, since the I-cache is 2-way
   and three hot lines in one set miss every time.
-- **An app's AMO costs a trap**, about 1,150 cycles ([below](#what-the-s31-demands)).
+- **An atomic add is about 40 cycles**, as LR/SC, which `espix-cc` compiles atomics
+  to; an AMO instruction costs a trap, about 1,150 ([below](#what-the-s31-demands)).
+  An uncontended mutex is about 140, locked and unlocked.
 - **Doom's timedemo** (demo1, 5026 tics, `-Og`) runs at 39-41 fps in U-mode and
   43.5 in M-mode.
 - **`libc.so`** is paid once while any app runs
@@ -560,7 +562,9 @@ chapters are still unpublished in TRM v0.2.
   do. So the loader replaces each AMO in an image's code with `unimp` and keeps a
   table of addresses and instructions; the illegal-instruction trap looks `mepc`
   up, does the operation as LR/SC, puts the old value in `rd` and resumes, about
-  1,150 cycles. `uapp amo` checks it from both cores; with
+  1,150 cycles. `espix-cc` compiles without Zaamo, with a compare-and-swap for the
+  exchange that GCC 15 gets wrong then (`user/include/espix_builtins.h`; GCC 16 has the
+  fix). `uapp amo` checks it from both cores; with
   `CONFIG_ESPIX_UM_AMO_TRAP` off it measures the hardware. Code an app generates
   at run time is not rewritten.
 - **RV64 AMOs do not trap.** `amoadd.d` and the rest run in U-mode, return
@@ -570,7 +574,8 @@ chapters are still unpublished in TRM v0.2.
   apps the same way.
 - **An `MPRV` access to an invalid PTE stops the hart without a trap**, so the
   kernel never uses `MPRV` and walks user pointers in software.
-- **`fence.i` does not clear the I-cache**; `esp_cache_msync` does.
+- **`fence.i` does not clear the I-cache**; `esp_cache_msync` does, for an app through
+  `riscv_flush_icache`, which `__builtin___clear_cache()` calls.
 - **IDF's lazy FPU trap takes FLW and FSW** as a task's first FPU instruction
   (`umode flw`), although its EXT_ILL workaround is built for the P4 only. It
   serves kernel code; U-mode never reaches it.

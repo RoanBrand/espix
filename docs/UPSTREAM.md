@@ -860,4 +860,4 @@ With Zalrsc but not Zaamo, `riscv32-esp-elf-gcc` esp-15.2.0_20251204 compiles
 retry stores 1. Add and compare-and-swap are correct. On the S31, threads
 exchanging unique values lost or duplicated some in every run. Fixed in GCC
 r16-1541 (June 2025), and backported to the vendor gcc-15 branch in January 2026.
-**espix:** `espix-cc` keeps Zaamo, and libespix writes its LR/SC exchange by hand.
+**espix:** `user/include/espix_builtins.h` makes an exchange a compare-and-swap.

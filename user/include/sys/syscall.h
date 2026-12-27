@@ -112,6 +112,7 @@
 #define SYS_mincore 232
 #define SYS_madvise 233
 #define SYS_accept4 242
+#define SYS_riscv_flush_icache 259
 #define SYS_prlimit64 261
 #define SYS_renameat2 276
 #define SYS_getrandom 278

@@ -243,9 +243,11 @@ An app built with `tools/espix-cc` runs in U-mode in an address space of its own
 - **`MAP_FIXED` works only above the heap's limit.**
 - **No SIGBUS from a mapped file**: past its end a page reads as zero, and one that
   cannot be read, its disk pulled, ends the app as out of memory.
-- **An app's AMOs cost a trap each**, about 1,150 cycles: a U-mode AMO can lose an
-  update against the other core, so the loader replaces them and the kernel does
-  them as LR/SC. Code an app generates at run time is not rewritten.
+- **An AMO instruction costs a trap**, about 1,150 cycles: a U-mode one can lose an
+  update against the other core, so the loader replaces it and the kernel does it as
+  LR/SC. `espix-cc` compiles atomics to LR/SC, so this is for the toolchain's
+  libstdc++ and assembly, which has to name the extension (`.option arch, +zaamo`).
+  Code an app generates at run time is not rewritten.
 - **A `malloc` under 128 KiB costs its whole size at once**: picolibc's allocator
   zero-fills every block. From 128 KiB a block is a mapping and costs only the
   pages touched.

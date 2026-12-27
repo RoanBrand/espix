@@ -31,7 +31,7 @@ done
 target=${args[0]:-$(head -n1 "$root/.espix/active" 2>/dev/null || echo esp32s31)}
 case "$target" in
     esp32s31) triple=riscv32-esp-elf; gname=riscv32-esp-elf-gcc; tool=riscv32-esp-elf-
-              arch=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
+              arch=($("$root/tools/espix-cc" --target=esp32s31 --arch))
               cflags=(-fPIC -ftls-model=initial-exec -fvisibility=hidden) ;;
     esp32s3)
         echo "build-sdl2-so: SDL2 is not built for the S3 yet." >&2

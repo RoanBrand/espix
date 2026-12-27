@@ -2458,6 +2458,29 @@ static int32_t um_sys_msync(um_call_t *c)
 #endif
 }
 
+#if CONFIG_ESPIX_UMODE
+/* Whole pages, and on both cores whatever the flags ask: fence.i does not empty this chip's instruction cache. */
+static int32_t um_sys_riscv_flush_icache(um_call_t *c)
+{
+    const uint32_t end = c->a[1];
+    if (c->a[2] & ~1u) {
+        return -EINVAL;
+    }
+    for (uint32_t va = c->a[0] & ~(uint32_t)(PG - 1); va < end; va += PG) {
+        void *const k = espix_um_user_pin(c->p->as, va, PTE_R);
+        if (k == NULL) {
+            return -EFAULT;
+        }
+        espix_um_text_sync(k);
+        espix_um_user_unpin(c->p->as);
+        if (va + PG < va) {
+            break;
+        }
+    }
+    return 0;
+}
+#endif
+
 /* The advice that changes nothing here is taken; DONTNEED and FREE drop the pages. */
 static int32_t um_sys_madvise(um_call_t *c)
 {
@@ -2532,7 +2555,7 @@ static int32_t um_sys_sysinfo(um_call_t *c)
 
 /* What needs an address space, or is the kernel's own API for an app without one: its threads, screen and sound. */
 #define UM_MMU_ONLY(X) \
-    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) \
+    X(CLONE, clone) X(SET_TID_ADDRESS, set_tid_address) X(RISCV_FLUSH_ICACHE, riscv_flush_icache) \
     X(SET_ROBUST_LIST, set_robust_list) X(GET_ROBUST_LIST, get_robust_list) X(BRK, brk) X(SIGALTSTACK, sigaltstack) \
     X(SCHED_SETPARAM, sched_setparam) X(SCHED_SETSCHEDULER, sched_setscheduler) \
     X(SCHED_GETPARAM, sched_getparam) X(SCHED_GETSCHEDULER, sched_getscheduler) \

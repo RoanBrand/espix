@@ -114,6 +114,8 @@ assert_contains "an instance can write its own text" "poked deadbeef" "$(dev_run
 wait "$um_peek"
 assert_contains "and another instance's stays as it was" "text word $word" "$(cat "$UM_DIR/peek")"
 
+assert_contains "code written while running is what runs" "uapp: jit: 0 of 1000 stale" "$(dev_run "$UAPP jit")"
+
 assert_contains "a megabyte of stack grows on demand" "uapp: deep stack ok" "$(dev_run "$UAPP deepstack")"
 
 # fork on copy-on-write, vfork, exec in place, wait, pipes and posix_spawn, each checked from inside.

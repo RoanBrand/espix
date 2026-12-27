@@ -66,12 +66,13 @@ posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -D_POSIX_THREAD_PRO
        -D_POSIX_PRIORITY_SCHEDULING=1 -D_POSIX_CPUTIME=200112L -D_POSIX_THREAD_CPUTIME=200112L -DESPIX_POSIX_APP=1 -D__ESPIX__=1)
 
 if [[ $target == esp32s31 ]]; then
-    # No PIE or hardware-loop extensions: only core 1 has them.
-    # No cm.popret, as IDF builds the kernel: with it libespix's mutex deadlocked (docs/GOTCHAS.md).
-    arch=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
+    # No PIE or hardware-loop extensions: only core 1 has them. No AMOs: each is a trap (docs/USER-MODE.md).
+    # No cm.popret, as IDF builds the kernel: with it libespix's mutex deadlocked (docs/USER-MODE.md).
+    arch=(-march=rv32imfc_zicsr_zifencei_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
     # The app's own picolibc (tools/build-libc.sh); off_t is 64 bits, as in the kernel (cmake/offt64.h).
     libc="$root/build-libc-$target"
     cflags=(-isystem "$libc/include" -ffunction-sections -fdata-sections -ftls-model=local-exec
+            -include "$root/user/include/espix_builtins.h" -fno-builtin-__clear_cache
             -DESPIX_UMODE_APP=1 "${posix[@]}" "${incs[@]}")
     lib="$root/user/build"
     skip=()
@@ -152,13 +153,25 @@ build_lib() {
     rm -rf "$tmp"
 }
 
-# espix-cc --strip <in> <out>: a copy without debug info, for staging onto the board. The S3's
-# loader reads only the dynamic symbols, so its copy loses the rest, and Xtensa's property tables.
+# espix-cc --strip <in> <out>: a copy for the board, with only the dynamic symbols, which are what the
+# loaders read; the S3's loses Xtensa's property tables too.
 if [[ ${1:-} == --strip ]]; then
     if [[ $target == esp32s3 ]]; then
         exec "$bin/${tool}strip" --strip-all -R .xt.prop -R .xt.lit -R .comment -R .xtensa.info -o "$3" "$2"
     fi
-    exec "$bin/${tool}strip" --strip-debug -o "$3" "$2"
+    exec "$bin/${tool}strip" --strip-all -o "$3" "$2"
+fi
+
+# espix-cc --arch: the processor flags alone, one to a line, for what links with the toolchain's gcc itself.
+if [[ ${1:-} == --arch ]]; then
+    printf '%s\n' "${arch[@]}"
+    exit 0
+fi
+
+# espix-cc --cflags: what another compiler needs for our headers, one flag to a line; libc's structures depend on all of them.
+if [[ ${1:-} == --cflags ]]; then
+    printf '%s\n' -isystem "$libc/include" "${posix[@]}" "${incs[@]}"
+    exit 0
 fi
 
 # espix-cc --build-lib: build libespix.a (and crt0.o) only, and say where.
@@ -175,6 +188,8 @@ for a in "$@"; do
     case "$a" in
         -c|-S|-E|-M|-MM) link=no; args+=("$a") ;;
         -static)         static=yes ;;
+        # All in libc, as in musl's; the toolchain has a libm.a of its own, for another libc.
+        -lm|-lpthread|-lrt|-ldl|-lutil|-lcrypt) ;;
         *)               args+=("$a") ;;
     esac
 done
@@ -189,6 +204,12 @@ build_lib
 split="$libc/split"
 # main may live in one of the app's archives (BusyBox's does), and the start code that calls it comes later.
 set -- -Wl,-u,main "$@"
+if [[ $target == esp32s31 ]]; then
+    # The toolchain's own libraries for this core, which it has with AMOs only; there is a libc of its own there, so after ours.
+    core=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f)
+    set -- -L"$split" "$@" -L"$(dirname "$("$gcc" "${core[@]}" -print-libgcc-file-name)")" \
+                -L"$(dirname "$("$gcc" "${core[@]}" -print-file-name=libstdc++.a)")"
+fi
 if [[ $target == esp32s31 && $static == yes ]]; then
     # libespix whole, ahead of all of libc; the allocator wrapped, so large blocks are mappings (malloc.c).
     exec "$gcc" "${arch[@]}" "${cflags[@]}" "$@" \

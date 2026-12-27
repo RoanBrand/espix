@@ -29,6 +29,14 @@ int mprotect(void *addr, size_t len, int prot)
     return espix_ret(espix_sys3(ESPIX_SYS_MPROTECT, addr, len, prot));
 }
 
+#ifdef ESPIX_UMODE_APP
+/* What __builtin___clear_cache() becomes (tools/espix-cc). */
+void __clear_cache(void *start, void *end)
+{
+    (void)espix_sys3(ESPIX_SYS_RISCV_FLUSH_ICACHE, start, end, 0);
+}
+#endif
+
 int msync(void *addr, size_t len, int flags)
 {
     return espix_ret(espix_sys3(ESPIX_SYS_MSYNC, addr, len, flags));

@@ -125,6 +125,7 @@
     X(MINCORE,                mincore,                  232)  /* (addr, len, uint8_t *vec): 1 a page resident */ \
     X(MADVISE,                madvise,                  233)  /* (addr, len, advice) */ \
     X(ACCEPT4,                accept4,                  242)  /* (fd, addr or 0, socklen_t *len, SOCK_* flags) */ \
+    X(RISCV_FLUSH_ICACHE,     riscv_flush_icache,       259)  /* (start, end, flags): machine code written there can be run; a RISC-V app with an MMU only */ \
     X(PRLIMIT64,              prlimit64,                261)  /* (0 or the caller's pid, resource, const uint64_t[2] or 0, uint64_t[2] or 0): read; none can be raised or lowered yet */ \
     X(RENAMEAT2,              renameat2,                276)  /* (dirfd or AT_FDCWD, from, dirfd or AT_FDCWD, to, RENAME_NOREPLACE or 0) */ \
     X(GETRANDOM,              getrandom,                278)  /* (buf, len, flags) */ \

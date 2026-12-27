@@ -42,8 +42,9 @@ case "$target" in
         triple=riscv32-esp-elf; gname=riscv32-esp-elf-gcc; tool=riscv32-esp-elf-
         family=riscv32; cpu=riscv
         # As espix-cc builds a U-mode app; position-independent, for libc.so.
-        arch=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
-        libc_flags=(-fPIC)
+        arch=($("$root/tools/espix-cc" --target=esp32s31 --arch))
+        core=(-march=rv32imafc_zicsr_zifencei_zaamo_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f)   # the toolchain's libgcc for it
+        libc_flags=(-fPIC -include "$root/user/include/espix_builtins.h")
         dtors=.fini_array
         # The allocator is the app's own (nano-malloc, wrapped by libespix), not the kernel's; libc whole.
         split_opts=(--own-alloc --whole)
@@ -53,6 +54,7 @@ case "$target" in
         family=xtensa; cpu=esp32s3
         # As espix-cc builds an app without an MMU: a shared object.
         arch=(-mlongcalls -fPIC)
+        core=("${arch[@]}")
         libc_flags=()
         # GCC for Xtensa emits the legacy .dtors, run in name order: atexit's runner goes first.
         dtors=.dtors.00000
@@ -166,7 +168,7 @@ if [[ $update_exports == no && -f "$split/libc.so" &&
 fi
 "$py" -I "$root/tools/libc-split.py" --tool "$bin/$tool" --libc "$out/lib/libc.a" \
     --os "$espix_lib" ${os_opt[@]+"${os_opt[@]}"} --dtors "$dtors" ${split_opts[@]+"${split_opts[@]}"} \
-    --rt "$("$gcc" "${arch[@]}" -print-libgcc-file-name)" --out "$split"
+    --rt "$("$gcc" "${core[@]}" -print-libgcc-file-name)" --out "$split"
 
 if [[ $target == esp32s3 ]]; then
     # libgcc stays out: its S3 build is not position-independent, so the kernel answers its helpers.
@@ -208,7 +210,7 @@ else
     rm -rf "$rt"
     mkdir -p "$rt/gcc" "$rt/llvm"
     pos_dep() { "$bin/${tool}readelf" -r "$1" | grep -E 'R_RISCV_(HI20|LO12_I|LO12_S)' > /dev/null; }
-    (cd "$rt/gcc" && "$bin/${tool}ar" x "$("$gcc" "${arch[@]}" -print-libgcc-file-name)")
+    (cd "$rt/gcc" && "$bin/${tool}ar" x "$("$gcc" "${core[@]}" -print-libgcc-file-name)")
     for m in "$rt"/gcc/*.o; do
         if pos_dep "$m"; then rm -f "$m"; fi
     done

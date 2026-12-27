@@ -276,7 +276,10 @@ __asm__("    .text\n"
         "    .global uapp_amo_loop\n"
         "uapp_amo_loop:\n"
         "    li t1, 1\n"
+        "    .option push\n"
+        "    .option arch, +zaamo\n"
         "1:  amoadd.w.aqrl zero, t1, (a0)\n"
+        "    .option pop\n"
         "    addi a1, a1, -1\n"
         "    bnez a1, 1b\n"
         "    ret\n"
@@ -1855,6 +1858,19 @@ int main(int argc, char **argv)
         *(volatile uint32_t *)(void *)poke_target = 0xdeadbeefu;
         printf("uapp: poked %08x\n", (unsigned)*(volatile uint32_t *)(void *)poke_target);
         return 0;
+    }
+    if (strcmp(mode, "jit") == 0) {
+        /* Functions written over one another: each must be the one that runs. */
+        uint32_t *const code = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        int stale = 0;
+        for (int i = 0; i < 1000; i++) {
+            code[0] = 0x00000513u | (uint32_t)i << 20;      /* li a0, i */
+            code[1] = 0x00008067u;                          /* ret */
+            __builtin___clear_cache(code, code + 2);
+            stale += ((int (*)(void))(void *)code)() != i;
+        }
+        printf("uapp: jit: %d of 1000 stale\n", stale);
+        return stale != 0;
     }
     if (strcmp(mode, "textpeek") == 0) {
         if (argc > 2) {
