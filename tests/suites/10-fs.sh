@@ -72,6 +72,13 @@ dev_run "mkdir $T/into; cp $T/a.txt $T/into; cp $T/a.txt $T/moved; mv $T/moved $
 assert_eq "cp and mv put a file into a folder" "a.txt moved" "$(dev_run "ls $T/into" | tr '\n' ' ' | sed 's/ $//')"
 dev_run "rm -r $T/into" >/dev/null
 
+# From one file system to another.
+shm="/dev/shm/mv-$ESPIX_WORKER"
+mv_out=$(dev_run "cp $T/a.txt $shm; chmod 600 $shm; mv $shm $T/back; ls -l $T/back; cat $T/back; ls $shm; rm $T/back")
+assert_contains "mv to another file system keeps the contents" "hello-espix" "$mv_out"
+assert_contains "and the permissions" "-rw-------" "$mv_out"
+assert_contains "and the original is gone" "$shm: no such file" "$mv_out"
+
 dev_run "mv $T/a.txt $T/b.txt" >/dev/null
 b_out=$(dev_run "ls -l $T")
 assert_contains "mv renames"          "b.txt" "$b_out"

@@ -965,7 +965,7 @@ static bool copy_arrived(espix_session_t *s, const char *src, const char *dst)
         free(cb);
         fclose(a);
         fclose(b);
-        espix_eprintf(s, "cp: %s: cannot verify (out of memory)\n", dst);
+        espix_eprintf(s, "%s: cannot verify the copy (out of memory)\n", dst);
         return true;
     }
 
@@ -1000,6 +1000,93 @@ static bool into_dir(char *dst, size_t len, const char *src)
            strlcat(dst, (slash != NULL) ? slash + 1 : src, len) < len;
 }
 
+/* One file's contents and permissions, for cp and for mv between file systems. */
+static int copy_file(espix_session_t *s, const char *who, const char *src, const char *dst)
+{
+    /*
+     * Raw open/read/write, not stdio. A bulk copy is one direction, huge
+     * sequential blocks and no formatting -- the one case a FILE buys nothing
+     * for, and every byte would cross an extra buffer. The SFTP server, which
+     * writes the bytes a copy is usually racing, does exactly this and measures
+     * about twice as fast. The chunk is the syscall size, so it is large.
+     */
+    const int in = open(src, O_RDONLY);
+    if (in < 0) {
+        espix_eprintf(s, "%s: %s: %s\n", who, src, strerror(errno));
+        return 1;
+    }
+
+    /* A new file takes the source's permissions, as cp(1) gives them: a copied program stays executable. */
+    struct stat sst;
+    const mode_t mode = (stat(src, &sst) == 0) ? (sst.st_mode & 0777) : 0644;
+    const int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (out < 0) {
+        espix_eprintf(s, "%s: %s: %s\n", who, dst, strerror(errno));
+        close(in);
+        return 1;
+    }
+
+    char *chunk = malloc(CP_CHUNK);
+    int   status = 0;
+
+    while (chunk != NULL) {
+        const ssize_t n = read(in, chunk, CP_CHUNK);
+        if (n < 0) {
+            espix_eprintf(s, "%s: %s: read failed: %s\n", who, src, strerror(errno));
+            status = 1;
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        /* write() may take less than it was given; the rest goes next time. */
+        size_t off = 0;
+        while (off < (size_t)n) {
+            const ssize_t w = write(out, chunk + off, (size_t)n - off);
+            if (w < 0) {
+                espix_eprintf(s, "%s: %s: write failed: %s\n", who, dst, strerror(errno));
+                status = 1;
+                break;
+            }
+            off += (size_t)w;
+        }
+        if (status != 0) {
+            break;
+        }
+    }
+
+    if (chunk == NULL) {
+        espix_eprintf(s, "%s: no memory\n", who);
+        status = 1;
+    }
+    free(chunk);
+    close(in);
+
+    /*
+     * Closed whatever happened; the failure is reported only when there is not
+     * one already. That close is not tidiness: it is the only thing that gives
+     * the destination's fd back, and short-circuiting it meant one failed copy
+     * left the volume answering "busy -- a file is open on it" for good -- which
+     * is exactly what a pull mid-copy produces, and how this was found.
+     */
+    if (close(out) != 0 && status == 0) {
+        espix_eprintf(s, "%s: %s: close failed: %s\n", who, dst, strerror(errno));
+        status = 1;
+    }
+
+    /*
+     * Then look at what arrived. Every layer above has now reported success, and
+     * a copy has been measured arriving as an empty file anyway -- so this is the
+     * check that would have caught it, rather than the operator noticing later.
+     */
+    if (status == 0 && !copy_arrived(s, src, dst)) {
+        espix_eprintf(s, "%s: %s: the copy did not arrive intact\n", who, dst);
+        status = 1;
+    }
+
+    return status;
+}
+
 static int cmd_cp(espix_session_t *s, int argc, char **argv)
 {
     if (argc != 3) {
@@ -1019,88 +1106,7 @@ static int cmd_cp(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
-    /*
-     * Raw open/read/write, not stdio. A bulk copy is one direction, huge
-     * sequential blocks and no formatting -- the one case a FILE buys nothing
-     * for, and every byte would cross an extra buffer. The SFTP server, which
-     * writes the bytes a copy is usually racing, does exactly this and measures
-     * about twice as fast. The chunk is the syscall size, so it is large.
-     */
-    const int in = open(src, O_RDONLY);
-    if (in < 0) {
-        espix_eprintf(s, "cp: %s: %s\n", src, strerror(errno));
-        return 1;
-    }
-
-    /* A new file takes the source's permissions, as cp(1) gives them: a copied program stays executable. */
-    struct stat sst;
-    const mode_t mode = (stat(src, &sst) == 0) ? (sst.st_mode & 0777) : 0644;
-    const int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, mode);
-    if (out < 0) {
-        espix_eprintf(s, "cp: %s: %s\n", dst, strerror(errno));
-        close(in);
-        return 1;
-    }
-
-    char *chunk = malloc(CP_CHUNK);
-    int   status = 0;
-
-    while (chunk != NULL) {
-        const ssize_t n = read(in, chunk, CP_CHUNK);
-        if (n < 0) {
-            espix_eprintf(s, "cp: %s: read failed: %s\n", src, strerror(errno));
-            status = 1;
-            break;
-        }
-        if (n == 0) {
-            break;
-        }
-        /* write() may take less than it was given; the rest goes next time. */
-        size_t off = 0;
-        while (off < (size_t)n) {
-            const ssize_t w = write(out, chunk + off, (size_t)n - off);
-            if (w < 0) {
-                espix_eprintf(s, "cp: %s: write failed: %s\n", dst, strerror(errno));
-                status = 1;
-                break;
-            }
-            off += (size_t)w;
-        }
-        if (status != 0) {
-            break;
-        }
-    }
-
-    if (chunk == NULL) {
-        espix_eprintf(s, "cp: no memory\n");
-        status = 1;
-    }
-    free(chunk);
-    close(in);
-
-    /*
-     * Closed whatever happened; the failure is reported only when there is not
-     * one already. That close is not tidiness: it is the only thing that gives
-     * the destination's fd back, and short-circuiting it meant one failed copy
-     * left the volume answering "busy -- a file is open on it" for good -- which
-     * is exactly what a pull mid-copy produces, and how this was found.
-     */
-    if (close(out) != 0 && status == 0) {
-        espix_eprintf(s, "cp: %s: close failed: %s\n", dst, strerror(errno));
-        status = 1;
-    }
-
-    /*
-     * Then look at what arrived. Every layer above has now reported success, and
-     * a copy has been measured arriving as an empty file anyway -- so this is the
-     * check that would have caught it, rather than the operator noticing later.
-     */
-    if (status == 0 && !copy_arrived(s, src, dst)) {
-        espix_eprintf(s, "cp: %s: the copy did not arrive intact\n", dst);
-        status = 1;
-    }
-
-    return status;
+    return copy_file(s, "cp", src, dst);
 }
 
 static int cmd_mv(espix_session_t *s, int argc, char **argv)
@@ -1112,6 +1118,7 @@ static int cmd_mv(espix_session_t *s, int argc, char **argv)
 
     char src[ESPIX_PATH_MAX];
     char dst[ESPIX_PATH_MAX];
+    struct stat st;
     if (!espix_cmd_path(s, argv[1], src, sizeof(src)) ||
         !espix_cmd_path(s, argv[2], dst, sizeof(dst))) {
         return 1;
@@ -1121,6 +1128,16 @@ static int cmd_mv(espix_session_t *s, int argc, char **argv)
         errno = ENAMETOOLONG;
     } else if (rename(src, dst) == 0) {
         return 0;
+    } else if (errno == EXDEV && espix_fs_lstat(src, &st) == 0 && S_ISREG(st.st_mode)) {
+        /* Another file system: a copy, with the owner where that is allowed, and then the original goes. */
+        if (copy_file(s, "mv", src, dst) != 0) {
+            return 1;
+        }
+        (void)espix_fs_chown(dst, (uint16_t)st.st_uid, (uint16_t)st.st_gid);
+        (void)utime(dst, &(struct utimbuf){ .actime = st.st_atime, .modtime = st.st_mtime });
+        if (unlink(src) == 0) {
+            return 0;
+        }
     }
     espix_eprintf(s, "mv: %s -> %s: %s\n", src, dst, strerror(errno));
     return 1;
