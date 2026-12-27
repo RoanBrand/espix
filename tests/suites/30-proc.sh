@@ -669,3 +669,19 @@ if dev_testapp_present; then
 else
     espix_skip "timeout tests need the test app"
 fi
+
+# strace: a program's system calls, as text on its stderr or in a file.
+TRACE=/tmp/trace-$ESPIX_WORKER.txt
+traced=$(dev_run "strace $APP read /etc/hostname")
+assert_contains "strace writes a call with its arguments" 'openat(AT_FDCWD, "/etc/hostname", O_RDONLY' "$traced"
+assert_contains "and what a read brought" "$(dev_run "cat /etc/hostname")\\n\", " "$traced"
+assert_contains "a call that failed says why" '"/no/such", O_RDONLY, 0) = -1 (No such file or directory)' \
+    "$(dev_run "strace $APP read /no/such")"
+assert_status "the status is the program's" 7 dev_status "strace $APP exit 7"
+assert_status "an unknown program's is 127" 127 dev_status "strace no-such-program-at-all"
+assert_not_contains "strace -o leaves stderr alone" "exit_group" "$(dev_run "strace -T -o $TRACE $APP read /etc/hostname")"
+assert_eq "and the file has the calls, with -T their time" 1 \
+    "$(dev_run "cat $TRACE" | grep -c -E '^close\(3\) = 0 <0\.[0-9]{6}>')"
+assert_contains "strace -f follows a child" "] execve(" "$(dev_run "strace -f $APP vfork")"
+assert_not_contains "and without it does not" "execve(" "$(dev_run "strace $APP vfork")"
+dev_run "rm $TRACE" >/dev/null

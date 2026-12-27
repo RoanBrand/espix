@@ -1175,6 +1175,7 @@ static void spawn_abandon(espix_proc_slot_t *slot)
         free(slot->app->env_block);
         free(slot->app);
     }
+    espix_trace_drop(slot);
     memset(slot, 0, sizeof(*slot));
 }
 
@@ -1542,6 +1543,7 @@ static espix_proc_slot_t *child_slot_locked(espix_proc_slot_t *parent, espix_pro
     slot->umask      = parent->umask;
     slot->wake_fd    = -1;
     slot->detached   = parent->detached;
+    slot->trace      = espix_trace_child(parent);
     if (acts != NULL) {
         memcpy(acts, parent->sig_actions, NSIG * sizeof(*acts));
         slot->sig_actions = acts;
@@ -1694,9 +1696,11 @@ int espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const
         return -ENOMEM;
     }
 
-    /* The new program's set-id bits, as at spawn. */
+    /* The new program's set-id bits, as at spawn; not for a user who watches its calls, as on Linux. */
     uint16_t uid = slot->info.uid, gid = slot->info.gid;
-    (void)set_ids(g->abs, &uid, &gid);
+    if (slot->trace == NULL || uid == 0) {
+        (void)set_ids(g->abs, &uid, &gid);
+    }
 
     espix_proc_app_t *const app = slot->app;
 

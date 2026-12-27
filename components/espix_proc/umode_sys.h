@@ -17,6 +17,19 @@ typedef struct {
     const uint32_t    *a;     /* a0-a5 */
 } um_call_t;
 
+/* Each call's place in the header's order, from 1. */
+enum {
+    UM_NONE_,
+#define UM_IDX(name, lname, nr) UM_##name,
+    ESPIX_SYSCALLS(UM_IDX)
+#undef UM_IDX
+    UM_COUNT_
+};
+
+/* strace (trace.c): call i, numbered nr, as it starts and once it has answered r (a kernel -errno) after us. */
+void um_trace_begin(espix_trace_t *tr, um_call_t *c, unsigned i, uint32_t nr);
+void um_trace_end(espix_trace_t *tr, um_call_t *c, unsigned i, uint32_t nr, int32_t r, uint32_t us);
+
 /* An app without an address space: its signals are an M-mode app's, delivered as each call returns. */
 static inline bool um_nommu(const um_call_t *c)
 {

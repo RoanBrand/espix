@@ -247,6 +247,12 @@ FILE *espix_proc_stdin_open(espix_session_t *s);
 int   espix_mkfifo(const char *path, mode_t mode);
 FILE *espix_fopen(const char *path, const char *mode);
 
+/*
+ * strace: the calling process's system calls, as text on its descriptor 2 or in `file`, once it is the program it is about
+ * to exec; its children's too with `follow`, and each one's time with `timed`. 0 or -errno: EINVAL with nowhere to write.
+ */
+int espix_proc_trace(const char *file, bool follow, bool timed);
+
 /* The calling process's root, for the program it is about to exec: inside the one it has. 0 or -errno. */
 int espix_proc_set_root(const char *abs_dir);
 

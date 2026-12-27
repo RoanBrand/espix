@@ -121,8 +121,6 @@ unordered.
   `landlock_restrict_self()` over the root a process has now, and more than one
   directory with rights for each. `setpriv --landlock-rule` and units use it, and
   `confine` goes.
-- **A small `strace`**: a flag on a process, and a line from the call dispatcher
-  for each call, its arguments, result and time.
 - **`fork()` on the S3.** Parent and child share their addresses, and the cache
   MMU swaps their 64 KB pages when one runs after the other, as
   [paulneja's Linux port](https://github.com/paulneja/linux-esp32s3) does. Both

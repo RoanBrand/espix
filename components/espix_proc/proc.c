@@ -486,6 +486,7 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
         espix_um_close_fds(slot);
         espix_posix_release(slot);
     }
+    espix_trace_drop(slot);
     espix_fs_fds_close_owned(slot->info.pid);
 
     /* The wake eventfd is espix's, not one the app opened, so the owned-fd

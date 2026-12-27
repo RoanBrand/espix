@@ -277,6 +277,12 @@ static void others(void)
     want("sysinfo", SYS(179, b), 0);
     want("mem_unit at 52", (long)u32(b, 52), 1);
     want("totalram at 16 and freeram at 20", u32(b, 16) > u32(b, 20) && u32(b, 20) > 0, 1);
+    want("PR_GET_NAME", SYS(167, 16, b), 0);
+    want("the program's name", memcmp(b, "testapp", 8), 0);
+    want("PR_SET_NAME", SYS(167, 15, "a name of twenty-one."), 0);
+    want("and its first 15", SYS(167, 16, b) == 0 && memcmp(b, "a name of twent", 16) == 0, 1);
+    want("PR_SET_NAME back", SYS(167, 15, "testapp"), 0);
+    want("prctl of an option there is not", SYS(167, 0x7fff, 0), -22);
     want("SCHED_RR has priorities", SYS(125, 2) > SYS(126, 2), 1);
     want("SCHED_OTHER has none", SYS(125, 0), 0);
     int32_t it[4] = { 0, 0, 0, 0 };

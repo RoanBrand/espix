@@ -76,6 +76,7 @@
 #define SYS_setgroups 159
 #define SYS_uname 160
 #define SYS_umask 166
+#define SYS_prctl 167
 #define SYS_getcpu 168
 #define SYS_getpid 172
 #define SYS_getppid 173

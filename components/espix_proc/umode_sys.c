@@ -2038,6 +2038,28 @@ static int32_t um_sys_waitid(um_call_t *c)
 static int32_t um_sys_setsid(um_call_t *c)  { (void)c; return espix_proc_setsid(); }
 static int32_t um_sys_setpgid(um_call_t *c) { return espix_proc_setpgid((pid_t)c->a[0], (pid_t)c->a[1]); }
 static int32_t um_sys_getpgid(um_call_t *c) { return espix_proc_getpgid((pid_t)c->a[0]); }
+static int32_t um_sys_prctl(um_call_t *c)
+{
+    char name[16] = "";
+    char *const is = c->t->slot->info.name;
+    if (c->a[0] == ESPIX_PR_GET_NAME) {
+        strlcpy(name, is, sizeof(name));
+        return espix_um_copyout(c->p->as, c->a[1], name, sizeof(name));
+    }
+    if (c->a[0] != ESPIX_PR_SET_NAME) {
+        return -EINVAL;
+    }
+    const int n = espix_um_strin(c->p->as, name, c->a[1], sizeof(name));
+    if (n < 0 && n != -ENAMETOOLONG) {
+        return n;
+    }
+    name[sizeof(name) - 1] = '\0';
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    strlcpy(is, name, ESPIX_PROC_NAME_MAX);
+    xSemaphoreGive(g_espix_proc_lock);
+    return 0;
+}
+
 static int32_t um_sys_umask(um_call_t *c)   { return espix_proc_umask_set((int)c->a[0]); }
 /* Without an MMU, two calls around libespix's setjmp: the child's state with a resume point, then the child on this task. */
 static int32_t um_sys_vfork(um_call_t *c)
@@ -2504,13 +2526,6 @@ UM_MMU_ONLY(UM_NOSYS)
 #endif
 
 /* Every call's handler, dense, in the header's order; the numbers map to it through a byte each. */
-enum {
-    UM_NONE_,
-#define UM_IDX(name, lname, nr) UM_##name,
-    ESPIX_SYSCALLS(UM_IDX)
-#undef UM_IDX
-    UM_COUNT_
-};
 _Static_assert(UM_COUNT_ <= 256, "a syscall's index is a byte");
 
 #define UM_FN(name, lname, nr) [UM_##name] = um_sys_##lname,
@@ -2537,11 +2552,24 @@ static inline __attribute__((always_inline)) unsigned um_index(uint32_t nr)
     return (nr - ESPIX_SYS_OWN < sizeof(s_own)) ? s_own[nr - ESPIX_SYS_OWN] : 0;
 }
 
+/* The call, with a line about it for strace. */
+static __attribute__((noinline)) int32_t um_traced(espix_trace_t *tr, um_call_t *c, unsigned i, uint32_t nr)
+{
+    um_trace_begin(tr, c, i, nr);
+    const int64_t at = esp_timer_get_time();
+    const int32_t r = (i != 0) ? s_sys[i](c) : -ENOSYS;
+    um_trace_end(tr, c, i, nr, r, (uint32_t)(esp_timer_get_time() - at));
+    return r;
+}
+
 #if CONFIG_ESPIX_UMODE
 IRAM_ATTR int32_t espix_um_syscall(espix_um_thread_t *t, RvExcFrame *f)
 {
     um_call_t c = { .t = t, .p = t->proc, .f = f, .a = (const uint32_t *)&f->a0 };
     const unsigned i = um_index(f->a7);
+    if (__builtin_expect(t->slot->trace != NULL, 0)) {
+        return lx_result(um_traced(t->slot->trace, &c, i, f->a7));
+    }
     return lx_result((i != 0) ? s_sys[i](&c) : -ENOSYS);
 }
 #endif
@@ -2555,11 +2583,13 @@ int32_t espix_posix_syscall(uint32_t nr, uint32_t a0, uint32_t a1, uint32_t a2, 
     }
     const uint32_t a[6] = { a0, a1, a2, a3, a4, a5 };
     um_call_t c = { .t = t, .p = t->proc, .f = NULL, .a = a };
-    const unsigned i = um_index(nr);
-    if (i == 0 || s_mmu_only[i]) {
+    unsigned i = um_index(nr);
+    i = s_mmu_only[i] ? 0 : i;
+    espix_trace_t *const tr = t->slot->trace;
+    if (i == 0 && tr == NULL) {
         return lx_result(-ENOSYS);
     }
-    const int32_t r = s_sys[i](&c);
+    const int32_t r = (tr != NULL) ? um_traced(tr, &c, i, nr) : s_sys[i](&c);
     /* The delivery point an M-mode app's calls in are: its handlers run here, on its own stack. */
     (void)espix_sigcheck_mask();
     /* A kill asks first: the task that is the process leaves here, holding nothing, as exit() does. vfork may have changed which. */

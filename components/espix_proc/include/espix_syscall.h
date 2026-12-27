@@ -89,6 +89,7 @@
     X(SETGROUPS,              setgroups,                159)  /* (size, const uint32_t *list): root only */ \
     X(UNAME,                  uname,                    160)  /* (struct espix_utsname *): Linux's struct new_utsname */ \
     X(UMASK,                  umask,                    166)  /* (mask): the old one */ \
+    X(PRCTL,                  prctl,                    167)  /* (PR_SET_NAME or PR_GET_NAME, char[16]): the process's name, whichever thread asks */ \
     X(GETCPU,                 getcpu,                   168)  /* (uint32_t *cpu or 0, uint32_t *node or 0) */ \
     X(GETPID,                 getpid,                   172)  /* () */ \
     X(GETPPID,                getppid,                  173)  /* () */ \
@@ -201,6 +202,10 @@ enum {
     ESPIX_SYSCALLS(ESPIX_SYS_ENUM_)
 #undef ESPIX_SYS_ENUM_
 };
+
+/* prctl's options. */
+#define ESPIX_PR_SET_NAME 15
+#define ESPIX_PR_GET_NAME 16
 
 /* uname's fields: Linux's struct new_utsname. */
 #define ESPIX_UTS_LEN 65

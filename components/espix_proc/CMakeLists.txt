@@ -40,6 +40,7 @@ idf_component_register(
         "umode_mm.c"
         "umode_sig.c"
         "umode_sys.c"
+        "trace.c"
         "umode_net.c"
         "umode_gfx.c"
         "umode_entry.S"

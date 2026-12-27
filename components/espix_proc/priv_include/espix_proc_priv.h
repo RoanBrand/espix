@@ -401,6 +401,9 @@ typedef struct {
      * charges a process for all of its CPU and not just its live tasks'. */
     uint64_t           cpu_threads_done;
 
+    /* Where its system calls are written down; NULL for most. Its own to set, before it runs a program. */
+    struct espix_trace *trace;
+
     /* A kernel process's body and its argument; see espix_proc_spawn_fn(). */
     espix_proc_fn_t    fn;
     void              *fn_arg;
@@ -818,6 +821,11 @@ int  espix_kcmd_run(espix_proc_slot_t *slot);
 
 /* An exec's new program: its path, arguments, environment, name and set-id credentials. 0 or -errno. */
 int  espix_proc_exec_commit(espix_proc_slot_t *slot, espix_prog_t *g, char *const envp[]);
+
+/* strace (trace.c): what a child of parent's has of its trace, held or NULL; and a process's given back. */
+typedef struct espix_trace espix_trace_t;
+espix_trace_t *espix_trace_child(const espix_proc_slot_t *parent);
+void           espix_trace_drop(espix_proc_slot_t *slot);
 
 /* A fault in an M-mode app ends the app, not the board (app_fault.c); at boot. */
 void espix_app_fault_init(void);

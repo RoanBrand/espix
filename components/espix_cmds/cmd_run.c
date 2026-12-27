@@ -429,6 +429,55 @@ static int cmd_timeout(espix_session_t *s, int argc, char **argv)
     return status;
 }
 
+/*
+ * strace [-fT] [-o file] <program> [args...]: its own process, marked, becomes the program; so what runs it is its file
+ * in /bin, from the shell too.
+ */
+static int cmd_strace(espix_session_t *s, int argc, char **argv)
+{
+    if (s->exec == NULL) {
+        return run_program(s, "/bin/strace", argc, argv, s->background, NULL, "strace");
+    }
+
+    bool follow = false, timed = false, bad = false;
+    char file[ESPIX_PATH_MAX] = "", abs[ESPIX_PATH_MAX];
+    int  i = 1;
+    for (; i < argc && argv[i][0] == '-' && !bad; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            bad = !espix_cmd_path(s, argv[++i], file, sizeof(file));
+            continue;
+        }
+        const char *o = argv[i] + 1;
+        for (; *o == 'f' || *o == 'T'; o++) {
+            follow |= *o == 'f';
+            timed  |= *o == 'T';
+        }
+        bad = *o != '\0' || o == argv[i] + 1;
+    }
+    if (bad || i >= argc) {
+        espix_eprintf(s, "usage: strace [-fT] [-o file] <program> [args...]\n");
+        return 1;
+    }
+
+    const int found = espix_cmd_program(s, argv[i], abs, sizeof(abs));
+    if (found != 0) {
+        if (found < 0) {
+            espix_eprintf(s, "strace: %s: command not found\n", argv[i]);
+        }
+        return (found < 0) ? 127 : found;
+    }
+    int r = espix_proc_trace((file[0] != '\0') ? file : NULL, follow, timed);
+    if (r != 0) {
+        espix_eprintf(s, "strace: %s: %s\n", (file[0] != '\0') ? file : "stderr", strerror(-r));
+        return 1;
+    }
+    r = s->exec(s, abs, argc - i, argv + i, s->environ);
+    if (r != 0) {
+        espix_eprintf(s, "strace: %s: %s\n", argv[i], strerror(-r));
+    }
+    return (r == 0) ? 0 : 126;
+}
+
 /* type <name>...: what the shell would run for each name. */
 static int cmd_type(espix_session_t *s, int argc, char **argv)
 {
@@ -833,6 +882,9 @@ static espix_cmd_t s_run_cmds[] = {
     { .name = "confine", .fn = cmd_confine, .backgrounds = true, .shell = true, .bin = true,
       .help = "run a program that can name nothing outside <dir>",
       .usage = "confine <dir> <path> [args...] [&]" },
+    { .name = "strace", .fn = cmd_strace, .backgrounds = true, .shell = true, .bin = true,
+      .help = "run a program and write down the system calls it makes",
+      .usage = "strace [-fT] [-o file] <program> [args...] [&]" },
     { .name = "type", .fn = cmd_type, .shell = true,
       .help = "say whether a name is a builtin, a command or a program",
       .usage = "type <name>..." },

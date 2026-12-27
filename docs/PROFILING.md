@@ -19,6 +19,14 @@ is how the audio task was shown burning a core flat while making little progress
     top                     # per-task CPU%, sampled
     ps                      # one-shot share, stack, priority, core
 
+### A program's system calls: `strace`
+
+`strace -T ./prog` writes each call with its arguments, result and time, so a port that
+stops shows which call it is in, and one that fails which call failed; `syscall_123(...)
+= -1 (Function not implemented)` is one espix does not have yet. `-f` follows its
+children, and `-o file` keeps the lines out of its output. An IDF app calls the kernel's
+functions instead, so it has nothing to show.
+
 ### Heap sampling: `heap_trace` (to add)
 
 `CONFIG_HEAP_TRACING_STANDALONE` records every allocation and free into an in-RAM
