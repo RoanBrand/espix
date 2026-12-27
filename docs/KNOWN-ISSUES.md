@@ -167,8 +167,6 @@ Defects the code allows, with nothing yet observed.
 
 ## Display
 
-- **The bottom row of a PPA-scaled surface is noise** (Doom's 320x200 on its
-  320x240 canvas): the scale reads or writes past its last row.
 - **Doom cannot start twice in a row on the S3**: it sizes its zone as the
   largest free block in whole MiB, so the second run takes 3 MiB and leaves
   266 KB, too little for the VNC connection that follows.

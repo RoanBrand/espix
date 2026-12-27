@@ -85,6 +85,11 @@ and the present stretches 320x200 onto 4:3. RFB has no "scale this
 framebuffer" message, so the viewer decides what a small canvas looks like:
 RealVNC scales it to the window, TigerVNC on macOS does not scale.
 
+The S31's PPA scales by sixteenths and leaves the rest of the target untouched, so
+espix makes a size in between out of runs at the two steps around it
+(`ppa_scale_runs()`): 200 rows become 240 as 64 at 19/16, 48 at 20/16 and 88 at
+19/16. It costs about 1 ms a frame where one direction needs it, 4 ms for both.
+
 `espix_gfx_open_mode()` is a separate entry point rather than two more
 arguments on `espix_gfx_open()`, so an app built before it does not hand the
 display two garbage registers.

@@ -3136,10 +3136,41 @@ static int cmd_gfx_attach(const char *how, int w, int h, int secs)
     return 0;
 }
 
+/* A gradient on a surface, scaled to a window that was blue: tests/lib/gfx_scaled.py looks at every pixel of it. */
+static int gfx_scaled(int sw, int sh, int dw, int dh, int secs)
+{
+    espix_gfx_t *g = espix_gfx_open_window(NULL, dw, dh, ESPIX_GFX_FIXED);
+    espix_gfx_surface_t *s = (g != NULL) ? espix_gfx_surface_new(sw, sh) : NULL;
+    if (s == NULL || sw < 2 || sh < 2) {
+        printf("gfx: no surface\n");
+        return 1;
+    }
+    espix_gfx_fb_t fb = espix_gfx_lock(g);
+    for (int i = 0; i < fb.stride * fb.h; i++) {
+        fb.pixels[i] = 0x1f;
+    }
+    espix_gfx_present(g);
+    fb = espix_gfx_surface_lock(s);
+    for (int y = 0; y < sh; y++) {
+        for (int x = 0; x < sw; x++) {
+            fb.pixels[y * fb.stride + x] = (uint16_t)(((x * 31 / (sw - 1)) << 11) | ((y * 63 / (sh - 1)) << 5));
+        }
+    }
+    espix_gfx_surface_unlock(s);
+    espix_gfx_present_surface(g, s);
+    sleep(secs);
+    espix_gfx_surface_free(s);
+    espix_gfx_close(g);
+    return 0;
+}
+
 /* The screen, animated through a scaled surface, or a window drawn in halves; a line per event. */
 static int cmd_gfx(int argc, char **argv)
 {
     const char *how = argv[0];
+    if (strcmp(how, "scaled") == 0 && argc > 5) {
+        return gfx_scaled(atoi(argv[1]), atoi(argv[2]), atoi(argv[3]), atoi(argv[4]), atoi(argv[5]));
+    }
     if (strncmp(how, "attach", 6) == 0) {
         return (argc >= 3) ? cmd_gfx_attach(how, atoi(argv[1]), atoi(argv[2]), (argc > 3) ? atoi(argv[3]) : 60) : 2;
     }
@@ -3592,6 +3623,7 @@ static void usage(void)
            "  tz <TZ> <secs>      set TZ, sleep, print noon UTC in it\n"
            "  atexit exit|return  two atexit handlers, then exit() or a return from main\n"
            "  gfx screen [secs] | gfx mode|window|fixed|hinted|two <w> <h> [secs]\n"
+           "  gfx scaled <w> <h> <window w> <window h> <secs>\n"
            "                      draw on the screen or in a window, printing each event;\n"
            "                      hinted limits the window to 100 either way of w x h,\n"
            "                      two opens windows \"one\" and \"two\"\n"

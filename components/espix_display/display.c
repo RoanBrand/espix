@@ -1281,6 +1281,56 @@ static bool ppa_blit_rect(espix_px_t *dst, int dw, int dh, int dstride,
     return ppa_run(s_ppa_srm, false, &cfg, dst);
 }
 
+/* A stretch of a scaled axis: `n` pixels from `src` become `m` from `dst`, by k/16. */
+typedef struct {
+    int src, dst, n, m, k;
+} ppa_run_t;
+
+/* Parts an axis is made of, at most, and the runs they come to. */
+#define PPA_PARTS 5
+#define PPA_RUNS  (2 * PPA_PARTS + 1)
+
+/*
+ * The PPA scales by sixteenths and leaves out what a size in between needs more. So that is made of runs at the step
+ * below it and at the one above, of 16-pixel blocks, which any step makes whole. The larger step is in the middle of
+ * every 256 pixels, which keeps all of it within two pixels of its place, four in a strong reduction.
+ */
+static int ppa_scale_runs(int from, int to, ppa_run_t out[PPA_RUNS])
+{
+    int k = to * 16 / from;
+    if (from * k / 16 != to && from * (k + 1) / 16 == to) {
+        k++;
+    }
+    const int up = to - from * k / 16, blocks = from / 16;
+    const int parts = (up > 0) ? MIN((from + 255) / 256, PPA_PARTS) : 1;
+    int n = 0;
+    for (int p = 0, done = 0; p < parts; p++) {
+        const int end   = blocks * (p + 1) / parts;
+        const int large = (up > 0) ? up * end / blocks - up * done / blocks : 0, small = end - done - large;
+        const int len[3] = { small / 2, large, small - small / 2 };
+        for (int i = 0; i < 3; i++) {
+            const int step = (i == 1) ? k + 1 : k;
+            const int px   = len[i] * 16 + ((i == 2 && p == parts - 1) ? from % 16 : 0);
+            if (n > 0 && out[n - 1].k == step) {
+                out[n - 1].n += px;
+            } else if (px > 0) {
+                out[n++] = (ppa_run_t){ .n = px, .k = step };
+            }
+        }
+        done = end;
+    }
+    int made = 0;
+    for (int i = 0, src = 0, dst = 0; i < n; i++) {
+        ppa_run_t r = out[i];
+        r.src = src, r.dst = dst, r.m = r.n * r.k / 16;
+        src += r.n, dst += r.m;
+        if (r.m > 0) {
+            out[made++] = r;
+        }
+    }
+    return made;
+}
+
 static bool ppa_scale_rect(espix_px_t *dst, int dw, int dh,
                            const espix_px_t *src, int sw, int sh, espix_fmt_t src_fmt)
 {
@@ -1297,33 +1347,42 @@ static bool ppa_scale_rect(espix_px_t *dst, int dw, int dh,
         return false;
     }
 
-    const ppa_srm_oper_config_t cfg = {
-        .in = {
-            .buffer         = src,
-            .pic_w          = (uint32_t)sw,
-            .pic_h          = (uint32_t)sh,
-            .block_w        = (uint32_t)sw,
-            .block_h        = (uint32_t)sh,
-            .block_offset_x = 0,
-            .block_offset_y = 0,
-            .srm_cm         = (src_fmt == ESPIX_FMT_XRGB8888) ? PPA_SRM_COLOR_MODE_ARGB8888
-                                                             : PPA_SRM_COLOR_MODE_RGB565,
-        },
-        .out = {
-            .buffer         = dst,
-            .buffer_size    = (uint32_t)buf_size(dw, dh),
-            .pic_w          = (uint32_t)dw,
-            .pic_h          = (uint32_t)dh,
-            .block_offset_x = 0,
-            .block_offset_y = 0,
-            .srm_cm         = PPA_SRM_COLOR_MODE_RGB565,
-        },
-        .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
-        .scale_x        = (float)dw / (float)sw,
-        .scale_y        = (float)dh / (float)sh,
-        .mode           = PPA_TRANS_MODE_NON_BLOCKING,
-    };
-    return ppa_run(s_ppa_srm, false, &cfg, dst);
+    ppa_run_t xs[PPA_RUNS], ys[PPA_RUNS];
+    const int nx = ppa_scale_runs(sw, dw, xs), ny = ppa_scale_runs(sh, dh, ys);
+
+    for (int i = 0; i < nx * ny; i++) {
+        const ppa_run_t *const x = &xs[i % nx], *const y = &ys[i / nx];
+        const ppa_srm_oper_config_t cfg = {
+            .in = {
+                .buffer         = src,
+                .pic_w          = (uint32_t)sw,
+                .pic_h          = (uint32_t)sh,
+                .block_w        = (uint32_t)x->n,
+                .block_h        = (uint32_t)y->n,
+                .block_offset_x = (uint32_t)x->src,
+                .block_offset_y = (uint32_t)y->src,
+                .srm_cm         = (src_fmt == ESPIX_FMT_XRGB8888) ? PPA_SRM_COLOR_MODE_ARGB8888
+                                                                 : PPA_SRM_COLOR_MODE_RGB565,
+            },
+            .out = {
+                .buffer         = dst,
+                .buffer_size    = (uint32_t)buf_size(dw, dh),
+                .pic_w          = (uint32_t)dw,
+                .pic_h          = (uint32_t)dh,
+                .block_offset_x = (uint32_t)x->dst,
+                .block_offset_y = (uint32_t)y->dst,
+                .srm_cm         = PPA_SRM_COLOR_MODE_RGB565,
+            },
+            .rotation_angle = PPA_SRM_ROTATION_ANGLE_0,
+            .scale_x        = (float)x->k / 16,
+            .scale_y        = (float)y->k / 16,
+            .mode           = PPA_TRANS_MODE_NON_BLOCKING,
+        };
+        if (!ppa_run(s_ppa_srm, false, &cfg, dst)) {
+            return false;
+        }
+    }
+    return nx > 0 && ny > 0;
 }
 
 /* RGB565 -> ARGB8888 in one transaction: the benchmark's conversion row. */

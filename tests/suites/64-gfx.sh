@@ -5,7 +5,7 @@
 # coordinates and keys while it has the focus, word as the focus and the pointer come and go, an
 # edge dragged or maximise resizes it and the app draws again at the new size, a fixed one keeps
 # its size and one with size hints keeps within them, the close button ends it, a killed app's
-# window goes, and one process holds two windows. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
+# window goes, a surface of another size is scaled to all of it, and one process holds two windows. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
 # when the app ends however it ends; an audio stream is paced by its sink (docs/USER-MODE.md).
 #
 # RESOURCES: exclusive -- the one screen.
@@ -309,6 +309,20 @@ EOF
     wait "$bg"
     assert_contains "and the app is told each size" "gfx: resize 300x300
 gfx: resize 500x400" "$(grep '^gfx: resize' "$GFX_DIR/hinted" | tr -d '\r')"
+
+    # A surface scaled to a window: every pixel of it, at sizes the PPA's sixteenths do not make.
+    for size in "320 200 320 240" "640 360 640 400" "640 480 500 375"; do
+        dev_once "$APP gfx scaled $size 6" > "$GFX_DIR/scaled" 2>&1 &
+        bg=$!
+        gfx_pid testapp >/dev/null
+        sleep 1
+        read -r wx wy ww wh <<EOF
+$(gfx_window | sed -E 's/.* (-?[0-9]+),(-?[0-9]+) ([0-9]+)x([0-9]+).*/\1 \2 \3 \4/')
+EOF
+        assert_eq "a surface fills a window of another size ($size)" "scaled right" \
+            "$("$GFX_PY" "$ESPIX_ROOT/tests/lib/gfx_scaled.py" "$ESPIX_HOST" $((wx + 1)) $((wy + 27)) $((ww - 2)) $((wh - 28)) 2>&1)"
+        wait "$bg"
+    done
 
     # Two windows from one process: each its own clicks, and closing one leaves the other.
     gfx_at() {   # <title>: x y w of that window
