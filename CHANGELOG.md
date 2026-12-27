@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1
+
+- **Updates** can give a board a larger kernel slot over the network. Boards first flashed with 0.4 or older reach every later release by way of this one.
+- **Files**: symbolic and hard links, named pipes, files in memory (`/run`, `/dev/shm`), and locks between processes. SFTP, NFS and SMB know links too.
+- **Programs** get Unix sockets, shared memory, `mount()`, `syslog()`, queued signals and `sigwait()`, and `malloc()` is three times as fast on the S31.
+- **Tools**: `strace`, `printf` and `sync`; with `/proc/net` and netlink, BusyBox's `ip`, `ifconfig` and `netstat` work, and so do its shells.
+- **Safety**: a user signals only their own programs, and what a user mounts runs nothing as root.
+- **SSH** renews its keys when the client asks, so long sessions and large copies go on.
+- **Fixes**: pictures fill their window on the S31, programs killed on the S3 give their memory back, and a parent learns how every child ended.
+
 ## 0.5.0
 
 - **Apps** use Linux's own system calls and share one libc. Programs built for 0.4 must be rebuilt.
