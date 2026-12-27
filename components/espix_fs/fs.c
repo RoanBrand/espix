@@ -54,7 +54,7 @@ off_t lseek(int fd, off_t offset, int whence)
  * a removable filesystem, and having it there is what lets `mount sda1 /mnt`
  * work on a device whose image predates mounting. */
 static const char *const k_skeleton[] = {
-    "/bin", "/etc", "/home", "/mnt", "/run", "/tmp", "/var", "/var/log",
+    "/bin", "/etc", "/home", "/mnt", "/run", "/tmp", "/usr", "/var", "/var/log",
 };
 
 static bool s_mounted;
@@ -126,6 +126,8 @@ static void ensure_skeleton(void)
                        k_skeleton[i], strerror(errno));
         }
     }
+    /* One folder of programs, by both its names: scripts begin with #!/usr/bin/env. */
+    (void)espix_fs_symlink("../bin", "/usr/bin");
 }
 
 /*
