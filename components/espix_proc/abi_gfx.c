@@ -79,9 +79,12 @@ static struct espix_gfx s_gfx;
  * the app, so it can remember the holder and orphan the lock once the process
  * is gone; see espix_gfx_recover(). Keyed on the pid, never the task handle,
  * because a deleted task's TCB is freed; a thread's is its process's.
+ *
+ * That is a fault's end. A kill waits for the lock to be given back.
  */
 static void gfx_canvas_take(espix_canvas_t *c)
 {
+    espix_proc_nokill_enter();
     espix_canvas_lock(c);
     s_gfx.lock_pid      = espix_proc_self_pid();
     s_gfx.canvas_locked = true;
@@ -91,6 +94,7 @@ static void gfx_canvas_give(espix_canvas_t *c)
 {
     s_gfx.canvas_locked = false;
     espix_canvas_unlock(c);
+    espix_proc_nokill_leave();
 }
 
 void espix_gfx_recover(espix_pid_t pid)

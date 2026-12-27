@@ -1364,7 +1364,11 @@ significandf
 significandl
 sigpending
 sigprocmask
+sigqueue
 sigsuspend
+sigtimedwait
+sigwait
+sigwaitinfo
 sin
 sincos
 sincosf

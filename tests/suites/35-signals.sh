@@ -28,9 +28,11 @@ APP="/home/$ESPIX_USER/testapp"
 # which is a ring rather than a fixed array, and whose wording is the exact
 # discriminator wanted here:
 #
-#   "pid N stopped on request"      the handler ran and the app returned
+#   "pid N stopped on request"      it ended within the grace
 #   "pid N did not stop when asked" the grace expired
 #   "killed pid N"                  the task was deleted, so no cleanup ran
+#
+# A program that catches or ignores the signal is only sent it: how it ended is ps's to say.
 ps_running() { dev_run 'ps' | sed -n '1,/^finished:/p'; }
 
 # Start `testapp sig <mode>` in the background and echo its pid, which the shell reports as
@@ -103,7 +105,7 @@ espix_pass "backgrounding an app reports its pid ($pid)"
 assert_eq "and it is running" "yes" "$(is_running "$pid" && echo yes || echo no)"
 
 dev_run "kill $pid" >/dev/null
-if wait_gone "$pid"; then
+if wait_gone_status "$pid"; then
     espix_pass "control: kill ends a process that handles SIGTERM"
 else
     espix_fail "control: kill ends a process that handles SIGTERM" \
@@ -112,11 +114,8 @@ else
     return 0
 fi
 
-# Stopped on request, not deleted. That difference is the whole point of espix
-# having signals at all: the handler ran, `teardown` equivalents got to run,
-# and main() returned.
-assert_contains "and it stopped on request rather than being deleted" \
-    "pid $pid stopped on request" "$(dev_run 'dmesg')"
+# The handler ran and main() returned: no 128 + SIGTERM.
+assert_eq "and it ended itself rather than being deleted" "exit 0" "$GONE_STATUS"
 
 # ---------------------------------------------------------------------------
 # SIGUSR1 is survivable: the handler runs, returns, and the sleep it
@@ -134,36 +133,32 @@ dev_run "kill $pid" >/dev/null
 wait_gone "$pid" || espix_fail "cleanup: pid $pid would not stop"
 
 # ---------------------------------------------------------------------------
-# Ignoring the polite signals.
-#
-# espix's `kill` is not POSIX's: espix_proc_stop() sends SIGTERM, waits
-# TERM_GRACE_MS, and deletes the task if it is still there. So SIG_IGN buys an
-# app the grace period and not survival -- `kill -TERM` on Unix would leave it
-# running for ever.
-#
-# Deliberate (an embedded system that cannot reclaim a task has a worse
-# problem than a rude shutdown), and worth pinning precisely because it is a
-# divergence someone will otherwise trip over. What is asserted is the
-# *mechanism*: the grace expired, and then the task was deleted -- which is
-# also why no cleanup ran.
+# Ignoring the polite signals: only SIGKILL ends it, as on Linux.
 # ---------------------------------------------------------------------------
 
 pid=$(bg_start ignore)
-sleep 1
-dev_run "kill $pid" >/dev/null
-if wait_gone_status "$pid"; then
-    espix_pass "a process ignoring SIGTERM is stopped anyway, after the grace"
-else
-    espix_fail "a process ignoring SIGTERM is stopped anyway, after the grace" \
-               "pid $pid still running"
-    dev_run "kill -9 $pid" >/dev/null
-fi
+dev_run "kill $pid; sleep 3" >/dev/null
+assert_eq "a process ignoring SIGTERM goes on" "yes" "$(is_running "$pid" && echo yes || echo no)"
+assert_contains "/proc/<pid>/status shows what it ignores" "SigIgn:	0000000000004003" "$(dev_run "cat /proc/$pid/status")"
+dev_run "kill -9 $pid" >/dev/null
+wait_gone_status "$pid"
+assert_eq "until SIGKILL" "exit 137" "$GONE_STATUS"
 
-log=$(dev_run 'dmesg')
-assert_contains "the grace expired before it was deleted" \
-    "pid $pid did not stop when asked" "$log"
-# Not deleted: an app ends itself as SIGKILL ends it, on its way back to U or at its next syscall.
-assert_eq "and then it ended as SIGKILL ends it, so no cleanup ran" "exit 137" "$GONE_STATUS"
+# Another user's process is not one's to signal. Root's runs on a connection of its own.
+roots=$(mktemp)
+dev_ssh_raw "sudo $APP sig handlers" < /dev/null > "$roots" 2>&1 & hold=$!
+for _ in 1 2 3 4 5 6; do
+    pid=$(sed -n 's/^sig: pid \([0-9]*\),.*/\1/p' "$roots")
+    [ -n "$pid" ] && break
+    sleep 1
+done
+assert_contains "kill refuses another user's process" "Operation not permitted" "$(dev_run "kill -9 $pid")"
+assert_eq "queued signals, sigwait(), and who may send one, are Linux's" "sigs: 22 of 22 as Linux" "$(dev_run "$APP sigs $pid")"
+dev_run "sudo kill -9 $pid" >/dev/null
+wait "$hold"
+rm -f "$roots"
+assert_eq "and root may" "no" "$(is_running "$pid" && echo yes || echo no)"
+
 # SIGKILL takes the same route with no grace at all.
 pid=$(bg_start ignore)
 sleep 1

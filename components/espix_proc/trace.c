@@ -49,7 +49,7 @@ static const char s_args[UM_COUNT_][7] = {
     [UM_SCHED_GETSCHEDULER] = "d", [UM_SCHED_GETPARAM] = "dx", [UM_SCHED_GETAFFINITY] = "ddx",
     [UM_SCHED_GET_PRIORITY_MAX] = "d", [UM_SCHED_GET_PRIORITY_MIN] = "d", [UM_KILL] = "dd", [UM_TKILL] = "dd",
     [UM_TGKILL] = "ddd", [UM_SIGALTSTACK] = "xx", [UM_RT_SIGSUSPEND] = "xd", [UM_RT_SIGACTION] = "dxxd",
-    [UM_RT_SIGPROCMASK] = "dxxd", [UM_RT_SIGPENDING] = "xd", [UM_SETGID] = "d", [UM_SETUID] = "d", [UM_TIMES] = "x",
+    [UM_RT_SIGPROCMASK] = "dxxd", [UM_RT_SIGPENDING] = "xd", [UM_RT_SIGQUEUEINFO] = "ddx", [UM_RT_SIGTIMEDWAIT] = "xxtd", [UM_SETGID] = "d", [UM_SETUID] = "d", [UM_TIMES] = "x",
     [UM_SETPGID] = "dd", [UM_GETPGID] = "d", [UM_GETSID] = "d", [UM_GETGROUPS] = "dx", [UM_SETGROUPS] = "dx",
     [UM_UNAME] = "x", [UM_UMASK] = "o", [UM_PRCTL] = "dx", [UM_GETCPU] = "xx", [UM_SYSINFO] = "x", [UM_SOCKET] = "dxd",
     [UM_SOCKETPAIR] = "dxd2", [UM_BIND] = "dad", [UM_LISTEN] = "dd", [UM_ACCEPT] = "dxx", [UM_CONNECT] = "dad",

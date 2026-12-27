@@ -117,9 +117,6 @@ Defects the code allows, with nothing yet observed.
   that stays is deleted anyway; a console app writes through the kernel's
   `stdout`, so its orphaned lock would stop every later writer. A task deleted
   inside lwIP's `send()` would leave its socket stuck the same way.
-- **An S3 app killed while it holds the canvas lock orphans it**, leaving the
-  canvas unlocked for the rest of the boot. SIGTERM ends an app between frames;
-  a lock its dead holder's process can give back would end it.
 - **Loading an app on the S31 could fault the cache**: elf_loader writes the
   cache back outside the flash lock
   ([UPSTREAM](UPSTREAM.md#the-s31s-flush-writes-back-the-cache-outside-the-lock-it-then-takes)).
@@ -204,8 +201,8 @@ Defects the code allows, with nothing yet observed.
 - **In an M-mode app, `exit()` from a thread it created ends only the thread**:
   the process's exit is a `longjmp` to the first task's frame. A U-mode app's
   `exit()` ends the process.
-- **`kill` escalates even past SIG_IGN.** SIGTERM, a grace, then SIGKILL, where
-  Unix would leave a process that ignores SIGTERM running.
+- **The shell's `kill` insists.** A program that leaves SIGTERM at its default and has
+  not ended after a grace gets SIGKILL: a loop in an M-mode app never sees the first.
 - **`kill -9` lets an app run up to 250 ms to its exit**: espix asks first and
   deletes a process that has not left, so a killed `cat` still prints its
   count. One that never calls in ends with 137.
@@ -215,6 +212,8 @@ Defects the code allows, with nothing yet observed.
   kernel lock held when it faulted inside a kernel call. A blown M-mode stack,
   and on Xtensa `__builtin_trap()`, still reboot.
 - **`ps` keeps the last eight exits** (`ESPIX_PROC_DONE_MAX`).
+- **32 processes at a time**, the kernel's own among them (`CONFIG_ESPIX_PROC_MAX`):
+  past that `fork` is EAGAIN.
 - **Starting a small program takes 30-40 ms**, and BusyBox's shell 120, once its
   name has been looked up: reading the image is most of it, at 4 MB/s from flash.
 - **An SSH login by password starves apps** for its ~250 ms of CPU, which is the
@@ -235,8 +234,6 @@ Defects the code allows, with nothing yet observed.
 An app built with `tools/espix-cc` runs in U-mode in an address space of its own
 ([USER-MODE.md](USER-MODE.md)). What it cannot do yet:
 
-- **A real-time signal is not queued**: one sent again while it is pending
-  arrives once, as the others do. There is no `sigwait` or `sigqueue`.
 - **No priority-inheriting mutexes**: `pthread_mutexattr_setprotocol()` takes only
   `PTHREAD_PRIO_NONE`.
 - **A `fork()`'s child inherits no surface, audio stream or directory stream**,
@@ -299,7 +296,6 @@ Beyond `fork`, isolation and `MAP_FIXED`:
   caller's own descriptor, as Linux's links do, but are not listed.
 - **A kernel command cannot be stopped with Ctrl-Z or ended by force**: `kill -9`
   too asks it to stop, and it ends at its next check.
-- **A process's `/proc` `status` has no signal masks.**
 - **Another process's pipe or socket cannot be opened through its `/proc/<pid>/fd`**: the
   link says which it is, and leads nowhere. One's own can be.
 - **`/dev/uart` works but is not listed**: it is IDF's VFS, matched before

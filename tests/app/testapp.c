@@ -3605,6 +3605,7 @@ static void usage(void)
            "  procfd <dir>        /proc/<pid>/fd, in an empty directory (procfd.c)\n"
            "  mounts <device> <dir> <type>  mount() and umount(), as root (mounts.c)\n"
            "  ifs                 the interfaces' ioctls, and /proc/net (ifs.c)\n"
+           "  sigs [pid]          queued signals, sigwait(), and another user's pid (sigs.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
            "  sync                locks between threads and between processes (sync.c)\n"
@@ -3642,6 +3643,7 @@ int cmd_fifo(const char *self, const char *dir);      /* fifo.c */
 int fifo_peer(const char *path);
 int cmd_procfd(const char *self, const char *dir);    /* procfd.c */
 int cmd_ifs(void);     /* ifs.c */
+int cmd_sigs(int stranger);     /* sigs.c */
 int cmd_mounts(const char *self, const char *verb, const char *dev, const char *dir, const char *type);    /* mounts.c */
 int cmd_links(const char *self, const char *dir);     /* links.c */
 int cmd_unixsock(const char *self, const char *dir);  /* unixsock.c */
@@ -3737,6 +3739,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "ifs") == 0) {
         return cmd_ifs();
+    }
+    if (strcmp(cmd, "sigs") == 0) {
+        return cmd_sigs((argc > 2) ? atoi(argv[2]) : 0);
     }
     if (strncmp(cmd, "mounts", 6) == 0 && argc > 4) {
         return cmd_mounts(argv[0], cmd, argv[2], argv[3], argv[4]);

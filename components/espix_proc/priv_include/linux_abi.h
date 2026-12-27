@@ -74,7 +74,10 @@
 #define LX_CLD_KILLED  2
 #define LX_CLD_STOPPED 5
 
-#define LX_SI_USER 0
+#define LX_SI_USER   0
+#define LX_SI_KERNEL 0x80
+#define LX_SI_QUEUE  (-1)
+#define LX_SI_TKILL  (-6)
 
 #define LX_SCHED_OTHER 0
 #define LX_SCHED_FIFO  1

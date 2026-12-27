@@ -46,6 +46,9 @@ void um_raise(um_call_t *c, int sig);
 /* A signal is due that should end the caller's wait. */
 bool um_sig_due(const um_call_t *c);
 
+/* A struct espix_timespec at uva as milliseconds, rounded up; -1 for a NULL. 0 or -errno. */
+int32_t um_timeout_in(um_call_t *c, uint32_t uva, int *ms);
+
 /* The errno a kernel call left, as a syscall result. */
 static inline int32_t um_kret(int r)
 {

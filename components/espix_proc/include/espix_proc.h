@@ -325,6 +325,26 @@ int espix_proc_waitpid(pid_t pid, int *status, int options);
  */
 esp_err_t espix_proc_signal(espix_pid_t pid, int sig);
 
+/* Who sends a signal, and what with: Linux's si_code, si_pid, si_uid, and si_value or si_status. */
+typedef struct {
+    int32_t  code, pid;
+    uint32_t uid;
+    int32_t  value;
+} espix_sigfrom_t;
+
+/*
+ * The same for a process that asks, or a command for its user: only root signals another user's process, but for a SIGCONT
+ * within a session (ESP_ERR_NOT_ALLOWED). Signal 0 only asks. ESP_ERR_INVALID_SIZE when no more of sigqueue()'s fit.
+ */
+esp_err_t espix_proc_signal_as(espix_pid_t pid, int sig, const espix_sigfrom_t *from);
+esp_err_t espix_proc_signal_group_as(espix_pid_t pgid, int sig, const espix_sigfrom_t *from);
+
+/* Whether sig would end pid now, rather than run a handler, be ignored, or wait for the process to unblock it. */
+bool espix_proc_signal_ends(espix_pid_t pid, int sig);
+
+/* The signals pid has pending, blocks, ignores and catches, bit n - 1 for n, as /proc/<pid>/status shows them. */
+bool espix_proc_sigsets(espix_pid_t pid, uint64_t sets[4]);
+
 /*
  * Kill a process: SIGTERM, a grace period, then SIGKILL if it is still there.
  *

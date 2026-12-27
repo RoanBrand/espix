@@ -151,7 +151,7 @@ static void signals(void)
     want("tkill to itself", SYS(130, SYS(178), 10), 0);
     want("the handler's number", s_sig, 10);
     want("si_signo at 0", s_pid_ok, 1);
-    want("si_code at 8 is SI_USER", s_code, 0);
+    want("si_code at 8 is SI_TKILL", s_code, -6);
     want("a mask's bit is the signal less one", (long)(s_inside & ((1u << 9) | (1u << 11))), (1 << 9) | (1 << 11));
     (void)syscall(134, 10, &none, NULL, 8);
 

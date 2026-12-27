@@ -64,6 +64,7 @@
 #define SYS_rt_sigaction 134
 #define SYS_rt_sigprocmask 135
 #define SYS_rt_sigpending 136
+#define SYS_rt_sigqueueinfo 138
 #define SYS_rt_sigreturn 139
 #define SYS_setgid 144
 #define SYS_setuid 146
@@ -122,6 +123,7 @@
 #define SYS_utimensat_time64 412
 #define SYS_pselect6_time64 413
 #define SYS_ppoll_time64 414
+#define SYS_rt_sigtimedwait_time64 421
 #define SYS_futex_time64 422
 
 #define SYS_ioprio_set 30

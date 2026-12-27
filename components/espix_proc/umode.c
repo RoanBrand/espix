@@ -519,6 +519,7 @@ static void thread_main(void *arg)
     /* Under the lock a tkill holds while it uses t. */
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, NULL);
+    espix_sig_forget_locked(t->slot, t);
     xSemaphoreGive(g_espix_proc_lock);
 
     xSemaphoreTake(p->lock, portMAX_DELAY);

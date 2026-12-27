@@ -74,9 +74,12 @@ espix_sigmask_t espix_um_sig_claim(espix_proc_slot_t *slot)
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     espix_sigmask_t got = t->sig_pending & want;
     if (got == 0) {
-        got = espix_sigbit(lowest(slot->sig_pending & want));
-        slot->sig_pending &= ~got;
-        t->sig_pending |= got;
+        espix_sigfrom_t from;
+        const int sig = espix_sig_take_locked(slot, NULL, want, &from);
+        if (sig != 0) {
+            (void)espix_sig_post_locked(slot, t, sig, &from);
+        }
+        got = espix_sigbit(sig);
     }
     xSemaphoreGive(g_espix_proc_lock);
     return got;
@@ -97,20 +100,14 @@ bool espix_um_sig_blocks(const espix_proc_slot_t *slot, int sig)
 }
 
 /* The thread's own first, then the process's. */
-static int take(espix_um_thread_t *t)
+static int take(espix_um_thread_t *t, espix_sigfrom_t *from)
 {
     espix_proc_slot_t *const slot = t->slot;
     if (((t->sig_pending | slot->sig_pending) & ~t->sig_blocked) == 0) {
         return 0;
     }
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    int sig = lowest(t->sig_pending & ~t->sig_blocked);
-    if (sig != 0) {
-        t->sig_pending &= ~espix_sigbit(sig);
-    } else {
-        sig = lowest(slot->sig_pending & ~t->sig_blocked);
-        slot->sig_pending &= ~espix_sigbit(sig);
-    }
+    const int sig = espix_sig_take_locked(slot, t, ~t->sig_blocked, from);
     xSemaphoreGive(g_espix_proc_lock);
     return sig;
 }
@@ -173,7 +170,7 @@ static void __attribute__((noreturn)) bad_frame(espix_um_thread_t *t, uint32_t s
 static bool restartable(uint32_t nr)
 {
     return nr != ESPIX_SYS_CLOCK_NANOSLEEP && nr != ESPIX_SYS_RT_SIGSUSPEND && nr != ESPIX_SYS_FUTEX &&
-           nr != ESPIX_SYS_PPOLL && nr != ESPIX_SYS_PSELECT6;
+           nr != ESPIX_SYS_PPOLL && nr != ESPIX_SYS_PSELECT6 && nr != ESPIX_SYS_RT_SIGTIMEDWAIT;
 }
 
 void espix_um_sig_deliver(espix_um_thread_t *t, RvExcFrame *u)
@@ -190,7 +187,8 @@ void espix_um_sig_deliver(espix_um_thread_t *t, RvExcFrame *u)
             (void)espix_sigcheck_mask();    /* parks until the stop is lifted */
             continue;
         }
-        const int sig = take(t);
+        espix_sigfrom_t from;
+        const int sig = take(t, &from);
         if (sig == 0) {
             break;
         }
@@ -209,7 +207,7 @@ void espix_um_sig_deliver(espix_um_thread_t *t, RvExcFrame *u)
             u->mepc -= 4;
             u->a0 = t->sys_a0;
         }
-        const struct espix_siginfo info = espix_siginfo_of(sig, false, 0);
+        const struct espix_siginfo info = espix_siginfo_from(sig, &from);
         if (!push(t, u, sig, &act, &info)) {
             bad_frame(t, u->sp);
         }
@@ -241,7 +239,7 @@ bool espix_um_sig_fault(espix_um_thread_t *t, RvExcFrame *u, int sig)
     if (act.handler == SIG_DFL || act.handler == SIG_IGN) {
         return false;
     }
-    const struct espix_siginfo info = espix_siginfo_of(sig, true, u->mtval);
+    const struct espix_siginfo info = espix_siginfo_fault(sig, u->mtval);
     return push(t, u, sig, &act, &info);
 }
 
@@ -253,9 +251,10 @@ bool espix_um_sig_fault(espix_um_thread_t *t, RvExcFrame *u, int sig)
 void espix_um_sig_discard(espix_um_thread_t *t, int sig)
 {
     if (does_nothing(espix_sig_act(t->slot, sig).handler, sig)) {
+        espix_sigfrom_t from;
         xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-        t->slot->sig_pending &= ~espix_sigbit(sig);
-        t->sig_pending &= ~espix_sigbit(sig);
+        while (espix_sig_take_locked(t->slot, t, espix_sigbit(sig), &from) != 0) {
+        }
         xSemaphoreGive(g_espix_proc_lock);
     }
 }
@@ -283,10 +282,11 @@ int32_t espix_um_raise(espix_um_thread_t *t, int sig)
     if (sig == SIGSTOP) {
         return (espix_proc_signal(t->slot->info.pid, SIGSTOP) == ESP_OK) ? 0 : -ESRCH;
     }
+    const espix_sigfrom_t from = { LX_SI_TKILL, t->slot->info.pid, t->slot->info.uid, 0 };
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    t->sig_pending |= espix_sigbit(sig);
+    const bool sent = espix_sig_post_locked(t->slot, t, sig, &from);
     xSemaphoreGive(g_espix_proc_lock);
-    return 0;
+    return sent ? 0 : -EAGAIN;
 }
 
 int32_t espix_um_tkill(espix_um_thread_t *t, espix_pid_t tid, int sig)
@@ -315,7 +315,8 @@ int32_t espix_um_tkill(espix_um_thread_t *t, espix_pid_t tid, int sig)
     if (to != NULL && !to->gone) {
         r = 0;
         if (sig != 0 && (espix_sigbit(sig) & ESPIX_SIG_UNCATCHABLE) == 0) {
-            to->sig_pending |= espix_sigbit(sig);
+            const espix_sigfrom_t from = { LX_SI_TKILL, slot->info.pid, slot->info.uid, 0 };
+            r = espix_sig_post_locked(slot, to, sig, &from) ? 0 : -EAGAIN;
             espix_proc_wake_locked(slot);
         }
     }

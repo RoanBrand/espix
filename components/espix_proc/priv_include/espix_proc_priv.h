@@ -282,6 +282,7 @@ typedef struct {
      */
     volatile espix_sigmask_t sig_pending;
     volatile espix_sigmask_t sig_blocked;
+    struct espix_sig_note   *sig_notes;     /* what the pending ones came with, in order (abi_signal.c) */
 
     /*
      * [NSIG] of them, allocated on the first signal()/sigaction() call and
@@ -430,6 +431,9 @@ static inline espix_sigact_t espix_sig_act(const espix_proc_slot_t *slot, int si
     return (slot->sig_actions != NULL) ? slot->sig_actions[sig] : dfl;
 }
 int espix_sig_act_set(espix_proc_slot_t *slot, int sig, const espix_sigact_t *act);
+
+/* Real-time signals wait in turn, this many at most in a process; of the others, one of each. */
+#define ESPIX_SIG_QUEUE_MAX 128
 espix_sigmask_t espix_sig_terminating(const espix_proc_slot_t *slot);
 
 /* SIG_DFL does nothing for sig, or stops the process. */
@@ -764,6 +768,7 @@ int   espix_abi_chmod(const char *path, mode_t mode);
 int   espix_abi_chown(const char *path, uint32_t uid, uint32_t gid, bool follow);
 int   espix_abi_dup(int fd);
 int   espix_abi_kill(pid_t pid, int sig);
+int   espix_sig_errno(esp_err_t err);       /* why a signal was not sent */
 pid_t espix_abi_getpid(void);
 pid_t espix_abi_getppid(void);
 pid_t espix_abi_getsid(pid_t pid);

@@ -77,6 +77,7 @@
     X(RT_SIGACTION,           rt_sigaction,             134)  /* (sig, const struct espix_sigaction *, old, 8) */ \
     X(RT_SIGPROCMASK,         rt_sigprocmask,           135)  /* (how, const uint64_t *set, uint64_t *old, 8): the thread's */ \
     X(RT_SIGPENDING,          rt_sigpending,            136)  /* (uint64_t *, 8): pending and blocked */ \
+    X(RT_SIGQUEUEINFO,        rt_sigqueueinfo,          138)  /* (pid, sig, const siginfo_t *): si_code, below 0, and si_value; who sends it the kernel says */ \
     X(RT_SIGRETURN,           rt_sigreturn,             139)  /* (): what a handler's return does; its frame is at sp */ \
     X(SETGID,                 setgid,                   144)  /* (gid): root's to change; anyone may name their own */ \
     X(SETUID,                 setuid,                   146)  /* (uid): root's to change, for good; anyone may name their own */ \
@@ -135,6 +136,7 @@
     X(UTIMENSAT,              utimensat,                412)  /* (dirfd or AT_FDCWD, path or 0 for dirfd's file, const struct espix_timespec[2] or 0, flags); Linux's utimensat_time64 */ \
     X(PSELECT6,               pselect6,                 413)  /* (n, uint32_t *read, *write, *except, const struct espix_timespec * or 0, const uint32_t {mask, 8} * or 0); Linux's pselect6_time64 */ \
     X(PPOLL,                  ppoll,                    414)  /* (struct pollfd *, nfds, const struct espix_timespec * or 0, const uint64_t *mask or 0, 8); Linux's ppoll_time64 */ \
+    X(RT_SIGTIMEDWAIT,        rt_sigtimedwait,          421)  /* (const uint64_t *set, siginfo_t * or 0, const struct espix_timespec * or 0, 8): the signal; Linux's rt_sigtimedwait_time64 */ \
     X(FUTEX,                  futex,                    422)  /* (uaddr, op, val, const struct espix_timespec *, uaddr2): wait, wake or requeue; Linux's futex_time64 */
 
 /* espix's own, from ESPIX_SYS_OWN: what Linux has no call for, or does in libc. */

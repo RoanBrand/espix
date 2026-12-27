@@ -12,7 +12,7 @@ int pthread_kill(pthread_t t, int sig);
 #define NSIG _NSIG
 #endif
 
-/* Linux's real-time signals; libc keeps none for itself. One that is already pending is not queued again. */
+/* Linux's real-time signals; libc keeps none for itself. */
 #ifndef SIGRTMIN
 #define SIGRTMIN 32
 #define SIGRTMAX 64

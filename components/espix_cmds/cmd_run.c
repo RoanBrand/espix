@@ -561,6 +561,7 @@ static int cmd_kill(espix_session_t *s, int argc, char **argv)
         return 1;
     }
 
+    const espix_sigfrom_t from = { .pid = espix_proc_self_pid(), .uid = s->uid };
     int status = 0;
 
     for (int i = first; i < argc; i++) {
@@ -587,9 +588,10 @@ static int cmd_kill(espix_session_t *s, int argc, char **argv)
 
         /* A negative pid is a process group, as on Unix. */
         if (v < 0) {
-            const esp_err_t gerr = espix_proc_signal_group((espix_pid_t)-v, sig);
+            const esp_err_t gerr = espix_proc_signal_group_as((espix_pid_t)-v, sig, &from);
             if (gerr != ESP_OK) {
-                espix_eprintf(s, "kill: %ld: no such process group\n", v);
+                espix_eprintf(s, "kill: %ld: %s\n", v, (gerr == ESP_ERR_NOT_ALLOWED) ? "Operation not permitted"
+                                                                                  : "no such process group");
                 status = 1;
             }
             continue;
@@ -598,18 +600,22 @@ static int cmd_kill(espix_session_t *s, int argc, char **argv)
         const espix_pid_t pid = (espix_pid_t)v;
 
         /*
-         * SIGTERM goes through espix_proc_kill(), which asks and then insists:
-         * `kill <pid>` is expected to end the process, and on a device whose
-         * only console may be the one you are typing into, an app that ignores
-         * SIGTERM staying alive is a worse default than the escalation.
-         * Any other signal is delivered and nothing more, which is what asking
-         * for a specific signal means.
+         * SIGTERM to a program that leaves it at its default goes through
+         * espix_proc_kill(), which asks and then insists: a loop that never calls
+         * the kernel has no other way to end. One that catches or ignores it is
+         * left to that, as on Linux.
          */
-        const esp_err_t err = (sig == SIGTERM) ? espix_proc_kill(pid)
-                                               : espix_proc_signal(pid, sig);
+        const bool ends = sig == SIGTERM && espix_proc_signal_ends(pid, sig);
+        esp_err_t  err  = espix_proc_signal_as(pid, ends ? 0 : sig, &from);
+        if (err == ESP_OK && ends) {
+            err = espix_proc_kill(pid);
+        }
 
         if (err == ESP_ERR_NOT_FOUND) {
             espix_eprintf(s, "kill: %d: no such process\n", (int)pid);
+            status = 1;
+        } else if (err == ESP_ERR_NOT_ALLOWED) {
+            espix_eprintf(s, "kill: %d: Operation not permitted\n", (int)pid);
             status = 1;
         } else if (err == ESP_ERR_INVALID_STATE) {
             espix_eprintf(s, "kill: %d: already finished\n", (int)pid);

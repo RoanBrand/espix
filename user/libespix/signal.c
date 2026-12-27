@@ -1,4 +1,5 @@
 /* Signals: actions, masks, the timer, and a handler's way back (docs/USER-MODE.md). */
+#include <errno.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -74,6 +75,40 @@ int sigpending(sigset_t *set)
 int sigsuspend(const sigset_t *mask)
 {
     return (int)espix_ret(espix_sys2(ESPIX_SYS_RT_SIGSUSPEND, mask, sizeof(sigset_t)));
+}
+
+int sigtimedwait(const sigset_t *set, siginfo_t *info, const struct timespec *timeout)
+{
+    struct espix_timespec ts;
+    if (timeout != NULL) {
+        ts = (struct espix_timespec){ .sec = timeout->tv_sec, .nsec = (int32_t)timeout->tv_nsec };
+    }
+    return (int)espix_ret(espix_sys4(ESPIX_SYS_RT_SIGTIMEDWAIT, set, info, timeout ? &ts : NULL, sizeof(*set)));
+}
+
+int sigwaitinfo(const sigset_t *set, siginfo_t *info)
+{
+    return sigtimedwait(set, info, NULL);
+}
+
+/* Goes on after another signal's handler, as glibc's does. */
+int sigwait(const sigset_t *set, int *sig)
+{
+    long r;
+    do {
+        r = espix_sys4(ESPIX_SYS_RT_SIGTIMEDWAIT, set, NULL, NULL, sizeof(*set));
+    } while (r == -EINTR);
+    if (r < 0) {
+        return (int)-r;
+    }
+    *sig = (int)r;
+    return 0;
+}
+
+int sigqueue(pid_t pid, int sig, const union sigval value)
+{
+    const siginfo_t info = { .si_signo = sig, .si_code = SI_QUEUE, .si_value = value };
+    return (int)espix_ret(espix_sys3(ESPIX_SYS_RT_SIGQUEUEINFO, pid, sig, &info));
 }
 
 int pause(void)

@@ -653,6 +653,8 @@ static size_t pid_status(char *buf, size_t cap, int32_t pid)
     espix_pid_t  tids[PROC_TASKS_MAX];
     TaskHandle_t tasks[PROC_TASKS_MAX];
     const size_t threads = proc_tasks(pid, info.task, tids, tasks, PROC_TASKS_MAX);
+    uint64_t sigs[4];
+    (void)espix_proc_sigsets(pid, sigs);
 
     return (size_t)snprintf(
         buf, cap,
@@ -665,11 +667,15 @@ static size_t pid_status(char *buf, size_t cap, int32_t pid)
         "Sid:\t%d\n"
         "Uid:\t%u\n"
         "Gid:\t%u\n"
-        "Threads:\t%u\n",
+        "Threads:\t%u\n"
+        "ShdPnd:\t%016llx\n"
+        "SigBlk:\t%016llx\n"
+        "SigIgn:\t%016llx\n"
+        "SigCgt:\t%016llx\n",
         info.name, kind_str(info.kind), espix_proc_state_str(info.state),
         (int)info.pid, (info.ppid > 0) ? (int)info.ppid : 0, (int)info.pgid,
         (int)info.sid, (unsigned)info.uid, (unsigned)info.gid,
-        (unsigned)threads);
+        (unsigned)threads, sigs[0], sigs[1], sigs[2], sigs[3]);
 }
 
 /* A thread's own: its task's name and state, and the process it belongs to. */

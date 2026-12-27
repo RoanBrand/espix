@@ -20,6 +20,7 @@
 #include "espix_proc_priv.h"
 #include "espix_tty.h"
 #include "espix_posix.h"
+#include "linux_abi.h"
 #include "espix_umode.h"
 #include "espix_fs.h"
 #include "espix_shell.h"   /* session->task_gone, told when a kill orphans a lock */
@@ -54,14 +55,21 @@ static espix_pid_t s_last_pid = 1;     /* init's; see spawn_fn */
  * A reaped entry stays listed: this is a history as well as the zombie store,
  * and 'reaped' only decides whether a wait will return it again. The oldest
  * entry is written over, except one a living app or kernel process (init,
- * which waits for its units) has yet to wait for, which goes last.
+ * which waits for its units) has yet to wait for. When all of them are that,
+ * the oldest goes on the list beside it until it has been.
  */
 static espix_proc_record_t s_done[ESPIX_PROC_DONE_MAX];
+
+typedef struct done_more {
+    struct done_more   *next;
+    espix_proc_record_t r;
+} done_more_t;
+static done_more_t *s_done_more;
 static uint32_t            s_done_seq;    /* total finishes */
 
 static bool ignores_children(const espix_proc_slot_t *p);
 
-/* A status a living app or kernel process (init, for its units) has yet to wait for: written over only when every entry is one. Under the lock. */
+/* A status a living app or kernel process (init, for its units) has yet to wait for. Under the lock. */
 static bool done_kept(const espix_proc_record_t *r)
 {
     if (r->pid <= 0 || r->reaped) {
@@ -75,6 +83,37 @@ static bool done_kept(const espix_proc_record_t *r)
         }
     }
     return false;
+}
+
+/* Every status there is, from 0; NULL past the last. Under the lock. */
+static espix_proc_record_t *done_at(unsigned i)
+{
+    if (i < ESPIX_PROC_DONE_MAX) {
+        return &s_done[i];
+    }
+    done_more_t *m = s_done_more;
+    for (i -= ESPIX_PROC_DONE_MAX; m != NULL && i > 0; i--) {
+        m = m->next;
+    }
+    return (m != NULL) ? &m->r : NULL;
+}
+
+/* r, unless NULL, onto the list, off which go those that nobody waits for any more. Without memory it is lost. */
+static void done_keep(const espix_proc_record_t *r)
+{
+    done_more_t **at = &s_done_more;
+    while (*at != NULL) {
+        done_more_t *const m = *at;
+        if (done_kept(&m->r)) {
+            at = &m->next;
+        } else {
+            *at = m->next;
+            free(m);
+        }
+    }
+    if (r != NULL && (*at = heap_caps_malloc(sizeof(**at), MALLOC_CAP_SPIRAM)) != NULL) {
+        **at = (done_more_t){ .r = *r };
+    }
 }
 
 /* Write one completion into the log, over the oldest entry nobody will reap. Called with the table lock held. */
@@ -98,6 +137,7 @@ static void done_record(const espix_proc_slot_t *slot, espix_proc_state_t state,
         }
     }
     espix_proc_record_t *const r = &s_done[found ? victim : oldest];
+    done_keep(found ? NULL : r);
 
     /* Nobody waits for the child of a parent that ignores SIGCHLD. */
     bool unwaited = false;
@@ -125,12 +165,10 @@ static void done_record(const espix_proc_slot_t *slot, espix_proc_state_t state,
  * held. */
 static espix_proc_record_t *done_find(espix_pid_t pid)
 {
-    for (unsigned i = 0; i < ESPIX_PROC_DONE_MAX; i++) {
-        if (s_done[i].pid > 0 && s_done[i].pid == pid) {
-            return &s_done[i];
-        }
+    espix_proc_record_t *r = NULL;
+    for (unsigned i = 0; (r = done_at(i)) != NULL && !(r->pid > 0 && r->pid == pid); i++) {
     }
-    return NULL;
+    return r;
 }
 
 const char *espix_proc_state_str(espix_proc_state_t state)
@@ -556,7 +594,10 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
         slot->sig_cont = NULL;
     }
     slot->sig_stop_req = false;
-    slot->sig_pending  = 0;
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    espix_sig_forget_locked(slot, NULL);
+    slot->sig_pending = 0;
+    xSemaphoreGive(g_espix_proc_lock);
     slot->sig_blocked  = 0;
 
     /*
@@ -594,7 +635,7 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
 }
 
 /* SIGCHLD to slot's parent, and its wake: a shell's foreground wait sees an exit or a stop. Under the lock. */
-static void parent_wake_locked(espix_proc_slot_t *slot)
+static void parent_wake_locked(espix_proc_slot_t *slot, int code, int status)
 {
     if (slot->info.ppid == ESPIX_PID_NONE) {
         return;
@@ -603,7 +644,8 @@ static void parent_wake_locked(espix_proc_slot_t *slot)
         espix_proc_slot_t *const p = &g_espix_proc_table.slots[i];
         if (p != slot && p->info.state != ESPIX_PROC_FREE &&
             p->info.pid == slot->info.ppid) {
-            p->sig_pending |= espix_sigbit(SIGCHLD);
+            const espix_sigfrom_t from = { code, slot->info.pid, slot->info.uid, status };
+            (void)espix_sig_post_locked(p, NULL, SIGCHLD, &from);
             espix_proc_wake_locked(p);
             return;
         }
@@ -630,7 +672,8 @@ void espix_proc_finish(espix_proc_slot_t *slot, espix_proc_state_t state,
      * and the reader clears it under its own delivery point, so no lock beyond
      * the one already held is needed.
      */
-    parent_wake_locked(slot);
+    parent_wake_locked(slot, (slot->term_sig != 0) ? LX_CLD_KILLED : LX_CLD_EXITED,
+                       (slot->term_sig != 0) ? slot->term_sig : (exit_code & 0xff));
 
     /* Its children are init's now, as on Linux, and init reaps them; the statuses it left untaken go. */
     for (int i = 0; i < ESPIX_PROC_MAX; i++) {
@@ -639,10 +682,9 @@ void espix_proc_finish(espix_proc_slot_t *slot, espix_proc_state_t state,
             c->info.ppid = 1;
         }
     }
-    for (unsigned i = 0; i < ESPIX_PROC_DONE_MAX; i++) {
-        if (s_done[i].pid > 0 && s_done[i].ppid == slot->info.pid) {
-            s_done[i].reaped = true;
-        }
+    espix_proc_record_t *r;
+    for (unsigned i = 0; (r = done_at(i)) != NULL; i++) {
+        r->reaped = r->reaped || r->ppid == slot->info.pid;
     }
 
     /*
@@ -839,12 +881,7 @@ static bool pid_used(espix_pid_t pid)
             return true;
         }
     }
-    for (int i = 0; i < ESPIX_PROC_DONE_MAX; i++) {
-        if (s_done[i].pid == pid) {
-            return true;
-        }
-    }
-    return espix_pthread_lives_locked(pid);
+    return done_find(pid) != NULL || espix_pthread_lives_locked(pid);
 }
 
 espix_pid_t espix_proc_next_pid(void)
@@ -1014,9 +1051,8 @@ int espix_proc_waitpid(pid_t want, int *status, int options)
                 st  = (SIGSTOP << 8) | 0x7f;
             }
         }
-        espix_proc_record_t *pick = NULL;
-        for (unsigned i = 0; i < ESPIX_PROC_DONE_MAX && got == 0; i++) {
-            espix_proc_record_t *const r = &s_done[i];
+        espix_proc_record_t *pick = NULL, *r;
+        for (unsigned i = 0; got == 0 && (r = done_at(i)) != NULL; i++) {
             if (r->pid > 0 && !r->reaped && wait_match(self, r->ppid, r->pid, r->pgid, want) &&
                 (pick == NULL || r->ended_us < pick->ended_us)) {
                 pick = r;
@@ -1318,7 +1354,7 @@ static void set_state(espix_proc_slot_t *slot, espix_proc_state_t st)
         slot->info.state = st;
         slot->stop_reported = slot->stop_reported && st == ESPIX_PROC_STOPPED;
         if (st == ESPIX_PROC_STOPPED) {
-            parent_wake_locked(slot);
+            parent_wake_locked(slot, LX_CLD_STOPPED, SIGSTOP);
         }
     }
     xSemaphoreGive(g_espix_proc_lock);
@@ -1366,7 +1402,7 @@ static bool ends_in_user_mode(const espix_proc_slot_t *slot)
  * the signal itself (unless SA_NODEFER) blocked until it returns, SIG_DFL back
  * first under SA_RESETHAND, and a siginfo_t under SA_SIGINFO.
  */
-static void run_handler_at(espix_proc_slot_t *slot, int sig, const espix_sigact_t *act, void *addr)
+static void run_handler(espix_proc_slot_t *slot, int sig, const espix_sigact_t *act, struct espix_siginfo info)
 {
     if (act->flags & SA_RESETHAND) {
         slot->sig_actions[sig].handler = SIG_DFL;
@@ -1375,17 +1411,11 @@ static void run_handler_at(espix_proc_slot_t *slot, int sig, const espix_sigact_
     slot->sig_blocked = (saved | act->mask | ((act->flags & SA_NODEFER) ? 0 : espix_sigbit(sig))) &
                         ~ESPIX_SIG_UNCATCHABLE;
     if (act->flags & SA_SIGINFO) {
-        struct espix_siginfo info = espix_siginfo_of(sig, addr != NULL, (uint32_t)(uintptr_t)addr);
         ((void (*)(int, struct espix_siginfo *, void *))(void *)act->handler)(sig, &info, NULL);
     } else {
         act->handler(sig);      /* app code; no lock held, by design */
     }
     slot->sig_blocked = saved;
-}
-
-static void run_handler(espix_proc_slot_t *slot, int sig, const espix_sigact_t *act)
-{
-    run_handler_at(slot, sig, act, NULL);
 }
 
 bool espix_proc_fault_handler(espix_proc_slot_t *slot, int sig, uintptr_t addr)
@@ -1397,8 +1427,19 @@ bool espix_proc_fault_handler(espix_proc_slot_t *slot, int sig, uintptr_t addr)
     if (act.handler == SIG_DFL || act.handler == SIG_IGN) {
         return false;
     }
-    run_handler_at(slot, sig, &act, (void *)addr);
+    run_handler(slot, sig, &act, espix_siginfo_fault(sig, addr));
     return true;
+}
+
+/* What slot's process blocks: a U-mode one's main thread, for it. Under the lock. */
+static espix_sigmask_t sig_blocked_by(const espix_proc_slot_t *slot)
+{
+#if CONFIG_ESPIX_UMODE
+    if (ends_in_user_mode(slot)) {
+        return ((const espix_um_thread_t *)slot->app->um)->sig_blocked;
+    }
+#endif
+    return slot->sig_blocked;
 }
 
 /* sig is at SIG_DFL in slot's process. */
@@ -1454,16 +1495,19 @@ static espix_sigmask_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
         return 0;
     }
 
-    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-    const espix_sigmask_t deliver = slot->sig_pending & mine;
-    slot->sig_pending &= ~deliver;
-    xSemaphoreGive(g_espix_proc_lock);
+    espix_sigmask_t deliver = slot->sig_pending & mine, caught = 0;
 
-    espix_sigmask_t caught = 0;
-
-    for (int sig = 1; sig < NSIG; sig++) {
-        if ((deliver & espix_sigbit(sig)) == 0) {
-            continue;
+    /* One of each; then the rest of the real-time ones that wait, as many as there can be. */
+    for (int n = 0; deliver != 0 && n < NSIG + ESPIX_SIG_QUEUE_MAX; n++) {
+        espix_sigfrom_t from;
+        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+        const int sig = espix_sig_take_locked(slot, NULL, deliver, &from);
+        xSemaphoreGive(g_espix_proc_lock);
+        if (sig == 0) {
+            break;
+        }
+        if (sig < 32) {
+            deliver &= ~espix_sigbit(sig);
         }
 
         /*
@@ -1477,7 +1521,7 @@ static espix_sigmask_t sig_dispatch(espix_proc_slot_t *slot, bool may_terminate)
             continue;
         }
         if (act.handler != SIG_DFL) {
-            run_handler(slot, sig, &act);
+            run_handler(slot, sig, &act, espix_siginfo_from(sig, &from));
             caught |= espix_sigbit(sig);
             continue;
         }
@@ -1952,7 +1996,7 @@ again:
     return ESP_OK;
 }
 
-esp_err_t espix_proc_signal(espix_pid_t pid, int sig)
+static esp_err_t signal_send(espix_pid_t pid, int sig, const espix_sigfrom_t *from)
 {
     if (espix_sigbit(sig) == 0) {
         return ESP_ERR_INVALID_ARG;
@@ -1995,7 +2039,10 @@ esp_err_t espix_proc_signal(espix_pid_t pid, int sig)
         }
         slot->sig_stop_req = true;
     } else {
-        slot->sig_pending |= espix_sigbit(sig);
+        if (!espix_sig_post_locked(slot, NULL, sig, from)) {
+            xSemaphoreGive(g_espix_proc_lock);
+            return ESP_ERR_INVALID_SIZE;
+        }
 
         /*
          * Any other signal lifts a stop, as bash's `kill` follows one to a
@@ -2028,6 +2075,58 @@ esp_err_t espix_proc_signal(espix_pid_t pid, int sig)
     }
 
     return ESP_OK;
+}
+
+esp_err_t espix_proc_signal(espix_pid_t pid, int sig)
+{
+    static const espix_sigfrom_t kernel = { .code = LX_SI_KERNEL };
+    return signal_send(pid, sig, &kernel);
+}
+
+esp_err_t espix_proc_signal_as(espix_pid_t pid, int sig, const espix_sigfrom_t *from)
+{
+    if (sig != 0 && espix_sigbit(sig) == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const espix_proc_slot_t *const self = espix_proc_self();
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    const espix_proc_slot_t *const slot = espix_proc_find(pid);
+    const esp_err_t err = (slot == NULL) ? ESP_ERR_NOT_FOUND
+                        : state_is_finished(slot->info.state) ? ESP_ERR_INVALID_STATE
+                        : (from->uid == 0 || from->uid == slot->info.uid ||
+                           slot->info.kind == ESPIX_PROC_SESSION ||     /* which takes none, and says so */
+                           (sig == SIGCONT && self != NULL && self->info.sid == slot->info.sid)) ? ESP_OK
+                        : ESP_ERR_NOT_ALLOWED;
+    xSemaphoreGive(g_espix_proc_lock);
+    return (err != ESP_OK || sig == 0) ? err : signal_send(pid, sig, from);
+}
+
+bool espix_proc_signal_ends(espix_pid_t pid, int sig)
+{
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    const espix_proc_slot_t *const slot = espix_proc_find(pid);
+    const bool ends = slot != NULL && (slot->info.kind != ESPIX_PROC_APP ||
+                                       (espix_sig_terminating(slot) & ~sig_blocked_by(slot) & espix_sigbit(sig)) != 0);
+    xSemaphoreGive(g_espix_proc_lock);
+    return ends;
+}
+
+bool espix_proc_sigsets(espix_pid_t pid, uint64_t sets[4])
+{
+    memset(sets, 0, 4 * sizeof(sets[0]));
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    const espix_proc_slot_t *const slot = espix_proc_find(pid);
+    if (slot != NULL && !slot->released) {
+        sets[0] = slot->sig_pending;
+        sets[1] = sig_blocked_by(slot);
+        for (int sig = 1; sig < NSIG; sig++) {
+            const void *const h = (void *)espix_sig_act(slot, sig).handler;
+            sets[2] |= (h == (void *)SIG_IGN) ? espix_sigbit(sig) : 0;
+            sets[3] |= (h != (void *)SIG_IGN && h != (void *)SIG_DFL) ? espix_sigbit(sig) : 0;
+        }
+    }
+    xSemaphoreGive(g_espix_proc_lock);
+    return slot != NULL;
 }
 
 int espix_proc_select_begin(uint64_t *got)
@@ -2074,6 +2173,12 @@ void espix_proc_select_end(void)
 
 esp_err_t espix_proc_signal_group(espix_pid_t pgid, int sig)
 {
+    static const espix_sigfrom_t kernel = { .code = LX_SI_KERNEL };
+    return espix_proc_signal_group_as(pgid, sig, &kernel);
+}
+
+esp_err_t espix_proc_signal_group_as(espix_pid_t pgid, int sig, const espix_sigfrom_t *from)
+{
     if (pgid <= 0 || (sig != 0 && espix_sigbit(sig) == 0)) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -2094,9 +2199,6 @@ esp_err_t espix_proc_signal_group(espix_pid_t pgid, int sig)
     if (n == 0) {
         return ESP_ERR_NOT_FOUND;
     }
-    if (sig == 0) {
-        return ESP_OK;              /* kill(-pgid, 0): the group exists */
-    }
     /* The caller last: a signal that ends it may not return. */
     const espix_pid_t self = espix_proc_self_pid();
     bool              mine = false;
@@ -2104,11 +2206,13 @@ esp_err_t espix_proc_signal_group(espix_pid_t pgid, int sig)
     for (size_t i = 0; i < n; i++) {
         if (pids[i] == self) {
             mine = true;
-        } else if (espix_proc_signal(pids[i], sig) == ESP_OK) {
-            err = ESP_OK;
+        } else if (err != ESP_OK) {
+            err = espix_proc_signal_as(pids[i], sig, from);
+        } else {
+            (void)espix_proc_signal_as(pids[i], sig, from);
         }
     }
-    if (mine && espix_proc_signal(self, sig) == ESP_OK) {
+    if (mine && espix_proc_signal_as(self, sig, from) == ESP_OK) {
         err = ESP_OK;
     }
     return err;

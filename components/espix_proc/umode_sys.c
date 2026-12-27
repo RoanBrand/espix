@@ -2235,6 +2235,33 @@ static int32_t um_sys_rt_sigpending(um_call_t *c)
     return (c->a[1] != SIGSET_LEN) ? -EINVAL : set_out(c, c->a[0], espix_sig_pending(c->t));
 }
 
+static int32_t um_sys_rt_sigtimedwait(um_call_t *c)
+{
+    espix_sigmask_t set;
+    struct espix_siginfo info;
+    int ms;
+    int32_t r = (c->a[3] != SIGSET_LEN) ? -EINVAL : set_in(c, c->a[0], &set);
+    if (r != 0 || (r = um_timeout_in(c, c->a[2], &ms)) != 0) {
+        return r;
+    }
+    const int32_t sig = espix_sig_timedwait(c->t, set, ms, &info);
+    r = (sig > 0 && c->a[1] != 0) ? espix_um_copyout(c->p->as, c->a[1], &info, sizeof(info)) : 0;
+    return (r != 0) ? r : sig;
+}
+
+static int32_t um_sys_rt_sigqueueinfo(um_call_t *c)
+{
+    struct espix_siginfo info;
+    const espix_proc_info_t *const self = &c->t->slot->info;
+    const int32_t r = espix_um_copyin(c->p->as, &info, c->a[2], sizeof(info));
+    if (r != 0 || (info.code >= 0 && (int32_t)c->a[0] != self->pid)) {
+        return (r != 0) ? r : -EPERM;
+    }
+    const espix_sigfrom_t from = { info.code, self->pid, self->uid, info.status };
+    const esp_err_t err = espix_proc_signal_as((espix_pid_t)c->a[0], (int)c->a[1], &from);
+    return (err == ESP_OK) ? 0 : -espix_sig_errno(err);
+}
+
 static int32_t um_sys_rt_sigsuspend(um_call_t *c)
 {
     espix_sigmask_t mask;
@@ -2255,25 +2282,27 @@ static int32_t um_sys_sigaltstack(um_call_t *c)
 #endif
 
 /* To a thread of the calling process, or a whole process by its pid. Without an MMU, only the calling thread. */
-static int32_t thread_kill(um_call_t *c, uint32_t tid, int sig)
+static int32_t thread_kill(um_call_t *c, int32_t tid, int sig)
 {
+    const espix_proc_info_t *const self = &c->t->slot->info;
+    const espix_sigfrom_t from = { LX_SI_TKILL, self->pid, self->uid, 0 };
+    if (tid <= 0) {
+        return -EINVAL;
+    }
 #if CONFIG_ESPIX_UMODE
     if (!um_nommu(c)) {
         const int32_t r = espix_um_tkill(c->t, (espix_pid_t)tid, sig);
-        return (r != -ESRCH) ? r : um_kret(espix_abi_kill((pid_t)tid, sig));
+        if (r != -ESRCH) {
+            return r;
+        }
     }
 #endif
-    if (tid != (uint32_t)c->t->tid) {
-        return um_kret(espix_abi_kill((pid_t)tid, sig));
-    }
-    if (sig == 0) {
-        return 0;
-    }
-    return um_kret(espix_abi_kill(c->t->slot->info.pid, sig));
+    const esp_err_t err = espix_proc_signal_as((tid == c->t->tid) ? self->pid : (espix_pid_t)tid, sig, &from);
+    return (err == ESP_OK) ? 0 : -espix_sig_errno(err);
 }
 
-static int32_t um_sys_tkill(um_call_t *c)  { return thread_kill(c, c->a[0], (int)c->a[1]); }
-static int32_t um_sys_tgkill(um_call_t *c) { return thread_kill(c, c->a[1], (int)c->a[2]); }
+static int32_t um_sys_tkill(um_call_t *c)  { return thread_kill(c, (int32_t)c->a[0], (int)c->a[1]); }
+static int32_t um_sys_tgkill(um_call_t *c) { return thread_kill(c, (int32_t)c->a[1], (int)c->a[2]); }
 
 /* espix_um_kentry() takes it before the table: it returns into the frame, not with a result. */
 static int32_t um_sys_rt_sigreturn(um_call_t *c)

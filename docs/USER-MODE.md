@@ -282,6 +282,9 @@ an interrupt.
   `SA_SIGINFO`, `SA_RESTART`, `SA_RESETHAND`, `SA_NODEFER` and `SA_ONSTACK`
   (`sigaltstack()`) work, for signals 1 to 64; reads and writes restart, sleeps
   and futex waits return `EINTR`.
+- **Who sent it** is kept from the sending on, with `sigqueue()`'s value or a child's
+  status: a note for each pending signal, one a kind below 32 and a queue above
+  (`espix_sig_post_locked()`).
 - **Actions are the process's, masks each thread's.** A process's signal goes to
   one thread that does not block it: the first back to U, or the first blocking
   call to claim it. `raise()` and a fault go to the calling thread, and

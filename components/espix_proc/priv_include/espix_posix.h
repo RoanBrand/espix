@@ -207,8 +207,20 @@ int32_t  espix_sig_action(espix_um_thread_t *t, int sig, const espix_sigact_t *a
 int32_t  espix_sig_procmask(espix_um_thread_t *t, int how, const espix_sigmask_t *set, espix_sigmask_t *old);
 espix_sigmask_t espix_sig_pending(espix_um_thread_t *t);
 int32_t  espix_sig_suspend(espix_um_thread_t *t, espix_sigmask_t mask);
-/* What Linux passes a SA_SIGINFO handler: a fault's address, or who sent it. */
-struct espix_siginfo espix_siginfo_of(int sig, bool fault, uint32_t addr);
+/* A signal of set taken for one, -EAGAIN after ms (< 0: never), or -EINTR when another came. */
+int32_t  espix_sig_timedwait(espix_um_thread_t *t, espix_sigmask_t set, int ms, struct espix_siginfo *info);
+/*
+ * The lowest pending signal of want, t's own before the process's, no longer pending, and who sent it; 0 with none.
+ * t may be NULL. Under the lock.
+ */
+int espix_sig_take_locked(espix_proc_slot_t *slot, espix_um_thread_t *t, espix_sigmask_t want, espix_sigfrom_t *from);
+/* sig made pending for thread `to`, or with NULL the process, from whom; false when a queue it needs is full. */
+bool espix_sig_post_locked(espix_proc_slot_t *slot, espix_um_thread_t *to, int sig, const espix_sigfrom_t *from);
+/* What waits for thread t is let go of, as it ends; with NULL, all there is for the process. */
+void espix_sig_forget_locked(espix_proc_slot_t *slot, const espix_um_thread_t *t);
+/* What Linux passes a SA_SIGINFO handler: who sent it, or a fault's address. */
+struct espix_siginfo espix_siginfo_from(int sig, const espix_sigfrom_t *from);
+struct espix_siginfo espix_siginfo_fault(int sig, uint32_t addr);
 
 /* Descriptor fd's read (or with out, write) of len bytes, for stdio routed through the table; bytes or -errno. */
 int32_t espix_posix_rw(espix_um_thread_t *t, int fd, void *buf, size_t len, bool out);

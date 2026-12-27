@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
@@ -107,24 +108,100 @@ int32_t espix_sig_action(espix_um_thread_t *t, int sig, const espix_sigact_t *ac
 }
 
 /* A fault's code is 1 for every signal one raises: SEGV_MAPERR, BUS_ADRALN, ILL_ILLOPC, FPE_INTDIV, TRAP_BRKPT. */
-struct espix_siginfo espix_siginfo_of(int sig, bool fault, uint32_t addr)
+struct espix_siginfo espix_siginfo_fault(int sig, uint32_t addr)
 {
-    struct espix_siginfo in = { .signo = sig, .code = fault ? 1 : LX_SI_USER };
-    if (fault) {
-        in.addr = addr;
+    return (struct espix_siginfo){ .signo = sig, .code = 1, .addr = addr };
+}
+
+struct espix_siginfo espix_siginfo_from(int sig, const espix_sigfrom_t *from)
+{
+    return (struct espix_siginfo){ .signo = sig, .code = from->code, .pid = from->pid, .uid = from->uid,
+                                   .status = from->value };
+}
+
+/* ------------------------------------------------------- on their way to a process */
+
+struct espix_sig_note {
+    struct espix_sig_note *next;
+    espix_um_thread_t     *to;      /* the one thread it is for, or NULL */
+    int                    sig;
+    espix_sigfrom_t        from;
+};
+
+#define SIG_RTMIN 32
+
+bool espix_sig_post_locked(espix_proc_slot_t *slot, espix_um_thread_t *to, int sig, const espix_sigfrom_t *from)
+{
+    volatile espix_sigmask_t *const set = (to != NULL) ? &to->sig_pending : &slot->sig_pending;
+    /* Another of these is the same one; and only an app takes them, while it lives. */
+    if (!(sig < SIG_RTMIN && (*set & espix_sigbit(sig))) && slot->app != NULL && !slot->released) {
+        struct espix_sig_note **at = &slot->sig_notes;
+        int n = 0;
+        for (; *at != NULL; at = &(*at)->next) {
+            n++;
+        }
+        struct espix_sig_note *const note = (n < ESPIX_SIG_QUEUE_MAX) ? heap_caps_malloc(sizeof(*note), MALLOC_CAP_SPIRAM) : NULL;
+        if (note != NULL) {
+            *note = (struct espix_sig_note){ .to = to, .sig = sig, .from = *from };
+            *at = note;
+        } else if (sig >= SIG_RTMIN && from->code < 0) {
+            return false;
+        }
     }
-    return in;
+    *set |= espix_sigbit(sig);
+    return true;
+}
+
+int espix_sig_take_locked(espix_proc_slot_t *slot, espix_um_thread_t *t, espix_sigmask_t want, espix_sigfrom_t *from)
+{
+    espix_um_thread_t *const to = (t != NULL && (t->sig_pending & want)) ? t : NULL;
+    volatile espix_sigmask_t *const set = (to != NULL) ? &to->sig_pending : &slot->sig_pending;
+    const int sig = __builtin_ffsll((long long)(*set & want));
+    *from = (espix_sigfrom_t){ .code = LX_SI_KERNEL };
+    bool found = false, more = false;
+    for (struct espix_sig_note **at = &slot->sig_notes; *at != NULL && !more;) {
+        struct espix_sig_note *const note = *at;
+        const bool is = note->sig == sig && note->to == to;
+        if (!is || found) {
+            more = is;
+            at = &note->next;
+            continue;
+        }
+        *from = note->from;
+        *at   = note->next;
+        found = true;
+        free(note);
+    }
+    if (!more) {
+        *set &= ~espix_sigbit(sig);
+    }
+    return sig;
+}
+
+void espix_sig_forget_locked(espix_proc_slot_t *slot, const espix_um_thread_t *t)
+{
+    for (struct espix_sig_note **at = &slot->sig_notes; *at != NULL;) {
+        struct espix_sig_note *const note = *at;
+        if (t == NULL || note->to == t) {
+            *at = note->next;
+            free(note);
+        } else {
+            at = &note->next;
+        }
+    }
 }
 
 /* -------------------------------------------------------------------- sending */
 
-static int errno_from_esp(esp_err_t err)
+int espix_sig_errno(esp_err_t err)
 {
     switch (err) {
     case ESP_ERR_INVALID_ARG:   return EINVAL;
     case ESP_ERR_NO_MEM:        return ENOMEM;
     case ESP_ERR_NOT_FOUND:
     case ESP_ERR_INVALID_STATE: return ESRCH;   /* gone, or already finished */
+    case ESP_ERR_NOT_ALLOWED:   return EPERM;
+    case ESP_ERR_INVALID_SIZE:  return EAGAIN;
     default:                    return EINVAL;
     }
 }
@@ -137,15 +214,15 @@ static espix_pid_t self_pgid(void)
 }
 
 /* kill() for pid 0 (the caller's group) and -pgid (that group). */
-static int kill_group(espix_pid_t pgid, int sig)
+static int kill_group(espix_pid_t pgid, int sig, const espix_sigfrom_t *from)
 {
     if (pgid <= 0) {
         errno = ESRCH;
         return -1;
     }
-    const esp_err_t err = espix_proc_signal_group(pgid, sig);
+    const esp_err_t err = espix_proc_signal_group_as(pgid, sig, from);
     if (err != ESP_OK) {
-        errno = errno_from_esp(err);
+        errno = espix_sig_errno(err);
         return -1;
     }
     /* POSIX: a signal the caller sent itself is delivered before kill()
@@ -158,35 +235,15 @@ static int kill_group(espix_pid_t pgid, int sig)
 
 int espix_abi_kill(pid_t pid, int sig)
 {
-    if (pid == 0) {
-        return kill_group(self_pgid(), sig);
-    }
-    if (pid < 0) {
-        return kill_group((espix_pid_t)-pid, sig);
-    }
-
-    /*
-     * kill(pid, 0) is POSIX's "does this process exist" probe and must not
-     * deliver anything. espix_proc_signal() would reject signal 0 as invalid,
-     * which is the right answer to a different question.
-     */
-    if (sig == 0) {
-        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
-        espix_proc_slot_t *slot = espix_proc_find((espix_pid_t)pid);
-        const bool alive = slot != NULL &&
-                           !espix_proc_state_is_finished(slot->info.state);
-        xSemaphoreGive(g_espix_proc_lock);
-
-        if (!alive) {
-            errno = ESRCH;
-            return -1;
-        }
-        return 0;
+    const espix_proc_slot_t *const self = espix_proc_self();
+    const espix_sigfrom_t from = { LX_SI_USER, (self != NULL) ? self->info.pid : 0, (self != NULL) ? self->info.uid : 0, 0 };
+    if (pid <= 0) {
+        return kill_group((pid == 0) ? self_pgid() : (espix_pid_t)-pid, sig, &from);
     }
 
-    const esp_err_t err = espix_proc_signal((espix_pid_t)pid, sig);
+    const esp_err_t err = espix_proc_signal_as((espix_pid_t)pid, sig, &from);
     if (err != ESP_OK) {
-        errno = errno_from_esp(err);
+        errno = espix_sig_errno(err);
         return -1;
     }
     return 0;
@@ -311,6 +368,29 @@ int espix_abi_nanosleep(const struct timespec *req, struct timespec *rem)
             return 0;
         }
         sig_wait((TickType_t)left);
+    }
+}
+
+int32_t espix_sig_timedwait(espix_um_thread_t *t, espix_sigmask_t set, int ms, struct espix_siginfo *info)
+{
+    const TickType_t deadline = xTaskGetTickCount() + ticks_from_us((uint64_t)MAX(ms, 0) * 1000 + (uint64_t)espix_tick_age_us());
+    for (;;) {
+        espix_sigfrom_t from;
+        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+        const int sig = espix_sig_take_locked(t->slot, t, set & ~ESPIX_SIG_UNCATCHABLE, &from);
+        xSemaphoreGive(g_espix_proc_lock);
+        if (sig != 0) {
+            *info = espix_siginfo_from(sig, &from);
+            return sig;
+        }
+        if (espix_sigcheck_mask() != 0) {
+            return -EINTR;
+        }
+        const int32_t left = (int32_t)(deadline - xTaskGetTickCount());
+        if (ms >= 0 && (ms == 0 || left <= 0)) {
+            return -EAGAIN;
+        }
+        sig_wait((ms < 0) ? portMAX_DELAY : (TickType_t)left);
     }
 }
 

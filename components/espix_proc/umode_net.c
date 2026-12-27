@@ -1237,7 +1237,7 @@ static int32_t select_fds(um_call_t *c, int ms)
 
 
 /* A timeout in ms from a timespec at uva, -1 for none at all. */
-static int32_t timeout_in(um_call_t *c, uint32_t uva, int *ms)
+int32_t um_timeout_in(um_call_t *c, uint32_t uva, int *ms)
 {
     *ms = -1;
     if (uva == 0) {
@@ -1291,7 +1291,7 @@ static int32_t wait_masked(um_call_t *c, uint32_t uset, uint32_t len, int ms, in
 int32_t um_sys_ppoll(um_call_t *c)
 {
     int ms;
-    const int32_t r = timeout_in(c, c->a[2], &ms);
+    const int32_t r = um_timeout_in(c, c->a[2], &ms);
     return (r != 0) ? r : wait_masked(c, c->a[3], c->a[4], ms, poll_fds);
 }
 
@@ -1299,7 +1299,7 @@ int32_t um_sys_pselect6(um_call_t *c)
 {
     int ms;
     uint32_t mask[2] = { 0 };
-    int32_t r = timeout_in(c, c->a[4], &ms);
+    int32_t r = um_timeout_in(c, c->a[4], &ms);
     if (r == 0 && c->a[5] != 0) {
         r = espix_um_copyin(c->p->as, mask, c->a[5], sizeof(mask));
     }
