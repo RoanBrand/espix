@@ -29,6 +29,7 @@ APP="$GFX_HOME/testapp"
 
 gfx_vnc_was=$(dev_run vnc)
 case $gfx_vnc_was in *stopped*) dev_run "vnc start" >/dev/null ;; esac
+export ESPIX_VNC_PASSWORD=$(dev_run "sudo vnc password")
 gfx_desk_was=$(dev_run "desktop status" 2>&1)
 dev_run "desktop stop" >/dev/null 2>&1
 

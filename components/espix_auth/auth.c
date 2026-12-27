@@ -66,7 +66,7 @@
 #define PBKDF2_ITERS    20000
 
 #define DEFAULT_USER    ESPIX_AUTH_DEFAULT_USER
-#define DEFAULT_PASS    "espix"
+#define OLD_DEFAULT_PASS "espix"
 #define DEFAULT_HOME    "/home/esp"
 
 #define ROOT_USER       ESPIX_AUTH_ROOT_USER
@@ -100,7 +100,7 @@
 #define SUDO_GROUP      "sudo"
 #define SUDO_GID        27
 
-/* Whether the seeded password is still in place; asking costs a password's hash, so it is asked once. */
+/* Whether the account has the password that firmware up to 0.5.0 gave it; asked once, as it costs a hash. */
 static enum { DEFAULT_UNKNOWN, DEFAULT_YES, DEFAULT_NO } s_default;
 
 /*
@@ -942,7 +942,7 @@ esp_err_t espix_auth_lookup(const char *user, espix_user_t *out)
 bool espix_auth_is_default(void)
 {
     if (s_default == DEFAULT_UNKNOWN) {
-        s_default = espix_auth_verify(DEFAULT_USER, DEFAULT_PASS) ? DEFAULT_YES : DEFAULT_NO;
+        s_default = espix_auth_verify(DEFAULT_USER, OLD_DEFAULT_PASS) ? DEFAULT_YES : DEFAULT_NO;
     }
     return s_default == DEFAULT_YES;
 }
@@ -1876,7 +1876,8 @@ esp_err_t espix_auth_init(void)
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "no writable rootfs: no accounts, only the serial console");
     } else if (!have) {
-        const esp_err_t err = write_record(DEFAULT_USER, DEFAULT_PASS,
+        /* Without a password: nobody logs in until the console sets one. */
+        const esp_err_t err = write_record(DEFAULT_USER, NULL,
                                            ESPIX_UID_FIRST, ESPIX_UID_FIRST,
                                            DEFAULT_HOME);
         if (err != ESP_OK) {

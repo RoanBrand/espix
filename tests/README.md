@@ -293,6 +293,7 @@ The desktop suites click what `desktop ls` says is there: `dev_desk_at start`,
 that thing as `x,y`, and `lib/vnc_keys.py` takes it as a step:
 
 ```bash
+export ESPIX_VNC_PASSWORD=$(dev_run "sudo vnc password")
 python3 tests/lib/vnc_keys.py <host> "click:$(dev_desk_at start)" "type:ls /bin" "key:0xFF52"
 python3 tests/lib/vnc_keys.py <host> "drag:400,300,4,-6,16"   # prints copies= stale= bytes=
 ```

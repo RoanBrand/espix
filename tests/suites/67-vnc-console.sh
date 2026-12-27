@@ -19,6 +19,7 @@ fi
 
 con_vnc_was=$(dev_run vnc)
 case $con_vnc_was in *stopped*) dev_run "vnc start" >/dev/null ;; esac
+export ESPIX_VNC_PASSWORD=$(dev_run "sudo vnc password")
 con_desk_was=$(dev_run "desktop status" 2>&1)
 dev_run "desktop stop" >/dev/null 2>&1
 
@@ -45,6 +46,24 @@ assert_contains "the console sends Up as ESC O A to an app in keypad mode" \
 assert_contains "an app draws on the alternate screen" "screen| altscreen: drawn" "$(block alt)"
 assert_not_contains "and quitting it gives the screen back" "altscreen: drawn" "$(block after)"
 assert_contains "with what was there before it" "esp:~\$ $APP altscreen" "$(block after)"
+
+door=$("$PY" - "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" <<'EOF' 2>&1
+import socket, sys
+sys.path.insert(0, sys.argv[2])
+from rfb import Rfb, RfbError
+s = socket.create_connection((sys.argv[1], 5900), 10)
+s.recv(12, socket.MSG_WAITALL); s.sendall(b"RFB 003.008\n")
+print("offered", *s.recv(s.recv(1)[0], socket.MSG_WAITALL)); s.close()
+try:
+    Rfb(sys.argv[1], password="wrong").connect(); print("a wrong password got in")
+except RfbError as e:
+    print(e)
+EOF
+)
+assert_contains "a viewer is offered the password and nothing else" "offered 2" "$door"
+assert_contains "and a wrong one is refused" "VNC authentication failed" "$door"
+assert_contains "only root is told the password" "only root" "$(dev_run 'vnc password' 2>&1)"
+assert_contains "its file is root's alone" "-rw-------" "$(dev_run 'ls -l /etc/vnc.key')"
 
 dev_run "rm $KB" >/dev/null 2>&1
 case $con_desk_was in *"owner is desktop"*) dev_run "desktop start" >/dev/null ;; esac

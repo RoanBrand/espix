@@ -18,6 +18,7 @@ esac
 
 desk_vnc_was=$(dev_run vnc)
 case $desk_vnc_was in *stopped*) dev_run "vnc start" >/dev/null ;; esac
+export ESPIX_VNC_PASSWORD=$(dev_run "sudo vnc password")
 dev_run "desktop stop" >/dev/null
 
 VK="$ESPIX_ROOT/tests/lib/vnc_keys.py"

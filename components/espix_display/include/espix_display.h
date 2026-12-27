@@ -691,34 +691,13 @@ const char *espix_display_vnc_peer(void);   /* "192.168.1.5:52344", or "" */
 const char *espix_display_vnc_encodings(void);
 
 /*
- * The password VNC authentication falls back to when none has been set.
- *
- * Public on purpose. It exists so that a client which insists on a password --
- * macOS Screen Sharing, which will not connect without one -- works with no
- * setup at all, not to keep anyone out. Change it with `vnc password`, or turn
- * authentication off entirely with `vnc nopassword`.
+ * The VNC password (RFB security type 2): a random one until one is set, and the
+ * only type offered. A single DES challenge over its first eight characters: it
+ * keeps strangers out, and encrypts nothing that follows.
  */
-#define ESPIX_DISPLAY_VNC_DEFAULT_PASSWORD "espix"
-
-/*
- * VNC authentication (RFB security type 2).
- *
- * The scheme is a single DES challenge and is weak by any modern measure: it
- * proves the client knows the password and protects nothing afterwards. It is
- * here for compatibility, because macOS Screen Sharing insists on a password
- * and against security type None waits for a challenge that never comes until
- * it gives up. Only the first eight characters are used, which is a property of
- * VNC rather than of this implementation.
- *
- * When a key exists the 3.3 handshake dictates authentication and the 3.7+
- * handshake offers both, None first -- so a viewer happy without a password
- * keeps working without one. That means the password is a compatibility
- * mechanism rather than a security boundary until the list is narrowed to
- * authentication alone.
- */
-void espix_display_vnc_set_password(const char *pw);   /* NULL turns it off */
+void espix_display_vnc_set_password(const char *pw);   /* NULL: none, for this boot */
+bool espix_display_vnc_password(char pw[9]);           /* false when there is none */
 bool espix_display_vnc_auth_required(void);
-bool espix_display_vnc_auth_is_default(void);
 
 #ifdef __cplusplus
 }

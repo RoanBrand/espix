@@ -54,24 +54,13 @@ static void print_reach(espix_session_t *s, uint16_t port)
     }
 }
 
-/* How authentication is configured, for status and for the start warning. */
-static const char *auth_str(void)
-{
-    if (!espix_display_vnc_auth_required()) {
-        return "off";
-    }
-    return espix_display_vnc_auth_is_default()
-               ? "VNC, built-in default (" ESPIX_DISPLAY_VNC_DEFAULT_PASSWORD ")"
-               : "VNC, custom password";
-}
-
 static int cmd_vnc(espix_session_t *s, int argc, char **argv)
 {
     const char *sub = (argc > 1) ? argv[1] : NULL;
 
     if (sub == NULL || strcmp(sub, "status") == 0) {
         if (!espix_display_vnc_running()) {
-            espix_printf(s, "vnc: stopped (authentication %s)\n", auth_str());
+            espix_printf(s, "vnc: stopped\n");
             return 0;
         }
         const uint16_t port = espix_display_vnc_port();
@@ -81,7 +70,8 @@ static int cmd_vnc(espix_session_t *s, int argc, char **argv)
             espix_printf(s, "vnc: connected: %s\n", espix_display_vnc_peer());
             espix_printf(s, "vnc: client %s\n", espix_display_vnc_encodings());
         }
-        espix_printf(s, "vnc: authentication: %s\n", auth_str());
+        espix_printf(s, "vnc: %s\n", espix_display_vnc_auth_required()
+                                      ? "'sudo vnc password' shows the password" : "no password");
         print_reach(s, port);
         return 0;
     }
@@ -110,13 +100,6 @@ static int cmd_vnc(espix_session_t *s, int argc, char **argv)
         }
 
         espix_printf(s, "vnc: listening on port %u\n", (unsigned)port);
-        if (espix_display_vnc_auth_is_default()) {
-            espix_printf(s, "vnc: using the built-in password '%s'; a client "
-                            "that asks for one gets it, and TigerVNC and "
-                            "RealVNC are offered none. Change it with "
-                            "'vnc password <pw>'\n",
-                         ESPIX_DISPLAY_VNC_DEFAULT_PASSWORD);
-        }
         print_reach(s, port);
         return 0;
     }
@@ -136,32 +119,30 @@ static int cmd_vnc(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    /*
-     * The password applies to the next connection, so it can be set or cleared
-     * while the server is running.
-     */
-    if (strcmp(sub, "password") == 0) {
-        if (argc <= 2) {
-            espix_eprintf(s, "vnc: password needs a value\n");
+    /* Both apply to the next connection, so the server may be running. */
+    const bool password = strcmp(sub, "password") == 0;
+    if (password || strcmp(sub, "nopassword") == 0) {
+        if (s->uid != 0) {
+            espix_eprintf(s, "vnc: only root may see or change the password\n");
             return 1;
         }
-        espix_display_vnc_set_password(argv[2]);
-        if (strlen(argv[2]) > 8) {
-            espix_printf(s, "vnc: note: VNC uses only the first 8 characters\n");
+        if (password && argc > 2) {
+            espix_display_vnc_set_password(argv[2]);
+            if (strlen(argv[2]) > 8) {
+                espix_printf(s, "vnc: note: VNC uses only the first 8 characters\n");
+            }
+        } else if (password) {
+            char pw[9];
+            espix_printf(s, "%s\n", espix_display_vnc_password(pw) ? pw : "vnc: no password this boot");
+        } else {
+            espix_display_vnc_set_password(NULL);
+            espix_printf(s, "vnc: no password for the rest of this boot\n");
         }
-        espix_printf(s, "vnc: authentication required from now on\n");
-        return 0;
-    }
-
-    if (strcmp(sub, "nopassword") == 0) {
-        espix_display_vnc_set_password(NULL);
-        espix_printf(s, "vnc: authentication off for this boot "
-                        "(the built-in default returns at the next one)\n");
         return 0;
     }
 
     espix_eprintf(s, "usage: vnc [start [port] | stop | status | "
-                     "password <pw> | nopassword]\n");
+                     "password [new] | nopassword]\n");
     return 1;
 }
 
@@ -560,8 +541,9 @@ static espix_cmd_t s_display_cmds[] = {
       .service = true,
       .help = "The VNC server: any VNC viewer is the monitor, keyboard and mouse.\n\n"
               "Run it as a service, with the desktop on it:\n"
-              "  sudo systemctl enable --now vnc desktop",
-      .usage = "vnc [start [port] | stop | status | password <pw> | nopassword]" },
+              "  sudo systemctl enable --now desktop\n"
+              "  sudo vnc password      # what the viewer asks for",
+      .usage = "vnc [start [port] | stop | status | password [new] | nopassword]" },
     { .name = "display", .fn = cmd_display,
       .service = true,
       .help = "The screen without VNC: the canvas a panel or local input uses.",
@@ -574,7 +556,8 @@ static espix_cmd_t s_display_cmds[] = {
               "  ls        the windows, and where they are\n"
               "  redraw    paint everything again\n\n"
               "Run it as a service:\n"
-              "  sudo systemctl enable --now vnc desktop",
+              "  sudo systemctl enable --now desktop\n"
+              "  sudo vnc password      # what the viewer asks for",
       .usage = "desktop [start | stop | status | ls | bench | redraw [comp] | open <app | path>]" },
 #endif
 };

@@ -438,7 +438,12 @@ void espix_cmds_print_greeting(espix_session_t *s)
      * Warn on both transports, not just SSH. Serial access is the *less*
      * authenticated of the two, so telling only remote users was backwards.
      */
-    if (espix_auth_is_default()) {
+    if (espix_auth_is_locked(ESPIX_AUTH_DEFAULT_USER)) {
+        espix_printf(s, "%s'%s' has no password yet, so nobody can log in over the network. "
+                        "Choose one: passwd %s%s\n",
+                     ansi ? ANSI_WARN : "", ESPIX_AUTH_DEFAULT_USER, ESPIX_AUTH_DEFAULT_USER,
+                     ansi ? ANSI_RESET : "");
+    } else if (espix_auth_is_default()) {
         espix_printf(s, "%swarning: '%s' still has the default password; "
                         "run 'passwd'%s\n",
                      ansi ? ANSI_WARN : "", ESPIX_AUTH_DEFAULT_USER,

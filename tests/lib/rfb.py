@@ -30,6 +30,7 @@ little-endian 32bpp format asked for at handshake, so `fb[(y*w + x)*4 + 2]` is
 red.
 """
 
+import os
 import socket
 import struct
 import time
@@ -56,7 +57,7 @@ ENC_POINTER_POS = -232
 # The VNC authentication challenge: DES with the password left-justified and the
 # *bits of each byte* reversed, which is the one detail of this that is not
 # guessable and cost an afternoon.
-DEFAULT_PASSWORD = "espix"
+PASSWORD = os.environ.get("ESPIX_VNC_PASSWORD", "")       # `sudo vnc password`, on the board
 
 
 def _mirror(byte):
@@ -129,7 +130,7 @@ class Reader:
 
 
 class Rfb:
-    def __init__(self, host, port=5900, password=DEFAULT_PASSWORD, timeout=30.0,
+    def __init__(self, host, port=5900, password=PASSWORD, timeout=30.0,
                  raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False,
                  hextile=True):
         self.host = host

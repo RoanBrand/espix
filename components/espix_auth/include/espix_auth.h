@@ -171,7 +171,7 @@ bool espix_auth_may_sudo(const char *user);
  */
 bool espix_auth_is_locked(const char *user);
 
-/* True while the seeded default password is unchanged, so callers can nag. */
+/* True while esp still has the password that firmware up to 0.5.0 gave it, so callers can nag. */
 bool espix_auth_is_default(void);
 
 #ifdef __cplusplus

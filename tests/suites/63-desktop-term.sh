@@ -22,6 +22,7 @@ fi
 
 term_vnc_was=$(dev_run vnc)
 case $term_vnc_was in *stopped*) dev_run "vnc start" >/dev/null ;; esac
+export ESPIX_VNC_PASSWORD=$(dev_run "sudo vnc password")
 term_desk_was=$(dev_run "desktop status")
 dev_run "desktop stop; desktop start" >/dev/null
 

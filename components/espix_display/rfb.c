@@ -7,8 +7,8 @@
  * clients themselves are the conformance test and the only dependency is
  * sockets.
  *
- * What this speaks: RFB 3.3 and 3.7/3.8, security type None or VNC
- * authentication (type 2, on by default only when a password is set), and the
+ * What this speaks: RFB 3.3 and 3.7/3.8, VNC authentication (type 2),
+ * or none after `vnc nopassword`, and the
  * encodings Raw, CopyRect, Hextile, ZRLE and Tight (lossless or JPEG). ZRLE is
  * the lossless path for anti-aliased UI: palette tiles deflated by the ROM's
  * miniz, about 16 KiB for the desktop's first frame rather than 1.9 MiB. Tight
@@ -45,6 +45,7 @@
 #include "miniz.h"
 
 #include "espix_display.h"
+#include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_pm.h"
 #include "espix_task.h"
@@ -165,26 +166,15 @@ static void latency_want(bool on)
 }
 
 /*
- * The DES key VNC authentication checks against.
- *
- * Only the key is kept, not the password: RFB type 2 sends no username and
- * needs the key itself for the challenge-response, so a password *hash* would
- * be no use to it. `vnc password` writes it and `vnc start` reads it back.
- *
- * When there is no file there is still a key. macOS Screen Sharing refuses to
- * connect without one, and being made to run a command first to satisfy a
- * client's UI is a poor trade, so a built-in default is always in play unless a
- * command says otherwise. That default is *public* -- anyone who can reach port
- * 5900 knows it -- which is precisely why this is a compatibility shim and not
- * a security boundary. The same is already true of the shipped account
- * password, and espix_auth warns about that one; so does this.
+ * The DES key VNC authentication checks against: the password itself, with each
+ * byte's bits reversed, since RFB type 2 needs the key and not a hash of it. A
+ * board without the file makes a password of its own at the first start.
  */
 #define VNC_KEY_PATH "/etc/vnc.key"
 
 static uint8_t s_vnc_key[8];
 static bool    s_have_key;      /* a key to check against */
-static bool    s_key_default;   /* ...and it is the built-in one */
-static bool    s_auth_decided;  /* a command has already chosen */
+static bool    s_auth_decided;  /* loaded, made, or chosen by a command */
 
 /* Client -> server message types. */
 enum {
@@ -2903,7 +2893,10 @@ static void vnc_key(const char *pw, uint8_t key[8])
  * password equivalent, weak though it is. */
 static bool vnc_key_save(const uint8_t key[8])
 {
+    espix_fs_priv_begin();          /* whoever runs `vnc start` first */
     const int fd = open(VNC_KEY_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    (void)espix_fs_ensure_mode(VNC_KEY_PATH, 0600);
+    espix_fs_priv_end();
     if (fd < 0) {
         return false;
     }
@@ -2914,7 +2907,10 @@ static bool vnc_key_save(const uint8_t key[8])
 
 static bool vnc_key_load(uint8_t key[8])
 {
+    espix_fs_priv_begin();
     const int fd = open(VNC_KEY_PATH, O_RDONLY);
+    (void)espix_fs_ensure_mode(VNC_KEY_PATH, 0600);
+    espix_fs_priv_end();
     if (fd < 0) {
         return false;
     }
@@ -2984,18 +2980,14 @@ static bool rfb_handshake(rfb_conn_t *c, const char **why)
      * opens with it -- refusing it is what produced "RFB 3.3 unsupported".
      * Hextile and CopyRect exist in 3.3, so nothing is lost by supporting it.
      *
-     * Which type: None unless a password has been set, in which case VNC
-     * authentication is the *only* type offered. Offering both would let a
-     * client sidestep the password, which is not what setting one means.
+     * One type is offered, so a client cannot choose to go without the password.
      */
     const bool want_auth = s_have_key;
 
     if (minor == 3) {
         /*
-         * 3.3 gives the server one choice and no negotiation, so a client that
-         * cannot manage without a password gets one and a client that can gets
-         * None. The 3.3 client here in practice is macOS Screen Sharing, which
-         * requires the password.
+         * 3.3 has the server name the type. The client here in practice is
+         * macOS Screen Sharing, which requires a password.
          */
         uint8_t sec[4];
         wr32(sec, want_auth ? 2u : 1u);
@@ -3032,39 +3024,23 @@ static bool rfb_handshake(rfb_conn_t *c, const char **why)
             }
         }
     } else {
-        /*
-         * From 3.7 there is a list, and both types are offered when a key
-         * exists -- None first. A viewer happy with no password (TigerVNC,
-         * RealVNC) keeps working without one, and one that insists on
-         * authenticating can take the second entry.
-         *
-         * The consequence is worth being blunt about: while both are offered
-         * the password is a compatibility mechanism, not a security boundary.
-         * A client that can choose will choose None.
-         */
-        const uint8_t list[2] = { 1, 2 };
-        const uint8_t n = want_auth ? 2 : 1;
-        if (!write_full(fd, &n, 1) || !write_full(fd, list, n)) {
-            FAIL("offering security types");
+        const uint8_t offer[2] = { 1, want_auth ? 2 : 1 };     /* a list of one */
+        if (!write_full(fd, offer, sizeof(offer))) {
+            FAIL("offering a security type");
         }
 
         uint8_t chosen;
         if (!read_full(fd, &chosen, 1)) {
             FAIL("reading the chosen security type");
         }
-        if (chosen != 1 && chosen != 2) {
-            uint32_t len;                   /* the client's reason length */
-            (void)read_full(fd, &len, 4);
-            espix_klog(ESPIX_KLOG_WARN, TAG, "client chose security type %u",
-                       chosen);
+        if (chosen != offer[1]) {
+            espix_klog(ESPIX_KLOG_WARN, TAG, "client chose security type %u", chosen);
             FAIL("the client's security choice");
         }
-        if (chosen == 2) {
-            if (!want_auth || !vnc_auth(fd, s_vnc_key)) {
-                const uint32_t bad = 1;
-                (void)write_full(fd, &bad, 4);
-                FAIL("VNC authentication");
-            }
+        if (want_auth && !vnc_auth(fd, s_vnc_key)) {
+            const uint32_t bad = 1;
+            (void)write_full(fd, &bad, 4);
+            FAIL("VNC authentication");
         }
 
         /* From 3.7 the handshake is confirmed either way. */
@@ -3381,32 +3357,27 @@ static void rfb_task(void *arg)
     espix_task_exited(&s_exit);
 }
 
-/*
- * Settle on a key, once per boot: one an earlier `vnc password` saved, or the
- * built-in default. A command that has already chosen wins -- otherwise
- * `vnc nopassword` would be undone by the next `vnc start`.
- */
+/* Settle on a key, once per boot: the saved one, or a new random password. `vnc nopassword` settles it too. */
 static void vnc_auth_begin(void)
 {
     if (s_auth_decided) {
         return;
     }
     s_auth_decided = true;
+    s_have_key = true;
 
     if (vnc_key_load(s_vnc_key)) {
-        s_have_key = true;
-        s_key_default = false;
-        espix_klog(ESPIX_KLOG_INFO, TAG, "VNC key loaded from %s", VNC_KEY_PATH);
         return;
     }
 
-    vnc_key(ESPIX_DISPLAY_VNC_DEFAULT_PASSWORD, s_vnc_key);
-    s_have_key = true;
-    s_key_default = true;
-    espix_klog(ESPIX_KLOG_WARN, TAG,
-               "no %s, so the built-in default VNC password is in use; "
-               "change it with 'vnc password <pw>'",
-               VNC_KEY_PATH);
+    static const char set[] = "abcdefghijkmnpqrstuvwxyz23456789";      /* 32, none alike */
+    char pw[9] = "";
+    esp_fill_random(pw, 8);
+    for (int i = 0; i < 8; i++) {
+        pw[i] = set[pw[i] & 31];
+    }
+    espix_display_vnc_set_password(pw);
+    espix_klog(ESPIX_KLOG_INFO, TAG, "made a VNC password; 'sudo vnc password' shows it");
 }
 
 esp_err_t espix_display_rfb_listen(uint16_t port)
@@ -3507,21 +3478,13 @@ void espix_display_rfb_stop(void)
 
 void espix_display_vnc_set_password(const char *pw)
 {
-    /* Chosen by hand: vnc_auth_begin() must not second-guess it. */
     s_auth_decided = true;
-
+    s_have_key = pw != NULL;
     if (pw == NULL) {
-        s_have_key = false;
-        s_key_default = false;
-        memset(s_vnc_key, 0, sizeof(s_vnc_key));
-        (void)remove(VNC_KEY_PATH);
         return;
     }
 
     vnc_key(pw, s_vnc_key);
-    s_have_key = true;
-    s_key_default = false;
-
     if (!vnc_key_save(s_vnc_key)) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "cannot write %s (errno %d); the password will be forgotten "
@@ -3529,9 +3492,21 @@ void espix_display_vnc_set_password(const char *pw)
     }
 }
 
-bool espix_display_vnc_auth_required(void) { return s_have_key; }
+bool espix_display_vnc_password(char pw[9])
+{
+    vnc_auth_begin();
+    char key[9] = "";
+    memcpy(key, s_vnc_key, 8);
+    vnc_key(key, (uint8_t *)pw);        /* reversing the bits again gives the password */
+    pw[8] = '\0';
+    return s_have_key;
+}
 
-bool espix_display_vnc_auth_is_default(void) { return s_have_key && s_key_default; }
+bool espix_display_vnc_auth_required(void)
+{
+    vnc_auth_begin();
+    return s_have_key;
+}
 
 bool     espix_display_vnc_running(void) { return s_run; }
 uint16_t espix_display_vnc_port(void)    { return s_port; }
