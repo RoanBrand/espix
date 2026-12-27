@@ -2,6 +2,7 @@
 #pragma once
 
 #include_next <pthread.h>
+#include <limits.h>     /* PTHREAD_STACK_MIN */
 
 #ifdef __cplusplus
 extern "C" {

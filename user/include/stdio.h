@@ -1,4 +1,4 @@
-/* picolibc's <stdio.h>, and what it lacks: the POSIX pipes to a command, and Linux's renameat2(). */
+/* picolibc's <stdio.h>, and what it lacks: the POSIX pipes to a command, and renameat() with Linux's renameat2(). */
 #pragma once
 
 #include_next <stdio.h>
@@ -12,6 +12,7 @@ int   pclose(FILE *stream);
 int   dprintf(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int   vdprintf(int fd, const char *fmt, __gnuc_va_list ap);
 
+int   renameat(int fromfd, const char *from, int tofd, const char *to);
 #define RENAME_NOREPLACE (1 << 0)
 int   renameat2(int fromfd, const char *from, int tofd, const char *to, unsigned flags);
 
