@@ -25,7 +25,7 @@ typedef volatile uint32_t word_t;
 #define UNSET 0xFFFFFFFFu
 
 /* False when it was no longer `*was`, which then is what it was. */
-static inline bool swap(word_t *w, uint32_t *was, uint32_t to)
+static inline __attribute__((always_inline)) bool swap(word_t *w, uint32_t *was, uint32_t to)
 {
     return __atomic_compare_exchange_n(w, was, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
 }
@@ -231,7 +231,19 @@ static int mutex_give(word_t *m, uint32_t *held)
     return 0;
 }
 
-int pthread_mutex_lock(pthread_mutex_t *m)    { return mutex_lock(m, true, CLOCK_REALTIME, NULL, 0); }
+/* What the mutexes most in use hold: a plain one owned with nobody waiting, and a recursive one that is free. */
+#define PLAIN_HELD (1u << ESPIX_FUTEX_OWNER_SHIFT)
+#define AGAIN_FREE ((uint32_t)PTHREAD_MUTEX_RECURSIVE << KIND_AT)
+
+int pthread_mutex_lock(pthread_mutex_t *m)
+{
+    uint32_t v = 0;
+    if (swap(m, &v, PLAIN_HELD) || (v == AGAIN_FREE && swap(m, &v, v | owner_for(v)))) {
+        return 0;
+    }
+    return mutex_lock(m, true, CLOCK_REALTIME, NULL, 0);
+}
+
 int pthread_mutex_trylock(pthread_mutex_t *m) { return mutex_lock(m, false, CLOCK_REALTIME, NULL, 0); }
 
 int pthread_mutex_timedlock(pthread_mutex_t *m, const struct timespec *abs)
@@ -246,7 +258,11 @@ int pthread_mutex_clocklock(pthread_mutex_t *m, clockid_t clk, const struct time
 
 int pthread_mutex_unlock(pthread_mutex_t *m)
 {
-    uint32_t v = read_word(m), held;
+    uint32_t v = PLAIN_HELD, held;
+    if (swap(m, &v, 0) || (v == (AGAIN_FREE | owner_for(AGAIN_FREE)) && swap(m, &v, AGAIN_FREE))) {
+        return 0;
+    }
+    v = read_word(m);
     const uint32_t count = (v & ROBUST) ? AGAINS & ~LEFT : AGAINS;
     while (KIND(v) == PTHREAD_MUTEX_RECURSIVE && (v & count) != 0 && (v & OWNER) == owner_for(v)) {
         if (swap(m, &v, v - AGAIN)) {
