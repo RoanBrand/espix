@@ -1,7 +1,8 @@
 # Logging in with a key: ~/.ssh/authorized_keys, what is refused, and sshd_config.
 #
-# RESOURCES: none -- it moves the account's own authorized_keys and sshd_config aside, and puts
-# them back. The suite's own session is open all along, whatever it does to the settings.
+# RESOURCES: exclusive -- it switches password logins off for a moment, and every suite uses them.
+# It moves the account's own authorized_keys and sshd_config aside, and puts them back. The
+# suite's own session is open all along, whatever it does to the settings.
 
 SK=$(mktemp -d "${TMPDIR:-/tmp}/espix-keys.XXXXXX")
 HOME_D="/home/$ESPIX_USER"

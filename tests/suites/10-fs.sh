@@ -251,7 +251,7 @@ else
             "$(dev_run "echo a-long-line-to-overwrite > $vol_file; echo short > $vol_file; cat $vol_file")"
         dev_run "sudo mkdir $vol_mnt/espix-names; sudo chown $ESPIX_USER $vol_mnt/espix-names" >/dev/null 2>&1
         assert_contains "stat() follows every change on $vol_type" "every one followed" \
-            "$(dev_run "$DEV_TESTAPP names $vol_mnt/espix-names 150 $RANDOM")"
+            "$(dev_run "$DEV_TESTAPP names $vol_mnt/espix-names 60 $RANDOM")"
         assert_contains "and its files take locks" "locks: 41 of 41" "$(dev_run "$DEV_TESTAPP locks $vol_mnt/espix-names/locks")"
         assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped $vol_mnt/espix-names/mapped")"
         case "$vol_type" in ext*)

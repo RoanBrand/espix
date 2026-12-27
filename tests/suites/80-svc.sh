@@ -95,7 +95,8 @@ unit t-tick.timer "[Timer]" "OnBootSec=1s" "OnUnitActiveSec=2s" "" "[Install]" "
 
 svc_clean
 dev_run "mkdir /tmp/t-units" >/dev/null 2>&1
-_dev_scp "$UNITS"/t-* "$ESPIX_USER@$ESPIX_HOST:/tmp/t-units/" >/dev/null 2>&1
+assert_contains "the units are copied" "all of them" \
+    "$(_dev_scp "$UNITS"/t-* "$ESPIX_USER@$ESPIX_HOST:/tmp/t-units/" 2>&1 && echo all of them)"
 for f in "$UNITS"/t-*; do
     dev_run "sudo cp /tmp/t-units/${f##*/} $ETC/${f##*/}" >/dev/null 2>&1
 done
