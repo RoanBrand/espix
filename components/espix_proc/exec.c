@@ -25,6 +25,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include "esp_log.h"
 #include "esp_elf.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
@@ -269,12 +270,16 @@ static esp_err_t copy_env(espix_session_t *session, espix_proc_slot_t *slot)
 static const char *const k_missing_prefix[] = { "Can't find symbol ", "Can't find common " };
 
 typedef struct {
-    char name[64];
+    uint32_t since;         /* the log's clock when this load began */
+    char     name[64];
 } missing_sym_t;
 
 static bool missing_sym_visit(void *ctx, const espix_klog_entry_t *e)
 {
     missing_sym_t *found = ctx;
+    if ((int32_t)(e->ts_ms - found->since) < 0) {
+        return true;
+    }
 
     /* Keep looking rather than stopping: the ring is oldest-first and the most
      * recent match is the one this load produced. */
@@ -874,6 +879,7 @@ umode:
     const bool wants_libc = memcmp(libc_id, k_no_libc, sizeof(libc_id)) != 0;
     espix_libc_app_init(slot);
 
+    missing_sym_t missing = { .since = esp_log_timestamp() };
     relocate_ctx_t rctx = { slot, -1, xSemaphoreCreateBinary(), wants_libc ? libc_id : NULL, NULL };
     if (rctx.done == NULL ||
         xTaskCreate(relocate_task, "espix:elfreloc", 8192, &rctx,
@@ -893,7 +899,6 @@ umode:
         goto done;
     }
     if (rctx.rc != 0) {
-        missing_sym_t     missing;
         const char *const sym = missing_symbol_name(&missing);
 
         if (sym[0] != '\0') {
@@ -902,7 +907,7 @@ umode:
         } else {
             /* The fallback is the exact wording from before the lookup existed,
              * so a reworded upstream message costs nothing but the detail. */
-            espix_eprintf(slot->info.session, "espix: %s: relocation failed\n",
+            espix_eprintf(slot->info.session, "espix: %s: relocation failed: dmesg has the reason\n",
                          slot->app->path);
         }
         goto done;
