@@ -1982,7 +1982,7 @@ static int vfs_mkdir(void *ctx, const char *name, mode_t mode)
         return espix_vfs_nolower(l);
     }
     struct stat st;
-    if (espix_vfs_lstat(p, &st) == 0) {
+    if (!espix_synth_isdir(p) && espix_vfs_lstat(p, &st) == 0) {
         errno = EEXIST;
         return -1;
     }
