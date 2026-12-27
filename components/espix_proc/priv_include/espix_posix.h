@@ -34,6 +34,8 @@ enum { ESPIX_UM_FD_FREE, ESPIX_UM_FD_STD, ESPIX_UM_FD_FILE, ESPIX_UM_FD_DIR, ESP
 typedef struct {
     int      kfd;           /* lwIP's, or -1 */
     struct espix_unix *un;  /* or a Unix one */
+    struct espix_unix *nl;  /* whose other end is the kernel's: a NETLINK_ROUTE socket, */
+    uint32_t nl_port;       /* and its address */
     bool     creds;         /* SO_PASSCRED */
     int      refs;          /* atomic */
     int      type;          /* SOCK_STREAM, SOCK_DGRAM or SOCK_RAW */

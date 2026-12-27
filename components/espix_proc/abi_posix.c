@@ -78,11 +78,11 @@ static esp_elf_symbol_table_t s_posix_syms[] = {
     ESP_ELFSYM_END
 };
 
-static espix_proc_ifaddrs_fn s_ifaddrs;
+static espix_proc_rtnl_fn s_rtnl;
 
-void espix_proc_set_ifaddrs(espix_proc_ifaddrs_fn fn)
+void espix_proc_set_rtnl(espix_proc_rtnl_fn fn)
 {
-    s_ifaddrs = fn;
+    s_rtnl = fn;
 }
 
 static espix_proc_ifreq_fn s_ifreq;
@@ -97,9 +97,9 @@ int espix_proc_ifreq(uint32_t req, struct espix_ifreq *r)
     return (s_ifreq != NULL) ? s_ifreq(req, r) : -ENODEV;
 }
 
-size_t espix_proc_ifaddrs(struct espix_ifaddr *out, size_t max)
+size_t espix_proc_rtnl(const void *req, size_t len, uint32_t port, bool root, void *out, size_t cap)
 {
-    return (s_ifaddrs != NULL) ? s_ifaddrs(out, max) : 0;
+    return (s_rtnl != NULL) ? s_rtnl(req, len, port, root, out, cap) : 0;
 }
 
 void espix_proc_abi_posix_register(void)

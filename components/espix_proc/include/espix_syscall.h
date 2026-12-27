@@ -143,7 +143,6 @@
 #define ESPIX_SYS_OWN 2048
 #define ESPIX_SYSCALLS_OWN(X) \
     X(GETADDRINFO,            getaddrinfo,             2048)  /* (node, service, hints, out, max): a count, -errno, or -ESPIX_EAI_* */ \
-    X(GETIFADDRS,             getifaddrs,              2052)  /* (struct espix_ifaddr *, max): how many */ \
     X(VFORK,                  vfork,                   2054)  /* (0 or a resume point): an app's without an MMU, around libespix's setjmp; with one, vfork is clone */ \
     X(GFX_OPEN,               gfx_open,                2055)  /* (full_w, full_h): the screen's handle; 0,0 keeps its size */ \
     X(GFX_WINDOW,             gfx_window,              2056)  /* (title or 0, w, h, flags): a handle, | ESPIX_SYS_GFX_WINDOWED for a window rather than the screen */ \
@@ -466,14 +465,6 @@ struct espix_addrinfo {
     int32_t  flags, family, socktype, protocol;
     uint32_t addrlen;
     uint8_t  addr[28];
-};
-
-/* One getifaddrs() entry: an interface and one of its addresses (an AF_UNSPEC addr: none). */
-struct espix_ifaddr {
-    char     name[16];
-    uint32_t flags;             /* IFF_* */
-    uint8_t  addr[28];          /* sockaddrs */
-    uint8_t  netmask[28];
 };
 
 /* A surface's pixels, mapped into the app: stride is in pixels. */

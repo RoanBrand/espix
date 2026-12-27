@@ -576,14 +576,16 @@ struct espix_ucred;
 typedef void (*espix_proc_sink_t)(char *text, size_t len, const struct espix_ucred *who);
 esp_err_t espix_proc_serve_unix(const char *path, espix_proc_sink_t sink);
 
-/* espix_net's interface list, for a U-mode app's getifaddrs(): how many entries it wrote. */
-struct espix_ifaddr;
-typedef size_t (*espix_proc_ifaddrs_fn)(struct espix_ifaddr *out, size_t max);
-void espix_proc_set_ifaddrs(espix_proc_ifaddrs_fn fn);
+/* espix_net's answers to what an app writes to a NETLINK_ROUTE socket, port its own: their length, in out. */
+typedef size_t (*espix_proc_rtnl_fn)(const void *req, size_t len, uint32_t port, bool root, void *out, size_t cap);
+void espix_proc_set_rtnl(espix_proc_rtnl_fn fn);
 /* And one interface's answer to an ESPIX_SIOCGIF request: 0 or a negative errno. */
 struct espix_ifreq;
 typedef int (*espix_proc_ifreq_fn)(uint32_t req, struct espix_ifreq *r);
 void espix_proc_set_ifreq(espix_proc_ifreq_fn fn);
+
+/* The number fstat() and /proc/<pid>/fd have for the socket behind lwIP's descriptor, and its user; 0 when no program's. */
+uint32_t espix_proc_sock_no(int kfd, uint16_t *uid);
 
 /* /proc/net/unix. */
 size_t espix_proc_unix_text(char *buf, size_t cap);

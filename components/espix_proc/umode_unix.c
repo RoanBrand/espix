@@ -101,7 +101,7 @@ static int32_t name_of(um_call_t *c, uint32_t uaddr, uint32_t len, espix_unix_na
 /* A name out to the app, as addr_out() has an lwIP address: what fits, and the whole length in *len. */
 static int32_t name_out(um_call_t *c, uint32_t uaddr, uint32_t have, const espix_unix_name_t *n, uint32_t *len)
 {
-    uint8_t a[NAME_AT + ESPIX_UNIX_PATH + 1] = { LX_AF_UNIX, 0 };
+    uint8_t a[NAME_AT + ESPIX_UNIX_PATH + 1] = { (n->family != 0) ? n->family : LX_AF_UNIX, 0 };
     memcpy(a + NAME_AT, n->text, n->len);
     *len = NAME_AT + n->len + (is_path(n) ? 1 : 0);
     return espix_um_copyout(c->p->as, uaddr, a, MIN(have, *len));
@@ -158,6 +158,86 @@ int32_t um_unix_socket(um_call_t *c)
     return (s != NULL) ? um_sock_install(c, s, (c->a[1] & LX_SOCK_CLOEXEC) != 0) : -ENOMEM;
 }
 
+/* ------------------------------------------------------------------ */
+/* Netlink                                                             */
+/* ------------------------------------------------------------------ */
+
+#define NL_REQUEST_MAX 4096u
+#define NL_ANSWER_MAX  8192u        /* what musl and BusyBox read at once */
+
+/* struct sockaddr_nl past its family: a pad, the port and no groups. */
+static espix_unix_name_t netlink_name(uint32_t port)
+{
+    espix_unix_name_t n = { .family = LX_AF_NETLINK, .len = 10 };
+    memcpy(n.text + 2, &port, sizeof(port));
+    return n;
+}
+
+/* A pair of datagram sockets, one end the app's: what it sends is answered through the other before the call returns. */
+int32_t um_netlink_socket(um_call_t *c)
+{
+    const uint32_t type = c->a[1] & ~(LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC);
+    espix_unix_t *un[2];
+    if ((type != SOCK_RAW && type != SOCK_DGRAM) || c->a[2] != 0) {
+        return (c->a[2] != 0) ? -EPROTONOSUPPORT : -ESOCKTNOSUPPORT;
+    }
+    const int r = espix_unix_pair(SOCK_DGRAM, un);
+    if (r != 0) {
+        return r;
+    }
+    espix_um_sock_t *const s = wrap(un[0], (c->a[1] & LX_SOCK_NONBLOCK) != 0);
+    if (s == NULL) {
+        espix_unix_close(un[1]);
+        return -ENOMEM;
+    }
+    s->nl      = un[1];
+    s->nl_port = (uint32_t)c->t->slot->info.pid;
+    return um_sock_install(c, s, (c->a[1] & LX_SOCK_CLOEXEC) != 0);
+}
+
+static int32_t netlink_addr(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t len, bool bind)
+{
+    uint32_t a[3];
+    const int32_t r = (len < sizeof(a)) ? -EINVAL : espix_um_copyin(c->p->as, a, uaddr, sizeof(a));
+    if (r != 0 || (a[0] & 0xffff) != LX_AF_NETLINK) {
+        return (r != 0) ? r : -EINVAL;
+    }
+    if (a[2] != 0) {
+        return -EOPNOTSUPP;         /* nothing is told of changes */
+    }
+    s->nl_port = (bind && a[1] != 0) ? a[1] : s->nl_port;
+    return 0;
+}
+
+static int32_t netlink_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len)
+{
+    if (len > NL_REQUEST_MAX) {
+        return -EMSGSIZE;
+    }
+    uint8_t *const buf = heap_caps_malloc(NL_REQUEST_MAX + NL_ANSWER_MAX, MALLOC_CAP_SPIRAM);
+    if (buf == NULL) {
+        return -ENOBUFS;
+    }
+    int32_t r = um_data_copy(c, d, 0, buf, len, true);
+    if (r == 0) {
+        static const struct espix_ucred kernel;
+        const uint32_t n = espix_proc_rtnl(buf, len, s->nl_port, c->t->slot->info.uid == 0, buf + NL_REQUEST_MAX, NL_ANSWER_MAX);
+        espix_unix_msg_t *const m = (n > 0) ? espix_unix_msg_new(n) : NULL;
+        if (m != NULL) {
+            memcpy(espix_unix_msg_data(m), buf + NL_REQUEST_MAX, n);
+            espix_unix_msg_load(m, NULL, &kernel);
+            if (espix_unix_send(s->nl, NULL, m, false, -1) != 0) {
+                espix_unix_msg_free(m);
+                r = -ENOBUFS;
+            }
+        } else if (n > 0) {
+            r = -ENOBUFS;
+        }
+    }
+    free(buf);
+    return (r == 0) ? (int32_t)len : r;
+}
+
 int32_t um_sys_socketpair(um_call_t *c)
 {
     if (c->a[0] != LX_AF_UNIX) {
@@ -202,6 +282,9 @@ int32_t um_unix_bind(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t 
 {
     espix_unix_name_t n;
     char path[ESPIX_UNIX_PATH + 1];
+    if (s->nl != NULL) {
+        return netlink_addr(c, s, uaddr, len, true);
+    }
     int32_t r = name_in(c, uaddr, len, &n, path);
     if (r != 0 || n.len == 0) {
         return (r != 0) ? r : bind_any(s);
@@ -225,6 +308,9 @@ int32_t um_unix_connect(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32
 {
     espix_unix_name_t n;
     uint16_t family = 0;
+    if (s->nl != NULL) {
+        return netlink_addr(c, s, uaddr, len, false);
+    }
     int32_t r = (len < sizeof(family)) ? -EINVAL : espix_um_copyin(c->p->as, &family, uaddr, sizeof(family));
     if (r == 0 && family == AF_UNSPEC) {
         return espix_unix_connect(s->un, NULL, false, -1);
@@ -256,8 +342,8 @@ int32_t um_unix_accept(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_
 
 int32_t um_unix_name(um_call_t *c, espix_um_sock_t *s, bool peer, uint32_t uaddr, uint32_t ulen)
 {
-    espix_unix_name_t n;
-    const int32_t r = espix_unix_name(s->un, peer, &n);
+    espix_unix_name_t n = netlink_name(peer ? 0 : s->nl_port);
+    const int32_t r = (s->nl != NULL) ? 0 : espix_unix_name(s->un, peer, &n);
     return (r == 0) ? name_reply(c, uaddr, ulen, &n) : r;
 }
 
@@ -425,6 +511,9 @@ static int32_t send_with(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, u
     espix_unix_name_t to;
     uint32_t done = 0;
     int32_t  r    = 0;
+    if (s->nl != NULL) {
+        return netlink_send(c, s, d, len);
+    }
     if (uto != 0 && s->type != LX_SOCK_SEQPACKET && (r = name_of(c, uto, tolen, &to)) != 0) {
         return r;
     }
@@ -492,6 +581,9 @@ static int32_t receive(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uin
     *rx = (espix_unix_rx_t){ .want = len, .peek = (flags & LX_MSG_PEEK) != 0, .all = (flags & LX_MSG_WAITALL) != 0,
                              .one = s->creds, .put = put, .ctx = &at };
     const int32_t n = espix_unix_recv(s->un, rx, !s->nonblock && !(flags & LX_MSG_DONTWAIT), until(s->rcv_us));
+    if (s->nl != NULL) {
+        rx->from = netlink_name(0);
+    }
     return (n >= 0 && (flags & LX_MSG_TRUNC) && s->type != SOCK_STREAM) ? (int32_t)rx->whole : n;
 }
 
@@ -576,7 +668,7 @@ int32_t um_unix_getopt(espix_um_sock_t *s, int level, int name, void *v, uint32_
     case TYPE:       is = s->type; break;
     case SOCK_ERR:   is = lx_errno(espix_unix_error(s->un)); break;
     case ACCEPTCONN: is = espix_unix_listening(s->un); break;
-    case DOMAIN:     is = LX_AF_UNIX; break;
+    case DOMAIN:     is = (s->nl != NULL) ? LX_AF_NETLINK : LX_AF_UNIX; break;
     case PASSCRED:   is = s->creds; break;
     case SNDBUF:
     case RCVBUF:     is = BUF_SIZE; break;

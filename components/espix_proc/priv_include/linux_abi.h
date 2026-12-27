@@ -83,6 +83,7 @@
 #define LX_SCHED_FIFO  1
 #define LX_SCHED_RR    2
 
+#define LX_AF_NETLINK 16
 #define LX_AF_UNIX        1
 #define LX_SOCK_SEQPACKET 5
 #define LX_SOL_SOCKET     1

@@ -99,6 +99,7 @@ int32_t um_sock_vec(um_call_t *c, uint32_t fd, uint32_t uiov, uint32_t n, bool o
 
 /* A Unix socket's part of the calls below (umode_unix.c); flags, levels and names are Linux's. */
 int32_t um_unix_socket(um_call_t *c);
+int32_t um_netlink_socket(um_call_t *c);
 int32_t um_unix_bind(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t len);
 int32_t um_unix_connect(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t len);
 int32_t um_unix_accept(um_call_t *c, espix_um_sock_t *s, uint32_t uaddr, uint32_t ulen, uint32_t flags);
@@ -145,7 +146,6 @@ UM_NET_SYS_DECL_(pselect6)
 UM_NET_SYS_DECL_(getaddrinfo)
 UM_NET_SYS_DECL_(getrandom)
 UM_NET_SYS_DECL_(ioctl)
-UM_NET_SYS_DECL_(getifaddrs)
 /* The screen and audio (umode_gfx.c): U-mode's; an app without an address space calls espix_gfx itself. */
 #if CONFIG_ESPIX_UMODE
 UM_NET_SYS_DECL_(gfx_open)

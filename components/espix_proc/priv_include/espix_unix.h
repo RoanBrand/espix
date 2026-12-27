@@ -21,6 +21,7 @@ typedef struct espix_unix espix_unix_t;
 typedef struct {
     uint64_t id;                /* 0 for an abstract name, which its bytes tell */
     uint32_t len;               /* 0 for none */
+    uint16_t family;            /* 0 for AF_UNIX; or the bytes are another's address */
     char     text[ESPIX_UNIX_PATH];
 } espix_unix_name_t;
 

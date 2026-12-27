@@ -61,7 +61,7 @@ static const char s_args[UM_COUNT_][7] = {
     [UM_MEMFD_CREATE] = "sx", [UM_STATX] = "Dsxxx", [UM_CLOCK_GETTIME] = "dx", [UM_CLOCK_SETTIME] = "dt",
     [UM_CLOCK_NANOSLEEP] = "dxtx", [UM_UTIMENSAT] = "Dsxx", [UM_PSELECT6] = "dxxxtx", [UM_PPOLL] = "pdtx",
     [UM_FUTEX] = "xxdtx",
-    [UM_GETADDRINFO] = "ssxxd", [UM_GETIFADDRS] = "xd", [UM_VFORK] = "x", [UM_GFX_OPEN] = "dd",
+    [UM_GETADDRINFO] = "ssxxd", [UM_VFORK] = "x", [UM_GFX_OPEN] = "dd",
     [UM_GFX_WINDOW] = "sddx", [UM_GFX_CLOSE] = "d", [UM_GFX_SURFACE] = "ddxd", [UM_GFX_SURFACE_FMT] = "ddxdd",
     [UM_GFX_FREE] = "d", [UM_GFX_PRESENT] = "dddddd", [UM_GFX_ATTACH] = "dddddd", [UM_GFX_HINTS] = "ddddd",
     [UM_AUDIO_OPEN] = "x", [UM_AUDIO_WRITE] = "dxd", [UM_AUDIO_CTL] = "ddx", [UM_AUDIO_CLOSE] = "d",

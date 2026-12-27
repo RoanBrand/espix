@@ -11,7 +11,7 @@
 # usb_ncm.c is not built, nothing calls tinyusb_driver_install(), and
 # --gc-sections drops the stack from the image.
 set(espix_net_srcs "net.c" "wifi.c" "bridge.c" "fetch.c" "appdata.c"
-        "redact.c" "resolv.c" "abi.c" "linux_if.c")
+        "redact.c" "resolv.c" "abi.c" "linux_if.c" "rtnl.c")
 if(CONFIG_ESPIX_USB_NCM_ENABLED)
     list(APPEND espix_net_srcs "usb_ncm.c")
 endif()

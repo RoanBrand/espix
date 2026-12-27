@@ -644,8 +644,7 @@ void espix_proc_abi_audio_register(void);
 void espix_proc_abi_posix_register(void);
 /* /dev/log, into the kernel log (abi_posix.c). */
 void espix_syslog_init(void);
-/* The interface list espix_net registered, as getifaddrs() entries. */
-size_t espix_proc_ifaddrs(struct espix_ifaddr *out, size_t max);
+size_t espix_proc_rtnl(const void *req, size_t len, uint32_t port, bool root, void *out, size_t cap);
 int    espix_proc_ifreq(uint32_t req, struct espix_ifreq *r);
 
 /* Publish the POSIX signal surface, and interpose the blocking calls that have

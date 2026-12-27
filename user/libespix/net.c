@@ -1,8 +1,11 @@
 /* Sockets, poll, select and name lookup as espix syscalls; the address conversions are plain C. */
 #include <arpa/inet.h>
+#include <errno.h>
 #include <ifaddrs.h>
 #include <limits.h>
+#include <linux/rtnetlink.h>
 #include <netdb.h>
+#include <netpacket/packet.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -363,38 +366,127 @@ int getnameinfo(const struct sockaddr *addr, socklen_t len, char *host, socklen_
     return 0;
 }
 
-/* One allocation per entry: the node, its name and its two sockaddrs. */
+/* One allocation per entry: the node, its name and its sockaddrs. */
 struct ifa_node {
     struct ifaddrs          ifa;
-    char                    name[16];
-    struct sockaddr_storage addr, netmask;
+    char                    name[IF_NAMESIZE];
+    struct sockaddr_storage addr, netmask, broad;
 };
 
+static struct sockaddr *ifa_sockaddr(struct sockaddr_storage *to, int family, const void *addr, unsigned index)
+{
+    if (family == AF_INET) {
+        struct sockaddr_in *const a = (struct sockaddr_in *)to;
+        a->sin_family = AF_INET;
+        memcpy(&a->sin_addr, addr, 4);
+    } else {
+        struct sockaddr_in6 *const a = (struct sockaddr_in6 *)to;
+        a->sin6_family = AF_INET6;
+        memcpy(&a->sin6_addr, addr, 16);
+        /* As on Linux, only where the address means nothing without it. */
+        a->sin6_scope_id = (a->sin6_addr.s6_addr[0] == 0xfe && (a->sin6_addr.s6_addr[1] & 0xc0) == 0x80) ? index : 0;
+    }
+    return (struct sockaddr *)to;
+}
+
+/* An interface as an entry, its hardware address as the address. */
+static struct ifa_node *ifa_link(const struct nlmsghdr *h)
+{
+    const struct ifinfomsg *const m = NLMSG_DATA(h);
+    struct ifa_node *const x = calloc(1, sizeof(*x));
+    int left = (int)IFLA_PAYLOAD(h);
+    if (x == NULL) {
+        return NULL;
+    }
+    struct sockaddr_ll *const ll = (struct sockaddr_ll *)&x->addr;
+    *ll    = (struct sockaddr_ll){ .sll_family = AF_PACKET, .sll_ifindex = m->ifi_index, .sll_hatype = m->ifi_type };
+    x->ifa = (struct ifaddrs){ .ifa_name = x->name, .ifa_flags = m->ifi_flags, .ifa_addr = (struct sockaddr *)ll };
+    for (const struct rtattr *a = IFLA_RTA(m); RTA_OK(a, left); a = RTA_NEXT(a, left)) {
+        const size_t n = (size_t)RTA_PAYLOAD(a);
+        if (a->rta_type == IFLA_IFNAME && n <= sizeof(x->name)) {
+            memcpy(x->name, RTA_DATA(a), n);
+        } else if (a->rta_type == IFLA_ADDRESS && n <= sizeof(ll->sll_addr)) {
+            memcpy(ll->sll_addr, RTA_DATA(a), n);
+            ll->sll_halen = (unsigned char)n;
+        }
+    }
+    return x;
+}
+
+/* An address as an entry, its interface among those from `head`. */
+static struct ifa_node *ifa_address(const struct nlmsghdr *h, const struct ifaddrs *head)
+{
+    const struct ifaddrmsg *const m = NLMSG_DATA(h);
+    struct ifa_node *const x = calloc(1, sizeof(*x));
+    int left = (int)IFA_PAYLOAD(h);
+    if (x == NULL) {
+        return NULL;
+    }
+    x->ifa.ifa_name = x->name;
+    for (const struct ifaddrs *a = head; a != NULL; a = a->ifa_next) {
+        if (a->ifa_addr->sa_family == AF_PACKET && ((struct sockaddr_ll *)a->ifa_addr)->sll_ifindex == (int)m->ifa_index) {
+            strcpy(x->name, a->ifa_name);
+            x->ifa.ifa_flags = a->ifa_flags;
+        }
+    }
+    for (const struct rtattr *a = IFA_RTA(m); RTA_OK(a, left); a = RTA_NEXT(a, left)) {
+        if (a->rta_type == IFA_ADDRESS) {
+            x->ifa.ifa_addr = ifa_sockaddr(&x->addr, m->ifa_family, RTA_DATA(a), m->ifa_index);
+        } else if (a->rta_type == IFA_BROADCAST) {
+            x->ifa.ifa_broadaddr = ifa_sockaddr(&x->broad, m->ifa_family, RTA_DATA(a), 0);
+        }
+    }
+    uint8_t mask[16] = { 0 };
+    for (int b = 0; b < m->ifa_prefixlen && b < 128; b++) {
+        mask[b / 8] |= (uint8_t)(0x80 >> (b % 8));
+    }
+    x->ifa.ifa_netmask = ifa_sockaddr(&x->netmask, m->ifa_family, mask, 0);
+    return x;
+}
+
+/* The interfaces, then the addresses, as rtnetlink lists them. */
 int getifaddrs(struct ifaddrs **ifap)
 {
-    struct espix_ifaddr e[32];
-    const long n = espix_sys2(ESPIX_SYS_GETIFADDRS, e, 32);
-    if (n < 0) {
-        return (int)espix_ret(n);
-    }
+    enum { ROOM = 8192 };
     struct ifaddrs *head = NULL, **tail = &head;
-    for (long i = 0; i < n; i++) {
-        struct ifa_node *x = calloc(1, sizeof(*x));
-        if (x == NULL) {
-            freeifaddrs(head);
-            errno = ENOMEM;
-            return -1;
+    char *const buf = malloc(ROOM);
+    const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    int bad = (buf == NULL) ? ENOMEM : (fd < 0) ? errno : 0;
+    for (int type = RTM_GETLINK; bad == 0 && type <= RTM_GETADDR; type += RTM_GETADDR - RTM_GETLINK) {
+        const struct {
+            struct nlmsghdr h;
+            struct rtgenmsg g;
+        } ask = { .h = { .nlmsg_len = sizeof(ask), .nlmsg_type = (uint16_t)type, .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP } };
+        bool done = false;
+        bad = (send(fd, &ask, sizeof(ask), 0) < 0) ? errno : 0;
+        while (bad == 0 && !done) {
+            const ssize_t got = recv(fd, buf, ROOM, 0);
+            int left = (int)got;
+            bad = (got <= 0) ? (got < 0) ? errno : EIO : 0;
+            for (const struct nlmsghdr *h = (const void *)buf; bad == 0 && !done && NLMSG_OK(h, left); h = NLMSG_NEXT(h, left)) {
+                done = h->nlmsg_type == NLMSG_DONE || h->nlmsg_type == NLMSG_ERROR;
+                if (done) {
+                    bad = (h->nlmsg_type == NLMSG_ERROR) ? EIO : 0;
+                    continue;
+                }
+                struct ifa_node *const x = (type == RTM_GETLINK) ? ifa_link(h) : ifa_address(h, head);
+                if (x == NULL) {
+                    bad = ENOMEM;
+                    continue;
+                }
+                *tail = &x->ifa;
+                tail  = &x->ifa.ifa_next;
+            }
         }
-        memcpy(x->name, e[i].name, sizeof(x->name));
-        memcpy(&x->addr, e[i].addr, sizeof(e[i].addr));
-        memcpy(&x->netmask, e[i].netmask, sizeof(e[i].netmask));
-        x->ifa = (struct ifaddrs){ .ifa_name = x->name, .ifa_flags = e[i].flags };
-        if (x->addr.ss_family != AF_UNSPEC) {
-            x->ifa.ifa_addr    = (struct sockaddr *)&x->addr;
-            x->ifa.ifa_netmask = (struct sockaddr *)&x->netmask;
-        }
-        *tail = &x->ifa;
-        tail = &x->ifa.ifa_next;
+    }
+    if (fd >= 0) {
+        close(fd);
+    }
+    free(buf);
+    if (bad != 0) {
+        freeifaddrs(head);
+        errno = bad;
+        return -1;
     }
     *ifap = head;
     return 0;
@@ -453,12 +545,11 @@ struct if_nameindex *if_nameindex(void)
     struct if_nameindex *const list = calloc(1, (n + 1) * sizeof(*list) + n * IF_NAMESIZE);
     char *const names = (char *)(list + n + 1);
     for (const struct ifaddrs *a = all; a != NULL && list != NULL; a = a->ifa_next) {
-        /* An interface's addresses come together. */
-        if (k > 0 && strcmp(list[k - 1].if_name, a->ifa_name) == 0) {
+        if (a->ifa_addr->sa_family != AF_PACKET) {
             continue;
         }
         list[k].if_name  = strcpy(names + k * IF_NAMESIZE, a->ifa_name);
-        list[k].if_index = if_nametoindex(a->ifa_name);
+        list[k].if_index = (unsigned int)((const struct sockaddr_ll *)a->ifa_addr)->sll_ifindex;
         k++;
     }
     freeifaddrs(all);

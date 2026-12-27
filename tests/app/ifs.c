@@ -9,14 +9,17 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#include <netpacket/packet.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -111,11 +114,68 @@ static void requests(const struct ifaddrs *all)
     check("and fills no more than there is", ioctl(s_fd, SIOCGIFCONF, &c) == 0 && c.ifc_len == (int)sizeof(struct ifreq));
 }
 
+/* One question about the interface `name`, or with none a list; the first message of the answer, and how long the answer is. */
+static const struct nlmsghdr *question(int fd, int type, int flags, const char *name, ssize_t *got)
+{
+    static _Alignas(4) char buf[8192];
+    struct {
+        struct nlmsghdr  h;
+        struct ifinfomsg m;
+        struct rtattr    a;
+        char             name[IF_NAMESIZE];
+    } ask = { .h = { .nlmsg_len = NLMSG_LENGTH(sizeof(struct ifinfomsg)), .nlmsg_type = type, .nlmsg_flags = NLM_F_REQUEST | flags, .nlmsg_seq = 77 } };
+    if (name != NULL) {
+        ask.a = (struct rtattr){ .rta_type = IFLA_IFNAME, .rta_len = RTA_LENGTH(strlen(name) + 1) };
+        strcpy(ask.name, name);
+        ask.h.nlmsg_len += RTA_ALIGN(ask.a.rta_len);
+    }
+    *got = (send(fd, &ask, ask.h.nlmsg_len, 0) == (ssize_t)ask.h.nlmsg_len) ? recv(fd, buf, sizeof(buf), 0) : -1;
+    return (const struct nlmsghdr *)buf;
+}
+
+static void netlink(void)
+{
+    struct sockaddr_nl me = { .nl_family = AF_NETLINK }, from;
+    socklen_t len = sizeof(me);
+    ssize_t got;
+    const int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+    check("a netlink socket has its number", fd >= 0 && bind(fd, (struct sockaddr *)&me, sizeof(me)) == 0 &&
+          getsockname(fd, (struct sockaddr *)&me, &len) == 0 && len == 12 && me.nl_family == AF_NETLINK && me.nl_pid != 0);
+    const struct nlmsghdr *h = question(fd, RTM_GETLINK, 0, "lo", &got);
+    const struct ifinfomsg *const m = NLMSG_DATA(h);
+    check("an interface by name, in one message", got > 0 && h->nlmsg_type == RTM_NEWLINK && h->nlmsg_len == (unsigned)got && h->nlmsg_flags == 0 &&
+          h->nlmsg_seq == 77 && h->nlmsg_pid == me.nl_pid && m->ifi_type == 772 && (unsigned)m->ifi_index == if_nametoindex("lo") && (m->ifi_flags & IFF_LOOPBACK));
+    h = question(fd, RTM_GETLINK, 0, "nosuch0", &got);
+    check("one that is not there", got > 0 && h->nlmsg_type == NLMSG_ERROR && ((struct nlmsgerr *)NLMSG_DATA(h))->error == -ENODEV);
+    h = question(fd, RTM_GETLINK, 0, "l", &got);
+    check("nor one that only starts so", got > 0 && h->nlmsg_type == NLMSG_ERROR);
+    struct nlmsghdr past[2] = { { .nlmsg_len = 0x80000010u, .nlmsg_type = RTM_GETLINK, .nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP } };
+    const bool sent = send(fd, past, sizeof(past), 0) == sizeof(past);
+    past[0].nlmsg_len = 8;
+    check("a message longer or shorter than it can be is no message", sent && send(fd, past, sizeof(past), 0) == sizeof(past) &&
+          FAILS(EAGAIN, recv(fd, past, sizeof(past), MSG_DONTWAIT)));
+    h = question(fd, RTM_DELADDR, NLM_F_ACK, NULL, &got);
+    check("a change is refused a user", got > 0 && h->nlmsg_type == NLMSG_ERROR && ((struct nlmsgerr *)NLMSG_DATA(h))->error == -EPERM &&
+          ((struct nlmsgerr *)NLMSG_DATA(h))->msg.nlmsg_type == RTM_DELADDR);
+    h = question(fd, RTM_GETLINK, NLM_F_DUMP, NULL, &got);
+    check("a list's messages say there are more", got > 0 && h->nlmsg_type == RTM_NEWLINK && (h->nlmsg_flags & NLM_F_MULTI));
+    while (recv(fd, &from, sizeof(from), MSG_DONTWAIT) > 0) {
+    }
+    check("and nothing waits after it", errno == EAGAIN);
+    struct nlmsghdr one = { .nlmsg_len = sizeof(one), .nlmsg_type = NLMSG_NOOP, .nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK };
+    char ack[64];
+    len = sizeof(from);
+    check("the kernel is who answers", send(fd, &one, sizeof(one), 0) == sizeof(one) && recvfrom(fd, ack, sizeof(ack), 0, (struct sockaddr *)&from, &len) > 0 &&
+          len == 12 && from.nl_family == AF_NETLINK && from.nl_pid == 0);
+    check("a protocol there is not", FAILS(EPROTONOSUPPORT, socket(AF_NETLINK, SOCK_RAW, 31)));
+    close(fd);
+}
+
 int cmd_ifs(void)
 {
     struct ifaddrs *all = NULL;
     struct ifreq r;
-    int lines = 0, more = 0, listed = 0, names = 0;
+    int lines = 0, listed = 0, names = 0;
     char want[96], at[40];
 
     check_start("ifs", NULL, NULL);
@@ -125,6 +185,15 @@ int cmd_ifs(void)
         return 2;
     }
     requests(all);
+    netlink();
+    bool own = true;
+    for (const struct ifaddrs *a = all; a != NULL; a = a->ifa_next) {
+        const struct sockaddr_ll *const ll = (const struct sockaddr_ll *)a->ifa_addr;
+        own = own && (ll == NULL || ll->sll_family != AF_PACKET || ((unsigned)ll->sll_ifindex == if_nametoindex(a->ifa_name) &&
+               (ll->sll_halen == 6 || (ll->sll_hatype != 1 && ll->sll_hatype != 772)) && names++ >= 0));
+    }
+    check("getifaddrs() has each interface's own address", own && names > 0);
+    names = 0;
     check("an interface that is not there", !ask(SIOCGIFFLAGS, "nosuch0", &r) && errno == ENODEV && if_nametoindex("nosuch0") == 0);
     check("a number that is not one", if_indextoname(9999, at) == NULL && errno == ENXIO);
     const int file = open("/proc/version", O_RDONLY);
@@ -143,16 +212,22 @@ int cmd_ifs(void)
     check("/proc/net/route has its header", file_has("/proc/net/route", "Iface\tDestination\tGateway", &lines) && lines >= 1);
     check("/proc/net/arp too", file_has("/proc/net/arp", "IP address       HW type     Flags", &lines));
 
-    struct sockaddr_in to, own, dg;
-    socklen_t len = sizeof(own);
+    struct sockaddr_in to, mine, dg;
+    socklen_t len = sizeof(mine);
     const int ls = listening(SOCK_STREAM, &to), cl = socket(AF_INET, SOCK_STREAM, 0), us = listening(SOCK_DGRAM, &dg);
     snprintf(want, sizeof(want), ": %08X:%04X 00000000:0000 0A", to.sin_addr.s_addr, ntohs(to.sin_port));
     check("/proc/net/tcp shows one that listens", ls >= 0 && file_has("/proc/net/tcp", want, &lines));
+    struct stat st;
+    fstat(ls, &st);
+    snprintf(want, sizeof(want), " %5u %8d %lu ", (unsigned)getuid(), 0, (unsigned long)st.st_ino);
+    check("whose it is, and its number", file_has("/proc/net/tcp", want, &lines));
     connect(cl, (struct sockaddr *)&to, sizeof(to));
     const int ac = accept(ls, NULL, NULL);
-    getsockname(cl, (struct sockaddr *)&own, &len);
-    snprintf(want, sizeof(want), ": %08X:%04X %08X:%04X 01", own.sin_addr.s_addr, ntohs(own.sin_port), to.sin_addr.s_addr, ntohs(to.sin_port));
-    check("and both ends of a connection", ac >= 0 && file_has("/proc/net/tcp", want, &more) && more >= lines + 2);
+    getsockname(cl, (struct sockaddr *)&mine, &len);
+    snprintf(want, sizeof(want), ": %08X:%04X %08X:%04X 01", mine.sin_addr.s_addr, ntohs(mine.sin_port), to.sin_addr.s_addr, ntohs(to.sin_port));
+    char back[96];
+    snprintf(back, sizeof(back), ": %08X:%04X %08X:%04X 01", to.sin_addr.s_addr, ntohs(to.sin_port), mine.sin_addr.s_addr, ntohs(mine.sin_port));
+    check("and both ends of a connection", ac >= 0 && file_has("/proc/net/tcp", want, &lines) && file_has("/proc/net/tcp", back, &lines));
     snprintf(want, sizeof(want), ": %08X:%04X 00000000:0000 07", dg.sin_addr.s_addr, ntohs(dg.sin_port));
     check("/proc/net/udp a bound one", us >= 0 && file_has("/proc/net/udp", want, &lines));
     close(ac), close(cl), close(ls), close(us);

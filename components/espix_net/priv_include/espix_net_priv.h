@@ -78,7 +78,7 @@ void espix_net_eth_link(uint16_t *mbps, bool *full);
 #endif
 
 /* abi.c: publish the network syscall surface to loadable apps. */
-void espix_net_abi_register(void);
+void espix_net_rtnl_register(void);     /* rtnl.c */
 
 /* /proc/net and the interface ioctls (linux_if.c). */
 void               espix_net_linux_if_register(void);

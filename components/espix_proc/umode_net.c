@@ -21,6 +21,7 @@
 
 #include <sys/poll.h>
 
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -44,6 +45,19 @@
 /* References                                                          */
 /* ------------------------------------------------------------------ */
 
+/* Whose each of lwIP's sockets is, for /proc/net/tcp to say: a program's, by its number, or the kernel's own, 0. */
+static EXT_RAM_BSS_ATTR struct {
+    uint32_t no;
+    uint16_t uid;
+} s_lwip[CONFIG_LWIP_MAX_SOCKETS];
+
+uint32_t espix_proc_sock_no(int kfd, uint16_t *uid)
+{
+    const unsigned i = (unsigned)(kfd - LWIP_SOCKET_OFFSET);
+    *uid = (i < CONFIG_LWIP_MAX_SOCKETS && s_lwip[i].no != 0) ? s_lwip[i].uid : 0;
+    return (i < CONFIG_LWIP_MAX_SOCKETS) ? s_lwip[i].no : 0;
+}
+
 static espix_um_sock_t *sock_new(int kfd, int type)
 {
     espix_um_sock_t *s = calloc(1, sizeof(*s));
@@ -55,6 +69,9 @@ static espix_um_sock_t *sock_new(int kfd, int type)
     s->refs = 1;
     s->type = type;
     s->no   = um_sock_no();
+    const espix_proc_slot_t *const self = espix_proc_self();
+    s_lwip[kfd - LWIP_SOCKET_OFFSET].uid = (self != NULL) ? self->info.uid : 0;
+    s_lwip[kfd - LWIP_SOCKET_OFFSET].no  = s->no;
     return s;
 }
 
@@ -70,7 +87,11 @@ int um_sock_close(espix_um_sock_t *s)
     int r = 0;
     if (s->un != NULL) {
         espix_unix_close(s->un);
+        if (s->nl != NULL) {
+            espix_unix_close(s->nl);
+        }
     } else {
+        s_lwip[s->kfd - LWIP_SOCKET_OFFSET].no = 0;
         r = um_kret(lwip_close(s->kfd));
     }
     free(s);
@@ -443,6 +464,9 @@ int32_t um_sys_socket(um_call_t *c)
     const int type = (int)(c->a[1] & ~(LX_SOCK_NONBLOCK | LX_SOCK_CLOEXEC));
     if (c->a[0] == LX_AF_UNIX) {
         return um_unix_socket(c);
+    }
+    if (c->a[0] == LX_AF_NETLINK) {
+        return um_netlink_socket(c);
     }
     if (c->a[0] != AF_INET && c->a[0] != AF_INET6) {
         return -EAFNOSUPPORT;
@@ -969,6 +993,8 @@ static int32_t tty_ioctl(um_call_t *c, espix_tty_t *t, uint32_t req, uint32_t ar
     }
 }
 
+#define IF_INDEX_MAX 32         /* lwIP numbers interfaces from 1, as they are made */
+
 /* SIOCGIFCONF: every interface with an IPv4 address. */
 static int32_t if_conf(um_call_t *c, uint32_t uva)
 {
@@ -977,26 +1003,16 @@ static int32_t if_conf(um_call_t *c, uint32_t uva)
     if (r != 0) {
         return r;
     }
-    struct espix_ifaddr *const e = heap_caps_calloc(32, sizeof(*e), MALLOC_CAP_SPIRAM);
-    if (e == NULL) {
-        return -ENOMEM;
-    }
     const uint32_t room = (conf.req == 0) ? UINT32_MAX : (uint32_t)MAX(conf.len, 0) / sizeof(struct espix_ifreq);
-    const size_t   n    = espix_proc_ifaddrs(e, 32);
     uint32_t       k    = 0;
-    for (size_t i = 0; i < n && k < room && r == 0; i++) {
-        const struct sockaddr_in *const a = (const struct sockaddr_in *)e[i].addr;
-        if (a->sin_family != AF_INET) {
-            continue;
-        }
+    for (int32_t index = 1; index <= IF_INDEX_MAX && k < room && r == 0; index++) {
         struct espix_ifreq q = { 0 };
-        const struct espix_sockaddr_in to = { .family = 2, .addr = a->sin_addr.s_addr };
-        strlcpy(q.name, e[i].name, sizeof(q.name));
-        memcpy(q.data, &to, sizeof(to));
-        r = (conf.req == 0) ? 0 : espix_um_copyout(c->p->as, conf.req + k * sizeof(q), &q, sizeof(q));
-        k++;
+        memcpy(q.data, &index, sizeof(index));
+        if (espix_proc_ifreq(ESPIX_SIOCGIFNAME, &q) == 0 && espix_proc_ifreq(ESPIX_SIOCGIFADDR, &q) == 0) {
+            r = (conf.req == 0) ? 0 : espix_um_copyout(c->p->as, conf.req + k * sizeof(q), &q, sizeof(q));
+            k++;
+        }
     }
-    free(e);
     conf.len = (int32_t)(k * sizeof(struct espix_ifreq));
     return (r == 0) ? espix_um_copyout(c->p->as, uva, &conf, sizeof(conf)) : r;
 }
@@ -1367,21 +1383,4 @@ int32_t um_sys_getrandom(um_call_t *c)
         done += want;
     }
     return (int32_t)done;
-}
-
-int32_t um_sys_getifaddrs(um_call_t *c)
-{
-    const uint32_t max = MIN(c->a[1], 32u);
-    struct espix_ifaddr *e = calloc(MAX(max, 1u), sizeof(*e));
-    if (e == NULL) {
-        return -ENOMEM;
-    }
-    const size_t n = espix_proc_ifaddrs(e, max);
-    for (size_t i = 0; i < n; i++) {
-        lx_sockaddr_out(e[i].addr);
-        lx_sockaddr_out(e[i].netmask);
-    }
-    const int32_t r = espix_um_copyout(c->p->as, c->a[0], e, n * sizeof(*e));
-    free(e);
-    return (r == 0) ? (int32_t)n : r;
 }

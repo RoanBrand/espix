@@ -15,8 +15,11 @@
 #include "esp_heap_caps.h"
 #include "esp_netif.h"
 #include "esp_netif_net_stack.h"
+#include "lwip/api.h"
 #include "lwip/etharp.h"
+#include "lwip/priv/sockets_priv.h"
 #include "lwip/priv/tcp_priv.h"
+#include "lwip/sockets.h"
 #include "lwip/udp.h"
 
 #include "espix_fs.h"
@@ -204,13 +207,29 @@ static bool of_family(const text_t *t, const ip_addr_t *local)
     return t->v6 == !IP_IS_V4_VAL(*local);
 }
 
-static void put_socket(text_t *t, int n, const ip_addr_t *local, uint16_t lport, const ip_addr_t *remote, uint16_t rport,
-                       unsigned state, uint32_t unsent)
+/* The number of the program's socket that pcb is behind, and its user. */
+static uint32_t socket_of(const void *pcb, uint16_t *uid)
 {
+    *uid = 0;
+    for (int fd = LWIP_SOCKET_OFFSET; fd < LWIP_SOCKET_OFFSET + CONFIG_LWIP_MAX_SOCKETS; fd++) {
+        const struct lwip_sock *const s = lwip_socket_dbg_get_socket(fd);
+        const struct netconn *const conn = (s != NULL) ? s->conn : NULL;
+        if (conn != NULL && conn->pcb.tcp == pcb) {
+            return espix_proc_sock_no(fd, uid);
+        }
+    }
+    return 0;
+}
+
+static void put_socket(text_t *t, int n, const void *pcb, const ip_addr_t *local, uint16_t lport, const ip_addr_t *remote,
+                       uint16_t rport, unsigned state, uint32_t unsent)
+{
+    uint16_t uid;
+    const uint32_t no = socket_of(pcb, &uid);
     put(t, "%4d: ", n);
     put_addr(t, local, lport);
     put_addr(t, (remote != NULL) ? remote : IP_ANY_TYPE, rport);
-    put(t, "%02X %08lX:00000000 00:00000000 00000000     0        0 0 1 0000000000000000 0\n", state, (unsigned long)unsent);
+    put(t, "%02X %08lX:00000000 00:00000000 00000000 %5u        0 %lu 1 0000000000000000 0\n", state, (unsigned long)unsent, uid, (unsigned long)no);
 }
 
 static esp_err_t text_sockets(void *arg)
@@ -225,7 +244,7 @@ static esp_err_t text_sockets(void *arg)
     if (t->udp) {
         for (const struct udp_pcb *p = udp_pcbs; p != NULL; p = p->next) {
             if (of_family(t, &p->local_ip)) {
-                put_socket(t, n++, &p->local_ip, p->local_port, &p->remote_ip, p->remote_port,
+                put_socket(t, n++, p, &p->local_ip, p->local_port, &p->remote_ip, p->remote_port,
                            (p->flags & UDP_FLAGS_CONNECTED) ? 1 : 7, 0);
             }
         }
@@ -233,14 +252,14 @@ static esp_err_t text_sockets(void *arg)
     }
     for (const struct tcp_pcb_listen *p = tcp_listen_pcbs.listen_pcbs; p != NULL; p = p->next) {
         if (of_family(t, &p->local_ip)) {
-            put_socket(t, n++, &p->local_ip, p->local_port, NULL, 0, s_state[LISTEN], 0);
+            put_socket(t, n++, p, &p->local_ip, p->local_port, NULL, 0, s_state[LISTEN], 0);
         }
     }
     const struct tcp_pcb *const lists[] = { tcp_active_pcbs, tcp_tw_pcbs };
     for (size_t i = 0; i < 2; i++) {
         for (const struct tcp_pcb *p = lists[i]; p != NULL; p = p->next) {
             if (of_family(t, &p->local_ip)) {
-                put_socket(t, n++, &p->local_ip, p->local_port, &p->remote_ip, p->remote_port, s_state[p->state],
+                put_socket(t, n++, p, &p->local_ip, p->local_port, &p->remote_ip, p->remote_port, s_state[p->state],
                            p->snd_lbb - p->lastack);
             }
         }

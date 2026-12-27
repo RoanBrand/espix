@@ -810,7 +810,8 @@ int32_t espix_unix_recv(espix_unix_t *u, espix_unix_rx_t *rx, bool block, int64_
     const bool stream = u->type == SOCK_STREAM;
     uint32_t done = 0;
     rx->whole    = 0;
-    rx->from.len = 0;
+    rx->from.len    = 0;
+    rx->from.family = 0;
     rx->load     = NULL;
     do {
         recv_t r = { .u = u, .want = rx->want - done, .skip = rx->peek ? done : 0, .peek = rx->peek,
@@ -873,7 +874,8 @@ int espix_unix_type(const espix_unix_t *u)
 
 int espix_unix_name(espix_unix_t *u, bool peer, espix_unix_name_t *out)
 {
-    out->len = 0;
+    out->len    = 0;
+    out->family = 0;
     lock();
     const espix_unix_t *const of = peer ? u->peer : u;
     if (of != NULL && of->name != NULL) {

@@ -773,7 +773,7 @@ esp_err_t espix_net_init(void)
     load_hostname();
 
     espix_net_register_if("lo", ESPIX_IF_LO, NULL);
-    espix_net_abi_register();
+    espix_net_rtnl_register();
     espix_net_linux_if_register();
 
     s_inited = true;
