@@ -97,9 +97,8 @@ static void resident(espix_um_as_t *as, int n)
 typedef struct {
     uint8_t  *base;
     uint64_t  free;                 /* a bit per frame */
-    uint64_t  text;                 /* a bit per frame a shared text keeps: never written in place */
     uint8_t   n;                    /* its frames */
-    uint8_t   refs[CHUNK_FRAMES];   /* the tables mapping each, and the file it is a page of */
+    uint8_t   refs[CHUNK_FRAMES];   /* the tables mapping each, and the shared text or file it is of */
 } chunk_t;
 
 static EXT_RAM_BSS_ATTR chunk_t s_chunks[CHUNKS];     /* by base */
@@ -192,7 +191,6 @@ static void *frame_alloc(const char *why)
     if (c != NULL) {
         const int b = __builtin_ctzll(c->free);
         c->free &= ~(1ull << b);
-        c->text &= ~(1ull << b);
         c->refs[b] = 1;
         f = c->base + (size_t)b * PG;
     }
@@ -228,14 +226,14 @@ bool espix_um_frame_get(void *frame)
     chunk_t *const c = chunk_of(frame, &at);
     if (c != NULL) {
         uint8_t *const r = &c->refs[((uint8_t *)frame - c->base) / PG];
-        ok = *r < UINT8_MAX;
+        ok = *r > 0 && *r < UINT8_MAX;      /* one nobody has is not there to be had */
         *r += ok;
     }
     xSemaphoreGive(s_frames_lock);
     return ok;
 }
 
-/* How many tables map it, for copy-on-write: the zero frame counts as many, and a shared text's frame as one more. */
+/* Its count, for copy-on-write: the zero frame's is many. */
 unsigned espix_um_frame_refs(void *frame)
 {
     int at;
@@ -246,23 +244,10 @@ unsigned espix_um_frame_refs(void *frame)
     chunk_t *const c = chunk_of(frame, &at);
     unsigned n = 0;
     if (c != NULL) {
-        const int b = ((uint8_t *)frame - c->base) / PG;
-        n = c->refs[b] + ((c->text >> b) & 1);
+        n = c->refs[((uint8_t *)frame - c->base) / PG];
     }
     xSemaphoreGive(s_frames_lock);
     return n;
-}
-
-void espix_um_frame_text(void *frame, bool on)
-{
-    int at;
-    xSemaphoreTake(s_frames_lock, portMAX_DELAY);
-    chunk_t *const c = chunk_of(frame, &at);
-    if (c != NULL) {
-        const uint64_t bit = 1ull << (((uint8_t *)frame - c->base) / PG);
-        c->text = on ? (c->text | bit) : (c->text & ~bit);
-    }
-    xSemaphoreGive(s_frames_lock);
 }
 
 /* One table fewer maps it; freed with the last. */

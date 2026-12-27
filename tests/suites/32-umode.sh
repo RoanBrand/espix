@@ -130,6 +130,9 @@ assert_contains "and the descriptors, but not close-on-exec ones or handlers" \
     "kept open, cloexec closed, handler default" "$exec_out"
 assert_contains "exec from a thread ends the others and runs the program" "hello from U-mode" \
     "$(dev_run "$UAPP execthread $UAPP")"
+# Its shared text has at times no process left, between one that ends and one that starts.
+assert_contains "a program started and ended by four at once runs whole every time" "starts: 0 of 200 went wrong" \
+    "$(dev_run "/home/$ESPIX_USER/testapp starts /home/$ESPIX_USER/testapp-static 4 50")"
 UDAEMON="/home/$ESPIX_USER/uapp-daemon-$ESPIX_WORKER"
 dev_run "rm -f $UDAEMON; $UAPP daemon $UDAEMON" >/dev/null
 sleep 1.5

@@ -123,10 +123,10 @@ when the writer's table is the only one mapping it. The zero frame is always
 copied, and a shared mapping's page never is.
 
 **Two instances of one program share its text.** A read-only segment that shares
-no page with another is kept while a process maps it, found by its address, size
-and CRC and checked byte for byte; the next instance maps the same frames. A
-process gives it up before its table goes, so its frames are always mapped by
-someone. Data is each instance's own.
+no page with another is kept while a process has it, found by its address, size
+and CRC and checked byte for byte; the next instance maps the same frames. It has
+a count of its own on each, so an instance that found it may map them after the
+last one that had them mapped is gone. Data is each instance's own.
 
 ### Mappings
 

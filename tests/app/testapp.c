@@ -3492,6 +3492,44 @@ static int cmd_atomics(void)
     return s_lost != 0;
 }
 
+/*
+ * One program started and ended by several threads at once, over and over: each start must run it whole. Another
+ * program than this one, so that its shared text has at times no process left.
+ */
+static const char *s_starts_prog;
+static int         s_starts_times, s_starts_bad;
+
+static void *starts_lane(void *arg)
+{
+    for (int i = 0; i < s_starts_times; i++) {
+        char *const av[] = { "testapp", "exit", "3", NULL };
+        pid_t pid;
+        int   st = 0;
+        if (posix_spawn(&pid, s_starts_prog, NULL, NULL, av, environ) != 0 || waitpid(pid, &st, 0) != pid ||
+            !WIFEXITED(st) || WEXITSTATUS(st) != 3) {
+            printf("starts: round %d ended with %#x\n", i, st);
+            __atomic_add_fetch(&s_starts_bad, 1, __ATOMIC_SEQ_CST);
+        }
+    }
+    return arg;
+}
+
+static int cmd_starts(const char *prog, int lanes, int times)
+{
+    pthread_t t[8];
+    s_starts_prog = prog;
+    s_starts_times = times;
+    lanes = (lanes < 1) ? 1 : (lanes > 8) ? 8 : lanes;
+    for (int i = 0; i < lanes; i++) {
+        pthread_create(&t[i], NULL, starts_lane, NULL);
+    }
+    for (int i = 0; i < lanes; i++) {
+        pthread_join(t[i], NULL);
+    }
+    printf("starts: %d of %d went wrong\n", s_starts_bad, lanes * times);
+    return s_starts_bad != 0;
+}
+
 static bool send_to(const char *path, const char *text)
 {
     struct sockaddr_un to = { .sun_family = AF_UNIX };
@@ -3610,6 +3648,7 @@ static void usage(void)
            "  shm                 files in memory, by name and without one (shm.c)\n"
            "  sync                locks between threads and between processes (sync.c)\n"
            "  atomics             two threads' atomics on one word, against each other\n"
+           "  starts <testapp-static> <n> <times>  n threads each start it, times over\n"
            "  devlog              lines of all kinds to /dev/log\n"
            "  notify <how>        a Type=notify service: up in a second (up, exit), by a child, or never\n"
            "  shared              the main thread beside two that only compute\n"
@@ -3706,6 +3745,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "sync-peer") == 0 && argc > 2) {
         return sync_peer(argv[2]);
+    }
+    if (strcmp(cmd, "starts") == 0 && argc > 4) {
+        return cmd_starts(argv[2], atoi(argv[3]), atoi(argv[4]));
     }
     if (strcmp(cmd, "atomics") == 0) {
         return cmd_atomics();

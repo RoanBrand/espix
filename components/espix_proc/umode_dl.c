@@ -113,7 +113,7 @@ struct espix_um_lib {
     int            users;       /* processes mapping it */
     TickType_t     idle;        /* when the last went */
     uint32_t       base, span;
-    espix_um_as_t *as;          /* the kernel's own, keeping the frames while no process maps them */
+    espix_um_as_t *as;          /* the kernel's own: its count keeps the frames, and has a process copy what it writes */
     uint32_t       asid, pages;
     seg_t          seg[SEG_MAX];
     uint8_t        nseg;
@@ -413,9 +413,6 @@ static const um_sym_t *sym_find(const tables_t *t, const char *name, uint32_t gh
 static void lib_free(espix_um_lib_t *lib)
 {
     for (int i = 0; i < lib->nseg; i++) {
-        for (uint32_t j = 0; j < lib->seg[i].npages; j++) {
-            espix_um_frame_text(lib->seg[i].frames[j], false);
-        }
         free(lib->seg[i].frames);
     }
     if (lib->as != NULL && espix_um_as_put(lib->as, &lib->pages)) {
@@ -599,8 +596,6 @@ static const char *lib_load(espix_um_lib_t *lib, uint8_t *file, size_t size)
             if (seg->flags & PTE_X) {
                 espix_um_text_sync(frame);
             }
-            /* Never written in place: text is shared, and data is each process's copy of it. */
-            espix_um_frame_text(frame, true);
             seg->frames[j] = frame;
         }
     }

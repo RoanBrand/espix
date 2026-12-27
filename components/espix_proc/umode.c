@@ -895,8 +895,8 @@ static bool amo_emulate(espix_um_thread_t *t, RvExcFrame *u)
 
 /*
  * An image's read-only segment, shared by the processes running that image: found by its address,
- * size and CRC, and checked byte for byte. It lives while a process maps it, and a process gives it
- * up before its table goes, so the frames it names are always mapped by someone.
+ * size and CRC, and checked byte for byte. It lives while a process has it, and has a count of its
+ * own on each frame: one who found it may map them after the last who had them mapped is gone.
  */
 struct espix_um_text {
     struct espix_um_text *next;
@@ -940,7 +940,7 @@ static void text_put(struct espix_um_text *t)
     xSemaphoreGive(s_texts_lock);
     if (last) {
         for (uint32_t i = 0; i < t->npages; i++) {
-            espix_um_frame_text(t->frames[i], false);
+            espix_um_frame_put(t->frames[i]);
         }
         free(t);
     }
@@ -980,7 +980,7 @@ static struct espix_um_text *text_add(const um_phdr_t *ph, uint32_t crc, void *c
                                  .npages = npages, .users = 1 };
     memcpy(t->frames, frames, npages * sizeof(void *));
     for (uint32_t i = 0; i < npages; i++) {
-        espix_um_frame_text(t->frames[i], true);
+        (void)espix_um_frame_get(t->frames[i]);      /* new, so far from full */
     }
     xSemaphoreTake(s_texts_lock, portMAX_DELAY);
     t->next = s_texts;
@@ -1341,7 +1341,7 @@ static void vfork_release(espix_um_proc_t *p)
 static void image_release(espix_um_proc_t *p, uint32_t *pages)
 {
     for (int i = 0; i < p->ntext; i++) {
-        text_put(p->text[i]);     /* before the table: a cached text's frames are always mapped */
+        text_put(p->text[i]);
     }
     p->ntext = 0;
     vfork_release(p);

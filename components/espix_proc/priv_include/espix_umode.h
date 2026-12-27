@@ -144,8 +144,6 @@ void          *espix_um_frame_new(void);
 bool           espix_um_frame_get(void *frame);
 void           espix_um_frame_put(void *frame);
 unsigned       espix_um_frame_refs(void *frame);
-/* A frame a shared text keeps, or no longer: copied before it is written, whoever maps it. */
-void           espix_um_frame_text(void *frame, bool on);
 espix_um_as_t *espix_um_as_new(uint32_t asid);
 /* A copy for a fork's child: private pages copy-on-write, shared ones the same frames. NULL without memory. */
 espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid);
