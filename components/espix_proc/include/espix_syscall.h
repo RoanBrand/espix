@@ -55,7 +55,7 @@
     X(CAPGET,                 capget,                    90)  /* (cap_user_header_t, cap_user_data_t): uid 0 holds every capability */ \
     X(EXIT,                   exit,                      93)  /* (status): the calling thread; its tid word is zeroed and woken */ \
     X(EXIT_GROUP,             exit_group,                94)  /* (status): the process */ \
-    X(WAITID,                 waitid,                    95)  /* (P_ALL, P_PID or P_PGID, id, siginfo_t * or 0, WEXITED | WNOHANG | WSTOPPED, 0) */ \
+    X(WAITID,                 waitid,                    95)  /* (P_ALL, P_PID or P_PGID, id, siginfo_t * or 0, WEXITED | WNOHANG | WSTOPPED | WNOWAIT, 0) */ \
     X(SET_TID_ADDRESS,        set_tid_address,           96)  /* (word): the caller's tid; the word is zeroed and woken when it ends */ \
     X(SET_ROBUST_LIST,        set_robust_list,           99)  /* (struct espix_robust_list *, 12): the caller's locks to give up when it ends */ \
     X(GET_ROBUST_LIST,        get_robust_list,          100)  /* (0 or the caller's tid, uint32_t *head, uint32_t *len) */ \

@@ -951,6 +951,10 @@ static int vfs_open(void *ctx, const char *path, int flags, int mode)
      * is precisely what fs.c warns about.
      */
     const void *dev = espix_synth_lookup(p);
+    if (dev != NULL && (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL)) {
+        errno = EEXIST;
+        return -1;
+    }
     if (dev != NULL) {
         return espix_synth_open(dev, flags);
     }

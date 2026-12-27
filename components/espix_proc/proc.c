@@ -1030,7 +1030,7 @@ int espix_proc_waitpid(pid_t want, int *status, int options)
     if (self == NULL) {
         return -ECHILD;
     }
-    if (options & ~(WNOHANG | WUNTRACED)) {
+    if (options & ~(WNOHANG | WUNTRACED | ESPIX_WNOWAIT)) {
         return -EINVAL;
     }
     for (;;) {
@@ -1046,7 +1046,7 @@ int espix_proc_waitpid(pid_t want, int *status, int options)
             }
             any = true;
             if ((options & WUNTRACED) && c->info.state == ESPIX_PROC_STOPPED && !c->stop_reported) {
-                c->stop_reported = true;
+                c->stop_reported = !(options & ESPIX_WNOWAIT);
                 got = c->info.pid;
                 st  = (SIGSTOP << 8) | 0x7f;
             }
@@ -1059,7 +1059,7 @@ int espix_proc_waitpid(pid_t want, int *status, int options)
             }
         }
         if (pick != NULL) {
-            pick->reaped = true;
+            pick->reaped = !(options & ESPIX_WNOWAIT);
             got = pick->pid;
             st  = (pick->term_sig != 0) ? pick->term_sig : (pick->exit_code & 0xff) << 8;
         }

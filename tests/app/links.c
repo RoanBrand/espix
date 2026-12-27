@@ -115,6 +115,8 @@ int cmd_links(const char *self, const char *dir)
     check("chdir() to a link is to the directory", chdir("ls") == 0 && getcwd(buf, sizeof(buf)) != NULL
                                                        && (snprintf(path, sizeof(path), "%s/d/sub", top), strcmp(buf, path) == 0)
                                                        && holds("../g", "inner") && chdir(top) == 0);
+    check("getcwd() in a directory deleted since is ENOENT", mkdir("left", 0755) == 0 && chdir("left") == 0 && rmdir("../left") == 0
+                                                                 && getcwd(buf, sizeof(buf)) == NULL && errno == ENOENT && chdir(top) == 0);
     check("realpath() follows them all", realpath("ls/up", buf) != NULL && (snprintf(path, sizeof(path), "%s/f", top), strcmp(buf, path) == 0)
                                              && realpath("a", buf) == NULL && errno == ELOOP);
 

@@ -293,6 +293,15 @@ static int32_t sock_send(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
     return (int32_t)done;
 }
 
+/* Nothing to read: on a stream that was never connected there never will be. */
+static int32_t recv_none(const espix_um_sock_t *s)
+{
+    struct sockaddr_storage a;
+    socklen_t n = sizeof(a);
+    return (s->type == SOCK_STREAM && !s->connected && !s->connecting &&
+            lwip_getpeername(s->kfd, (struct sockaddr *)&a, &n) != 0 && errno == ENOTCONN) ? -ENOTCONN : -EAGAIN;
+}
+
 /* Into kernel memory, one receive's worth; *from and what the message lost go with it. */
 static int32_t sock_krecv(espix_um_sock_t *s, void *buf, uint32_t cap, int flags, struct sockaddr_storage *from,
                           socklen_t *fromlen, int *mflags)
@@ -308,7 +317,7 @@ static int32_t sock_krecv(espix_um_sock_t *s, void *buf, uint32_t cap, int flags
             *mflags  = m.msg_flags;
             return (int32_t)n;
         }
-        int32_t r = -errno;
+        int32_t r = (errno == EAGAIN) ? recv_none(s) : -errno;
         if (r != -EAGAIN || !block || (r = sock_wait(s->kfd, false, deadline)) != 0) {
             return r;
         }
@@ -344,7 +353,7 @@ static int32_t sock_recv(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
                 }
                 break;
             }
-            r = -errno;
+            r = (errno == EAGAIN) ? recv_none(s) : -errno;
             if (r != -EAGAIN || !block || (r = sock_wait(s->kfd, false, deadline)) != 0) {
                 break;
             }
@@ -374,11 +383,8 @@ static int32_t sock_recv(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
         if (done > 0) {
             break;
         }
-        if (err != EAGAIN || !block) {
-            return -err;
-        }
-        const int32_t r = sock_wait(s->kfd, false, deadline);
-        if (r != 0) {
+        int32_t r = (err == EAGAIN) ? recv_none(s) : -err;
+        if (r != -EAGAIN || !block || (r = sock_wait(s->kfd, false, deadline)) != 0) {
             return r;
         }
     }

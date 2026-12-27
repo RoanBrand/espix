@@ -70,6 +70,10 @@ static void files(const char *dir)
     uint64_t pos = 99;
     want("llseek takes the high word first", SYS(62, fd, 0, 4, &pos, 0), 0);
     want("and stores where it is", (long)pos, 4);
+    want("and of a device's name", SYS(56, -100, "/dev/null", 0x1 | 0x40 | 0x80, 0644), -17);
+    const int nul = (int)SYS(56, -100, "/dev/null", 0);
+    want("a device opened to read is not written", SYS(64, nul, "x", 1), -9);
+    close(nul);
     want("O_DIRECTORY on a file is ENOTDIR", SYS(56, -100, path, 0x10000), -20);
     const int ap = (int)SYS(56, -100, path, 0x1 | 0x400);
     want("F_GETFL gives O_WRONLY | O_APPEND back", SYS(25, ap, 3) & 0x403, 0x401);
@@ -91,6 +95,12 @@ static void files(const char *dir)
     snprintf(buf, sizeof(buf), "%s/f", other);
     want("renameat2", SYS(276, -100, path, -100, buf, 0), 0);
     want("a full directory is ENOTEMPTY", SYS(35, -100, other, 0x200), -39);
+    const int plain = (int)SYS(56, -100, other, 0);
+    want("a directory opens without O_DIRECTORY", plain >= 0 && SYS(61, plain, buf, sizeof(buf)) > 0, 1);
+    want("its read is EISDIR", SYS(63, plain, buf, 1), -21);
+    close(plain);
+    want("to write it is EISDIR", SYS(56, -100, other, 0x2), -21);
+    want("and to create it", SYS(56, -100, other, 0x40, 0644), -21);
     const int d = (int)SYS(56, -100, other, 0x10000);
     const long n = SYS(61, d, buf, sizeof(buf));
     int found = 0;
@@ -208,6 +218,8 @@ static void sockets(void)
     want("nothing listens there: ECONNREFUSED", SYS(203, t, a, 16), -111);
     const int u = (int)SYS(198, 2, 1, 0);
     want("getpeername unconnected is ENOTCONN", SYS(205, u, a, &len), -107);
+    want("recvfrom unconnected is ENOTCONN", SYS(207, u, a, 4, 0, NULL, NULL), -107);
+    want("and read", SYS(63, u, a, 4), -107);
 
     int p[2];
     want("pipe2", SYS(59, p, 0x800 | 0x80000), 0);
@@ -306,7 +318,8 @@ static void others(void)
         (void)syscall(94, 7);
     }
     want("clone forks", pid > 0, 1);
-    want("waitid", SYS(95, 1, pid, b, 4, NULL), 0);
+    want("waitid with WNOWAIT", SYS(95, 1, pid, b, 4 | 0x1000000, NULL), 0);
+    want("leaves the status for waitid", SYS(95, 1, pid, b, 4, NULL), 0);
     want("si_signo is SIGCHLD, 17", (long)u32(b, 0), 17);
     want("si_code is CLD_EXITED", (long)u32(b, 8), 1);
     want("si_pid at 12", (long)u32(b, 12), pid);

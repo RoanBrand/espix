@@ -241,7 +241,7 @@ price of re-merging ~58 KB of core code at every IDF upgrade.
 | `capget` | 90 | the same | (cap_user_header_t, cap_user_data_t): uid 0 holds every capability |
 | `exit` | 93 | the same | (status): the calling thread; its tid word is zeroed and woken |
 | `exit_group` | 94 | the same | (status): the process |
-| `waitid` | 95 | the same | (P_ALL, P_PID or P_PGID, id, siginfo_t * or 0, WEXITED \| WNOHANG \| WSTOPPED, 0) |
+| `waitid` | 95 | the same | (P_ALL, P_PID or P_PGID, id, siginfo_t * or 0, WEXITED \| WNOHANG \| WSTOPPED \| WNOWAIT, 0) |
 | `set_tid_address` | 96 | the same | (word): the caller's tid; the word is zeroed and woken when it ends |
 | `set_robust_list` | 99 | the same | (struct espix_robust_list *, 12): the caller's locks to give up when it ends |
 | `get_robust_list` | 100 | the same | (0 or the caller's tid, uint32_t *head, uint32_t *len) |

@@ -62,6 +62,7 @@ typedef struct {
     const synth_node_t *node;   /* NULL when the slot is free */
     off_t               pos;
     uint8_t             refs;   /* descriptors on it: dup shares the slot and its offset */
+    uint8_t             acc;    /* O_RDONLY, O_WRONLY or O_RDWR */
 } synth_slot_t;
 
 typedef struct {
@@ -316,6 +317,7 @@ int espix_synth_open(const void *handle, int flags)
             s_slots[i].node = n;
             s_slots[i].pos  = 0;
             s_slots[i].refs = 1;
+            s_slots[i].acc  = (uint8_t)(flags & O_ACCMODE);
             xSemaphoreGive(s_lock);
             return ESPIX_SYNTH_FD_BASE + i;
         }
@@ -435,7 +437,7 @@ static ssize_t read_at(const synth_node_t *n, void *dst, size_t size, off_t off)
 ssize_t espix_synth_read(int fd, void *dst, size_t size)
 {
     synth_slot_t *s = slot_of(fd);
-    if (s == NULL) {
+    if (s == NULL || s->acc == O_WRONLY) {
         errno = EBADF;
         return -1;
     }
@@ -450,7 +452,7 @@ ssize_t espix_synth_read(int fd, void *dst, size_t size)
 ssize_t espix_synth_pread(int fd, void *dst, size_t size, off_t off)
 {
     synth_slot_t *s = slot_of(fd);
-    if (s == NULL) {
+    if (s == NULL || s->acc == O_WRONLY) {
         errno = EBADF;
         return -1;
     }
@@ -462,7 +464,7 @@ ssize_t espix_synth_write(int fd, const void *data, size_t size)
     (void)data;
 
     synth_slot_t *s = slot_of(fd);
-    if (s == NULL) {
+    if (s == NULL || s->acc == O_RDONLY) {
         errno = EBADF;
         return -1;
     }

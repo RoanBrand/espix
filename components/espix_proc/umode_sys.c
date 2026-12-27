@@ -849,6 +849,29 @@ static int self_fd_of(const char *path)
     return (*end == '\0' && v < ESPIX_UM_FDS) ? (int)v : -1;
 }
 
+static int32_t open_dir(um_call_t *c, char path[ESPIX_PATH_MAX], uint32_t flags)
+{
+    struct stat st;
+    if ((flags & LX_O_NOFOLLOW) && espix_fs_lstat(path, &st) == 0 && S_ISLNK(st.st_mode)) {
+        return -ENOTDIR;
+    }
+    /* What names under it are resolved from, so without links. */
+    if (espix_fs_real(path, path, ESPIX_PATH_MAX) != 0) {
+        return -errno;
+    }
+    espix_um_fd_t e = { .kind = ESPIX_UM_FD_DIR, .cloexec = (flags & LX_O_CLOEXEC) != 0, .dir = opendir(path) };
+    if (e.dir == NULL) {
+        const int err = errno;
+        return (stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) ? -ENOTDIR : -err;
+    }
+    e.dir_path = strdup(path);
+    const int fd = um_fd_install(c->p, &e, 0);
+    if (fd < 0) {
+        um_fd_release(&e);
+    }
+    return fd;
+}
+
 static int32_t um_sys_openat(um_call_t *c)
 {
     const uint32_t flags = c->a[2];
@@ -864,48 +887,35 @@ static int32_t um_sys_openat(um_call_t *c)
         const espix_um_fd_t *const s = um_fd_get(c->p, (uint32_t)self);
         return (s == NULL) ? -ENOENT : fd_dup_from(c->p, s, 0, cloexec);
     }
-    espix_um_fd_t e = { .cloexec = cloexec };
-    if (strcmp(path, "/dev/tty") == 0 && !(flags & LX_O_DIRECTORY)) {
+    if (flags & LX_O_DIRECTORY) {
+        return open_dir(c, path, flags);
+    }
+    if (strcmp(path, "/dev/tty") == 0) {
         const espix_proc_slot_t *const slot = c->t->slot;
         if (slot->std_tty == NULL || slot->detached || espix_tty_is_pipe(slot->std_tty)) {
             return -ENXIO;      /* no controlling terminal */
         }
-        e.kind = ESPIX_UM_FD_STD;
-        e.std  = ESPIX_UM_TTY;
-    } else if (flags & LX_O_DIRECTORY) {
-        struct stat own;
-        if ((flags & LX_O_NOFOLLOW) && espix_fs_lstat(path, &own) == 0 && S_ISLNK(own.st_mode)) {
-            return -ENOTDIR;
+        espix_um_fd_t e = { .kind = ESPIX_UM_FD_STD, .std = ESPIX_UM_TTY, .cloexec = cloexec };
+        const int fd = um_fd_install(c->p, &e, 0);
+        if (fd < 0) {
+            um_fd_release(&e);
         }
-        /* What names under it are resolved from, so without links. */
-        if (espix_fs_real(path, path, sizeof(path)) != 0) {
-            return -errno;
-        }
-        e.kind = ESPIX_UM_FD_DIR;
-        e.dir  = opendir(path);
-        if (e.dir == NULL) {
-            const int err = errno;
-            struct stat st;
-            return (stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) ? -ENOTDIR : -err;
-        }
-        e.dir_path = strdup(path);
-    } else {
-        int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
-        const bool fifo = kfd < 0 && errno == ENXIO && (kfd = espix_fifo_open(path, lx_open_in(flags))) >= 0;
-        r = (kfd < 0) ? -errno : um_fd_add(c->p, kfd, cloexec);
-        /* The process's own by now, to go with it should it end in there. */
-        if (fifo && r >= 0 && espix_fifo_wait(kfd) != 0) {
-            const int why = errno;
-            (void)um_fd_close(c->p, (uint32_t)r);
-            r = -why;
-        }
-        return r;
+        return fd;
     }
-    const int fd = um_fd_install(c->p, &e, 0);
-    if (fd < 0) {
-        um_fd_release(&e);
+    int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
+    const bool fifo = kfd < 0 && errno == ENXIO && (kfd = espix_fifo_open(path, lx_open_in(flags))) >= 0;
+    r = (kfd < 0) ? -errno : um_fd_add(c->p, kfd, cloexec);
+    struct stat st;
+    if (kfd < 0 && (flags & (LX_O_ACCMODE | LX_O_CREAT | LX_O_TRUNC)) == 0 && stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
+        return open_dir(c, path, flags);
     }
-    return fd;
+    /* The process's own by now, to go with it should it end in there. */
+    if (fifo && r >= 0 && espix_fifo_wait(kfd) != 0) {
+        const int why = errno;
+        (void)um_fd_close(c->p, (uint32_t)r);
+        r = -why;
+    }
+    return r;
 }
 
 static int32_t um_sys_readlinkat(um_call_t *c)
@@ -1380,8 +1390,12 @@ static int32_t um_sys_utimensat(um_call_t *c)
 static int32_t um_sys_getcwd(um_call_t *c)
 {
     char buf[ESPIX_PATH_MAX];
+    struct stat st;
     if (espix_abi_getcwd(buf, sizeof(buf)) == NULL) {
         return -errno;
+    }
+    if (stat(buf, &st) != 0 && errno == ENOENT) {
+        return -ENOENT;         /* deleted since */
     }
     const size_t n = strlen(buf) + 1;
     if (n > c->a[1]) {
@@ -2015,13 +2029,13 @@ static int32_t um_sys_waitid(um_call_t *c)
 {
     const uint32_t opt = c->a[3];
     const int32_t id = (int32_t)c->a[1];
-    if (!(opt & LX_WEXITED) || (opt & ~(LX_WNOHANG | LX_WSTOPPED | LX_WEXITED | LX_WCONTINUED)) || c->a[4] != 0 ||
+    if (!(opt & LX_WEXITED) || (opt & ~(LX_WNOHANG | LX_WSTOPPED | LX_WEXITED | LX_WCONTINUED | ESPIX_WNOWAIT)) || c->a[4] != 0 ||
         c->a[0] > LX_P_PGID || (c->a[0] == LX_P_PID && id <= 0) || (c->a[0] == LX_P_PGID && id < 0)) {
         return -EINVAL;
     }
     const pid_t want = (c->a[0] == LX_P_ALL) ? -1 : (c->a[0] == LX_P_PID) ? id : -id;
     int st = 0;
-    const int32_t pid = espix_proc_waitpid(want, &st, ((opt & LX_WNOHANG) ? WNOHANG : 0) |
+    const int32_t pid = espix_proc_waitpid(want, &st, ((opt & LX_WNOHANG) ? WNOHANG : 0) | (opt & ESPIX_WNOWAIT) |
                                                       ((opt & LX_WSTOPPED) ? WUNTRACED : 0));
     if (pid < 0 || c->a[2] == 0) {
         return MIN(pid, 0);

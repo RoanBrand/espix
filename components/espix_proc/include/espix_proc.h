@@ -302,6 +302,7 @@ esp_err_t espix_proc_wait(espix_pid_t pid, int *out_exit_code, TickType_t timeou
  * is Linux's encoding. A child's end also notifies its parent's task on
  * ESPIX_NOTIFY_SIG_IDX, which is what init sleeps on.
  */
+#define ESPIX_WNOWAIT 0x1000000     /* Linux's WNOWAIT: the status stays, for the next to ask */
 int espix_proc_waitpid(pid_t pid, int *status, int options);
 
 /*

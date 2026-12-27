@@ -19,6 +19,7 @@
 #endif
 #define WSTOPPED 2
 #define WEXITED  4
+#define WNOWAIT  0x1000000
 
 #ifdef __cplusplus
 extern "C" {
