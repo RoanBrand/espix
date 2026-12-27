@@ -95,6 +95,10 @@ static int find(espix_prog_t *g)
         if (!S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR) || (espix_fs_mount_flags(&st) & ESPIX_FS_NOEXEC)) {
             return -EACCES;
         }
+        /* The file itself, where a link led to it: /proc/<pid>/exe's name for it, and the kernel's for its own. */
+        if (espix_fs_real(g->abs, g->line, sizeof(g->line)) >= 0) {
+            strlcpy(g->abs, g->line, sizeof(g->abs));
+        }
         if (espix_fs_is_kernel(&st)) {
             g->cmd = espix_shell_find_bin(strrchr(g->abs, '/') + 1);
             return (g->cmd != NULL) ? 0 : -ENOEXEC;

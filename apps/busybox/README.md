@@ -24,26 +24,37 @@ The shell differs by chip:
 without loading a program, which matters where starting one costs 30 ms or more.
 An applet that needs a fresh process is run through `/proc/self/exe` too.
 
-Installed as `/bin/sh`, one file does: BusyBox takes the applet from its name,
-and the shell finds the rest itself. Everything it needs from espix is
-libespix's and the kernel's; nothing of BusyBox is patched.
+One file does for all of it: BusyBox takes the applet from the name it is started by.
+Install it as Alpine does, the program once and a link for each name (on the S3, `hush`
+in place of `ash`):
+
+    sudo cp busybox.staged /bin/busybox
+    sudo chmod 755 /bin/busybox
+    sudo ln -s busybox /bin/ash
+    sudo ln -s ash /bin/sh
+
+The shell finds the other applets itself. Links to those would take the place of the
+kernel's own commands of the same names. Nothing of BusyBox is patched.
 
 ## How far it gets
 
 BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`, but not their
 `z_slow` groups), run one at a time on the boards with the desktop stopped:
 
-- **S31, ash**: 352 of 366 pass, with at least 31 KB of internal RAM free
-  throughout.
-- **S3, hush**: 370 of 395 pass, with at least 38 KB free.
+- **S31, ash**: 356 of 366 pass, with at least 31 KB of internal RAM free throughout.
+- **S3, hush**: 384 of 396 pass, with at least 39 KB free.
+
+Run them as `/bin/ash` and `/bin/hush`, whose names are in the messages they expect,
+and with BusyBox's `.config` exported, as its own `run-all` does.
 
 Most failures share a few causes:
 
-- No `SigIgn` in `/proc/<pid>/status` (KNOWN-ISSUES: Filesystem).
 - Tests of leaks need a `memleak` program, which this configuration leaves out.
 - The configuration has no Unicode.
 - Tests that pipe 100 KB and more through a heredoc run past the time limit.
-- On the S3, a signal does not interrupt a loop that never calls the kernel.
+- On the S3, a signal does not interrupt a loop that never calls the kernel, so
+  `hush-signals/continue_and_trap1` has to be killed.
+- `ash-signals/signal1` allows a new shell 0.1 s, and fails when it takes longer.
 
 On the S3, BusyBox's `timeout` runs its program but does not end it: without an
 MMU it starts itself again, with arguments its own parser then misreads.
