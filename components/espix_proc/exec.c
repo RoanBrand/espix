@@ -503,7 +503,7 @@ void espix_proc_exit(int status)
     if (slot != NULL && slot->exit_jmp != NULL &&
         slot->info.task == xTaskGetCurrentTaskHandle()) {
         slot->exit_status = status;
-        longjmp(*slot->exit_jmp, 1);
+        espix_longjmp(*slot->exit_jmp, 1);
     }
 
     /* A kernel process has no frame to jump to, and no app to tear down: its
@@ -830,7 +830,7 @@ umode:
                 break;
             }
             slot->exit_jmp = &exit_jb;
-            const int how = setjmp(exit_jb);
+            const int how = espix_setjmp(exit_jb);
             if (how == 0) {
                 const char *why = (slot->app->fork != NULL) ? espix_um_fork_run(slot) : espix_um_exec(slot);
                 espix_eprintf(slot->info.session, "espix: %s: %s\n", slot->app->path, why);
@@ -958,7 +958,7 @@ umode:
     ran = true;
     slot->exit_jmp = &exit_jb;
 
-    const int how = setjmp(exit_jb);
+    const int how = espix_setjmp(exit_jb);
     if (how == 0) {
         /* envp too, which a POSIX app's entry sets environ from; an IDF app's app_main() takes two. */
         esp_elf_t *const elf = &slot->app->elf;

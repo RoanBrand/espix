@@ -3,6 +3,15 @@
 #pragma once
 
 #include <setjmp.h>     /* jmp_buf: how an app's exit() gets home */
+
+#if CONFIG_ESPIX_UMODE
+/* Without the FPU's registers: a kernel task that touches those is pinned to its core for good. */
+int  espix_setjmp(jmp_buf jb) __attribute__((returns_twice));
+void espix_longjmp(jmp_buf jb, int val) __attribute__((noreturn));
+#else
+#define espix_setjmp  setjmp
+#define espix_longjmp longjmp
+#endif
 #include <stdio.h>      /* FILE: the process's own stdin, stdout and stderr */
 #include <sys/select.h> /* fd_set, for espix_abi_select() */
 

@@ -1499,6 +1499,33 @@ static int cmd_fpustart(int secs)
     return wrong != 0;
 }
 
+static void *both_cores(void *arg)
+{
+    unsigned seen = 0;
+    for (const time_t until = time(NULL) + 3; time(NULL) < until && seen != 3;) {
+        seen |= 1u << sched_getcpu();
+    }
+    *(unsigned *)arg = seen;
+    return NULL;
+}
+
+/* Three busy threads on two cores take turns on both. */
+static int cmd_moves(void)
+{
+    pthread_t t[3];
+    unsigned seen[3];
+    int both = 0;
+    for (int i = 0; i < 3; i++) {
+        pthread_create(&t[i], NULL, both_cores, &seen[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+        pthread_join(t[i], NULL);
+        both += seen[i] == 3;
+    }
+    printf("uapp: %d of 3 threads ran on both cores\n", both);
+    return both != 3;
+}
+
 /* exec from a thread that is not the main one: the main thread goes too, and the process becomes the program. */
 static int exec_thread_mode(const char *self)
 {
@@ -1517,6 +1544,9 @@ int main(int argc, char **argv)
 
     if (strcmp(mode, "fpustart") == 0 && argc > 2) {
         return cmd_fpustart(atoi(argv[2]));
+    }
+    if (strcmp(mode, "moves") == 0) {
+        return cmd_moves();
     }
     if (strcmp(mode, "fpu") == 0) {
         return cmd_fpu();

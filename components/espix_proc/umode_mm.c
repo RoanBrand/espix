@@ -669,7 +669,6 @@ static void unmap_range(espix_um_as_t *as, uint32_t start, uint32_t end, dead_t 
         *dead = d;
         resident(as, (d->frame == s_zero) ? 0 : -1);
         __atomic_store_n(pte, 0, __ATOMIC_SEQ_CST);
-        asm volatile ("sfence.vma %0, %1" :: "r"(va), "r"(as->asid) : "memory");
     }
 }
 
@@ -765,7 +764,6 @@ bool espix_um_unmap_lent(espix_um_as_t *as, uint32_t va, void (*release)(void *)
     }
     for (uint32_t p = va; p < as->maps[i].end; p += PG) {
         __atomic_store_n(leaf(as, p, false), 0, __ATOMIC_SEQ_CST);
-        asm volatile ("sfence.vma %0, %1" :: "r"(p), "r"(as->asid) : "memory");
     }
     map_remove(as, i);
     *d = (dead_t){ NULL, obj, release };
@@ -858,8 +856,7 @@ static uint8_t *cow(espix_um_as_t *as, uint32_t va, uint32_t *pte, const region_
         make_exec(copy);
     }
     __atomic_store_n(pte, pte_of(copy, leaf_flags(r->flags)), __ATOMIC_SEQ_CST);
-    asm volatile ("sfence.vma %0, %1" :: "r"(va), "r"(as->asid) : "memory");
-    /* Another core may still read the old frame at va: its translation goes first. */
+    /* A core may still read the old frame at va: its translation goes first. */
     if (d != NULL) {
         *d = (dead_t){ NULL, old, NULL };
         unmapped(as, d);
@@ -1033,7 +1030,6 @@ int32_t espix_um_mprotect(espix_um_as_t *as, uint32_t start, uint32_t len, uint3
         __atomic_store_n(pte, f ? pte_of(frame, leaf_flags(f)) : (pte_of(frame, 0) | PTE_HELD), __ATOMIC_SEQ_CST);
     }
     espix_um_asid_shoot(as->asid);
-    asm volatile ("sfence.vma x0, %0" :: "r"(as->asid) : "memory");
     unmapped(as, dead);
     xSemaphoreGive(as->lock);
     return r;
@@ -1223,7 +1219,6 @@ espix_um_as_t *espix_um_as_fork(espix_um_as_t *src, uint32_t asid)
     }
     *as->pages = n;
     /* No core may write through a translation that predates the copy. */
-    asm volatile ("sfence.vma x0, %0" :: "r"(src->asid) : "memory");
     espix_um_asid_shoot(src->asid);
     xSemaphoreGive(src->lock);
     if (!ok) {

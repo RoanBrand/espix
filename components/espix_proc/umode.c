@@ -337,15 +337,14 @@ static IRAM_ATTR void asid_flush_here(void *arg)
 
 void espix_um_asid_shoot(uint32_t asid)
 {
-    const uint32_t me  = esp_cpu_get_core_id();
-    const uint32_t bit = 1u << (asid % 32);
+    /* Every core, this one too, flushes before it next runs the process: the caller may have moved since it changed the table. */
     for (uint32_t c = 0; c < portNUM_PROCESSORS; c++) {
-        if (c == me) {
-            continue;
-        }
-        __atomic_fetch_or(&s_asid_stale[c][asid / 32], bit, __ATOMIC_SEQ_CST);
-        /* Running it now, or about to without having seen the bit: flush there at once. */
-        if (((__atomic_load_n(&s_cur_satp[c], __ATOMIC_SEQ_CST) & SATP32_ASID) >> 22) == asid) {
+        __atomic_fetch_or(&s_asid_stale[c][asid / 32], 1u << (asid % 32), __ATOMIC_SEQ_CST);
+    }
+    /* One running it now, or about to without having seen the bit, does so at once. Where this is, the kernel runs. */
+    for (uint32_t c = 0; c < portNUM_PROCESSORS; c++) {
+        if (c != esp_cpu_get_core_id() &&
+            ((__atomic_load_n(&s_cur_satp[c], __ATOMIC_SEQ_CST) & SATP32_ASID) >> 22) == asid) {
             esp_ipc_isr_call_blocking(asid_flush_here, (void *)asid);
         }
     }
@@ -354,9 +353,8 @@ void espix_um_asid_shoot(uint32_t asid)
 /* A yield request, not an IPC call: only an ordinary interrupt's exit runs espix_um_return(). */
 void espix_um_sig_nudge(uint32_t satp)
 {
-    const uint32_t me = esp_cpu_get_core_id();
     for (uint32_t c = 0; c < portNUM_PROCESSORS; c++) {
-        if (c != me && __atomic_load_n(&s_cur_satp[c], __ATOMIC_SEQ_CST) == satp) {
+        if (c != esp_cpu_get_core_id() && __atomic_load_n(&s_cur_satp[c], __ATOMIC_SEQ_CST) == satp) {
             vPortYieldOtherCore((BaseType_t)c);
         }
     }
@@ -367,7 +365,8 @@ static uint32_t s_kstack_most;
 
 static void kstack_note(void)
 {
-    const uint32_t used = CONFIG_ESPIX_UM_KSTACK - uxTaskGetStackHighWaterMark(NULL);
+    /* Looked at twice: FPU registers parked at the stack's end during one look are not counted by the next. */
+    const uint32_t used = CONFIG_ESPIX_UM_KSTACK - MAX(uxTaskGetStackHighWaterMark(NULL), uxTaskGetStackHighWaterMark(NULL));
     if (used > s_kstack_most) {
         s_kstack_most = used;
         espix_klog(ESPIX_KLOG_INFO, TAG, "kernel stack: %u of %u bytes, the most yet",
@@ -410,7 +409,7 @@ static void __attribute__((noreturn)) main_exit(espix_um_thread_t *t)
     kstack_note();
     espix_um_futex_robust(t);
     if (t->proc->exec) {
-        longjmp(*t->slot->exit_jmp, ESPIX_PROC_EXEC_JUMP);
+        espix_longjmp(*t->slot->exit_jmp, ESPIX_PROC_EXEC_JUMP);
     }
     t->slot->term_sig = t->proc->exit_sig;
     espix_proc_exit(t->proc->exit_status);
@@ -466,7 +465,7 @@ void espix_um_thread_exit(espix_um_thread_t *t, int status)
     }
     if (t->exit_jmp != NULL) {
         kstack_note();
-        longjmp(*t->exit_jmp, 1);
+        espix_longjmp(*t->exit_jmp, 1);
     }
     /* The main thread: as on Linux, the process lives until its last thread ends, and then exits with its status.
      * Its signals go to the threads left; one that ends the process stops this wait too. */
@@ -511,7 +510,7 @@ static void thread_main(void *arg)
     t->task     = xTaskGetCurrentTaskHandle();
     t->exit_jmp = &jb;
     vTaskSetThreadLocalStoragePointer(NULL, ESPIX_TLS_UM_IDX, t);
-    if (setjmp(jb) == 0) {
+    if (espix_setjmp(jb) == 0) {
         um_start_t *const st = t->start;
         t->start = NULL;
         enter_at(t, &st->frame, st);
@@ -673,9 +672,10 @@ IRAM_ATTR void espix_um_kentry(RvExcFrame *u, uint32_t cause, espix_um_thread_t 
         }
         fs_set(0);
     }
+    sp_mon(esp_cpu_get_core_id(), true);
+    /* From here on it may be switched out, and go on on the other core. */
     RV_SET_CSR(mstatus, MSTATUS_MIE);
 
-    sp_mon(esp_cpu_get_core_id(), true);
     if (code == 12 && u->mepc == UM_KICK_PC && t->diverted) {
         t->diverted = false;
         u->mepc     = t->sig_pc;

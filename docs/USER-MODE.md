@@ -212,7 +212,7 @@ open. Kernel code that opens one is refused (`ENXIO`) unless it asked to wait
 
 **A thread is a FreeRTOS task with two stacks**: its task stack is the *kernel*
 stack, used only in syscalls and interrupts, and its *user* stack is in the
-app's address space. The kernel stack's high-water across the suites is 3.8 KB;
+app's address space. The most the kernel stack has held is 5.2 KB;
 a U-mode app's task gets 8 KB (`CONFIG_ESPIX_UM_KSTACK`), chosen at spawn from
 the ELF's header.
 
@@ -222,7 +222,14 @@ word the app names before it runs, and the kernel zeroes that word and wakes it
 when the thread ends (`CLONE_CHILD_CLEARTID`); `pthread_join` waits on it.
 Threads are unpinned and spread over both cores; `sched_getcpu()` says which.
 FreeRTOS runs them by priority, equals in turn, so their policy is `SCHED_RR`,
-with priorities 1 to 10 and those above the process's own for root.
+with priorities 1 to 10 and those above the process's own for root. A thread costs
+430 bytes of internal RAM and 17 KB of PSRAM, and there can be 128 in the system
+(`CONFIG_ESPIX_PTHREAD_MAX`; 32 on the S3).
+
+**A syscall may end on the other core.** With interrupts on, the kernel asks which
+core it is on only at the moment it matters. IDF pins a task to its core for good
+once it touches the FPU, and `setjmp()` does, so the kernel has its own without
+those registers (`espix_setjmp()`).
 
 **`exit()` from any thread ends the process.** Every thread is stopped as a kill
 stops it, and the main thread tears the process down once the others have left.
@@ -253,8 +260,8 @@ read-modify-write is LR/SC, never an AMO.
 
 **The tables are shared, so changes are locked and flushed everywhere.** A page
 fault on a page another thread just mapped is resumed. An unmap marks the ASID
-stale on the other core and, if that core runs it now, flushes it there by a
-cross-core interrupt before the frames are freed. A frame a syscall is reading or
+stale on every core, which then flushes before it next runs the process, and one
+that runs it now is flushed by a cross-core interrupt before the frames are freed. A frame a syscall is reading or
 writing is pinned, and an unmap meanwhile frees it when the syscall lets go.
 Pinning a mapped page takes no lock: the pinner counts itself before it reads the
 PTE, and an unmap clears the PTE before it reads the count.
