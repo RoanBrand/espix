@@ -220,6 +220,9 @@ struct espix_utsname {
     char domainname[ESPIX_UTS_LEN];
 };
 
+/* With an MMU the heap ends below this, and every mapping is above. */
+#define ESPIX_BRK_MAX 0x20000000u
+
 /* mmap's protections and flags, and madvise's advice: Linux's (user/include/sys/mman.h). */
 #define ESPIX_PROT_READ           0x1
 #define ESPIX_PROT_WRITE          0x2

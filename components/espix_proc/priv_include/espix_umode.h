@@ -87,7 +87,7 @@ int32_t espix_um_syscall(espix_um_thread_t *t, RvExcFrame *f);
 #define ESPIX_UM_SIGRET_PC 0x00000ff8u
 
 /* The heap grows by brk up to here; lent memory, and mmap, live above it. */
-#define ESPIX_UM_BRK_MAX 0x60000000u
+#define ESPIX_UM_BRK_MAX ESPIX_BRK_MAX
 
 /* The main thread's stack: 8 MB reserved under the top, mapped as touched; Linux's ulimit -s. */
 #define ESPIX_UM_STACK_TOP  0x80000000u

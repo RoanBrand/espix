@@ -8,6 +8,8 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "sys.h"
+
 #ifdef ESPIX_LIBC_SO
 /* In libc.so these are the allocator by name; picolibc's own is renamed __real_* (tools/build-libc.sh). */
 #define __wrap_malloc             malloc
@@ -29,7 +31,7 @@ size_t __real_malloc_usable_size(void *p);
 /* Mappings live above the brk heap's limit (docs/USER-MODE.md). */
 static int mapped(const void *p)
 {
-    return (uintptr_t)p >= 0x60000000u;
+    return (uintptr_t)p >= ESPIX_BRK_MAX;
 }
 
 static void *big(size_t n)

@@ -86,7 +86,7 @@ same virtual addresses, as a static executable is on Linux:
 | range | what |
 |---|---|
 | `0x00010000` up | the image: text, rodata, data, bss |
-| above the image | the heap, grown by `brk` up to `0x60000000` |
+| above the image | the heap, grown by `brk` up to `0x20000000` |
 | below `0x7B000000` | `mmap`, thread stacks among it, and kernel memory lent to the app (a gfx surface), growing down |
 | `0x7B000000`-`0x7F000000` | shared libraries, each at one base in every process |
 | below `0x80000000` | the main thread's stack, 8 MB |
@@ -226,7 +226,7 @@ Threads are unpinned and spread over both cores; `sched_getcpu()` says which.
 FreeRTOS runs them by priority, equals in turn, so their policy is `SCHED_RR`,
 with priorities 1 to 10 and those above the process's own for root. A thread costs
 430 bytes of internal RAM and 17 KB of PSRAM, and there can be 128 in the system
-(`CONFIG_ESPIX_PTHREAD_MAX`; 32 on the S3).
+(`CONFIG_ESPIX_PTHREAD_MAX`; 32 on the S3), with an 8 MB stack each.
 
 **A syscall may end on the other core.** With interrupts on, the kernel asks which
 core it is on only at the moment it matters. IDF pins a task to its core for good
