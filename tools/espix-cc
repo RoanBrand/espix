@@ -80,7 +80,8 @@ else
     libc="$root/build-libc-$target"
     # Atomics are calls, stores too: the chip's own do not work in PSRAM (user/libespix/atomic.c).
     arch=(-mlongcalls -mdisable-hardware-atomics -fno-inline-atomics
-          '-D__sync_lock_release(p,...)=__atomic_store_n(p,0,__ATOMIC_RELEASE)')
+          '-D__sync_lock_release(p,...)=__atomic_store_n(p,0,__ATOMIC_RELEASE)'
+          '-D__atomic_clear(p,o)=__atomic_store_n((volatile char *)(p),0,o)')
     cflags=(-isystem "$libc/include"
             -ffunction-sections -fdata-sections -fPIC -fvisibility=hidden
             -fno-builtin-memcpy -fno-builtin-memset -fno-builtin-bzero
