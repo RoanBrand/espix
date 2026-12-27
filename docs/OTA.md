@@ -424,6 +424,12 @@ board is offered, since they ask for the latest full release. To try it on a boa
 set `ota.url` in `/etc/espix.conf` to that release's own `espix-ota.json`, and run
 `sudo upgrade`. `make release-promote` then makes it the latest, with the same files.
 
+The [browser installer](https://roanbrand.github.io/espix/) is refreshed at the end of
+both. `web/` is its page, and `.github/workflows/pages.yml` puts it on GitHub Pages with
+copies of the latest release's images. To try a change to it:
+
+    tools/web-site.sh /tmp/site && python3 -m http.server -d /tmp/site
+
 What changed is written in `CHANGELOG.md`, under the version; the release's text
 starts with it. Assets are named for the model:
 

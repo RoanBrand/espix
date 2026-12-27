@@ -71,6 +71,12 @@ being released. `release.sh` runs it over `build-*/espix-ota.json`, so `make rel
 `make release` once per target) produces one release whose manifest serves all
 of them.
 
+## web-site.sh
+
+Puts the browser installer together in a directory: the page in `web/`, esptool-js,
+xterm.js, and the latest release's images. GitHub Pages serves the result
+([OTA.md](../docs/OTA.md#publishing)).
+
 ## build-apps.sh
 
 Builds every project under `apps/` and stages the ELFs into `fsroot/bin/`, so
@@ -259,14 +265,7 @@ places, refused the volume at mount. Correctly enough, since the feature was not
 implemented; the effect was that espix could not read any ext4 volume a current
 Linux creates. See [../docs/KNOWN-ISSUES.md](../docs/KNOWN-ISSUES.md).
 
-`lwext4-fwrite-error.patch` is the one that matters before anything writes to an
-ext volume. `ext4_fwrite()` overwrites the error that sent it to its `Finish` label
-with the result of releasing the inode reference, so a failed block write can
-*commit* its transaction instead of aborting — and the caller is told the operation
-succeeded. See [../docs/ROADMAP.md](../docs/ROADMAP.md), which is where the write
-milestone is staged, and
-[../components/espix_fs/ext.c](../components/espix_fs/ext.c) for why that milestone
-is read-only until this lands.
+`lwext4-io-errors.patch` keeps a failed block write from being reported as a success.
 
 The firmware build runs it from a CMake hook *before* `project()`, so the
 component exists when IDF collects components, and adds the directory to

@@ -25,3 +25,9 @@ for t in $targets; do
     printf 'release-all: %s\n' "$t"
     ESPIX_TARGET="$t" "$root/tools/release.sh" "$@"
 done
+
+# The browser installer serves copies of the newest full release.
+case " $* " in
+    *" --dry-run "* | *" --prerelease "*) ;;
+    *) "$root/tools/release.sh" --installer ;;
+esac

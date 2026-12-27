@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install espix</title>
+<meta name="description" content="Put espix, a small Unix-like operating system, on an ESP32-S3 or ESP32-S31 from your browser.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%231668c7'/><path d='M8 10l7 6-7 6M17 23h8' fill='none' stroke='%23fff' stroke-width='3'/></svg>">
+<link rel="stylesheet" href="lib/xterm.css">
+<style>
+  :root { color-scheme: light dark; --bg: #f6f7f9; --card: #fff; --ink: #1d2430; --dim: #5b6575;
+          --line: #d9dee6; --go: #1668c7; --warn: #a33a00; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12161d; --card: #1b212b; --ink: #e8ecf2; --dim: #9aa5b5; --line: #323b49;
+            --go: #4b9bf5; --warn: #ffab70; } }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 20px 60px; }
+  h1 { margin: 0; font-size: 2.2rem; letter-spacing: -.02em; }
+  h2 { margin: 0 0 6px; font-size: 1.1rem; }
+  a { color: var(--go); }
+  p { margin: 6px 0; }
+  .dim { color: var(--dim); }
+  .warn { color: var(--warn); }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+            padding: 18px 20px; margin-top: 18px; }
+  button { font: inherit; font-weight: 600; padding: 9px 18px; margin: 8px 8px 0 0;
+           border: 1px solid var(--go); border-radius: 8px; background: var(--go); color: #fff;
+           cursor: pointer; }
+  button.quiet { background: none; color: var(--go); }
+  button:disabled { opacity: .45; cursor: default; }
+  progress { width: 100%; height: 14px; margin-top: 12px; accent-color: var(--go); }
+  code { font: .92em ui-monospace, Menlo, Consolas, monospace; background: var(--bg);
+         border-radius: 5px; padding: 2px 6px; }
+  #term { margin-top: 12px; padding: 8px; background: #000; border-radius: 8px; overflow-x: auto; }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Install espix</h1>
+  <p class="dim">A small Unix-like operating system for the ESP32.
+    <a href="https://github.com/RoanBrand/espix">What is it?</a>
+    <span id="version"></span></p>
+
+  <section id="unsupported" hidden>
+    <h2>This browser cannot reach a USB port</h2>
+    <p>Open this page in Chrome or Edge, on a computer. Or
+      <a href="https://github.com/RoanBrand/espix#get-started">use the command line</a>.</p>
+  </section>
+
+  <section>
+    <h2>1. Put it on the board</h2>
+    <p>You need an ESP32-S3 with 16 MB of flash and 8 MB of PSRAM (N16R8), or an ESP32-S31.
+      If the
+      board has two USB sockets, use the one marked UART or COM.</p>
+    <p class="warn">This erases everything on the board. If it runs espix already, use
+      <code>sudo upgrade</code> on it instead.</p>
+    <button id="connect">Connect</button>
+    <button id="install" hidden>Erase and install</button>
+    <p id="status" role="status"></p>
+    <progress id="progress" max="1" value="0" hidden></progress>
+  </section>
+
+  <section>
+    <h2>2. Set it up</h2>
+    <p>In the console, one after the other:</p>
+    <p><code>passwd esp</code> chooses the password you log in with.<br>
+      <code>wifi connect &lt;name&gt; &lt;password&gt;</code> joins your WiFi.<br>
+      <code>hostname</code> prints the board's name.</p>
+    <button id="console" class="quiet">Open the console</button>
+    <div id="term" hidden></div>
+  </section>
+
+  <section>
+    <h2>3. Log in</h2>
+    <p>From your computer: <code>ssh esp@&lt;hostname&gt;.local</code>.</p>
+    <p>For the desktop, <code>sudo systemctl enable --now desktop</code> starts it and its VNC
+      server. Point a VNC viewer at the same name; <code>sudo vnc password</code> shows the
+      password it asks for.</p>
+  </section>
+
+  <p class="dim">The board is written by Espressif's
+    <a href="https://github.com/espressif/esptool-js">esptool-js</a>. Nothing leaves your computer.</p>
+</main>
+<script src="lib/xterm.js"></script>
+<script type="module" src="install.js"></script>
+</body>
+</html>

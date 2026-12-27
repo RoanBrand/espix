@@ -7,6 +7,7 @@
 #   tools/release.sh --dry-run      # everything except push, gh and the tag
 #   tools/release.sh --prerelease   # published, but no board is offered it
 #   tools/release.sh --promote      # that pre-release, as it is, for every board
+#   tools/release.sh --installer    # the browser installer, from the latest release
 #
 # The tag is made *before* the build because espix calls a build a release only
 # when the built commit is exactly tagged and clean (espix_kernel's CMakeLists).
@@ -30,11 +31,13 @@ fi
 dry=0
 pre=0
 promote=0
+installer=0
 for a in "$@"; do
     case "$a" in
         --dry-run) dry=1 ;;
         --prerelease) pre=1 ;;
         --promote) promote=1 ;;
+        --installer) installer=1 ;;
         *) printf 'release: unknown option %s\n' "$a" >&2; exit 1 ;;
     esac
 done
@@ -57,6 +60,19 @@ case "$slug" in
     *) die "cannot parse a github owner/repo from '$remote'" ;;
 esac
 
+# The browser installer serves copies of the latest full release's images.
+refresh_installer() {
+    if gh workflow run pages.yml --repo "$slug"; then
+        printf 'release: the browser installer is being refreshed\n'
+    else
+        printf 'release: could not refresh the browser installer; start "Browser installer" under Actions\n' >&2
+    fi
+}
+if [ "$installer" = 1 ]; then
+    refresh_installer
+    exit 0
+fi
+
 # "true" for a pre-release, "false" for a full release, empty when there is none.
 published=$(gh release view "$tag" --repo "$slug" --json isPrerelease \
             -q .isPrerelease 2>/dev/null || true)
@@ -66,6 +82,7 @@ if [ "$promote" = 1 ]; then
     [ "$dry" = 0 ] || { printf 'release: dry run; would promote %s\n' "$tag"; exit 0; }
     gh release edit "$tag" --repo "$slug" --prerelease=false --latest
     printf 'release: every board is offered %s now\n' "$tag"
+    refresh_installer
     exit 0
 fi
 if [ "$pre" = 1 ] && [ "$published" = false ]; then

@@ -45,7 +45,13 @@ def main(argv):
             "2. `sudo upgrade` once more, for the programs and libraries.", "",
             "This updates the programs a board has. To add one, such as htop or mosquitto, "
             "make an empty file for it before step 2: `sudo touch /bin/htop /bin/mosquitto`.", ""]
-    out += ["## Flashing", "", "For modules with 16 MB of flash (S3: with 8 MB of octal PSRAM, N16R8).", ""]
+    out += ["## Flashing", "",
+            "For modules with 16 MB of flash (S3: with 8 MB of octal PSRAM, N16R8). "
+            "It erases the board.", "",
+            "In Chrome or Edge, with the board on USB: "
+            "[roanbrand.github.io/espix](https://roanbrand.github.io/espix/).", "",
+            "Or by hand. Then, in the console that opens, `passwd esp` sets the password "
+            "to log in with, and `wifi connect <ssid> <passphrase>` joins your WiFi.", ""]
     out.append("Set the port once -- macOS /dev/cu.usbserial-*, Linux")
     out.append("/dev/ttyUSB* or /dev/ttyACM*, Windows COM3:")
     out.append("")
