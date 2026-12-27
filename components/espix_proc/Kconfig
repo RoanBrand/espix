@@ -63,14 +63,16 @@ menu "espix processes"
 
     config ESPIX_PTHREAD_MAX
         int "Maximum threads, across all processes"
-        range 4 64
+        range 4 256
         default 32
         help
             Size of the table that ties a thread to its process -- an app's
             pthreads, and espix's own (sshd:rx, audio's mixer) -- so a signal
             reaches them and the process's end can end them. One table for the
-            whole system, 20 bytes an entry; pthread_create beyond it fails with
-            EAGAIN rather than starting a thread nobody can reach.
+            whole system, 20 bytes of PSRAM an entry; pthread_create beyond it
+            fails with EAGAIN rather than starting a thread nobody can reach. A
+            thread of a U-mode app costs 430 bytes of internal RAM and 17 KB of
+            PSRAM while it lives.
 
     config ESPIX_PROC_STACK_SIZE
         int "Default stack size for a loaded app (bytes)"

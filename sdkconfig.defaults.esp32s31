@@ -201,3 +201,6 @@ CONFIG_LWIP_IPV6_NUM_ADDRESSES=12
 # WiFi's beacon-wake code in flash: in IRAM it only lowers modem-sleep current,
 # and IRAM is internal heap here.
 # CONFIG_ESP_WIFI_SLP_IRAM_OPT is not set
+
+# A thread is cheap with an MMU: 430 bytes of internal RAM and 17 KB of PSRAM, and a Go program has one for each goroutine.
+CONFIG_ESPIX_PTHREAD_MAX=128

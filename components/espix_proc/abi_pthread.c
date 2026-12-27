@@ -37,6 +37,7 @@
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "freertos/idf_additions.h"
 
@@ -69,8 +70,20 @@
  * leans on: while the lock is held, a registered task has not yet left, so it
  * is safe to notify. See proc_threads.h.
  */
-static espix_thread_t  s_thread_v[CONFIG_ESPIX_PTHREAD_MAX];
+static EXT_RAM_BSS_ATTR espix_thread_t s_thread_v[CONFIG_ESPIX_PTHREAD_MAX];
 static espix_threads_t s_threads = { s_thread_v, CONFIG_ESPIX_PTHREAD_MAX };
+
+/* The slot's next thread from *i on, or NULL. Under the proc lock. */
+static const espix_thread_t *thread_next(const espix_proc_slot_t *slot, size_t *i)
+{
+    while (*i < s_threads.cap) {
+        const espix_thread_t *const t = &s_threads.v[(*i)++];
+        if (t->slot == slot) {
+            return t;
+        }
+    }
+    return NULL;
+}
 
 uint64_t espix_task_cpu_us(TaskHandle_t task)
 {
@@ -116,26 +129,21 @@ bool espix_pthread_lives_locked(espix_pid_t tid)
 
 void espix_pthread_wake_locked(espix_proc_slot_t *slot)
 {
-    espix_thread_t th[CONFIG_ESPIX_PTHREAD_MAX];
-    const size_t n = espix_threads_of(&s_threads, slot, th,
-                                      CONFIG_ESPIX_PTHREAD_MAX);
     const TaskHandle_t self = xTaskGetCurrentTaskHandle();
-
-    for (size_t i = 0; i < n && i < CONFIG_ESPIX_PTHREAD_MAX; i++) {
-        if (th[i].task != NULL && th[i].task != self) {
-            (void)xTaskNotifyGiveIndexed((TaskHandle_t)th[i].task,
-                                         ESPIX_NOTIFY_SIG_IDX);
+    size_t i = 0;
+    for (const espix_thread_t *t; (t = thread_next(slot, &i)) != NULL;) {
+        if (t->task != NULL && t->task != self) {
+            (void)xTaskNotifyGiveIndexed((TaskHandle_t)t->task, ESPIX_NOTIFY_SIG_IDX);
         }
     }
 }
 
 bool espix_pthread_find_locked(const espix_proc_slot_t *slot, espix_pid_t tid, TaskHandle_t *task)
 {
-    espix_thread_t th[CONFIG_ESPIX_PTHREAD_MAX];
-    const size_t n = espix_threads_of(&s_threads, slot, th, CONFIG_ESPIX_PTHREAD_MAX);
-    for (size_t i = 0; i < n && i < CONFIG_ESPIX_PTHREAD_MAX; i++) {
-        if (th[i].tid == tid) {
-            *task = (TaskHandle_t)th[i].task;
+    size_t i = 0;
+    for (const espix_thread_t *t; (t = thread_next(slot, &i)) != NULL;) {
+        if (t->tid == tid) {
+            *task = (TaskHandle_t)t->task;
             return true;
         }
     }
@@ -146,15 +154,12 @@ size_t espix_pthread_list_locked(const espix_proc_slot_t *slot,
                                  espix_pid_t *tids, TaskHandle_t *tasks,
                                  size_t max)
 {
-    espix_thread_t th[CONFIG_ESPIX_PTHREAD_MAX];
-    const size_t n = espix_threads_of(&s_threads, slot, th,
-                                      CONFIG_ESPIX_PTHREAD_MAX);
-    size_t out = 0;
+    size_t out = 0, i = 0;
 
-    for (size_t i = 0; i < n && i < CONFIG_ESPIX_PTHREAD_MAX && out < max; i++) {
-        if (th[i].task != NULL) {
-            tids[out]  = (espix_pid_t)th[i].tid;
-            tasks[out] = (TaskHandle_t)th[i].task;
+    for (const espix_thread_t *t; out < max && (t = thread_next(slot, &i)) != NULL;) {
+        if (t->task != NULL) {
+            tids[out]  = (espix_pid_t)t->tid;
+            tasks[out] = (TaskHandle_t)t->task;
             out++;
         }
     }
@@ -185,12 +190,11 @@ bool espix_proc_thread_of_task(TaskHandle_t task, espix_pid_t *pid,
 
 uint64_t espix_proc_cpu_us(espix_proc_slot_t *slot)
 {
-    espix_thread_t th[CONFIG_ESPIX_PTHREAD_MAX];
     xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
     uint64_t us = slot->cpu_threads_done + ((slot->info.task != NULL) ? espix_task_cpu_us(slot->info.task) : 0);
-    const size_t n = espix_threads_of(&s_threads, slot, th, CONFIG_ESPIX_PTHREAD_MAX);
-    for (size_t i = 0; i < n && i < CONFIG_ESPIX_PTHREAD_MAX; i++) {
-        us += (th[i].task != NULL) ? espix_task_cpu_us((TaskHandle_t)th[i].task) : 0;
+    size_t i = 0;
+    for (const espix_thread_t *t; (t = thread_next(slot, &i)) != NULL;) {
+        us += (t->task != NULL) ? espix_task_cpu_us((TaskHandle_t)t->task) : 0;
     }
     xSemaphoreGive(g_espix_proc_lock);
     return us;
