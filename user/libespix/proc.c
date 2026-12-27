@@ -101,23 +101,33 @@ long sysconf(int name)
 }
 
 #if !ESPIX_NOMMU_APP
-static uintptr_t s_brk;
+/* The heap's end, and the kernel's, a step further on so that few malloc()s call it: a page costs nothing until touched. */
+static uintptr_t s_brk, s_top;
+#define BRK_STEP 0x4000u
 
 int brk(void *addr)
 {
-    s_brk = (uintptr_t)espix_sys1(ESPIX_SYS_BRK, addr);
-    if (s_brk != (uintptr_t)addr) {
-        errno = ENOMEM;
-        return -1;
+    const uintptr_t to = (uintptr_t)addr;
+    if (to < s_brk || to > s_top) {
+        uintptr_t want = (to > s_top) ? to + BRK_STEP : to;
+        s_top = (uintptr_t)espix_sys1(ESPIX_SYS_BRK, want);
+        if (s_top != want) {
+            want  = to;
+            s_top = (uintptr_t)espix_sys1(ESPIX_SYS_BRK, want);
+        }
+        if (s_top != want) {
+            errno = ENOMEM;
+            return -1;
+        }
     }
+    s_brk = to;
     return 0;
 }
 
-/* The heap grows by brk, a page mapped only when malloc's caller touches it. */
 void *sbrk(ptrdiff_t incr)
 {
     if (s_brk == 0) {
-        s_brk = (uintptr_t)espix_sys1(ESPIX_SYS_BRK, 0);
+        s_brk = s_top = (uintptr_t)espix_sys1(ESPIX_SYS_BRK, 0);
     }
     const uintptr_t old = s_brk;
     if (incr != 0 && brk((void *)(old + incr)) != 0) {
