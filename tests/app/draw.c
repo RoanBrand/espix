@@ -63,7 +63,10 @@ static void model(const espix_pic_t *to, const espix_draw_t *j)
             if (j->op == ESPIX_DRAW_FILL) {
                 c[0] = j->color >> 24, c[1] = j->color >> 16 & 255, c[2] = j->color >> 8 & 255, c[3] = j->color & 255;
             } else {
-                if (j->flags & ESPIX_DRAW_EXCHANGE) {
+                const bool swap = (j->flags & ESPIX_DRAW_EXCHANGE) != 0;
+                u = u * (((swap ? j->from.h : j->from.w) << 16) / j->to.w) >> 16;
+                v = v * (((swap ? j->from.w : j->from.h) << 16) / j->to.h) >> 16;
+                if (swap) {
                     const int t = u;
                     u = v, v = t;
                 }
@@ -123,6 +126,12 @@ static void list(espix_draw_t *j, int n, const espix_pic_t *src, int nsrc)
             j[i].flags = turns[rnd(sizeof(turns))];
             const bool swap = (j[i].flags & ESPIX_DRAW_EXCHANGE) != 0;
             j[i].from = (espix_rect_t){ rnd(W - 60), rnd(H - 60), swap ? h : w, swap ? w : h };
+            if (rnd(4) == 0) {
+                /* Higher or lower, and now and then wider too: by the nearest pixel, which has one right answer. */
+                j[i].flags |= ESPIX_DRAW_NEAREST;
+                j[i].from.h = 1 + rnd(60);
+                j[i].from.w = rnd(3) ? j[i].from.w : 1 + rnd(60);
+            }
         }
     }
 }

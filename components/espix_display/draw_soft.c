@@ -375,10 +375,19 @@ static void one(const espix_pic_t *dst, espix_draw_t j, band_t b)
     if (espix_fmt_bpp(to) == 1) {
         return;
     }
-    int y = MAX(j.to.y, b.top);
-    while (same && to == ESPIX_FMT_RGB565 && y < MIN(j.to.y + j.to.h, b.end)
-           && row_to_565(at(dst, j.to.x, y), at(j.src, j.from.x, j.from.y + y - j.to.y), &j, over)) {
-        y++;
+    /* Rows as wide as their source's, also where there are more of them or fewer. */
+    const bool     rows = (j.flags & ESPIX_DRAW_TURN) == 0 && j.to.w == j.from.w && j.to.x >= 0 && j.to.x + j.to.w <= dst->w && j.src->px != dst->px;
+    const uint32_t down = (uint32_t)(((uint64_t)j.from.h << 16) / j.to.h);
+    int            y    = MAX(MAX(j.to.y, 0), b.top);
+
+    for (; rows && y < MIN(j.to.y + j.to.h, b.end); y++) {
+        void *const       row = at(dst, j.to.x, y);
+        const void *const in  = at(j.src, j.from.x, j.from.y + (int)((uint64_t)(y - j.to.y) * down >> 16));
+        if (!over && from == to) {
+            memcpy(row, in, (size_t)j.to.w * espix_fmt_bpp(to));
+        } else if (to != ESPIX_FMT_RGB565 || !row_to_565(row, in, &j, over)) {
+            break;
+        }
     }
     b.top = y;
     by_line(dst, &j, over, b);
