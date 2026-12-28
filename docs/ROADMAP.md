@@ -354,14 +354,21 @@ render, 5 to present), the S3 27 FPS.
   terminals' sessions, and draws it all again when the screen comes back.
 - **A full-screen request from the app itself**, so `SDL_WINDOW_FULLSCREEN` no
   longer needs `X-Espix-StopDesktop` in the desktop entry.
-- **Hardware help for an app's LVGL.** A draw unit whose dispatch is a batched
-  syscall the kernel runs on the PPA (S31), fills first, then blending and
-  scaling; an LVGL image decoder over the kernel's `espix_image_jpeg`; S31 SIMD
-  for masked blends, on core 1; draw threads pinned if a benchmark says so.
-- **An SDL render driver on the PPA** ([SDL.md](SDL.md#next)), before LVGL's: the
-  PPA pays for whole frames, scaled or converted (a 32-bit texture runs Doom at
-  3.7 fps, drawing 565 straight at 42), and loses below about 64x64, where most of
-  a user interface is.
+- **A list of drawing jobs in one call, on the PPA (S31).** `gfx_draw(surface,
+  jobs, n)`: each job fills, copies (scaled, converted, turned) or blends from
+  another surface. The kernel gives a job to the PPA or to the processor by its
+  size, as one costs the PPA 57 µs before the first pixel, and software does all of
+  it on the S3. Needs a surface format with alpha and the PPA's blend operation. In
+  this order:
+  - The call, its software path, and `display bench` rows for blending and for many
+    small jobs.
+  - **An SDL render driver** ([SDL.md](SDL.md#next)): a texture is a surface, and a
+    frame one list. A 32-bit texture runs Doom at 3.7 fps today, drawing 565
+    straight at 42.
+  - **An LVGL draw unit for apps**, for large fills, images and layers; most of a
+    user interface is below 64x64, where the processor wins. Then an LVGL image
+    decoder over the kernel's `espix_image_jpeg`, S31 SIMD for masked blends on
+    core 1, and draw threads pinned if a benchmark says so.
 - **PPA jobs queued, not waited for**: the processor draws on while one runs, turns
   are taken between apps and the desktop, and an ended app's jobs go with it.
 - **Windows that never tear**: SDL draws into two surfaces in turn, as
