@@ -26,6 +26,8 @@ assert_not_contains "having taken p" "p/" "$(dev_run "ls $T")"
 
 dev_run "echo hello-espix > $T/a.txt" >/dev/null
 assert_eq "a file round-trips through the shell" "hello-espix" "$(dev_run "cat $T/a.txt")"
+sums=$(dev_run "cat /lib/libc.so > /dev/shm/cat-$ESPIX_WORKER; sha256sum /lib/libc.so /dev/shm/cat-$ESPIX_WORKER; rm /dev/shm/cat-$ESPIX_WORKER")
+assert_eq "cat copies a binary file as it is" 1 "$(awk '{print $1}' <<<"$sums" | sort -u | grep -c .)"
 
 ls_out=$(dev_run "ls -l $T")
 assert_contains "ls -l shows the file"        "a.txt"      "$ls_out"

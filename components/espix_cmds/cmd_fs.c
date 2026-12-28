@@ -645,6 +645,19 @@ static int cmd_ls(espix_session_t *s, int argc, char **argv)
     return rc;
 }
 
+static void cat_stream(espix_session_t *s, FILE *f)
+{
+    char   chunk[COPY_CHUNK];
+    size_t n;
+    while (!espix_shell_stopping(s) && (n = fread(chunk, 1, sizeof(chunk), f)) > 0) {
+        espix_write(s, chunk, n);
+        /* A terminal's Ctrl-D ends a short read: picolibc's EOF is not sticky. */
+        if (n < sizeof(chunk) && feof(f)) {
+            break;
+        }
+    }
+}
+
 static int cmd_cat(espix_session_t *s, int argc, char **argv)
 {
     /* No operand: standard input, until its end. */
@@ -655,17 +668,7 @@ static int cmd_cat(espix_session_t *s, int argc, char **argv)
             espix_eprintf(s, "cat: no input\n");
             return 1;
         }
-        char   chunk[COPY_CHUNK + 1];
-        size_t n;
-        while (!espix_shell_stopping(s) &&
-               (n = fread(chunk, 1, COPY_CHUNK, in)) > 0) {
-            chunk[n] = '\0';
-            espix_puts(s, chunk);
-            /* A terminal's Ctrl-D ends a short read: picolibc's EOF is not sticky. */
-            if (n < COPY_CHUNK && feof(in)) {
-                break;
-            }
-        }
+        cat_stream(s, in);
         espix_cmd_stdin_done(in, owned);
         return 0;
     }
@@ -686,13 +689,7 @@ static int cmd_cat(espix_session_t *s, int argc, char **argv)
             continue;
         }
 
-        char   chunk[COPY_CHUNK + 1];
-        size_t n;
-        while (!espix_shell_stopping(s) &&
-               (n = fread(chunk, 1, COPY_CHUNK, f)) > 0) {
-            chunk[n] = '\0';
-            espix_puts(s, chunk);
-        }
+        cat_stream(s, f);
         fclose(f);
     }
 

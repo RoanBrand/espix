@@ -616,6 +616,8 @@ void espix_shell_set_current(espix_session_t *s);
 /* Output helpers — commands must use these rather than printf(), or their
  * output goes to the console instead of the session that asked for it. */
 int espix_puts(espix_session_t *s, const char *str);
+/* len bytes as they are, zeros too. */
+int espix_write(espix_session_t *s, const char *data, size_t len);
 int espix_printf(espix_session_t *s, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 

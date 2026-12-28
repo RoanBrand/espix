@@ -119,6 +119,11 @@ void espix_shell_say(espix_session_t *s, bool err, const char *fmt, ...)
     }
 }
 
+int espix_write(espix_session_t *s, const char *data, size_t len)
+{
+    return session_out(s, data, len);
+}
+
 int espix_puts(espix_session_t *s, const char *str)
 {
     if (str == NULL) {
