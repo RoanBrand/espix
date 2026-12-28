@@ -40,7 +40,7 @@ kernel's own commands of the same names. Nothing of BusyBox is patched.
 BusyBox's own shell tests (`shell/ash_test`, `shell/hush_test`, but not their
 `z_slow` groups), run one at a time on the boards with the desktop stopped:
 
-- **S31, ash**: 356 of 366 pass, with at least 31 KB of internal RAM free throughout.
+- **S31, ash**: 357 of 366 pass, with at least 66 KB of internal RAM free throughout.
 - **S3, hush**: 384 of 396 pass, with at least 39 KB free.
 
 Run them as `/bin/ash` and `/bin/hush`, whose names are in the messages they expect,
