@@ -237,28 +237,18 @@ bool table_write(const void *data, size_t len)
 }
 
 /*
- * Make the partition table match the flash this board actually has.
+ * Make storage fill the flash: the largest table that fits, then a restart, so the
+ * bootloader reads it again. A first flash carries the smallest table, and the tables
+ * differ only in storage's size (loader/main/CMakeLists.txt).
  *
- * The first-flash image carries the smallest table (8 MB), which is valid on any
- * larger chip, so the rest of the flash is unreachable until this grows storage
- * to fill it. The tables differ only in storage's size, so this is a pure size
- * fix-up. It restarts, so the bootloader reads it again.
- *
- * Which tables exist is the target's business (loader/main/CMakeLists.txt), and
- * this picks the largest one that fits -- so the same code provisions an 8, 16
- * or 32 MB S31, or an 8 or 16 MB S3, without naming a table per target.
+ * The size is the one the bootloader was built for, not the chip's: the kernel refuses a
+ * partition beyond it.
  */
 static void provision(void)
 {
     uint32_t flash = 0;
-    if (esp_flash_get_physical_size(esp_flash_default_chip, &flash) != ESP_OK || flash == 0) {
+    if (esp_flash_get_size(esp_flash_default_chip, &flash) != ESP_OK || flash == 0) {
         return;                     /* cannot tell; leave the table alone */
-    }
-
-    const esp_partition_t *storage = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
-    if (storage != NULL && storage->size == flash - storage->address) {
-        return;                     /* the table already matches the flash */
     }
 
     const espix_pt_entry_t *pt = NULL;
@@ -273,8 +263,14 @@ static void provision(void)
         return;
     }
 
-    ESP_LOGW(TAG, "flash is %u MB; writing the %u-byte table to match",
-             (unsigned)(flash / (1024 * 1024)), pt->len);
+    const esp_partition_t *storage = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
+    if (storage != NULL && storage->address + storage->size == pt->bytes) {
+        return;                     /* already this table, or one grow.c made of it */
+    }
+
+    ESP_LOGW(TAG, "flash is %u MB; writing the table for %u MB",
+             (unsigned)(flash / (1024 * 1024)), (unsigned)(pt->bytes / (1024 * 1024)));
 
     /* Keep running on the old one rather than restart into the same state forever. */
     if (!table_write(pt->data, pt->len)) {

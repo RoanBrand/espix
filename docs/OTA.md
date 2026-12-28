@@ -145,7 +145,7 @@ storage,    data, littlefs, 0x400000,  rest of flash  # 0x4E0000 on the S31
 
 | | Kernel slot | Kernel today | `storage` on 8 / 16 / 32 MB |
 |---|---|---|---|
-| S3 | 3.625 MiB | 2.4 MiB | 4 / 12 MiB |
+| S3 | 3.625 MiB | 2.5 MiB | 4 / 12 / 28 MiB |
 | S31 | 4.5 MiB | 3.4 MiB | 3.125 / 11.125 / 27.125 MiB |
 
 - **On the S3 everything but `storage` ends at 4 MB**, so a chip with 4 MB of
@@ -348,10 +348,10 @@ An image is built for 16 MB of flash. IDF refuses to start one on a smaller chip
 needs a build of its own (`boards/`), and releases are for 16 MB only.
 
 The table is written by the loader, which carries one per size. An image is
-flashed with the smallest (8 MB). On first boot the loader reads
-`esp_flash_get_physical_size()` (not `esp_flash_get_size()`, which the image's own
-size clamps), writes the matching table at 0x8000, checks it with `esp_partition_table_verify()`, reads it back
-and restarts. The tables differ only in `storage`'s size, and they are carried
+flashed with the smallest (8 MB). On first boot the loader takes the largest table that
+fits `esp_flash_get_size()`, which is the size the bootloader was built for: the kernel
+refuses a partition beyond that, however large the chip is. It writes the table at
+0x8000, checks it with `esp_partition_table_verify()`, reads it back and restarts. The tables differ only in `storage`'s size, and they are carried
 as byte arrays generated from the CSVs, so the loader needs no table format
 knowledge.
 

@@ -9,7 +9,7 @@ set(espix_gen "${IDF_PATH}/components/partition_table/gen_esp32part.py")
 set(espix_out "${CMAKE_CURRENT_BINARY_DIR}")
 
 if(CONFIG_IDF_TARGET STREQUAL "esp32s3")
-    set(espix_pt_sizes 8mb 16mb)
+    set(espix_pt_sizes 8mb 16mb 32mb)
 elseif(CONFIG_IDF_TARGET STREQUAL "esp32s31")
     set(espix_pt_sizes 8mb 16mb 32mb)
 else()
