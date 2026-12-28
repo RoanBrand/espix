@@ -78,25 +78,78 @@ and releases work.
 
 ## S3 modules
 
-Releases are for the **N16R8**. A smaller module needs a build of its own, because
-IDF stops at boot when the flash is smaller than the image says. None of these has
-run on a board yet; reports are welcome.
+Releases are for the **N16R8**: 16 MB of flash, 8 MB of octal PSRAM. Another module
+takes a build of its own:
 
-| Board file | Module | Flash | PSRAM |
-|---|---|---|---|
-| none, the default | N16R8 | 16 MB | 8 MB octal |
-| [esp32s3-n8r8](../boards/esp32s3-n8r8.conf) | N8R8 | 8 MB | 8 MB octal |
-| [esp32s3-n8r2](../boards/esp32s3-n8r2.conf) | N8R2 | 8 MB | 2 MB quad |
-| [esp32s3-n8](../boards/esp32s3-n8.conf) | N8 | 8 MB | none |
+| Board file | Module | Flash | PSRAM | `/` |
+|---|---|---|---|---|
+| none, the default | N16R8 | 16 MB | 8 MB octal | 12 MB |
+| [esp32s3-n8r8](../boards/esp32s3-n8r8.conf) | N8R8 | 8 MB | 8 MB octal | 4 MB |
+| [esp32s3-n8r2](../boards/esp32s3-n8r2.conf) | N8R2 | 8 MB | 2 MB quad | 4 MB |
+| [esp32s3-n32r16](../boards/esp32s3-n32r16.conf) | N32R16V | 32 MB octal | 16 MB octal | 28 MB |
+
+Only the first has run on a board; the 8 MB ones have started in QEMU. If you have
+another, please [report](https://github.com/RoanBrand/espix/issues) how it went.
+
+**An N8R8 can take a release as it is**: `espix-s3-full.bin` from the
+[releases](https://github.com/RoanBrand/espix/releases), told the size of the flash
+(`pip install esptool`):
 
 ```bash
-tools/espix board esp32s3-n8r2   # without a name, lists them
-make flash-all
+esptool --chip esp32s3 write-flash --flash-size 8MB 0 espix-s3-full.bin
 ```
 
-A board file only seeds a new `sdkconfig`, so choose it here or in the menu rather
-than editing one. Without PSRAM, WiFi, SSH and every program share about 343 KB:
-expect only small programs to fit.
+To build for a module:
+
+1. Get [ESP-IDF](#esp-idf) and espix:
+
+   ```bash
+   git clone https://github.com/RoanBrand/espix && cd espix
+   ```
+
+2. Choose the target and the board, and build. Without a name, `board` lists them:
+
+   ```bash
+   tools/espix target s3
+   tools/espix board esp32s3-n32r16
+   make build
+   ```
+
+3. Connect the board, write everything to it and watch it start. `PORT=` names the
+   port if there are several:
+
+   ```bash
+   make flash-all
+   make monitor-reset
+   ```
+
+4. At the console, set a password (`passwd esp`), then look at what it found:
+   `free` for the PSRAM, `df` for the size of `/`. A report wants those two, and the
+   console from the reset on if it did not come up.
+
+To go back to the default: `tools/espix board default`.
+
+**What a board file sets.** The kernel and everything before it are in the first
+4 MB on every module, so the tables in [partitions/](../partitions) differ only in the
+size of `storage`, which is `/`.
+
+| Option | |
+|---|---|
+| `CONFIG_ESPTOOLPY_FLASHSIZE_<n>MB` | the flash's size; IDF does not start on a smaller chip |
+| `CONFIG_PARTITION_TABLE_CUSTOM_FILENAME` | the table for that size |
+| `CONFIG_ESPTOOLPY_OCT_FLASH` | octal flash, as on the N32R16V; without it only 16 MB can be used |
+| `CONFIG_SPIRAM_MODE_OCT` or `_QUAD` | how the PSRAM is wired; its size is found at the start |
+| `CONFIG_SPIRAM_XIP_FROM_PSRAM` | off for 2 MB of PSRAM, where the kernel's copy does not fit |
+| `CONFIG_ESPIX_PSRAM_MB` | the PSRAM's size, in the board's name for updates |
+
+It only seeds a new `sdkconfig`, so choose it with `tools/espix board` or in the menu.
+For a module that is not listed, copy the nearest file to `boards/esp32s3-<name>.conf`.
+
+- **8 MB of flash** has no room for a second kernel beside the programs: update over the
+  cable, with `make flash`.
+- **4 MB of flash** does not work yet. The kernel's slot ends at 4 MB, so such a board
+  would have no filesystem in flash and keep `/` in memory
+  ([ROADMAP](ROADMAP.md#platform)).
 
 The S31 needs no board file: it reads its PSRAM's size when it starts. Its build is
 for 16 MB of flash.

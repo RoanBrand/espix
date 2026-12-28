@@ -387,8 +387,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## Untested
 
-- **Flash other than 16 MB**: releases need 16 MB, and the builds for 8 MB have
-  never run on a board.
+- **Flash other than 16 MB**: releases need 16 MB, and the builds for 8 and 32 MB
+  ([DEVELOPING](DEVELOPING.md#s3-modules)) have never run on a board.
 - **Power loss on the rootfs** since espix took the root VFS. Crash safety is
   `lfs.c`'s and unchanged, but no power-pull test has run.
 - **An NTP server from DHCP option 42**: only the `pool.ntp.org` fallback has run.

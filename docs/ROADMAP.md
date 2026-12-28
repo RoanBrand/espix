@@ -460,15 +460,17 @@ and permission chapters are still unpublished.
   serial flash confirms 921600.
 - **Real IRAM for a loaded app**: a section slot for `.iram1.*` in the loader, a
   link that keeps it, and a budget, since internal RAM is the heap.
-- **A board with 4 MB of flash.** The S3's layout has everything but `storage`
-  in the first 4 MB. Missing: an image built for 4 MB, a table without `storage`, a
-  kernel that mounts `/` from an SD card or a USB disk
-  ([above](#packages-and-storage)), and a loader that reads a kernel from the card.
+- **An S3 with 4 MB of flash.** The kernel's slot ends at 4 MB, so it needs no other
+  layout, only one without `storage`: `/` in memory, made by the kernel at each start,
+  with `/etc`'s settings in NVS. Missing: that root and a boot that does not expect
+  `/lib/libc.so` or accounts on it, a table without `storage`, an image built for 4 MB,
+  and a loader with nothing to mount. An SD card or a USB disk could be `/` later
+  ([above](#packages-and-storage)).
 - **Updating Espressif's bootloader**, the one that starts our loader; the loader
   is updated already. IDF's `esp_ota` writes one, and the S31's ROM can
   fall back to a second copy, whose place an eFuse names, while the first is
   replaced. The S3's cannot, so
   there a power cut in that moment needs a cable.
-- **A board without PSRAM**: espix has never been built with `CONFIG_SPIRAM=n`.
+- **A board without PSRAM**: the kernel does not link with `CONFIG_SPIRAM=n`.
 - **`wall`, and a power-off that stays off.** `poweroff` always arms the wake
   timer, deliberately, so a headless board is never gone for good.
