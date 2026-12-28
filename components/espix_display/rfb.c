@@ -9,11 +9,9 @@
  *
  * What this speaks: RFB 3.3 and 3.7/3.8, VNC authentication (type 2),
  * or none after `vnc nopassword`, and the
- * encodings Raw, CopyRect, Hextile, ZRLE and Tight (lossless or JPEG). ZRLE is
- * the lossless path for anti-aliased UI: palette tiles deflated by the ROM's
- * miniz, about 16 KiB for the desktop's first frame rather than 1.9 MiB. Tight
- * JPEG sits beside it for photographic content -- photographs want JPEG, text
- * and UI edges want the lossless path.
+ * encodings Raw, CopyRect, Hextile, ZRLE and Tight (lossless or JPEG). Tight and
+ * ZRLE are palettes and runs, deflated (rfb_pack.c); Tight's JPEG is for
+ * photographs, where the chip has the codec.
  *
  * One connection at a time, like sshd: memory and failure isolation are worth
  * proving with a single session before multiplying them.
@@ -28,12 +26,14 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
+#include "esp_attr.h"
 #include "esp_cpu.h"
 #include "esp_memory_utils.h"
 #include "esp_heap_caps.h"
@@ -42,14 +42,13 @@
 #include "esp_timer.h"
 #include "esp_vfs_eventfd.h"
 
-#include "miniz.h"
-
 #include "espix_display.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_pm.h"
 #include "espix_task.h"
 #include "espix_net.h"
+#include "rfb_pack.h"
 
 #include "vnc_des.h"
 
@@ -728,12 +727,6 @@ static void sink_commit(sink_t *s, uint8_t *end)
 /* Pixel format                                                        */
 /* ------------------------------------------------------------------ */
 
-typedef struct {
-    uint8_t  bpp, depth, big_endian, true_color;
-    uint16_t rmax, gmax, bmax;
-    uint8_t  rshift, gshift, bshift;
-} rfb_pf_t;
-
 /* What the canvas is, and what a client gets if it never asks. */
 static rfb_pf_t pf_default(void)
 {
@@ -778,57 +771,8 @@ static void pf_write(uint8_t *b, const rfb_pf_t *pf)
  *
  * The 32-bit true-colour case is the one every desktop client asks for, so it
  * gets a straight 5-6-5 to 8-8-8 expansion with no division; everything else
- * goes through the general scale. This loop is the CPU work PPA SRM is meant
- * to take over, and the reason to keep it obvious.
+ * goes through the general scale.
  */
-/*
- * One pixel in the client's format, returning how many bytes it took.
- *
- * Split out of the loop below because the hextile emitter converts a colour per
- * subrect -- thousands of times an update -- and a call into row_to_pf() for a
- * single pixel is worth avoiding. One implementation, so the two cannot drift.
- */
-static int pix_to_pf(espix_px_t px, uint8_t *dst, const rfb_pf_t *pf)
-{
-    const int      bytes = pf->bpp / 8;
-    const uint32_t r5 = (uint32_t)((px >> 11) & 0x1F);
-    const uint32_t g6 = (uint32_t)((px >> 5) & 0x3F);
-    const uint32_t b5 = (uint32_t)(px & 0x1F);
-
-    uint32_t r, g, b;
-    if (pf->rmax == 255 && pf->gmax == 255 && pf->bmax == 255) {
-        r = (r5 << 3) | (r5 >> 2);
-        g = (g6 << 2) | (g6 >> 4);
-        b = (b5 << 3) | (b5 >> 2);
-    } else {
-        const uint32_t r8 = (r5 << 3) | (r5 >> 2);
-        const uint32_t g8 = (g6 << 2) | (g6 >> 4);
-        const uint32_t b8 = (b5 << 3) | (b5 >> 2);
-        r = pf->rmax ? (r8 * pf->rmax + 127) / 255 : 0;
-        g = pf->gmax ? (g8 * pf->gmax + 127) / 255 : 0;
-        b = pf->bmax ? (b8 * pf->bmax + 127) / 255 : 0;
-    }
-
-    const uint32_t v = (r << pf->rshift) | (g << pf->gshift) | (b << pf->bshift);
-
-    if (bytes == 1) {
-        dst[0] = (uint8_t)v;
-    } else if (bytes == 2) {
-        if (pf->big_endian) {
-            dst[0] = (uint8_t)(v >> 8); dst[1] = (uint8_t)v;
-        } else {
-            dst[0] = (uint8_t)v;        dst[1] = (uint8_t)(v >> 8);
-        }
-    } else if (pf->big_endian) {
-        dst[0] = (uint8_t)(v >> 24); dst[1] = (uint8_t)(v >> 16);
-        dst[2] = (uint8_t)(v >> 8);  dst[3] = (uint8_t)v;
-    } else {
-        dst[0] = (uint8_t)v;         dst[1] = (uint8_t)(v >> 8);
-        dst[2] = (uint8_t)(v >> 16); dst[3] = (uint8_t)(v >> 24);
-    }
-    return bytes;
-}
-
 static void row_to_pf(const espix_px_t *src, uint8_t *dst, int n, const rfb_pf_t *pf)
 {
     const int bytes = pf->bpp / 8;
@@ -876,7 +820,7 @@ static void row_to_pf(const espix_px_t *src, uint8_t *dst, int n, const rfb_pf_t
     }
 
     for (int i = 0; i < n; i++) {
-        (void)pix_to_pf(src[i], dst + (size_t)i * bytes, pf);
+        (void)rfb_pix(src[i], dst + (size_t)i * bytes, pf);
     }
 }
 
@@ -884,23 +828,9 @@ static void row_to_pf(const espix_px_t *src, uint8_t *dst, int n, const rfb_pf_t
 /* Encoders                                                            */
 /* ------------------------------------------------------------------ */
 
-/* A tile's pixels, read once -- the canvas may change under an encoder that reads a pixel twice --
- * with the pointer drawn in for a viewer that does not draw it (ov), the tile at x0,y0. */
-static const espix_px_t *tile_take(espix_px_t *tile, const espix_px_t *px, int stride, int tw, int th,
-                                   const espix_cursor_t *ov, int x0, int y0)
+static void enc_raw(sink_t *s, const rfb_src_t *src, espix_rect_t r, const rfb_pf_t *pf, espix_px_t *tmp)
 {
-    for (int y = 0; y < th; y++) {
-        memcpy(tile + (size_t)y * tw, px + (size_t)y * stride, (size_t)tw * sizeof(espix_px_t));
-    }
-    if (ov != NULL) {
-        espix_cursor_draw(ov, tile, tw, x0, y0, tw, th);
-    }
-    return tile;
-}
-
-static void enc_raw(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
-                    const rfb_pf_t *pf, espix_px_t *tmp, const espix_cursor_t *ov)
-{
+    const espix_cursor_t *const ov = src->ov;
     const size_t rb = (size_t)r.w * (pf->bpp / 8);
 
     /*
@@ -914,9 +844,9 @@ static void enc_raw(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
         if (o == NULL) {
             break;
         }
-        const espix_px_t *row = px + (size_t)(r.y + y) * stride + r.x;
+        const espix_px_t *row = src->px + (size_t)(r.y + y) * src->stride + r.x;
         if (ov != NULL && ov->shown && r.y + y >= ov->y - ov->hy && r.y + y < ov->y - ov->hy + ov->h) {
-            row = tile_take(tmp, row, stride, r.w, 1, ov, r.x, r.y + y);
+            row = rfb_take(tmp, src, r.x, r.y + y, r.w, 1);
         }
         row_to_pf(row, o, r.w, pf);
         sink_commit(s, o + rb);
@@ -1185,15 +1115,15 @@ static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
             uint8_t *o = sink_gap(s, sub_size);
             if (o != NULL) {
                 *o++ = mask;
-                o += pix_to_pf(bg, o, pf);
+                o += rfb_pix(bg, o, pf);
                 if (mono) {
-                    o += pix_to_pf(closed[0].px, o, pf);
+                    o += rfb_pix(closed[0].px, o, pf);
                 }
                 *o++ = (uint8_t)nclosed;
 
                 for (size_t i = 0; i < nclosed; i++) {
                     if (!mono) {
-                        o += pix_to_pf(closed[i].px, o, pf);
+                        o += rfb_pix(closed[i].px, o, pf);
                     }
                     *o++ = closed[i].xy;
                     *o++ = closed[i].wh;
@@ -1222,8 +1152,7 @@ static void enc_hextile_tile(sink_t *s, const espix_px_t *base, int stride,
     s_enc.raw++;
 }
 
-static void enc_hextile(sink_t *s, const espix_px_t *px, int stride, espix_rect_t r,
-                        const rfb_pf_t *pf, uint8_t *row, const espix_cursor_t *ov)
+static void enc_hextile(sink_t *s, const rfb_src_t *src, espix_rect_t r, const rfb_pf_t *pf, uint8_t *row)
 {
     espix_px_t tile[16 * 16];       /* internal RAM: each pixel is read again as it is encoded */
 
@@ -1232,9 +1161,7 @@ static void enc_hextile(sink_t *s, const espix_px_t *px, int stride, espix_rect_
 
         for (int tx = 0; tx < r.w && !s->bad; tx += 16) {
             const int tw = (r.w - tx) < 16 ? (r.w - tx) : 16;
-            enc_hextile_tile(s, tile_take(tile, px + (size_t)(r.y + ty) * stride + (r.x + tx), stride, tw, th,
-                                          ov, r.x + tx, r.y + ty),
-                             tw, tw, th, pf, row);
+            enc_hextile_tile(s, rfb_take(tile, src, r.x + tx, r.y + ty, tw, th), tw, tw, th, pf, row);
         }
     }
 }
@@ -1345,7 +1272,7 @@ int64_t   last_rx_us;     /* when anything at all was last heard from it */
     bool      logged_req;     /* the first request is worth one line */
     bool      logged_send;    /* and so is the first update */
     int       fb_w, fb_h;     /* the canvas size the client and row were set up for */
-    espix_px_t *tile;         /* one ZRLE tile, taken whole from the canvas to encode */
+    espix_px_t *tile;         /* a tile taken whole from the canvas to encode */
     espix_rect_t cursor_sent; /* where the pointer's sprite was in the last update */
     uint32_t    offer;        /* what it offered, quality levels aside, to log only a change */
     bool        cursor_enc;   /* ...and it draws the pointer itself, from its shape */
@@ -1354,290 +1281,33 @@ int64_t   last_rx_us;     /* when anything at all was last heard from it */
     int         ptr_x, ptr_y; /* where its own pointer last was */
     int         pos_x, pos_y; /* where it was last told the pointer is */
     espix_cursor_t *cur;      /* the pointer, as this update draws it (off the task's stack) */
-    bool        zrle;         /* ...and it speaks ZRLE: palettes and runs, deflated */
-    tdefl_compressor *zs;     /* the connection's one deflate stream */
-    uint8_t    *zin;          /* one tile, before deflating */
-    uint8_t    *zidx;         /* one tile's palette indices */
-    uint8_t    *zout;         /* one rectangle, deflated */
-    size_t      zout_cap;
+    bool        zrle;         /* ...and it speaks ZRLE */
+    rfb_packer_t *pack;       /* what packs Tight and ZRLE, from the first of them on */
     uint8_t    *out;
     uint8_t    *row;
 } rfb_conn_t;
 
-/*
- * ZRLE (RFC 6143 7.7.6): 64x64 tiles, each a solid colour, a packed palette, palette runs,
- * plain runs or raw pixels -- whichever is smallest -- all through one deflate stream for the
- * connection. Anti-aliased text is a background run and a few shades, which is exactly a
- * palette with runs; Hextile can only send it raw.
- */
-#define ZRLE_TILE    64
-#define ZRLE_PAL_MAX 127
-#define ZRLE_ZIN_CAP (ZRLE_TILE * ZRLE_TILE * 4 + ZRLE_PAL_MAX * 4 + 16)
+/* What packing costs, reported with the encoder's other counts. */
+static struct {
+    uint64_t cyc, px, out;
+} s_pack;
 
-/* A compressed pixel: three bytes when the colour fits in three of a 32-bit pixel's four. */
-static int zrle_cpixel(const rfb_pf_t *pf, int *coff)
+/* One rectangle as Tight or ZRLE; the caller has cut it to a piece. */
+static bool enc_packed(sink_t *s, rfb_conn_t *c, const rfb_src_t *src, espix_rect_t r, bool tight)
 {
-    *coff = 0;
-    if (pf->bpp == 32 && pf->true_color && pf->depth <= 24) {
-        const uint32_t mask = ((uint32_t)pf->rmax << pf->rshift) | ((uint32_t)pf->gmax << pf->gshift)
-                              | ((uint32_t)pf->bmax << pf->bshift);
-        if ((mask & 0xFF000000u) == 0) {
-            *coff = pf->big_endian ? 1 : 0;
-            return 3;
-        }
-        if ((mask & 0xFFu) == 0) {
-            *coff = pf->big_endian ? 0 : 1;
-            return 3;
-        }
-    }
-    return pf->bpp / 8;
-}
+    uint8_t *const o = sink_gap(s, RFB_PACK_ROOM);
 
-static uint8_t *zrle_put(uint8_t *o, espix_px_t v, const rfb_pf_t *pf, int cpb, int coff)
-{
-    uint8_t b[4];
-
-    (void)pix_to_pf(v, b, pf);
-    memcpy(o, b + coff, (size_t)cpb);
-    return o + cpb;
-}
-
-static uint8_t *zrle_run(uint8_t *o, int len)
-{
-    for (len -= 1; len >= 255; len -= 255) {
-        *o++ = 255;
-    }
-    *o++ = (uint8_t)len;
-    return o;
-}
-
-/* One tile into `o`; returns its length. A colour's palette index is found by a small hash. */
-static size_t zrle_tile(uint8_t *o, uint8_t *idx, const espix_px_t *px, int tw, int th,
-                        const rfb_pf_t *pf, int cpb, int coff)
-{
-    espix_px_t pal[ZRLE_PAL_MAX];
-    uint8_t    hash[256];                   /* index + 1 of a colour whose hash this is, or 0 */
-    int        np = 0, runs = 0;
-    bool       over = false;
-    espix_px_t prev = 0;
-
-    memset(hash, 0, sizeof(hash));
-    for (int y = 0, k = 0; y < th; y++) {
-        const espix_px_t *row = px + (size_t)y * tw;
-        for (int x = 0; x < tw; x++, k++) {
-            const espix_px_t v = row[x];
-            if (k == 0 || v != prev) {
-                runs++;
-                prev = v;
-                if (over) {
-                    continue;
-                }
-                const uint8_t h = (uint8_t)(v ^ (v >> 7) ^ (v >> 13));
-                int           i = hash[h] - 1;
-                if (i < 0 || pal[i] != v) {
-                    for (i = 0; i < np && pal[i] != v; i++) {
-                    }
-                    if (i == np) {
-                        if (np == ZRLE_PAL_MAX) {
-                            over = true;
-                            continue;
-                        }
-                        pal[np++] = v;
-                    }
-                    hash[h] = (uint8_t)(i + 1);
-                }
-                idx[k] = (uint8_t)i;
-            } else {
-                idx[k] = idx[k - 1];
-            }
-        }
-    }
-
-    uint8_t *const start = o;
-    const int      n     = tw * th;
-    const size_t   raw   = (size_t)n * cpb;
-    size_t         best  = raw;
-    int            mode  = 0;               /* 0 raw, 2 packed, 3 palette runs, 4 plain runs */
-    const int      bits  = np <= 2 ? 1 : np <= 4 ? 2 : 4;
-
-    if (np == 1) {
-        *o++ = 1;
-        return (size_t)(zrle_put(o, pal[0], pf, cpb, coff) - start);
-    }
-    if (!over && np <= 16 && (size_t)np * cpb + (size_t)th * ((tw * bits + 7) / 8) < best) {
-        best = (size_t)np * cpb + (size_t)th * ((tw * bits + 7) / 8);
-        mode = 2;
-    }
-    if (!over && (size_t)np * cpb + (size_t)runs * 2 < best) {
-        best = (size_t)np * cpb + (size_t)runs * 2;
-        mode = 3;
-    }
-    if ((size_t)runs * (cpb + 2) < best) {
-        mode = 4;
-    }
-
-    if (mode == 2 || mode == 3) {
-        *o++ = (uint8_t)(mode == 2 ? np : 128 + np);
-        for (int i = 0; i < np; i++) {
-            o = zrle_put(o, pal[i], pf, cpb, coff);
-        }
-    } else {
-        *o++ = (uint8_t)(mode == 4 ? 128 : 0);
-    }
-
-    if (mode == 2) {
-        for (int y = 0; y < th; y++) {
-            const uint8_t *row = idx + y * tw;
-            unsigned       acc = 0, nbits = 0;
-            for (int x = 0; x < tw; x++) {
-                acc = (acc << bits) | row[x];
-                nbits += (unsigned)bits;
-                if (nbits == 8) {
-                    *o++ = (uint8_t)acc;
-                    acc = nbits = 0;
-                }
-            }
-            if (nbits > 0) {
-                *o++ = (uint8_t)(acc << (8 - nbits));
-            }
-        }
-        return (size_t)(o - start);
-    }
-    if (mode == 0) {
-        for (int k = 0; k < n; k++) {
-            o = zrle_put(o, px[k], pf, cpb, coff);
-        }
-        return (size_t)(o - start);
-    }
-
-    /* Runs, in raster order across the tile's rows: the tile is packed, so one index. */
-    for (int k = 0; k < n; ) {
-        const espix_px_t v = px[k];
-        int len = 1;
-        for (k++; k < n && px[k] == v; k++) {
-            len++;
-        }
-        if (mode == 3) {
-            const uint8_t i = idx[k - 1];
-            if (len == 1) {
-                *o++ = i;
-            } else {
-                *o++ = (uint8_t)(i | 0x80);
-                o = zrle_run(o, len);
-            }
-        } else {
-            o = zrle_run(zrle_put(o, v, pf, cpb, coff), len);
-        }
-    }
-    return (size_t)(o - start);
-}
-
-/* Through the connection's deflate stream, into zout (grown as needed). */
-static bool zrle_deflate(rfb_conn_t *c, const uint8_t *in, size_t n, size_t *zlen, tdefl_flush flush)
-{
-    for (;;) {
-        if (c->zout_cap - *zlen < 4096) {
-            const size_t cap = c->zout_cap * 2;
-            uint8_t     *z   = heap_caps_realloc(c->zout, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (z == NULL) {
-                return false;
-            }
-            c->zout     = z;
-            c->zout_cap = cap;
-        }
-        size_t       in_sz  = n;
-        size_t       out_sz = c->zout_cap - *zlen;
-        const size_t avail  = out_sz;
-
-        if (tdefl_compress(c->zs, in, &in_sz, c->zout + *zlen, &out_sz, flush) < 0) {
-            return false;
-        }
-        in    += in_sz;
-        n     -= in_sz;
-        *zlen += out_sz;
-        if (n == 0 && (flush == TDEFL_NO_FLUSH || out_sz < avail)) {
-            return true;
-        }
-    }
-}
-
-static bool zrle_ready(rfb_conn_t *c)
-{
-    if (c->zs != NULL) {
-        return true;
-    }
-    c->zs       = heap_caps_malloc(sizeof(tdefl_compressor), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    c->zin      = heap_caps_malloc(ZRLE_ZIN_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    c->zidx     = heap_caps_malloc(ZRLE_TILE * ZRLE_TILE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (c->zidx == NULL) {
-        c->zidx = heap_caps_malloc(ZRLE_TILE * ZRLE_TILE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    c->zout_cap = 64 * 1024;
-    c->zout     = heap_caps_malloc(c->zout_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (c->zs == NULL || c->zin == NULL || c->zidx == NULL || c->zout == NULL) {
-        heap_caps_free(c->zs);
-        heap_caps_free(c->zin);
-        heap_caps_free(c->zidx);
-        heap_caps_free(c->zout);
-        c->zs = NULL;
-        c->zin = c->zidx = c->zout = NULL;
+    if (o == NULL) {
         return false;
     }
-    /* Fastest settings: one probe, greedy. The zlib header goes out once, with the first rectangle. */
-    return tdefl_init(c->zs, NULL, NULL, TDEFL_WRITE_ZLIB_HEADER | TDEFL_GREEDY_PARSING_FLAG | 1)
-           == TDEFL_STATUS_OKAY;
-}
+    const uint32_t t0 = esp_cpu_get_cycle_count();
+    const size_t   n  = (tight ? rfb_pack_tight : rfb_pack_zrle)(c->pack, o, c->tile, src, r, &c->pf);
 
-static void zrle_free(rfb_conn_t *c)
-{
-    heap_caps_free(c->zs);
-    heap_caps_free(c->zin);
-    heap_caps_free(c->zidx);
-    heap_caps_free(c->zout);
-    c->zs = NULL;
-    c->zin = c->zidx = c->zout = NULL;
-    c->zout_cap = 0;
-}
-
-/* What ZRLE costs, reported with the encoder's other counts: its tiles and its deflate. */
-static struct {
-    uint64_t tile_cyc, defl_cyc;
-    uint64_t in, out;
-} s_zrle;
-
-/* One rectangle: its tiles deflated, then its length and the deflated bytes. */
-static bool enc_zrle(sink_t *s, rfb_conn_t *c, const espix_px_t *px, int stride, espix_rect_t r,
-                     const espix_cursor_t *ov)
-{
-    int       coff;
-    const int cpb  = zrle_cpixel(&c->pf, &coff);
-    size_t    zlen = 0;
-
-    for (int ty = 0; ty < r.h; ty += ZRLE_TILE) {
-        const int th = (r.h - ty < ZRLE_TILE) ? r.h - ty : ZRLE_TILE;
-        for (int tx = 0; tx < r.w; tx += ZRLE_TILE) {
-            const int    tw   = (r.w - tx < ZRLE_TILE) ? r.w - tx : ZRLE_TILE;
-            const espix_px_t *t = tile_take(c->tile, px + (size_t)(r.y + ty) * stride + r.x + tx, stride, tw, th,
-                                            ov, r.x + tx, r.y + ty);
-            const uint32_t c0   = esp_cpu_get_cycle_count();
-            const size_t n    = zrle_tile(c->zin, c->zidx, t, tw, th, &c->pf, cpb, coff);
-            const bool   last = (ty + th >= r.h) && (tx + tw >= r.w);
-            const uint32_t c1   = esp_cpu_get_cycle_count();
-            const size_t   z0   = zlen;
-            if (!zrle_deflate(c, c->zin, n, &zlen, last ? TDEFL_SYNC_FLUSH : TDEFL_NO_FLUSH)) {
-                return false;
-            }
-            s_zrle.tile_cyc += c1 - c0;
-            s_zrle.defl_cyc += esp_cpu_get_cycle_count() - c1;
-            s_zrle.in  += n;
-            s_zrle.out += zlen - z0;
-        }
-    }
-    uint8_t len[4];
-    wr32(len, (uint32_t)zlen);
-    sink_write(s, len, sizeof(len));
-    sink_write(s, c->zout, zlen);
-    return !s->bad;
+    sink_commit(s, o + n);
+    s_pack.cyc += (uint32_t)(esp_cpu_get_cycle_count() - t0);
+    s_pack.px  += (uint64_t)r.w * r.h;
+    s_pack.out += n;
+    return true;
 }
 
 
@@ -1712,8 +1382,8 @@ static struct {
 #define CLS_JPEG_MIN_PX   4096      /* a JPEG header is not worth a small rect */
 #define CLS_JPEG_MAX_EDGE 40        /* per cent of neighbours that differ */
 
-static espix_px_t s_cls_seen[CLS_COLOURS];
-static bool       s_cls_used[CLS_COLOURS];
+#define CLS_SLOTS 1024              /* sparse, or the last colours walk all of it */
+static EXT_RAM_BSS_ATTR uint32_t s_cls_seen[CLS_SLOTS];     /* a colour, from 1 on */
 
 static int cls_diff(espix_px_t a, espix_px_t b)
 {
@@ -1751,7 +1421,7 @@ void espix_display_classify(const espix_px_t *px, int stride, int rx, int ry,
         step++;
     }
 
-    memset(s_cls_used, 0, sizeof(s_cls_used));
+    memset(s_cls_seen, 0, sizeof(s_cls_seen));
 
     uint32_t nseen = 0, edges = 0, pairs = 0;
 
@@ -1778,21 +1448,14 @@ void espix_display_classify(const espix_px_t *px, int stride, int rx, int ry,
             for (int k = 0; k < CLS_RUN && x + k < r.x + r.w; k++) {
                 const espix_px_t p = row[x + k];
 
-                if (nseen < CLS_COLOURS) {
-                    uint32_t i = ((uint32_t)p * 2654435761u >> 12) % CLS_COLOURS;
+                if (nseen < CLS_COLOURS && (p != prev || k == 0)) {
+                    uint32_t i = (uint32_t)p * 2654435761u >> 22;
 
-                    for (uint32_t probe = 0; probe < CLS_COLOURS; probe++) {
-                        if (!s_cls_used[i]) {
-                            s_cls_used[i] = true;
-                            s_cls_seen[i] = p;
-                            nseen++;
-                            break;
-                        }
-                        if (s_cls_seen[i] == p) {
-                            break;
-                        }
-                        i = (i + 1) % CLS_COLOURS;
+                    while (s_cls_seen[i] != 0 && s_cls_seen[i] != p + 1u) {
+                        i = (i + 1) % CLS_SLOTS;
                     }
+                    nseen += s_cls_seen[i] == 0;
+                    s_cls_seen[i] = p + 1u;
                 }
 
                 if (k > 0) {
@@ -1907,11 +1570,10 @@ static void send_stat(int64_t us, size_t rects)
                (long long)(analyse_us / tiles),
                (long long)(emit_us / tiles));
 
-    if (s_zrle.in > 0) {
-        espix_klog(ESPIX_KLOG_INFO, TAG, "zrle: %llu us tiling + %llu us deflating an update, %llu bytes -> %llu",
-                   (unsigned long long)(cyc_to_us(s_zrle.tile_cyc) / u), (unsigned long long)(cyc_to_us(s_zrle.defl_cyc) / u),
-                   (unsigned long long)(s_zrle.in / u), (unsigned long long)(s_zrle.out / u));
-        memset(&s_zrle, 0, sizeof(s_zrle));
+    if (s_pack.px > 0) {
+        espix_klog(ESPIX_KLOG_INFO, TAG, "pack: %llu us an update, %llu pixels into %llu bytes",
+                   (unsigned long long)(cyc_to_us(s_pack.cyc) / u), (unsigned long long)(s_pack.px / u), (unsigned long long)(s_pack.out / u));
+        memset(&s_pack, 0, sizeof(s_pack));
     }
 
     if (s_cls.rects > 0) {
@@ -2134,9 +1796,7 @@ static void cursor_send(sink_t *s, const rfb_conn_t *c)
 /* The encoder is done with the canvas's pixels: a move is a move again, and the frame is taken. */
 static void read_done(espix_canvas_t *cv)
 {
-    espix_canvas_lock(cv);
     espix_canvas_read_end(cv);
-    espix_canvas_unlock(cv);
     espix_display_taken();
 }
 
@@ -2167,6 +1827,17 @@ static void update_untake(espix_canvas_t *cv, const espix_rect_t *rects, size_t 
         espix_canvas_damage(cv, cursor_was);
     }
     espix_canvas_unlock(cv);
+}
+
+/* The encoding its rectangles are packed in, or 0. Tight's palettes are not for a viewer in 256 colours of its own. */
+static uint32_t packs_in(rfb_conn_t *c)
+{
+    const uint32_t enc = (c->tight && c->pf.bpp >= 16) ? RFB_ENC_TIGHT : c->zrle ? RFB_ENC_ZRLE : 0;
+
+    if (enc != 0 && c->pack == NULL) {
+        c->pack = rfb_packer_new();
+    }
+    return (c->pack != NULL) ? enc : 0;
 }
 
 static bool update_send(rfb_conn_t *c)
@@ -2296,7 +1967,8 @@ static bool update_send(rfb_conn_t *c)
      * across the send would freeze the cursor for as long as the client takes to
      * read a frame.
      */
-    const espix_px_t *px = espix_canvas_pixels(cv);
+    const espix_px_t *px  = espix_canvas_pixels(cv);
+    const rfb_src_t   src = { px, cw, spr };
 
     /*
      * One rectangle in an update may go as JPEG, and it is chosen before
@@ -2420,32 +2092,36 @@ static bool update_send(rfb_conn_t *c)
         }
     }
 
+    const uint32_t packed = packs_in(c);
+
     if (!c->logged_send) {
         c->logged_send = true;
         espix_klog(ESPIX_KLOG_INFO, TAG, "sending %dx%d at %u bpp, %s",
-                   cw, ch, c->pf.bpp, c->zrle ? "zrle" : c->hextile ? "hextile" : "raw");
+                   cw, ch, c->pf.bpp, packed == RFB_ENC_TIGHT ? "tight" : packed != 0 ? "zrle" : c->hextile ? "hextile" : "raw");
     }
 
-    /* ZRLE goes in bands a tile high: each is deflated whole, which bounds the buffer. */
-    espix_rect_t  bands[96];
-    espix_rect_t *list = rects;
-    size_t        ln   = n;
+    /* Tight and ZRLE go in pieces, which bounds their buffer. What does not fit in the list goes as it would without them. */
+    espix_rect_t  bands[160];
+    espix_rect_t *list   = rects;
+    size_t        ln     = n;
 
-    if (c->zrle && zrle_ready(c)) {
+    if (packed != 0) {
         size_t bn = 0;
         int    bj = -1;
 
         for (size_t i = 0; i < n; i++) {
             const espix_rect_t r = rects[i];
-            if ((int)i == jpeg_i || bn + (size_t)((r.h + ZRLE_TILE - 1) / ZRLE_TILE) > 96 - (n - i)) {
+            if ((int)i == jpeg_i || bn + (size_t)((r.h + RFB_PIECE_H - 1) / RFB_PIECE_H) * ((r.w + RFB_PIECE_W - 1) / RFB_PIECE_W) > 160 - (n - i)) {
                 if ((int)i == jpeg_i) {
                     bj = (int)bn;
                 }
                 bands[bn++] = r;
                 continue;
             }
-            for (int y = 0; y < r.h; y += ZRLE_TILE) {
-                bands[bn++] = (espix_rect_t){ r.x, r.y + y, r.w, (r.h - y < ZRLE_TILE) ? r.h - y : ZRLE_TILE };
+            for (int y = 0; y < r.h; y += RFB_PIECE_H) {
+                for (int x = 0; x < r.w; x += RFB_PIECE_W) {
+                    bands[bn++] = (espix_rect_t){ r.x + x, r.y + y, MIN(r.w - x, RFB_PIECE_W), MIN(r.h - y, RFB_PIECE_H) };
+                }
             }
         }
         list   = bands;
@@ -2528,7 +2204,7 @@ static bool update_send(rfb_conn_t *c)
     for (size_t i = 0; i < ln; i++) {
         const espix_rect_t r     = list[i];
         const bool         tight = ((int)i == jpeg_i);
-        const bool         zrle  = !tight && c->zrle && c->zs != NULL;
+        const bool         pack  = !tight && packed != 0 && r.w <= RFB_PIECE_W && r.h <= RFB_PIECE_H;
         uint8_t            rh[12];
 
         s_cls.rects++;
@@ -2539,21 +2215,21 @@ static bool update_send(rfb_conn_t *c)
         wr16(rh + 2, (uint16_t)r.y);
         wr16(rh + 4, (uint16_t)r.w);
         wr16(rh + 6, (uint16_t)r.h);
-        wr32(rh + 8, tight ? RFB_ENC_TIGHT : zrle ? RFB_ENC_ZRLE
+        wr32(rh + 8, tight ? RFB_ENC_TIGHT : pack ? packed
                            : (c->hextile ? RFB_ENC_HEXTILE : RFB_ENC_RAW));
         sink_write(&s, rh, sizeof(rh));
 
         if (tight) {
             tight_head(&s, 0x90, jpeg_len);
             sink_write(&s, jpeg_buf, jpeg_len);
-        } else if (zrle) {
-            if (!enc_zrle(&s, c, px, cw, r, spr)) {
+        } else if (pack) {
+            if (!enc_packed(&s, c, &src, r, packed == RFB_ENC_TIGHT)) {
                 s.bad = true;
             }
         } else if (c->hextile) {
-            enc_hextile(&s, px, cw, r, &c->pf, c->row, spr);
+            enc_hextile(&s, &src, r, &c->pf, c->row);
         } else {
-            enc_raw(&s, px, cw, r, &c->pf, c->tile, spr);
+            enc_raw(&s, &src, r, &c->pf, c->tile);
         }
         if (s.bad) {
             RFB_MARK_STOP(RFB_MARK_PIXELS);
@@ -2702,12 +2378,7 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             }
         }
         c->hextile  = hextile;
-        /*
-         * Hextile wherever the client takes it, whatever its order: ZRLE costs about 1.75 times
-         * the encode for a fifth of the bytes (an 800x600 desktop whole: S3 119 against 66 ms,
-         * S31 87 against 50), which pays only on a link slower than about 10 Mbit/s.
-         */
-        c->zrle     = zrle && !hextile;
+        c->zrle     = zrle;
         c->copyrect = copyrect;
         c->eds      = eds;
         c->desksize = desksize;
@@ -3131,9 +2802,9 @@ static void rfb_serve(int fd)
         memset(&s_keep, 0, sizeof(s_keep));
     } else {
         keep_drop();
-        c.tile = heap_caps_malloc((size_t)ZRLE_TILE * ZRLE_TILE * sizeof(espix_px_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        c.tile = heap_caps_malloc((size_t)RFB_TILE * RFB_TILE * sizeof(espix_px_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (c.tile == NULL) {
-            c.tile = conn_alloc((size_t)ZRLE_TILE * ZRLE_TILE * sizeof(espix_px_t));
+            c.tile = conn_alloc((size_t)RFB_TILE * RFB_TILE * sizeof(espix_px_t));
         }
         c.row  = conn_alloc((size_t)cw * 4);
     }
@@ -3253,7 +2924,7 @@ done:
         heap_caps_free(c.out);
         heap_caps_free(c.row);
     }
-    zrle_free(&c);
+    rfb_packer_free(c.pack);
 }
 
 /* ------------------------------------------------------------------ */

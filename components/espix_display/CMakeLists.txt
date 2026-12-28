@@ -19,6 +19,8 @@ idf_component_register(
         "draw_soft.c"
         "font_console.c"
         "rfb.c"
+        "rfb_pack.c"
+        "flate.c"
         "vnc_des.c"
         "font8x8.c"
         "image.c"
@@ -62,4 +64,4 @@ idf_component_register(
 # changes the whole screen -- a game -- and ESP-IDF's default -Og costs them
 # real time in the inner loops. -O2 on the files on that path is the whole of it,
 # and the rest of the firmware stays as debuggable as it was.
-set_source_files_properties(rfb.c canvas.c pixels.c draw_hw.c draw_soft.c PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(rfb.c rfb_pack.c flate.c canvas.c pixels.c draw_hw.c draw_soft.c PROPERTIES COMPILE_OPTIONS "-O2")

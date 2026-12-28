@@ -161,8 +161,8 @@ What a game makes of it, measured on both boards:
 
 | | S31 | S3 |
 |---|---|---|
-| Doom | **59** | **29** |
-| Doom, while somebody watches over VNC | 54 | 25 |
+| Doom | **59** | **39** |
+| Doom, while somebody watches over VNC | 52 | 37 |
 | SDL: 300 tiles and 60 sprites, 640x480 | 47 | |
 | SDL: a picture under four see-through panels, 640x480 | 52 | |
 
@@ -171,7 +171,8 @@ Doom draws 320x200 in 256 colours. espix looks the colours up and stretches the 
 the S31 only, and [SDL.md](SDL.md#the-renderer) has more of its numbers.
 
 These are the frames that the game draws. A viewer sees fewer, as each has to be packed and sent:
-of Doom's about 21 a second from the S31 by cable, and 11 to 13 from the S3 by WiFi.
+of Doom's about 31 a second from the S3 by WiFi, and from the S31 by cable 35, or 47 to 50 when it
+takes JPEG, which the S31 packs in hardware ([DISPLAY.md](DISPLAY.md#vnc-encodings-and-clients)).
 
 ## What keeps it right
 

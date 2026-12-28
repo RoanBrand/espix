@@ -242,7 +242,7 @@ typedef void (*espix_display_taken_hook_t)(void);
  * The backend reading the pixels of `r` (what it took), between these, with the lock let go:
  * drawing goes on, and its damage goes next time. A move meanwhile is still a copy, but where its
  * source meets `r` the client may get torn pixels, so that part is damage at the destination; and
- * a resize keeps the pixels being read until the end. Both under the lock.
+ * a resize keeps the pixels being read until the end. It begins under the lock, and ends without.
  */
 void     espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_t n);
 void     espix_canvas_read_end(espix_canvas_t *c);

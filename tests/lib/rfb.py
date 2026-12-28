@@ -132,7 +132,7 @@ class Reader:
 class Rfb:
     def __init__(self, host, port=5900, password=PASSWORD, timeout=30.0,
                  raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False,
-                 hextile=True):
+                 hextile=True, lossy=True):
         self.host = host
         self.port = port
         self.password = password
@@ -140,11 +140,13 @@ class Rfb:
         self.raw_only = raw_only
         self.copyrect = copyrect
         self.eds = eds
-        # Offer Tight, and skip its payloads rather than decode them. There is
-        # no JPEG decoder here, so the framebuffer is wrong where a Tight
-        # rectangle landed -- which is fine for the question this mode exists to
-        # answer, which is what Tight costs the *server* in bytes and updates.
+        # Offer Tight. Its palettes and pixels are unpacked; its JPEGs are
+        # skipped, as there is no decoder here, so the framebuffer is wrong where
+        # one landed -- which is fine for asking what they cost the *server*.
+        # Without `lossy` no quality is offered, and the server sends none.
         self.tight = tight
+        self.lossy = lossy
+        self._streams = {}
         # ZRLE: palettes and runs through one zlib stream, as TigerVNC and macOS ask for it.
         self.zrle = zrle
         self.hextile = hextile
@@ -228,7 +230,7 @@ class Rfb:
         if self.raw_only:
             encodings = [ENC_RAW]
         elif self.tight:
-            encodings = [ENC_TIGHT] + ENC_TIGHT_QUALITY + \
+            encodings = [ENC_TIGHT] + (ENC_TIGHT_QUALITY if self.lossy else []) + \
                         [ENC_HEXTILE, ENC_COPYRECT, ENC_RAW]
         elif self.copyrect:
             encodings = [ENC_HEXTILE, ENC_COPYRECT, ENC_RAW]
@@ -347,7 +349,7 @@ class Rfb:
                     elif enc == ENC_ZRLE:
                         self._zrle(fb, x, y, w, h, r)
                     elif enc == ENC_TIGHT:
-                        self._tight(r, w, h)
+                        self._tight(fb, x, y, w, h, r)
                     elif enc == ENC_EXTENDED_DESKTOP_SIZE:
                         self._extended_desktop_size(r)
                     elif enc == ENC_CURSOR:
@@ -387,15 +389,18 @@ class Rfb:
             dst = ((y + row) * self.width + x) * 4
             fb[dst:dst + w * 4] = fb[src:src + w * 4]
 
-    def _tight(self, r, w, h):
-        """Skip one Tight rectangle, counting what it cost.
+    def _tight(self, fb, x, y, w, h, r):
+        """One Tight rectangle: a JPEG, skipped and counted; one colour; or a zlib
+        stream of pixels, or of numbers in the palette before it.
 
         The control byte's high nibble is the subencoding and its low nibble
-        says which zlib streams to reset. Only the JPEG form is skipped here;
-        anything else is a shape the server does not send, and saying so beats
-        a silent desync.
+        says which zlib streams to reset.
         """
-        sub = r.byte() >> 4
+        ctl = r.byte()
+        sub = ctl >> 4
+        for i in range(4):
+            if ctl >> i & 1:
+                self._streams.pop(i, None)
 
         if sub == 0x09:                              # JPEG
             n = self._tight_len(r)
@@ -416,11 +421,42 @@ class Rfb:
                 self.wire["tight"]["mismatch"] = \
                     self.wire["tight"].get("mismatch", []) + [(w, h, jw, jh)]
         elif sub == 0x08:                            # solid fill
-            r.skip(3)
-            self.wire["tight"]["rects"] += 1
+            c = r.take(3)
+            self._tight_put(fb, x, y, w, h, c[::-1] + b"\0", bytes(w * h))
+        elif sub < 0x08:
+            pal, bpp = None, 3
+            if sub & 0x04:
+                f = r.byte()
+                if f == 1:
+                    n = r.byte() + 1
+                    if n == 2:
+                        raise RfbError("a Tight palette of two, which goes as bits")
+                    rgb, bpp = r.take(n * 3), 1
+                    pal = b"".join(rgb[i * 3:i * 3 + 3][::-1] + b"\0" for i in range(n))
+                elif f != 0:
+                    raise RfbError("Tight filter %d" % f)
+            want = w * h * bpp
+            if want < 12:
+                data = r.take(want)
+            else:
+                z = self._streams.setdefault(sub & 3, zlib.decompressobj())
+                data = z.decompress(r.take(self._tight_len(r)))
+            if len(data) != want:
+                raise RfbError("Tight: %d bytes for %d" % (len(data), want))
+            self._tight_put(fb, x, y, w, h, pal, data)
         else:
-            raise RfbError("Tight subencoding %#x, which this client cannot skip"
-                           % sub)
+            raise RfbError("Tight subencoding %#x" % sub)
+
+    def _tight_put(self, fb, x, y, w, h, pal, data):
+        for row in range(h):
+            if pal is None:
+                line = bytearray(w * 4)
+                part = data[row * w * 3:(row + 1) * w * 3]
+                line[0::4], line[1::4], line[2::4] = part[2::3], part[1::3], part[0::3]
+            else:
+                line = b"".join(pal[i * 4:i * 4 + 4] for i in data[row * w:(row + 1) * w])
+            at = ((y + row) * self.width + x) * 4
+            fb[at:at + w * 4] = line
 
     @staticmethod
     def _jpeg_size(data):

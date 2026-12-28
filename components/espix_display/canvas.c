@@ -160,8 +160,7 @@ esp_err_t espix_canvas_resize(espix_canvas_t *c, int w, int h)
 
     /* The backend's read goes on in the old pixels, freed when it ends. */
     if (c->reading && old == c->read_px) {
-        c->retired = old;
-        old        = NULL;
+        old = __atomic_exchange_n(&c->retired, old, __ATOMIC_ACQ_REL);
     }
     espix_canvas_unlock(c);
 
@@ -333,15 +332,12 @@ void espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_t n)
     c->read_px = c->px;
 }
 
+/* Without the lock, which an app may hold for a whole frame: whoever has it only asks if the pixels might still be read. */
 void espix_canvas_read_end(espix_canvas_t *c)
 {
-    espix_px_t *old = c->retired;
-
-    c->nread   = 0;
-    c->reading = false;
-    c->read_px = NULL;
-    c->retired = NULL;
-    heap_caps_free(old);
+    c->nread = 0;
+    __atomic_store_n(&c->reading, false, __ATOMIC_RELEASE);
+    heap_caps_free(__atomic_exchange_n(&c->retired, NULL, __ATOMIC_ACQ_REL));
 }
 
 static espix_display_taken_hook_t s_taken_hook;

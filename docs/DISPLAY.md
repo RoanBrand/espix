@@ -157,11 +157,12 @@ channel per connection, so a forward and a shell cannot share one.
   encodes without it, so drawing goes on. Each tile is taken whole before it is
   encoded. A copy whose source overlaps what is being read goes as pixels at
   the destination (`read_carry()`), and a resize keeps the pixels being read
-  until it ends (`espix_canvas_read_begin`).
+  until it ends (`espix_canvas_read_begin`). An app may hold that lock for as long
+  as it takes to copy a frame in, so the server takes it once an update.
 - **What wakes it.** A viewer keeps one `FramebufferUpdateRequest` outstanding,
   and the server holds it rather than answering empty. While one is owed, a
   change to the canvas wakes the loop through an eventfd.
-- **A viewer's buffers outlive it.** A row, a ZRLE tile and a 64 KB output
+- **A viewer's buffers outlive it.** A row, a tile and a 64 KB output
   buffer stay allocated for the next viewer, and go with `vnc stop` or a canvas
   resize, so a reconnect works on an S3 whose PSRAM an app has fragmented.
 - **An app learns when its frame was taken.** The canvas counts changes
@@ -369,21 +370,36 @@ An 800x600 frame raw at 32bpp is 1.9 MiB, so encoding decides usability.
 |---|---|---|
 | Raw (0) | the fallback | |
 | CopyRect (1) | a move, a scroll | 16 bytes |
-| Hextile (5) | the client offers it, whatever its order | subrects for flat tiles with an edge or text |
-| ZRLE (16) | the client offers it without Hextile | 12-15 KB a full desktop against Hextile's 58-69, but 119 ms against 66 on the S3 (87 against 50 on the S31); pays below ~10 Mbit/s |
-| Tight JPEG (7) | the client allows a lossy quality level | photographic rectangles, by colours and edges; hardware encode only; a JPEG overlay goes as its own bytes |
+| Tight (7) | the client offers it | a palette of up to 256 colours and a byte a pixel, or 24-bit pixels, deflated |
+| ZRLE (16) | the client offers it and not Tight | palettes, runs and pixels in tiles, deflated |
+| Hextile (5) | the client offers neither | subrects for flat tiles with an edge or text |
+| Tight's JPEG | the client also allows a lossy quality level | photographic rectangles, by colours and edges; hardware encode only; a JPEG overlay goes as its own bytes |
 
 A screen owner that draws its own interface sets `lossless` in
 `espix_screen_t` and the JPEG classifier is skipped, since anti-aliased text
-classifies as photographic. ZRLE deflates with the ROM's miniz, one stream per
-connection.
+classifies as photographic.
+
+**Packing** (`rfb_pack.c`): the screen goes in pieces of 128x64, whose numbers fit in
+internal RAM. `flate.c` deflates them, one zlib stream per connection and encoding: one
+look for a match and the fixed Huffman codes, with 5 KB of tables in internal RAM. The
+ROM's miniz has 160 KB of them in PSRAM and takes several times as long. Whole frames
+a second, as fast as a client asks, and what one weighs:
+
+| | Tight | ZRLE | Hextile |
+|---|---|---|---|
+| **S3**, WiFi: the desktop, 800x600, three windows | **16.6**, 30 KB | 13.8, 25 KB | 11.9, 85 KB |
+| the same with a photograph open | **5.4**, 309 KB | 4.3, 299 KB | 4.4, 555 KB |
+| Doom, 320x240 | **31**, 33 KB | 25, 35 KB | 17, 101 KB |
+| **S31**, cable: the desktop, 1280x800, three windows | **11.1**, 29 KB | 10.6, 24 KB | 10.8, 90 KB |
+| Doom, 320x240 | **35**, 64 KB | 23, 67 KB | 23, 162 KB |
+| Doom, JPEG allowed | **47**, 9 KB | | |
 
 The pixel conversion (`row_to_pf()`) copies RGB565 straight through when the
 client accepts it, and has a fast path for 32bpp rgb888. Colour-map clients are
 refused.
 
 Clients:
-- **TigerVNC** speaks 3.8, security None, and asks for 32bpp. On a Retina Mac it
+- **TigerVNC** speaks 3.8, offers Tight and by default JPEG, and asks for 32bpp. On a Retina Mac it
   draws one device pixel per framebuffer pixel, so the desktop fills the
   bottom-left quarter of its window; the server cannot fix that. "client asks
   for WxH" in the log shows what it believes.
@@ -434,11 +450,9 @@ And two larger things:
   decoder's. The two round differently; a wrong pitch or byte order drops it to near zero.
 - **A drag cannot be timed from a VNC client**: the number is the network, not the repaint.
 
-**The encoder, on a game.** The server logs its own split every hundred
-updates. Doom at a 320x240 canvas, one viewer: encode 26 ms an update (17.4 ms
-of it the run-and-subrect analysis, 5.9 ms emitting), wire 11.9 ms, 41 ms an
-update server side. `rfb.c` and the files that draw are built at `-O2`. Forcing Raw
-cuts encode to 20.5 ms but nearly doubles the bytes and lowers the frame rate.
+**The encoder, on a game.** The server logs its own split every hundred updates. Doom at
+320x240 with Tight, on the S3: 31 ms an update, of which 22 packing and 5 handing it to
+the network. `rfb.c` and the files that draw and pack are built at `-O2`.
 [GRAPHICS.md](GRAPHICS.md#in-frames-a-second) has Doom's own frame rates.
 
 ## Video

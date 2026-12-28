@@ -3,6 +3,7 @@
 #include "espix_gfx.h"
 
 int cmd_draw(bool spin);
+int test_pack(void);
 
 struct espix_gfx_surface {
     espix_pic_t pic;
@@ -41,5 +42,5 @@ bool espix_draw_hw_reaches(const espix_pic_t *p)
 
 void app_main(void)
 {
-    exit(cmd_draw(false));
+    exit(cmd_draw(false) + test_pack());
 }

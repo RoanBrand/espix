@@ -387,10 +387,10 @@ render, 5 to present), the S3 27 FPS.
 - **A 24-bit canvas.** Surfaces can be XRGB8888; the canvas and the desktop are
   RGB565. It needs LVGL's RGB888 drawing and the RFB conversion, and costs half
   as much memory again.
-- **Moving pixels**: the encoding chosen by
-  the link's speed (ZRLE below ~10 Mbit/s) and 16 bpp for viewers that take it;
-  a two-buffer canvas so an update never mixes frames; hot loops at `-O2` and in
-  IRAM where a count of cache fills says it pays.
+- **Moving pixels**: updates sent before they are asked for (RFB's ContinuousUpdates and
+  Fence, which TigerVNC has), packed while the one before is still on its way; a palette
+  taken from an app that draws in 256 colours, instead of found again; a two-buffer canvas
+  so an update never mixes frames.
 - **Terminals**: send the libvterm patches upstream, find where the S31's
   500-line listing spends 0.77 s, console scrollback, and an anti-aliased console
   font where LVGL is built.
