@@ -51,8 +51,8 @@ espix and IDF around every driver, to buy only what a software page walk gives.
 - **An atomic add is about 40 cycles**, as LR/SC, which `espix-cc` compiles atomics
   to; an AMO instruction costs a trap, about 1,150 ([below](#what-the-s31-demands)).
   An uncontended mutex is about 140, locked and unlocked.
-- **Doom's timedemo** (demo1, 5026 tics, `-Og`) runs at 39-41 fps in U-mode and
-  43.5 in M-mode.
+- **Doom's timedemo** (demo1, 5026 tics, `-Og`) runs 6 to 10% slower in U-mode than in
+  M-mode.
 - **`libc.so`** is paid once while any app runs
   ([sizes](#the-s3-posix-apps-without-an-mmu)).
 

@@ -437,9 +437,9 @@ And two larger things:
 **The encoder, on a game.** The server logs its own split every hundred
 updates. Doom at a 320x240 canvas, one viewer: encode 26 ms an update (17.4 ms
 of it the run-and-subrect analysis, 5.9 ms emitting), wire 11.9 ms, 41 ms an
-update server side. `rfb.c` and `display.c` are built at `-O2`. Forcing Raw
+update server side. `rfb.c` and the files that draw are built at `-O2`. Forcing Raw
 cuts encode to 20.5 ms but nearly doubles the bytes and lowers the frame rate.
-Doom itself runs `-timedemo demo1` at 36-44 fps with no viewer.
+[GRAPHICS.md](GRAPHICS.md#in-frames-a-second) has Doom's own frame rates.
 
 ## Video
 

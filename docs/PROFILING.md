@@ -59,7 +59,7 @@ what espix ships. The desktop's is one 642x468 window drawn anew.
 | PSRAM in all | 12.6 MB | 16.3 | 16.3 | 16.3 | 16.3 | 12.9 | 16.3 |
 | internal RAM in all | 323 KB | 338 | 338 | 333 | 331 | | 346 |
 
-- Video (640x352, 24 fps), Doom (41 fps), an MP3's decoder (113 ms of each second)
+- Video (640x352, 24 fps), Doom, an MP3's decoder (113 ms of each second)
   and music over Bluetooth are the same from either, erases included.
 - **An app's use of PSRAM gains nothing** from the kernel being out of it: a copy
   runs at 47 MB/s, and at 40 beside a busy kernel, with both. The cache is the

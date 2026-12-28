@@ -11,6 +11,7 @@ your screen, and of the hardware that helps. No graphics knowledge needed.
 - [The hardware that helps](#the-hardware-that-helps)
 - [Why a list](#why-a-list)
 - [Without that hardware](#without-that-hardware)
+- [In frames a second](#in-frames-a-second)
 - [What keeps it right](#what-keeps-it-right)
 - [Look at it yourself](#look-at-it-yourself)
 
@@ -153,6 +154,24 @@ with layers is drawn in **bands**, a few rows at a time: all the jobs on the fir
 them on the next. The layers meet in the cache, and each pixel goes to PSRAM once.
 
 That needs the whole list to be known in advance, too.
+
+## In frames a second
+
+What a game makes of it, measured on both boards:
+
+| | S31 | S3 |
+|---|---|---|
+| Doom | **59** | **29** |
+| Doom, while somebody watches over VNC | 54 | 25 |
+| SDL: 300 tiles and 60 sprites, 640x480 | 47 | |
+| SDL: a picture under four see-through panels, 640x480 | 52 | |
+
+Doom draws 320x200 in 256 colours. espix looks the colours up and stretches the picture to
+320x240, on the S31 in hardware. (`-timedemo demo1 -nosound`, 300 frames, no desktop.) SDL is for
+the S31 only, and [SDL.md](SDL.md#the-renderer) has more of its numbers.
+
+These are the frames that the game draws. A viewer sees fewer, as each has to be packed and sent:
+of Doom's about 21 a second from the S31 by cable, and 11 to 13 from the S3 by WiFi.
 
 ## What keeps it right
 
