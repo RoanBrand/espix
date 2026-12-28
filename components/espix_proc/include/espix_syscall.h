@@ -159,7 +159,8 @@
     X(AUDIO_WRITE,            audio_write,             2066)  /* (handle, buf, len): bytes taken, blocking while the ring is full */ \
     X(AUDIO_CTL,              audio_ctl,               2067)  /* (handle, ESPIX_AUDIO_*, arg) */ \
     X(AUDIO_CLOSE,            audio_close,             2068)  /* (handle): what is queued plays out */ \
-    X(GFX_EVENTS,             gfx_events,              2069)  /* (gfx): a descriptor to poll and read struct espix_input from; it closes with gfx */
+    X(GFX_EVENTS,             gfx_events,              2069)  /* (gfx): a descriptor to poll and read struct espix_input from; it closes with gfx */ \
+    X(GFX_DRAW,               gfx_draw,                2070)  /* (surface, const struct espix_gfx_op *, n): how many of them the drawing hardware did, from the first on */
 
 #define ESPIX_SYSCALLS(X) ESPIX_SYSCALLS_LINUX(X) ESPIX_SYSCALLS_OWN(X)
 
@@ -477,6 +478,17 @@ struct espix_gfx_fb {
     int32_t  w, h, stride;
     uint32_t pixels;
 };
+
+/* An espix_draw_t for the kernel: its source by its handle, -1 for none. A rectangle is x, y, w, h. */
+struct espix_gfx_op {
+    uint8_t  op, alpha, flags, zero;
+    uint32_t color;
+    int32_t  src;
+    int16_t  to[4], from[4];
+};
+
+/* The most of them in one call. */
+#define ESPIX_GFX_OPS 64
 
 /* espix_input_event_t, fixed-width. */
 struct espix_input {

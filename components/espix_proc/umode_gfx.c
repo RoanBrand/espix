@@ -17,6 +17,7 @@
 
 #include "espix_audio.h"
 #include "espix_display.h"
+#include "espix_draw.h"
 #include "espix_gfx.h"
 #include "espix_gfx_wm.h"
 #include "espix_posix.h"
@@ -25,6 +26,9 @@
 #include "umode_sys.h"
 
 #define PG 4096u
+
+/* Different sources in one call of gfx_draw; libespix cuts its lists to it. */
+#define ESPIX_GFX_SOURCES 8
 
 /* A write's wait for room in the ring between looks for a signal, and its whole wait, as an M-mode write's. */
 #define AUDIO_WAIT_MS  50
@@ -52,14 +56,28 @@ static void obj_end(espix_um_proc_t *p, const espix_um_obj_t *o)
     }
 }
 
+/* Handle h's place, NULL when its block was never made. Under the lock. */
+static espix_um_obj_t *obj_at(const espix_um_proc_t *p, uint32_t h)
+{
+    espix_um_obj_t *const block = (h < ESPIX_UM_OBJ_BLOCKS * ESPIX_UM_OBJ_BLOCK) ? p->objs[h / ESPIX_UM_OBJ_BLOCK] : NULL;
+
+    return (block != NULL) ? &block[h % ESPIX_UM_OBJ_BLOCK] : NULL;
+}
+
 /* A handle for obj, or -EMFILE. */
 static int32_t obj_add(espix_um_proc_t *p, uint8_t kind, void *obj, uint32_t va)
 {
     int32_t h = -EMFILE;
     xSemaphoreTake(p->lock, portMAX_DELAY);
-    for (int i = 0; i < ESPIX_UM_OBJS; i++) {
-        if (p->objs[i].kind == ESPIX_UM_OBJ_FREE) {
-            p->objs[i] = (espix_um_obj_t){ .kind = kind, .refs = 1, .obj = obj, .va = va };
+    for (int i = 0; i < ESPIX_UM_OBJ_BLOCKS * ESPIX_UM_OBJ_BLOCK; i++) {
+        espix_um_obj_t **const block = &p->objs[i / ESPIX_UM_OBJ_BLOCK];
+        if (*block == NULL && (*block = heap_caps_calloc(ESPIX_UM_OBJ_BLOCK, sizeof(**block), MALLOC_CAP_SPIRAM)) == NULL) {
+            h = -ENOMEM;
+            break;
+        }
+        espix_um_obj_t *const o = &(*block)[i % ESPIX_UM_OBJ_BLOCK];
+        if (o->kind == ESPIX_UM_OBJ_FREE) {
+            *o = (espix_um_obj_t){ .kind = kind, .refs = 1, .obj = obj, .va = va };
             h = i;
             break;
         }
@@ -71,11 +89,12 @@ static int32_t obj_add(espix_um_proc_t *p, uint8_t kind, void *obj, uint32_t va)
 /* Handle h's object if it is of kind, with a reference for the caller to put back. */
 static espix_um_obj_t *obj_get(espix_um_proc_t *p, uint32_t h, uint8_t kind)
 {
-    espix_um_obj_t *o = NULL;
     xSemaphoreTake(p->lock, portMAX_DELAY);
-    if (h < ESPIX_UM_OBJS && p->objs[h].kind == kind && !p->objs[h].closed) {
-        o = &p->objs[h];
+    espix_um_obj_t *o = obj_at(p, h);
+    if (o != NULL && o->kind == kind && !o->closed) {
         o->refs++;
+    } else {
+        o = NULL;
     }
     xSemaphoreGive(p->lock);
     return o;
@@ -115,12 +134,15 @@ static int32_t obj_close(espix_um_proc_t *p, uint32_t h, uint8_t kind)
 
 void espix_um_objs_release(espix_um_proc_t *p)
 {
-    for (int i = 0; i < ESPIX_UM_OBJS; i++) {
-        const espix_um_obj_t o = p->objs[i];
-        p->objs[i] = (espix_um_obj_t){ 0 };
-        if (o.kind != ESPIX_UM_OBJ_FREE) {
-            obj_end(p, &o);
+    for (int b = 0; b < ESPIX_UM_OBJ_BLOCKS; b++) {
+        espix_um_obj_t *const block = p->objs[b];
+        p->objs[b] = NULL;
+        for (int i = 0; block != NULL && i < ESPIX_UM_OBJ_BLOCK; i++) {
+            if (block[i].kind != ESPIX_UM_OBJ_FREE) {
+                obj_end(p, &block[i]);
+            }
         }
+        heap_caps_free(block);
     }
 }
 
@@ -221,7 +243,7 @@ int32_t um_sys_gfx_surface(um_call_t *c)
 
 int32_t um_sys_gfx_surface_fmt(um_call_t *c)
 {
-    if (c->a[4] != ESPIX_FMT_RGB565 && c->a[4] != ESPIX_FMT_XRGB8888) {
+    if (c->a[4] > ESPIX_FMT_A8) {
         return -EINVAL;
     }
     return gfx_surface(c, (espix_fmt_t)c->a[4]);
@@ -264,6 +286,77 @@ int32_t um_sys_gfx_attach(um_call_t *c)
     obj_put(c->p, o);
     obj_put(c->p, g);
     return ok ? 0 : -ENODEV;
+}
+
+static espix_pic_t pic_of(espix_surface_t *s)
+{
+    const int w = espix_surface_width(s);
+
+    return (espix_pic_t){ .px = espix_surface_pixels(s), .w = w, .h = espix_surface_height(s), .stride = w, .fmt = espix_surface_format(s) };
+}
+
+int32_t um_sys_gfx_draw(um_call_t *c)
+{
+    const int n = (int)c->a[2];
+    if (n <= 0 || n > ESPIX_GFX_OPS) {
+        return -EINVAL;
+    }
+    struct espix_gfx_op ops[ESPIX_GFX_OPS / 4];     /* a few at a time: it is on the call's stack */
+    espix_um_obj_t     *held[ESPIX_GFX_SOURCES + 1];
+    espix_pic_t         pics[ESPIX_GFX_SOURCES + 1];
+    int32_t             handle[ESPIX_GFX_SOURCES + 1];
+    int                 nheld = 0;
+    int32_t             r = 0;
+    espix_draw_t *const jobs = heap_caps_malloc((size_t)n * sizeof(*jobs), MALLOC_CAP_SPIRAM);
+
+    if (jobs == NULL) {
+        return -ENOMEM;
+    }
+    if ((held[0] = obj_get(c->p, c->a[0], ESPIX_UM_OBJ_SURFACE)) == NULL) {
+        r = -EBADF;
+        goto out;
+    }
+    pics[0] = pic_of(held[0]->obj);
+    handle[0] = (int32_t)c->a[0];
+    nheld = 1;
+    for (int i = 0; i < n && r == 0; i++) {
+        const int at = i % (int)(sizeof(ops) / sizeof(ops[0]));
+        if (at == 0) {
+            r = espix_um_copyin(c->p->as, ops, c->a[1] + (uint32_t)i * sizeof(ops[0]), (size_t)MIN(n - i, (int)(sizeof(ops) / sizeof(ops[0]))) * sizeof(ops[0]));
+            if (r < 0) {
+                break;
+            }
+        }
+        const struct espix_gfx_op *const o = &ops[at];
+        int from = 0;
+        for (from = 0; from < nheld && handle[from] != o->src; from++) {
+        }
+        if (o->src >= 0 && from == nheld) {
+            if (nheld > ESPIX_GFX_SOURCES) {
+                r = -E2BIG;
+            } else if ((held[nheld] = obj_get(c->p, (uint32_t)o->src, ESPIX_UM_OBJ_SURFACE)) == NULL) {
+                r = -EBADF;
+            } else {
+                pics[nheld] = pic_of(held[nheld]->obj);
+                handle[nheld++] = o->src;
+            }
+        }
+        if (r == 0) {
+            jobs[i] = (espix_draw_t){
+                .op = o->op, .alpha = o->alpha, .flags = o->flags, .color = o->color, .src = (o->src >= 0) ? &pics[from] : NULL,
+                .to = { o->to[0], o->to[1], o->to[2], o->to[3] }, .from = { o->from[0], o->from[1], o->from[2], o->from[3] },
+            };
+        }
+    }
+    if (r == 0) {
+        r = espix_draw_hw(&pics[0], jobs, n);
+    }
+out:
+    while (nheld > 0) {
+        obj_put(c->p, held[--nheld]);
+    }
+    heap_caps_free(jobs);
+    return r;
 }
 
 int32_t um_sys_gfx_events(um_call_t *c)

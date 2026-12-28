@@ -879,6 +879,16 @@ espix_fmt_t espix_gfx_surface_format(const espix_gfx_surface_t *g)
     return (g != NULL && g->s != NULL) ? espix_surface_format(g->s) : ESPIX_FMT_RGB565;
 }
 
+espix_pic_t espix_gfx_surface_pic(const espix_gfx_surface_t *g)
+{
+    const int w = espix_surface_width(g->s);
+
+    return (espix_pic_t){
+        .px = espix_surface_pixels(g->s), .w = w, .h = espix_surface_height(g->s), .stride = w,
+        .fmt = espix_surface_format(g->s), .surface = g,
+    };
+}
+
 void espix_gfx_surface_free(espix_gfx_surface_t *g)
 {
     if (g == NULL) {
@@ -1077,6 +1087,9 @@ static esp_elf_symbol_table_t s_gfx_syms[] = {
     ESP_ELFSYM_EXPORT(espix_gfx_surface_free),
     ESP_ELFSYM_EXPORT(espix_gfx_surface_lock),
     ESP_ELFSYM_EXPORT(espix_gfx_surface_unlock),
+    ESP_ELFSYM_EXPORT(espix_gfx_surface_pic),
+    ESP_ELFSYM_EXPORT(espix_draw),
+    ESP_ELFSYM_EXPORT(espix_draw_soft),
     ESP_ELFSYM_EXPORT(espix_gfx_present_surface),
     ESP_ELFSYM_EXPORT(espix_gfx_present_surface_rect),
     ESP_ELFSYM_EXPORT(espix_gfx_attach),

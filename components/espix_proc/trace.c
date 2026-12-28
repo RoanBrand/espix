@@ -65,7 +65,7 @@ static const char s_args[UM_COUNT_][7] = {
     [UM_GFX_WINDOW] = "sddx", [UM_GFX_CLOSE] = "d", [UM_GFX_SURFACE] = "ddxd", [UM_GFX_SURFACE_FMT] = "ddxdd",
     [UM_GFX_FREE] = "d", [UM_GFX_PRESENT] = "dddddd", [UM_GFX_ATTACH] = "dddddd", [UM_GFX_HINTS] = "ddddd",
     [UM_AUDIO_OPEN] = "x", [UM_AUDIO_WRITE] = "dxd", [UM_AUDIO_CTL] = "ddx", [UM_AUDIO_CLOSE] = "d",
-    [UM_GFX_EVENTS] = "d",
+    [UM_GFX_EVENTS] = "d", [UM_GFX_DRAW] = "dxd",
 };
 
 #define UM_NAME(name, lname, nr) #lname "\0"

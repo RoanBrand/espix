@@ -2588,7 +2588,7 @@ static int32_t um_sys_sysinfo(um_call_t *c)
     X(SCHED_GETPARAM, sched_getparam) X(SCHED_GETSCHEDULER, sched_getscheduler) \
     X(GFX_OPEN, gfx_open) X(GFX_CLOSE, gfx_close) X(GFX_SURFACE, gfx_surface) X(GFX_SURFACE_FMT, gfx_surface_fmt) \
     X(GFX_FREE, gfx_free) X(GFX_PRESENT, gfx_present) X(GFX_ATTACH, gfx_attach) X(GFX_EVENTS, gfx_events) \
-    X(GFX_WINDOW, gfx_window) X(GFX_HINTS, gfx_hints) X(AUDIO_OPEN, audio_open) X(AUDIO_WRITE, audio_write) \
+    X(GFX_WINDOW, gfx_window) X(GFX_HINTS, gfx_hints) X(GFX_DRAW, gfx_draw) X(AUDIO_OPEN, audio_open) X(AUDIO_WRITE, audio_write) \
     X(AUDIO_CTL, audio_ctl) X(AUDIO_CLOSE, audio_close)
 
 #if !CONFIG_ESPIX_UMODE

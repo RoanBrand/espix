@@ -82,7 +82,9 @@ typedef struct {
     uint32_t va;        /* a surface's pixels in the app */
 } espix_um_obj_t;
 
-#define ESPIX_UM_OBJS 8
+/* Handles come in blocks, made as they are needed: a game keeps a surface for each picture. */
+#define ESPIX_UM_OBJ_BLOCK  16
+#define ESPIX_UM_OBJ_BLOCKS 32
 
 /* A U-mode process: what its threads share. */
 typedef struct {
@@ -97,7 +99,7 @@ typedef struct {
     struct espix_um_vfork *vfork;   /* a vfork's child: its parent waits until this process lets go of its memory */
     uint32_t          *amos;        /* each AMO the loader replaced: its pc and the instruction, by pc */
     uint32_t           amo_count;
-    espix_um_obj_t     objs[ESPIX_UM_OBJS];     /* under lock */
+    espix_um_obj_t    *objs[ESPIX_UM_OBJ_BLOCKS];   /* under lock; a block stays where it is */
     struct espix_um_text *text[ESPIX_UM_TEXTS];
     uint8_t            ntext;
     struct espix_um_lib **libs;     /* the shared libraries it maps, each held */

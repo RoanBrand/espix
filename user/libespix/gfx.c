@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 
+#include "espix_draw.h"
 #include "espix_gfx.h"
 #include "sys.h"
 
@@ -145,6 +146,65 @@ espix_gfx_surface_t *espix_gfx_surface_new_fmt(int w, int h, espix_fmt_t fmt)
 espix_fmt_t espix_gfx_surface_format(const espix_gfx_surface_t *s)
 {
     return (s != NULL) ? s->fmt : ESPIX_FMT_RGB565;
+}
+
+espix_pic_t espix_gfx_surface_pic(const espix_gfx_surface_t *s)
+{
+    return (espix_pic_t){
+        .px = s->fb.pixels, .w = s->fb.w, .h = s->fb.h, .stride = s->fb.stride, .fmt = s->fmt, .surface = s,
+    };
+}
+
+/* Different sources the kernel takes in one call. */
+#define SOURCES 8
+
+bool espix_draw_hw_reaches(const espix_pic_t *p)
+{
+    return p->surface != NULL;
+}
+
+/* What the call has room for. */
+static bool fits(const espix_rect_t *r)
+{
+    return r->x == (int16_t)r->x && r->y == (int16_t)r->y && r->w == (int16_t)r->w && r->h == (int16_t)r->h;
+}
+
+/* In as many calls as it takes. */
+int espix_draw_hw(const espix_pic_t *dst, const espix_draw_t *jobs, int n)
+{
+    struct espix_gfx_op ops[ESPIX_GFX_OPS];
+    int                 done = 0;
+
+    while (done < n) {
+        long seen[SOURCES];
+        int  nseen = 0, k = 0;
+        for (; k < ESPIX_GFX_OPS && done + k < n; k++) {
+            const espix_draw_t *const j   = &jobs[done + k];
+            const long                src = (j->op == ESPIX_DRAW_FILL) ? -1 : j->src->surface->handle;
+            int                       at  = 0;
+            if (!fits(&j->to) || !fits(&j->from)) {
+                break;
+            }
+            for (; at < nseen && seen[at] != src; at++) {
+            }
+            if (src >= 0 && at == nseen) {
+                if (nseen == SOURCES) {
+                    break;
+                }
+                seen[nseen++] = src;
+            }
+            ops[k] = (struct espix_gfx_op){
+                .op = j->op, .alpha = j->alpha, .flags = j->flags, .color = j->color, .src = src,
+                .to = { j->to.x, j->to.y, j->to.w, j->to.h }, .from = { j->from.x, j->from.y, j->from.w, j->from.h },
+            };
+        }
+        const long r = (k > 0) ? espix_sys3(ESPIX_SYS_GFX_DRAW, dst->surface->handle, ops, k) : 0;
+        done += (r > 0) ? (int)r : 0;
+        if (r < k || k == 0) {
+            break;
+        }
+    }
+    return done;
 }
 
 void espix_gfx_surface_free(espix_gfx_surface_t *s)

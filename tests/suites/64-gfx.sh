@@ -6,7 +6,7 @@
 # edge dragged or maximise resizes it and the app draws again at the new size, a fixed one keeps
 # its size and one with size hints keeps within them, the close button ends it, a killed app's
 # window goes, a surface of another size is scaled to all of it, and one process holds two windows. On the S31 a U-mode app's surfaces are mapped into it, unmapped when freed, and given back
-# when the app ends however it ends; an audio stream is paced by its sink (docs/USER-MODE.md).
+# when the app ends however it ends, in the middle of a drawing list too; an audio stream is paced by its sink (docs/USER-MODE.md).
 #
 # RESOURCES: exclusive -- the one screen.
 #
@@ -108,6 +108,34 @@ sleep 2
 wait "$bg"
 assert_contains "SIGKILL ends it while it draws" "rc=137" "$(cat "$GFX_DIR/kill")"
 assert_not_contains "and the screen comes back" "owner is app" "$(dev_run "desktop status" 2>&1)"
+
+# Lists of fills, copies and blends (espix_draw.h) make what a plain model of them says, whoever draws
+# them: on the S31 its 2D-DMA and PPA, elsewhere the processor.
+draw=$(dev_run "$APP draw")
+assert_contains "drawing lists come out right" "draw: ok" "$draw"
+if [ "$ESPIX_TARGET" = esp32s31 ]; then
+    assert_eq "and the hardware draws them" 2 "$(printf '%s\n' "$draw" | grep -c ' 12 of 12 by hardware')"
+fi
+# Killed in the middle of one, five times: its surfaces come back, and the next draws as before.
+gfx_psram() { dev_run free | awk '$1 == "psram" { print $4 }'; }
+before=$(gfx_psram)
+for i in 1 2 3 4 5; do
+    dev_once "$APP draw spin; echo rc=\$?" > "$GFX_DIR/spin" 2>&1 &
+    bg=$!
+    pid=$(gfx_pid testapp)
+    sleep 1
+    [ -n "$pid" ] && dev_run "kill -9 $pid" >/dev/null
+    wait "$bg"
+done
+assert_contains "an app killed while it draws is gone" "rc=137" "$(cat "$GFX_DIR/spin")"
+after=$(gfx_psram)
+if [ "$after" -ge "$((before - 200))" ]; then
+    espix_pass "with its surfaces ($before K free before, $after K after)"
+else
+    espix_fail "with its surfaces" "$before K free before, $after K after"
+fi
+assert_contains "and the next one draws as before" "draw: ok" "$(dev_run "$APP draw")"
+assert_not_contains "with no list the hardware left undone" "accelerator" "$(dev_run "display status")"
 
 # Under the desktop the same app gets a window: the desktop draws the frame, a 1-pixel border and
 # a 26-pixel title bar, and the app the content.

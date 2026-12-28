@@ -3635,6 +3635,7 @@ static void usage(void)
            "  rawsock             open a raw socket, which is root's to do\n"
            "  churn <path>        rewrite a 16 KB file forever, for kill tests\n"
            "  hog                 malloc and free forever, with no other call\n"
+           "  draw [spin]         lists of fills, copies and blends, against a model (draw.c)\n"
            "  locks <file>        file locks between two processes (locks.c)\n"
            "  mapped <file>       a file two processes map shared (mapped.c)\n"
            "  links <dir>         symbolic links, in an empty directory (links.c)\n"
@@ -3674,6 +3675,7 @@ static void usage(void)
 
 int cmd_linuxabi(const char *dir);      /* linuxabi.c */
 int cmd_locks(const char *self, const char *file);    /* locks.c */
+int cmd_draw(bool spin);                              /* draw.c */
 int locks_peer(const char *file);
 int cmd_mapped(const char *self, const char *file);   /* mapped.c */
 int mapped_peer(const char *file);
@@ -3730,6 +3732,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "names") == 0 && argc > 2) {
         return cmd_names(argv[2], (argc > 3) ? atoi(argv[3]) : 200, (argc > 4) ? atoi(argv[4]) : 1);
+    }
+    if (strcmp(cmd, "draw") == 0) {
+        return cmd_draw(argc > 2);
     }
     if (strcmp(cmd, "locks") == 0 && argc > 2) {
         return cmd_locks(argv[0], argv[2]);

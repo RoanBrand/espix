@@ -89,7 +89,7 @@ else
             -DESPIX_NOMMU_APP=1 "${posix[@]}" "${incs[@]}")
     lib="$root/user/build-$target"
     # The kernel's: the allocator, threads, the screen and audio; and the S31's start record.
-    skip=(start.c malloc.c pthread.c gfx.c audio.c tls.c dl.c)
+    skip=(start.c malloc.c pthread.c gfx.c draw.c audio.c tls.c dl.c)
 fi
 
 # libespix.a (and crt0.o for the S31), rebuilt when a source is newer; built aside and moved in, so parallel callers never see half.
@@ -102,7 +102,7 @@ build_lib() {
                 "$root"/user/include "$root"/components/espix_proc/include/espix_syscall.h
                 ${libc:+"$libc/include/picolibc.h"}
                 "$root"/components/espix_proc/include/espix_gfx.h
-                "$root"/components/espix_display/include/espix_display.h
+                "$root"/components/espix_display/include/espix_d*.h "$root"/components/espix_display/draw.c "$root"/components/espix_display/draw_soft.c
                 "$root"/components/espix_audio/include/espix_audio.h "$0")
     if [[ -f "$lib/libespix.a" && -z "$(find "${srcs[@]}" -newer "$lib/libespix.a" 2>/dev/null | head -1)" ]]; then
         return 0

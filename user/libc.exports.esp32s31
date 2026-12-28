@@ -64,6 +64,7 @@ __call_hash
 __caseconv_lookup
 __ceil_log2pow5
 __chk_fail
+__clear_cache
 __cur_handler
 __cxa_atexit
 __d_snprintf
@@ -573,6 +574,11 @@ espix_audio_stream_open
 espix_audio_stream_queued_us
 espix_audio_stream_volume
 espix_audio_stream_write
+espix_draw
+espix_draw_clip
+espix_draw_hw
+espix_draw_hw_reaches
+espix_draw_soft
 espix_gfx_attach
 espix_gfx_close
 espix_gfx_event_fd
@@ -592,6 +598,7 @@ espix_gfx_surface_free
 espix_gfx_surface_lock
 espix_gfx_surface_new
 espix_gfx_surface_new_fmt
+espix_gfx_surface_pic
 espix_gfx_surface_unlock
 espix_gfx_unlock
 espix_keysym_char
@@ -621,6 +628,7 @@ fabs
 fabsf
 fabsl
 faccessat
+fchdir
 fchmod
 fchmodat
 fchown

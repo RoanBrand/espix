@@ -37,6 +37,7 @@
 #include <stdint.h>
 
 #include "espix_display.h"      /* espix_input_event_t, espix_rect_t */
+#include "espix_draw.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -135,6 +136,12 @@ espix_fmt_t          espix_gfx_surface_format(const espix_gfx_surface_t *s);
 void                 espix_gfx_surface_free(espix_gfx_surface_t *s);
 espix_gfx_fb_t       espix_gfx_surface_lock(espix_gfx_surface_t *s);
 void                 espix_gfx_surface_unlock(espix_gfx_surface_t *s);
+
+/*
+ * It as a picture for espix_draw() (espix_draw.h), to draw on or from, good until it is freed. What
+ * the lock is for holds there too: one thread at a time.
+ */
+espix_pic_t          espix_gfx_surface_pic(const espix_gfx_surface_t *s);
 
 /*
  * Scale the whole surface to fill the screen, and mark it changed. PPA SRM
