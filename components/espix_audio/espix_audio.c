@@ -291,6 +291,19 @@ esp_err_t espix_audio_play_wait(const char *uri) { (void)uri; return ESP_ERR_NOT
 esp_err_t espix_audio_stop(void)                 { return ESP_ERR_NOT_SUPPORTED; }
 const char *espix_audio_state(void)              { return "not built"; }
 
+/* What an app sees: no stream opens. */
+espix_audio_stream_t *espix_audio_stream_open(const espix_audio_format_t *fmt) { (void)fmt; return NULL; }
+size_t espix_audio_stream_write(espix_audio_stream_t *st, const void *pcm, size_t len) { (void)st; (void)pcm; (void)len; return 0; }
+esp_err_t espix_audio_stream_volume(espix_audio_stream_t *st, int percent) { (void)st; (void)percent; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t espix_audio_stream_mute(espix_audio_stream_t *st, bool on) { (void)st; (void)on; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t espix_audio_stream_close(espix_audio_stream_t *st)     { (void)st; return ESP_ERR_NOT_SUPPORTED; }
+espix_audio_capture_t *espix_audio_capture_open(const espix_audio_format_t *want, espix_audio_format_t *got) { (void)want; (void)got; return NULL; }
+size_t espix_audio_capture_read(espix_audio_capture_t *cap, void *pcm, size_t len) { (void)cap; (void)pcm; (void)len; return 0; }
+esp_err_t espix_audio_capture_close(espix_audio_capture_t *cap)  { (void)cap; return ESP_ERR_NOT_SUPPORTED; }
+esp_err_t espix_audio_set_volume(int percent)                    { (void)percent; return ESP_ERR_NOT_SUPPORTED; }
+int       espix_audio_get_volume(void)                           { return 0; }
+void      espix_audio_streams_recover(void *task)                { (void)task; }
+
 #else
 
 /*
