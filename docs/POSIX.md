@@ -20,7 +20,7 @@ behaves differently; the code site carries an `ESPIX_NOT_POSIX:` marker that
 | Background jobs `&` | **yes** | `&`, `$!`, `jobs`/`fg`/`bg`/`wait`, Ctrl-Z stops the foreground app into a job; a job that reads the terminal stops on SIGTTIN (EIO if it ignores or blocks it), over SSH, on the serial console and in a VNC terminal; a job still dies at logout by design |
 | Pipes <code>&#124;</code> | **yes** | builtins only; one StreamBuffer per pipe, and a writer fails once its reader is done (`cat f \| head -1`) |
 | Input redirection `<` | **yes** | attached or separated (`<file`); a builtin that reads stdin uses it |
-| Environment variables, `env`, `export`, `unset` | **yes** | a per-session table; `PATH` is consulted when running a program, and an app gets `getenv`, `setenv`, `unsetenv` and `putenv`. `TERM` is the SSH client's own, as sshd passes it on, else `xterm-256color` (`dumb` without escape sequences) |
+| Environment variables, `env`, `export`, `unset` | **yes** | a per-session table; `PATH` is consulted when running a program, `env` runs one with its environment changed, and an app gets `getenv`, `setenv`, `unsetenv` and `putenv`. `TERM` is the SSH client's own, as sshd passes it on, else `xterm-256color` (`dumb` without escape sequences) |
 | Globbing `*` | **planned** | |
 | `#!` scripts | **yes** | from the shell, `exec` and a service: Linux's rules for the interpreter's one argument, the script's path and a script behind a script. The process has the script's name, `/proc/<pid>/exe` its interpreter |
 | Control flow in the shell | **planned** | BusyBox's `sh` has it today ([ROADMAP](ROADMAP.md#shell-and-services)) |

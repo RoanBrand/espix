@@ -429,6 +429,11 @@ static int cmd_timeout(espix_session_t *s, int argc, char **argv)
     return status;
 }
 
+int espix_cmd_as_process(espix_session_t *s, const char *path, int argc, char **argv)
+{
+    return run_program(s, path, argc, argv, s->background, NULL, argv[0]);
+}
+
 /*
  * strace [-fT] [-o file] <program> [args...]: its own process, marked, becomes the program; so what runs it is its file
  * in /bin, from the shell too.
@@ -436,7 +441,7 @@ static int cmd_timeout(espix_session_t *s, int argc, char **argv)
 static int cmd_strace(espix_session_t *s, int argc, char **argv)
 {
     if (s->exec == NULL) {
-        return run_program(s, "/bin/strace", argc, argv, s->background, NULL, "strace");
+        return espix_cmd_as_process(s, "/bin/strace", argc, argv);
     }
 
     bool follow = false, timed = false, bad = false;

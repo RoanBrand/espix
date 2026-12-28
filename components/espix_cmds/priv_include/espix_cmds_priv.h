@@ -95,6 +95,9 @@ void espix_cmds_fetch_progress(void *ctx, const char *path,
  * that may not be run, which has been said (cmd_run.c). */
 int espix_cmd_program(espix_session_t *s, const char *word, char *abs, size_t len);
 
+/* A command that becomes another program runs as its own file in /bin, from the shell too: its exit status. */
+int espix_cmd_as_process(espix_session_t *s, const char *path, int argc, char **argv);
+
 /* Register a NULL-terminated array of commands, logging any duplicates. */
 void espix_cmds_register_table(espix_cmd_t *table, size_t count);
 

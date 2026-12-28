@@ -99,6 +99,15 @@ assert_eq "TERM is the SSH client's own"  "dumb"             "$(dev_run 'echo $T
 # environment where tzset() reads it, and `env` shows it because a process
 # inherits it.
 assert_contains "the system environment reaches env" "TZ=" "$(dev_run 'env')"
+assert_eq "env -i and an assignment leave one variable" "ONLY=1" "$(dev_run 'env -i ONLY=1')"
+assert_not_contains "env -u leaves one out" "HOME=" "$(dev_run 'env -u HOME')"
+assert_eq "env runs a command with the environment it made" "ONLY=2" "$(dev_run 'env -i ONLY=2 env')"
+assert_status "and its status is the command's" 1 dev_status "env ONLY=3 false"
+assert_status "127 for no such command" 127 dev_status "env no-such-command"
+script=/tmp/env-$ESPIX_WORKER
+dev_run "echo '#!/usr/bin/env cat' > $script; chmod 755 $script" >/dev/null
+assert_eq "a script may name its interpreter through /usr/bin/env" "#!/usr/bin/env cat" "$(dev_run "$script")"
+dev_run "rm $script" >/dev/null
 
 # ---------------------------------------------------------------------------
 # export vs set: the distinction only a spawned process can see

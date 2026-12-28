@@ -44,10 +44,81 @@ static void report_set_error(espix_session_t *s, const char *name,
 
 /* ------------------------------------------------------------------ */
 
+/* Whether entry e of an environment is `name`'s, which may have its own =value after it. */
+static bool names(const char *e, const char *name)
+{
+    const size_t n = strcspn(name, "=");
+    return strncmp(e, name, n) == 0 && e[n] == '=';
+}
+
+/* env [-i] [-u name]... [name=value]... [command [args]]: the environment so changed is printed, or the command's. */
+static int env_run(espix_session_t *s, int argc, char **argv)
+{
+    bool clear = false;
+    int  i = 1;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (strcmp(argv[i], "-i") == 0 || strcmp(argv[i], "-") == 0) {
+            clear = true;
+        } else if (strcmp(argv[i], "-u") == 0 && i + 1 < argc) {
+            i++;
+        } else {
+            espix_eprintf(s, "usage: env [-i] [-u name] [name=value]... [command [args...]]\n");
+            return 125;
+        }
+    }
+    const int opts = i;
+    while (i < argc && strchr(argv[i], '=') != NULL) {
+        i++;
+    }
+
+    size_t room = (size_t)argc + 1, n = 0;
+    for (char **e = s->environ; e != NULL && *e != NULL; e++) {
+        room++;
+    }
+    char **const env = calloc(room, sizeof(*env));
+    if (env == NULL) {
+        return 125;
+    }
+    for (char **e = s->environ; !clear && e != NULL && *e != NULL; e++) {
+        bool keep = true;
+        for (int k = 1; k < i && keep; k++) {
+            keep = !((k >= opts || strcmp(argv[k - 1], "-u") == 0) && names(*e, argv[k]));
+        }
+        if (keep) {
+            env[n++] = *e;
+        }
+    }
+    for (int k = opts; k < i; k++) {
+        env[n++] = argv[k];
+    }
+
+    int  status = 0;
+    char abs[ESPIX_PATH_MAX];
+    if (i >= argc) {
+        for (char **e = env; *e != NULL; e++) {
+            espix_printf(s, "%s\n", *e);
+        }
+    } else if ((status = espix_cmd_program(s, argv[i], abs, sizeof(abs))) != 0) {
+        if (status < 0) {
+            espix_eprintf(s, "env: '%s': No such file or directory\n", argv[i]);
+            status = 127;
+        }
+    } else {
+        const int r = s->exec(s, abs, argc - i, argv + i, env);
+        if (r != 0) {
+            espix_eprintf(s, "env: '%s': %s\n", argv[i], strerror(-r));
+            status = 126;
+        }
+    }
+    free(env);
+    return status;
+}
+
 static int cmd_env(espix_session_t *s, int argc, char **argv)
 {
-    (void)argc;
-    (void)argv;
+    if (argc > 1) {
+        return (s->exec != NULL) ? env_run(s, argc, argv) : espix_cmd_as_process(s, "/bin/env", argc, argv);
+    }
 
     for (char **e = s->environ; e != NULL && *e != NULL; e++) {
         espix_printf(s, "%s\n", *e);
@@ -180,7 +251,8 @@ static int cmd_unset(espix_session_t *s, int argc, char **argv)
 
 static espix_cmd_t s_env_cmds[] = {
     { .name = "env",    .fn = cmd_env,
-      .help = "list the environment a program would get", .usage = "env" },
+      .help = "list the environment a program would get, or run one with it changed",
+      .usage = "env [-i] [-u name] [name=value]... [command [args...]]" },
     { .name = "export", .fn = cmd_export, .shell = true,
       .help = "set a variable, or mark one for export",
       .usage = "export [name[=value]]..." },
