@@ -361,7 +361,10 @@ render, 5 to present), the S3 27 FPS.
   - **A blend that also scales**: two steps with a buffer between them. Sprites that grow are
     the processor's today.
   - **Lists that are not waited for**: the app goes on with the next frame while the hardware
-    draws this one, and a surface knows until when it is in use.
+    draws this one, and a surface knows until when it is in use. A port of
+    [Quake to the P4](https://github.com/lukes-assistant/esp32-quake/pull/1) gained 5% by it.
+  - **A software renderer's bands in internal RAM**, copied out to PSRAM by the DMA while the next
+    one is drawn: another 5% there.
 - **Faster drawing on the S3.** Measured there: GDMA copies large areas at 19 Mpx/s to the
   processor's 16, and leaves it free; SIMD does nothing for copies and fills, which wait for
   PSRAM. A blend is half arithmetic, 22 cycles a pixel, so SIMD could gain there, but a task's

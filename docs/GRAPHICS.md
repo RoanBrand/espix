@@ -28,6 +28,7 @@ How a colour is written down is the **format**:
 | XRGB8888 | 4 | an app that works in 16 million colours |
 | ARGB8888 | 4 | the same with **alpha**, how solid each pixel is: icons, soft edges |
 | A8 | 1 | only the alpha: letters, which get their colour when they are drawn |
+| INDEX8 | 1 | a number in a table of 256 colours: Doom, Quake and most games of their time |
 
 An 800x600 screen in RGB565 is 960 KB. That is far more than the chip's own fast memory,
 so surfaces are in **PSRAM**, a larger and slower memory beside it. Most of what follows
@@ -109,8 +110,8 @@ sleeps:
   picture's width, it takes a block out of its middle and puts it into the middle of
   another. It does the plain copies, and it carries the pixels for the other two.
 - **PPA**, the *pixel-processing accelerator*. It is two machines. The **blender** fills, mixes
-  two pictures by their alpha, and changes formats. The **scaler** changes the size, mirrors,
-  and turns by 90, 180 and 270 degrees.
+  two pictures by their alpha, and changes formats, a table of 256 colours included. The
+  **scaler** changes the size, mirrors, and turns by 90, 180 and 270 degrees.
 - **The JPEG codec**, which packs and unpacks photographs and video frames.
 
 None of them can draw a slanted line, turn by 37 degrees, or write text. Those are the
@@ -161,8 +162,9 @@ That needs the whole list to be known in advance, too.
   new pixels afterwards.
 - **Order.** Jobs are drawn as if one after the other. A blend reads what is under it, and the
   hardware reads ahead, so where one blend lies on another the chain is cut in two between them.
-- **One at a time.** The desktop, the apps and the JPEG codec share the hardware through one lock,
-  and one turn is limited to two million pixels, about 60 ms.
+- **One at a time, and in turn.** The desktop, the apps and the JPEG codec share the hardware
+  through one lock. A turn is limited to two million pixels, about 60 ms, and who draws list after
+  list stands behind the others each time.
 - **Apps that end.** The kernel keeps a surface until no job uses it, even if its app is killed in
   the middle of one.
 - **When it goes wrong.** A chain that does not end within 250 ms is stopped, the processor draws

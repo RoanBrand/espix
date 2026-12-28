@@ -12,7 +12,7 @@ espix_gfx_surface_t *espix_gfx_surface_new_fmt(int w, int h, espix_fmt_t fmt)
 {
     espix_gfx_surface_t *s = malloc(sizeof(*s));
 
-    s->pic = (espix_pic_t){ .px = malloc((size_t)w * h * espix_fmt_bpp(fmt)), .w = w, .h = h, .stride = w, .fmt = fmt, .surface = s };
+    s->pic = (espix_pic_t){ .px = malloc(espix_fmt_size(fmt, w, h)), .w = w, .h = h, .stride = w, .fmt = fmt, .surface = s };
     return s;
 }
 

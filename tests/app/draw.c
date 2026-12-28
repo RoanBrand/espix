@@ -11,8 +11,8 @@
 #include "espix_draw.h"
 #include "espix_gfx.h"
 
-#define W 320
-#define H 200
+#define W 240
+#define H 160
 #define JOBS 90
 #define PICS 20
 
@@ -34,7 +34,7 @@ static void get(const espix_pic_t *p, int x, int y, uint32_t color, int c[4])
     } else if (p->fmt == ESPIX_FMT_A8) {
         c[0] = ((const uint8_t *)p->px)[i] * (int)(color >> 24) / 255, c[1] = color >> 16 & 255, c[2] = color >> 8 & 255, c[3] = color & 255;
     } else {
-        const uint32_t v = ((const uint32_t *)p->px)[i];
+        const uint32_t v = (p->fmt == ESPIX_FMT_INDEX8) ? espix_pic_colors(p)[((const uint8_t *)p->px)[i]] : ((const uint32_t *)p->px)[i];
         c[0] = (p->fmt == ESPIX_FMT_XRGB8888) ? 255 : v >> 24, c[1] = v >> 16 & 255, c[2] = v >> 8 & 255, c[3] = v & 255;
     }
 }
@@ -132,7 +132,7 @@ static espix_gfx_surface_t *made(espix_fmt_t fmt, espix_pic_t *pic)
     espix_gfx_surface_t *s = espix_gfx_surface_new_fmt(W, H, fmt);
     if (s != NULL) {
         *pic = espix_gfx_surface_pic(s);
-        for (int i = 0; i < W * H * (int)espix_fmt_bpp(fmt); i++) {
+        for (int i = 0; i < (int)espix_fmt_size(fmt, W, H); i++) {
             ((uint8_t *)pic->px)[i] = (uint8_t)rnd(256);
         }
     }
@@ -144,11 +144,11 @@ int cmd_draw(bool spin)
     static espix_draw_t         jobs[JOBS];
     static espix_pic_t          src[PICS];
     static espix_gfx_surface_t *held[PICS];
-    static const espix_fmt_t    fmts[] = { ESPIX_FMT_RGB565, ESPIX_FMT_ARGB8888, ESPIX_FMT_A8, ESPIX_FMT_XRGB8888 };
+    static const espix_fmt_t    fmts[] = { ESPIX_FMT_RGB565, ESPIX_FMT_ARGB8888, ESPIX_FMT_A8, ESPIX_FMT_INDEX8, ESPIX_FMT_XRGB8888 };
     int                         fails = 0;
 
     for (int i = 0; i < PICS; i++) {
-        if ((held[i] = made(fmts[i % 4], &src[i])) == NULL) {
+        if ((held[i] = made(fmts[i % 5], &src[i])) == NULL) {
             printf("draw: %d surfaces, then none\n", i);
             return 1;
         }
@@ -177,7 +177,7 @@ int cmd_draw(bool spin)
             for (int i = 1; i < 3; i++) {
                 memcpy(pic[i].px, pic[0].px, W * H * espix_fmt_bpp(fmt));
             }
-            list(jobs, JOBS, src, (round % 2) ? PICS : 4);
+            list(jobs, JOBS, src, (round % 2) ? PICS : 5);
             for (int i = 0; i < JOBS; i++) {
                 model(&pic[0], &jobs[i]);
             }

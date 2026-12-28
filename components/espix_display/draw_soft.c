@@ -12,6 +12,9 @@
 
 #define SPAN 64
 
+/* Not inlined: a loop gets the registers to itself, and what keeps a line on the stack does so only when it runs. */
+#define OWN_FRAME __attribute__((noinline))
+
 /* ------------------------------------------------------------------ */
 /* Onto RGB565                                                         */
 /* ------------------------------------------------------------------ */
@@ -83,7 +86,7 @@ static inline __attribute__((always_inline)) void ink_565(uint16_t *p, const uin
     }
 }
 
-static void row_ink_565(uint16_t *p, const uint8_t *in, int n, uint32_t rgb, uint32_t alpha)
+static OWN_FRAME void row_ink_565(uint16_t *p, const uint8_t *in, int n, uint32_t rgb, uint32_t alpha)
 {
     if (alpha == 255) {
         ink_565(p, in, n, rgb, 255);
@@ -93,7 +96,7 @@ static void row_ink_565(uint16_t *p, const uint8_t *in, int n, uint32_t rgb, uin
 }
 
 /* One colour at one alpha on 565. */
-static void row_tint_565(uint16_t *p, int n, uint32_t rgb, uint32_t alpha)
+static OWN_FRAME void row_tint_565(uint16_t *p, int n, uint32_t rgb, uint32_t alpha)
 {
     const uint32_t a = (alpha + 4) >> 3, ink = apart_of(rgb) * a, left = 32 - a;
 
@@ -103,10 +106,17 @@ static void row_tint_565(uint16_t *p, int n, uint32_t rgb, uint32_t alpha)
     }
 }
 
-static void row_565(uint16_t *p, const uint32_t *in, int n)
+static OWN_FRAME void row_565(uint16_t *p, const uint32_t *in, int n)
 {
     for (; n > 0; n--) {
         *p++ = to_565(*in++);
+    }
+}
+
+static OWN_FRAME void row_colors_565(uint16_t *p, const uint8_t *in, const uint32_t *colors, int n)
+{
+    for (; n > 0; n--) {
+        *p++ = to_565(colors[*in++]);
     }
 }
 
@@ -115,8 +125,10 @@ static void row_565(uint16_t *p, const uint32_t *in, int n)
 /* ------------------------------------------------------------------ */
 
 /* n pixels from x on, in 65536ths of one, which are `apart` pixels from each other: 1 along a row, a row's length down it. */
-static void line_get(uint32_t *out, const void *from, espix_fmt_t f, uint32_t x, uint32_t step, int apart, int n, uint32_t color)
+static void line_get(uint32_t *out, const void *from, const espix_pic_t *s, uint32_t x, uint32_t step, int apart, int n, uint32_t color)
 {
+    const espix_fmt_t f = s->fmt;
+
     if (f == ESPIX_FMT_RGB565) {
         const uint16_t *p = from;
         for (int i = 0; i < n; i++, x += step) {
@@ -130,6 +142,12 @@ static void line_get(uint32_t *out, const void *from, espix_fmt_t f, uint32_t x,
             const uint32_t v = p[(int)(x >> 16) * apart];
             out[i] = ((a == 255) ? v : v * a / 255) << 24 | rgb;
         }
+    } else if (f == ESPIX_FMT_INDEX8) {
+        const uint8_t  *p = from;
+        const uint32_t *colors = espix_pic_colors(s);
+        for (int i = 0; i < n; i++, x += step) {
+            out[i] = colors[p[(int)(x >> 16) * apart]];
+        }
     } else {
         const uint32_t *p = from, set = (f == ESPIX_FMT_XRGB8888) ? 0xFF000000u : 0;
         for (int i = 0; i < n; i++, x += step) {
@@ -142,11 +160,6 @@ static void line_put(void *row, espix_fmt_t f, const uint32_t *in, int n)
 {
     if (f == ESPIX_FMT_RGB565) {
         row_565(row, in, n);
-    } else if (f == ESPIX_FMT_A8) {
-        uint8_t *p = row;
-        for (int i = 0; i < n; i++) {
-            p[i] = in[i] >> 24;
-        }
     } else {
         memcpy(row, in, (size_t)n * 4);
     }
@@ -200,7 +213,7 @@ static void fill(const espix_pic_t *dst, const espix_rect_t *r, uint32_t color, 
         uint8_t *p = at(dst, r->x, y);
         size_t   n = (size_t)r->w * size;
         if (size == 1) {
-            memset(p, (int)(color >> 24), n);
+            memset(p, (int)(dst->fmt == ESPIX_FMT_A8 ? color >> 24 : color & 255), n);
             continue;
         }
         if (((uintptr_t)p & 2) != 0) {
@@ -264,7 +277,7 @@ bool espix_draw_clip(const espix_pic_t *dst, espix_draw_t *j)
 }
 
 /* A colour at an alpha of its own. */
-static void tint(const espix_pic_t *dst, const espix_rect_t *r, uint32_t rgb, uint32_t alpha, band_t b)
+static OWN_FRAME void tint(const espix_pic_t *dst, const espix_rect_t *r, uint32_t rgb, uint32_t alpha, band_t b)
 {
     const int top = MAX(r->y, b.top), end = MIN(r->y + r->h, b.end);
     uint32_t  line[SPAN];
@@ -296,6 +309,8 @@ static bool row_to_565(uint16_t *to, const void *from, const espix_draw_t *j, bo
         row_over_565(to, from, j->to.w, j->alpha);
     } else if (!over && (f == ESPIX_FMT_ARGB8888 || f == ESPIX_FMT_XRGB8888)) {
         row_565(to, from, j->to.w);
+    } else if (!over && f == ESPIX_FMT_INDEX8) {
+        row_colors_565(to, from, espix_pic_colors(j->src), j->to.w);
     } else {
         return false;
     }
@@ -303,7 +318,7 @@ static bool row_to_565(uint16_t *to, const void *from, const espix_draw_t *j, bo
 }
 
 /* Any formats, turned and scaled: the source is walked in steps for one to the right in the target, and for one down. */
-static void by_line(const espix_pic_t *dst, const espix_draw_t *j, bool over, band_t b)
+static OWN_FRAME void by_line(const espix_pic_t *dst, const espix_draw_t *j, bool over, band_t b)
 {
     const espix_pic_t *const s     = j->src;
     const bool               swap  = (j->flags & ESPIX_DRAW_EXCHANGE) != 0, back = (j->flags & ESPIX_DRAW_FLIP_X) != 0;
@@ -324,7 +339,7 @@ static void by_line(const espix_pic_t *dst, const espix_draw_t *j, bool over, ba
                 const int      n   = MIN(SPAN, end - x);
                 const uint32_t pos = (uint32_t)(back ? j->to.w - 1 - x : x) * right;
                 void *const    out = at(dst, j->to.x + x, j->to.y + y);
-                line_get(line, in, s->fmt, pos, back ? 0u - right : right, swap ? s->stride : 1, n, j->color);
+                line_get(line, in, s, pos, back ? 0u - right : right, swap ? s->stride : 1, n, j->color);
                 if (over) {
                     line_over(out, dst->fmt, line, n, j->alpha);
                 } else {
@@ -344,17 +359,20 @@ static void one(const espix_pic_t *dst, espix_draw_t j, band_t b)
         const uint32_t a = (j.color >> 24) * j.alpha / 255;
         if (a == 255) {
             fill(dst, &j.to, j.color, b);
-        } else {
+        } else if (espix_fmt_bpp(dst->fmt) > 1) {
             tint(dst, &j.to, j.color & 0xFFFFFF, a, b);
         }
         return;
     }
     const espix_fmt_t from = j.src->fmt, to = dst->fmt;
-    const bool        over = j.op == ESPIX_DRAW_BLEND && (j.alpha < 255 || from == ESPIX_FMT_ARGB8888 || from == ESPIX_FMT_A8);
+    const bool        over = j.op == ESPIX_DRAW_BLEND && (j.alpha < 255 || from == ESPIX_FMT_ARGB8888 || espix_fmt_bpp(from) == 1);
     const bool        same = (j.flags & ESPIX_DRAW_TURN) == 0 && j.to.w == j.from.w && j.to.h == j.from.h;
 
     if (same && !over && (from == to || (from == ESPIX_FMT_ARGB8888 && to == ESPIX_FMT_XRGB8888))) {
         copy(dst, &j, b);
+        return;
+    }
+    if (espix_fmt_bpp(to) == 1) {
         return;
     }
     int y = MAX(j.to.y, b.top);

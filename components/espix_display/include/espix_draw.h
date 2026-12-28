@@ -27,6 +27,12 @@ typedef struct {
     const struct espix_gfx_surface *surface;    /* an app's: whose pixels these are; NULL for its own memory */
 } espix_pic_t;
 
+/* An INDEX8 picture's 256 colours, 0xAARRGGBB: write them as its pixels. */
+static inline uint32_t *espix_pic_colors(const espix_pic_t *p)
+{
+    return (uint32_t *)(void *)((uint8_t *)p->px + (((size_t)p->stride * p->h + 3) & ~(size_t)3));
+}
+
 typedef enum {
     ESPIX_DRAW_FILL,        /* color, blended where its alpha is not 255 */
     ESPIX_DRAW_COPY,        /* src as it is, converted to the target's format */
@@ -53,7 +59,10 @@ typedef struct {
     espix_rect_t       to, from;    /* scaled where their sizes differ */
 } espix_draw_t;
 
-/* True: the hardware did some of it. */
+/*
+ * True: the hardware did some of it. The target is RGB565 or one of the 8888s; an A8 or INDEX8 one
+ * takes only whole fills, whose alpha or last byte it gets, and copies of its own format.
+ */
 bool espix_draw(const espix_pic_t *dst, const espix_draw_t *jobs, int n);
 
 /* What espix_draw() is made of. */

@@ -16,7 +16,7 @@ typedef struct {
 /* A blend that has to look at what is under it. */
 static bool mixes(const espix_draw_t *j)
 {
-    return j->op == ESPIX_DRAW_BLEND && (j->alpha < 255 || j->src->fmt == ESPIX_FMT_ARGB8888 || j->src->fmt == ESPIX_FMT_A8);
+    return j->op == ESPIX_DRAW_BLEND && (j->alpha < 255 || j->src->fmt == ESPIX_FMT_ARGB8888 || espix_fmt_bpp(j->src->fmt) == 1);
 }
 
 static bool plain(const espix_draw_t *j)
@@ -65,7 +65,7 @@ static bool suits(const espix_pic_t *dst, const espix_draw_t *j)
     if (plain(j)) {
         return true;
     }
-    return !mixes(j) && !(j->flags & ESPIX_DRAW_NEAREST) && j->src->fmt != ESPIX_FMT_A8 && j->from.w >= 16 && j->from.h >= 16 && j->to.x >= 0 && j->to.y >= 0
+    return !mixes(j) && !(j->flags & ESPIX_DRAW_NEAREST) && espix_fmt_bpp(j->src->fmt) > 1 && j->from.w >= 16 && j->from.h >= 16 && j->to.x >= 0 && j->to.y >= 0
         && j->to.x + j->to.w <= dst->w && j->to.y + j->to.h <= dst->h && (int64_t)j->to.w * j->to.h * 155 > scale_ns(j);
 }
 

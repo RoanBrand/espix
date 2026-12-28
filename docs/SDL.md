@@ -168,14 +168,16 @@ full screen, `-timedemo demo1 -nosound`, 300 frames, with SDL's own renderer and
 
 | front end | SDL's renderer | espix's |
 |---|---|---|
-| the native port: palette to 565 into an `espix_gfx_surface`, scaled by the PPA | | 42.3 fps |
-| SDL: the same conversion into `SDL_GetWindowSurface()`, `SDL_UpdateWindowSurface()` | | 44.0 fps |
+| the native port, not SDL: a surface of 256 colours, converted and scaled by the PPA | | **58.3 fps** |
+| SDL: its palette to 565 by the app, into `SDL_GetWindowSurface()` | | 44.0 fps |
 | SDL: a 565 streaming texture the window's size, `SDL_RenderCopy()` | 34.1 fps | **39.8 fps** |
 | doomgeneric's SDL backend as shipped: 640x400, 32-bit, an `RGB888` texture | 3.7 fps | **9.6 fps** |
 
 - Draw at the size the game renders and let the present scale it: the hardware does that.
 - Draw in 565 (`SDL_PIXELFORMAT_RGB565`, the window surface's format). 32-bit pixels are twice the
   memory to go through, and in Doom most of what is left is the engine writing them.
+- A game with a palette of its own does best with an espix surface of 256 colours (`ESPIX_FMT_INDEX8`,
+  [GRAPHICS.md](GRAPHICS.md)), as the native port has: SDL2's renderer has no such textures.
 - Let the renderer draw: a texture that is copied, blended or scaled is the hardware's work, where
   pixels that the app mixes itself are the processor's.
 - In an app with much arithmetic keep to `float`: the S31 computes it in hardware, and `double` in

@@ -217,7 +217,7 @@ static int32_t gfx_surface(um_call_t *c, espix_fmt_t fmt)
         return -ENOMEM;
     }
     const uint32_t va = espix_um_map_lent(c->p->as, espix_surface_pixels(s),
-                                          (size_t)w * h * espix_fmt_bpp(fmt), PTE_R | PTE_W);
+                                          espix_fmt_size(fmt, w, h), PTE_R | PTE_W);
     if (va == 0) {
         espix_surface_free(s);
         return -ENOMEM;
@@ -243,7 +243,7 @@ int32_t um_sys_gfx_surface(um_call_t *c)
 
 int32_t um_sys_gfx_surface_fmt(um_call_t *c)
 {
-    if (c->a[4] > ESPIX_FMT_A8) {
+    if (c->a[4] > ESPIX_FMT_INDEX8) {
         return -EINVAL;
     }
     return gfx_surface(c, (espix_fmt_t)c->a[4]);

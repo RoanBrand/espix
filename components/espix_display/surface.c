@@ -16,7 +16,7 @@ static espix_surface_t *surface_new(int w, int h, espix_fmt_t fmt, size_t align)
         return NULL;
     }
 
-    const size_t bytes = (size_t)w * h * espix_fmt_bpp(fmt);
+    const size_t bytes = espix_fmt_size(fmt, w, h);
     s->px = (align == 0) ? espix_px_alloc(bytes)
                          : heap_caps_aligned_calloc(align, 1, (bytes + align - 1) & ~(align - 1),
                                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

@@ -78,6 +78,7 @@ typedef struct {
     rows_t             out, src[SOURCES];
     int                nsrc;
     rows_t            *from;            /* of src, the last rectangle's */
+    const uint32_t    *colors[2];       /* of INDEX8 sources, for E_CONVERT and for E_BLEND: each has a table */
 } plan_t;
 
 static dma2d_pool_handle_t   s_pool;
@@ -135,10 +136,12 @@ static uint32_t mode_of(espix_fmt_t f)
          : (f == ESPIX_FMT_A8)     ? PPA_BLEND_COLOR_MODE_A8 : PPA_BLEND_COLOR_MODE_ARGB8888;
 }
 
+#define INDEX8_MODE 4       /* the manual's, for either picture; IDF's helpers have not got it */
+
 /* A source's own alpha, times the job's. */
 static ppa_alpha_update_mode_t alpha_mode(const step_t *s)
 {
-    const bool own = !s->flat && (s->from == ESPIX_FMT_ARGB8888 || s->from == ESPIX_FMT_A8);
+    const bool own = !s->flat && (s->from == ESPIX_FMT_ARGB8888 || espix_fmt_bpp(s->from) == 1);
 
     return !own ? PPA_ALPHA_FIX_VALUE : (s->alpha < 255) ? PPA_ALPHA_SCALE : PPA_ALPHA_NO_CHANGE;
 }
@@ -159,7 +162,7 @@ static void blender_set(const step_t *s)
     color_pixel_rgb888_data_t top   = { .b = 255, .g = 255, .r = 255 }, none = { 0 };
 
     ppa_ll_blend_set_rx_bg_color_mode(dev, mode_of(under));
-    ppa_ll_blend_configure_rx_bg_alpha(dev, (under == ESPIX_FMT_ARGB8888) ? PPA_ALPHA_NO_CHANGE : PPA_ALPHA_FIX_VALUE, 255);
+    ppa_ll_blend_configure_rx_bg_alpha(dev, (under == ESPIX_FMT_ARGB8888 || under == ESPIX_FMT_INDEX8) ? PPA_ALPHA_NO_CHANGE : PPA_ALPHA_FIX_VALUE, 255);
     ppa_ll_blend_configure_rx_bg_ck_range(dev, &top, &none);
     ppa_ll_blend_configure_rx_fg_ck_range(dev, &top, &none);
     if (s->engine == E_CONVERT) {
@@ -169,6 +172,11 @@ static void blender_set(const step_t *s)
         ppa_ll_blend_set_rx_fg_color_mode(dev, s->flat ? PPA_BLEND_COLOR_MODE_A8 : mode_of(s->from));
         ppa_ll_blend_set_rx_fg_fix_rgb(dev, &ink);
         ppa_ll_blend_configure_rx_fg_alpha(dev, alpha_mode(s), s->alpha);
+    }
+    if (s->from == ESPIX_FMT_INDEX8 && s->engine == E_CONVERT) {
+        dev->blend_color_mode.blend0_rx_cm = INDEX8_MODE;
+    } else if (s->from == ESPIX_FMT_INDEX8) {
+        dev->blend_color_mode.blend1_rx_cm = INDEX8_MODE;
     }
 }
 
@@ -264,6 +272,8 @@ static void ppa_reset(void)
         ppa_ll_reset_register();
     }
     ppa_hal_init(&s_ppa);
+    ppa_ll_blend_enable_clut_mem(s_ppa.dev);
+    ppa_ll_configure_clut_access_mode(s_ppa.dev, false);
 }
 
 static bool ready(void)
@@ -313,6 +323,7 @@ static void plan_clear(void)
     s_plan->nrects = s_plan->nsteps = s_plan->nsrc = 0;
     s_plan->px      = 0;
     s_plan->out.pic = NULL;
+    s_plan->colors[0] = s_plan->colors[1] = NULL;
     s_fault_now     = false;
 }
 
@@ -323,6 +334,12 @@ static bool flush(void)
     bool          ok = true;
 
     if (p->nrects > 0) {
+        for (int i = 0; p->colors[0] != NULL && i < 256; i++) {
+            ppa_ll_blend_wr_rx_bg_clut_data_by_mem(s_ppa.dev, i, p->colors[0][i]);
+        }
+        for (int i = 0; p->colors[1] != NULL && i < 256; i++) {
+            ppa_ll_blend_wr_rx_fg_clut_data_by_mem(s_ppa.dev, i, p->colors[1][i]);
+        }
         for (int i = 0; i < p->nsrc; i++) {
             sync_rows(&p->src[i], ESP_CACHE_MSYNC_FLAG_DIR_C2M);
         }
@@ -476,10 +493,15 @@ static bool plan(const espix_pic_t *dst, const espix_pic_t *src, const step_t *w
     const espix_rect_t to = *rto, from = *rfrom;
     step_t             s  = *want;
     rows_t            *rows;
+    const uint32_t   **table = &p->colors[want->engine == E_BLEND];
+    const uint32_t    *mine  = (want->from == ESPIX_FMT_INDEX8 && src != NULL) ? espix_pic_colors(src) : NULL;
 
     s.px = (uint32_t)to.w * to.h;
-    if (!room(src, s.px, &rows)) {
+    if ((mine != NULL && *table != NULL && *table != mine && !flush()) || !room(src, s.px, &rows)) {
         return false;
+    }
+    if (mine != NULL) {
+        *table = mine;
     }
     const int           i    = p->nrects;
     step_t             *last = (p->nsteps > 0) ? &p->step[p->nsteps - 1] : NULL;
@@ -652,7 +674,7 @@ static bool plan_job(const espix_pic_t *dst, const espix_draw_t *job)
         s.engine = E_BLEND;
         return plan(dst, j.src, &s, &j.to, &j.from);
     }
-    if (f == ESPIX_FMT_A8) {
+    if (f == ESPIX_FMT_A8 || (f == ESPIX_FMT_INDEX8 && !same)) {
         return false;
     }
     if (!same) {
@@ -718,7 +740,7 @@ static bool again(const espix_pic_t *dst, const espix_draw_t *j)
 
 int espix_draw_hw(const espix_pic_t *dst, const espix_draw_t *jobs, int n)
 {
-    if (!espix_draw_hw_reaches(dst) || dst->fmt == ESPIX_FMT_A8 || esp_timer_get_time() < s_rest_us || !espix_dma2d_take(pdMS_TO_TICKS(2 * WAIT_MS))) {
+    if (!espix_draw_hw_reaches(dst) || espix_fmt_bpp(dst->fmt) == 1 || esp_timer_get_time() < s_rest_us || !espix_dma2d_take(pdMS_TO_TICKS(2 * WAIT_MS))) {
         return 0;
     }
     const espix_draw_t *was  = NULL;        /* the last one planned */

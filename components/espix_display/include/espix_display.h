@@ -48,19 +48,29 @@ typedef uint16_t espix_px_t;
  * window buffers and the RFB encoder are 565 end to end. XRGB8888 is for an
  * app that renders 888 -- the PPA converts it to 565 on present, in hardware,
  * so the app does not pay a per-pixel conversion in its own blit. ARGB8888 (its
- * alpha not multiplied in) and A8 are for what is blended onto another surface.
+ * alpha not multiplied in) and A8 are for what is blended onto another surface,
+ * and INDEX8 for an app that draws in 256 colours of its own.
  */
 typedef enum {
     ESPIX_FMT_RGB565   = 0,
     ESPIX_FMT_XRGB8888 = 1,
     ESPIX_FMT_ARGB8888 = 2,
     ESPIX_FMT_A8       = 3,
+    ESPIX_FMT_INDEX8   = 4,     /* which of the 256 colours behind the last row (espix_pic_colors()) */
 } espix_fmt_t;
 
 /* Bytes a pixel takes in that format. */
 static inline size_t espix_fmt_bpp(espix_fmt_t fmt)
 {
-    return (fmt == ESPIX_FMT_RGB565) ? 2 : (fmt == ESPIX_FMT_A8) ? 1 : 4;
+    return (fmt == ESPIX_FMT_RGB565) ? 2 : (fmt == ESPIX_FMT_A8 || fmt == ESPIX_FMT_INDEX8) ? 1 : 4;
+}
+
+/* And a picture of w by h, its colours included. */
+static inline size_t espix_fmt_size(espix_fmt_t fmt, int w, int h)
+{
+    const size_t px = (size_t)w * h * espix_fmt_bpp(fmt);
+
+    return (fmt == ESPIX_FMT_INDEX8) ? ((px + 3) & ~(size_t)3) + 256 * sizeof(uint32_t) : px;
 }
 
 typedef struct {

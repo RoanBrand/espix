@@ -4,7 +4,7 @@
  *
  * Nothing here is Doom-specific except the key map. An engine that wants
  * "pixels, keys and milliseconds" is the shape espix_gfx was built for, so the
- * adapter is a conversion loop and a switch -- the whole thing a game needs
+ * adapter is one drawing job and a switch -- the whole thing a game needs
  * from espix, and nothing about espix in the game.
  */
 
@@ -13,9 +13,11 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "espix_draw.h"
 #include "espix_gfx.h"
 
 #include "d_event.h"    /* event_t, ev_mouse, D_PostEvent */
@@ -29,6 +31,8 @@
 
 extern espix_gfx_t         *doom_gfx;
 extern espix_gfx_surface_t *doom_surface;
+
+static espix_pic_t s_eight;     /* DG_ScreenBuffer: the engine's frame */
 
 /* The engine's music device, which it defaults to Sound Blaster. Declared here
  * because there is no audio backend on this platform yet. */
@@ -70,42 +74,40 @@ void DG_Init(void)
         exit(1);
     }
 
-    if (doom_gfx == NULL || doom_surface == NULL) {
+    /* The engine draws in 256 colours, straight into a surface of them. */
+    espix_gfx_surface_t *const eight = espix_gfx_surface_new_fmt(DOOM_W, DOOM_H, ESPIX_FMT_INDEX8);
+
+    if (doom_gfx == NULL || doom_surface == NULL || eight == NULL) {
         printf("doom: no graphics surface (gfx %p, surface %p) -- not starting\n",
                (void *)doom_gfx, (void *)doom_surface);
         fflush(stdout);
         exit(1);
     }
 
+    s_eight = espix_gfx_surface_pic(eight);
+    free(DG_ScreenBuffer);
+    DG_ScreenBuffer = s_eight.px;
+
     printf("doom: screen buffer %p, surface %p\n",
            (void *)DG_ScreenBuffer, (void *)doom_surface);
     fflush(stdout);
 }
 
-/*
- * One frame: 8-bit palette indices -> RGB565 into the espix surface, then
- * present. Scaling to the canvas is the PPA's job, not ours.
- */
+/* One frame: its 256 colours to RGB565 and then to the canvas's size, by espix. */
 void DG_DrawFrame(void)
 {
     if (doom_gfx == NULL || doom_surface == NULL) {
         return;
     }
 
-    espix_gfx_fb_t fb = espix_gfx_surface_lock(doom_surface);
-    const uint8_t *src = (const uint8_t *)DG_ScreenBuffer;
+    const espix_pic_t  to  = espix_gfx_surface_pic(doom_surface);
+    const espix_draw_t job = {
+        .op = ESPIX_DRAW_COPY, .alpha = 255, .src = &s_eight, .to = { 0, 0, DOOM_W, DOOM_H }, .from = { 0, 0, DOOM_W, DOOM_H },
+    };
 
-    for (int y = 0; y < DOOM_H; y++) {
-        const uint8_t *s = src + (size_t)y * DOOM_W;
-        uint16_t      *d = fb.pixels + (size_t)y * fb.stride;
-
-        for (int x = 0; x < DOOM_W; x++) {
-            const struct color c = colors[s[x]];
-            d[x] = (uint16_t)(((c.r & 0xF8) << 8) | ((c.g & 0xFC) << 3) | (c.b >> 3));
-        }
-    }
-
-    espix_gfx_surface_unlock(doom_surface);
+    _Static_assert(sizeof(colors) == 256 * sizeof(uint32_t), "0xAARRGGBB, as espix has them");
+    memcpy(espix_pic_colors(&s_eight), colors, sizeof(colors));
+    (void)espix_draw(&to, &job, 1);
     espix_gfx_present_surface(doom_gfx, doom_surface);
 }
 

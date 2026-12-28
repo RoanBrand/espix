@@ -408,6 +408,7 @@ jobs of 16x16 in one list, "large" one job of 480x480; both in PSRAM:
 | copy, RGB565 | 12 | 23 | 29 | **78** | 9 | 16 |
 | copy, 32-bit | 8.5 | 18 | 15 | **40** | 5.6 | 7.9 |
 | copy, 32-bit to RGB565 | 7.9 | 20 | 11 | **35** | 6.4 | 10 |
+| copy, 256 colours to RGB565 | 7.9 | 21 | 11 | **35** | 6.8 | 12 |
 | blend ARGB8888 | 4.5 | 14 | 5.6 | **35** | 3.6 | 4.4 |
 | blend A8 (letters) | 7.2 | 16 | 10 | **35** | 4.9 | 6.7 |
 | scale to twice the size | 4.7 | - | 5.9 | **52** | 4.2 | 5.8 |
