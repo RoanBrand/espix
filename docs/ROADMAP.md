@@ -125,6 +125,15 @@ unordered.
   MMU swaps their 64 KB pages when one runs after the other, as
   [paulneja's Linux port](https://github.com/paulneja/linux-esp32s3) does. Both
   cores see one mapping, so the two never run at once.
+- **`__thread` and a signal to one thread on the S3.** Both are what MicroPython's
+  threads and Go need there. Static TLS: an app's block after the kernel's own at
+  THREADPTR, in one area for each task, and the loader's `R_XTENSA_TLS_TPOFF`,
+  `TLSDESC_FN` and `TLSDESC_ARG` with it. `tkill` of another thread wakes it, and
+  its handler runs at that thread's next call.
+- **Go on the S3** ([apps/tinygo](../apps/tinygo/README.md)), after those: TinyGo
+  compiles for it, but its linker makes no shared object, so GNU ld would link.
+- **An out-of-memory killer (S31).** A program can take all the PSRAM, and then
+  nothing starts, a login included. Linux ends the largest instead.
 - **Capabilities, then saved uids.** `capset()` with a capability set that
   privileged checks consult; then saved uids, for `seteuid()` and `setresuid()`.
 - **`dlopen()`.** For M-mode apps through elf_loader's

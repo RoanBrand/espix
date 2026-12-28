@@ -15,6 +15,7 @@ worked example for building an app that way.
 | [c3mini](c3mini/) | a third-party LVGL UI from source: fbiego's esp32-c3-mini watch (MIT, a SquareLine export), unchanged over espix's board layer; built only when named |
 | [musl](musl/) | another libc: official musl for static programs on the S31, and its tests for either libc; built only when named |
 | [micropython](micropython/) | Python 3 scripts and a prompt: MicroPython's Unix port, unpatched; optional, built when named |
+| [tinygo](tinygo/) | programs in Go, compiled on your computer with TinyGo, for the S31; optional, built when named |
 | [sqlite](sqlite/) | SQLite's shell, upstream's source unchanged, with several processes on one database; optional, built when named |
 | [htop](htop/) | a full-screen terminal program from upstream: htop over ncurses, both autotools projects, built by the app's own `build.sh` |
 | [neopixel](neopixel/) | an Arduino sketch and a real Arduino library, as an ESP-IDF project |
