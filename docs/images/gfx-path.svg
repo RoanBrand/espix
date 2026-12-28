@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 806" role="img" aria-labelledby="t d" font-family="ui-rounded, 'SF Pro Rounded', Nunito, 'Segoe UI', system-ui, sans-serif">
+<title id="t">From an app to your screen</title>
+<desc id="d">An app gives a list of drawing jobs to espix_draw. Short lists are drawn by the processor, long ones go into the kernel, where the 2D-DMA and the PPA of an S31 draw them, and in time those of a P4. The pixels are in a surface. The desktop puts the surfaces of windows on the canvas; an app with the whole screen goes there directly, and with neither the console is there. VNC sends the canvas to a computer. Showing it on a screen connected to the board is planned.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#7C88A1"/></marker></defs>
+<rect width="960" height="806" rx="28" fill="#E4ECFB"/>
+<rect x="24" y="24" width="912" height="196" rx="22" fill="#D2DEF6"/>
+<text x="44" y="51" font-size="14.5" font-weight="700" fill="#5B6684" text-anchor="start">IN THE APP</text>
+<rect x="48" y="71" width="176" height="128" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="48" y="66" width="176" height="128" rx="16" fill="#FFFFFF"/>
+<text x="136.0" y="116" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">The app</text>
+<text x="136.0" y="137" font-size="14.5" fill="#5B6684" text-anchor="middle">a game, a player,</text>
+<text x="136.0" y="156" font-size="14.5" fill="#5B6684" text-anchor="middle">a window with buttons</text>
+<rect x="284" y="71" width="176" height="128" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="284" y="66" width="176" height="128" rx="16" fill="#FFFFFF"/>
+<text x="372.0" y="116" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">A list of jobs</text>
+<text x="372.0" y="137" font-size="14.5" fill="#5B6684" text-anchor="middle">fill this, copy that,</text>
+<text x="372.0" y="156" font-size="14.5" fill="#5B6684" text-anchor="middle">blend this over it</text>
+<rect x="520" y="71" width="176" height="128" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="520" y="66" width="176" height="128" rx="16" fill="#FFE7B0"/>
+<text x="608.0" y="116" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">espix_draw()</text>
+<text x="608.0" y="137" font-size="14.5" fill="#5B6684" text-anchor="middle">which is quicker</text>
+<text x="608.0" y="156" font-size="14.5" fill="#5B6684" text-anchor="middle">for this list?</text>
+<rect x="756" y="71" width="156" height="128" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="756" y="66" width="156" height="128" rx="16" fill="#D9F2E4"/>
+<text x="834.0" y="106" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">The processor</text>
+<text x="834.0" y="127" font-size="14.5" fill="#5B6684" text-anchor="middle">short lists,</text>
+<text x="834.0" y="146" font-size="14.5" fill="#5B6684" text-anchor="middle">and all of them</text>
+<text x="834.0" y="165" font-size="14.5" fill="#5B6684" text-anchor="middle">on an S3</text>
+<path d="M226 130H280" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M462 130H516" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M698 130H752" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<rect x="24" y="244" width="912" height="204" rx="22" fill="#C6D4F1"/>
+<text x="284" y="271" font-size="14.5" font-weight="700" fill="#5B6684" text-anchor="start">IN THE KERNEL</text>
+<rect x="520" y="291" width="176" height="136" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="520" y="286" width="176" height="136" rx="16" fill="#FFFFFF"/>
+<text x="608.0" y="340" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">Chains</text>
+<text x="608.0" y="361" font-size="14.5" fill="#5B6684" text-anchor="middle">jobs of one sort,</text>
+<text x="608.0" y="380" font-size="14.5" fill="#5B6684" text-anchor="middle">linked together</text>
+<rect x="284" y="291" width="176" height="60" rx="14" fill="#2B3252" opacity=".10"/>
+<rect x="284" y="286" width="176" height="60" rx="14" fill="#2B3252"/>
+<text x="372.0" y="312" font-size="17" font-weight="700" fill="#FFFFFF" text-anchor="middle">2D-DMA</text>
+<text x="372.0" y="333" font-size="14.5" fill="#C5CDE0" text-anchor="middle">moves rectangles</text>
+<rect x="284" y="367" width="176" height="60" rx="14" fill="#2B3252" opacity=".10"/>
+<rect x="284" y="362" width="176" height="60" rx="14" fill="#2B3252"/>
+<text x="372.0" y="388" font-size="17" font-weight="700" fill="#FFFFFF" text-anchor="middle">PPA</text>
+<text x="372.0" y="409" font-size="14.5" fill="#C5CDE0" text-anchor="middle">blends, scales, turns</text>
+<path d="M608 197V280" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<text x="620" y="262" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="start">long lists</text>
+<path d="M518 316H464" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M518 392H464" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<text x="806" y="312" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">The S31 has this</text>
+<text x="806" y="332" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">hardware, and the P4</text>
+<text x="806" y="352" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">(planned). It works</text>
+<text x="806" y="372" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">through a chain alone;</text>
+<text x="806" y="392" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">the app sleeps until</text>
+<text x="806" y="412" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">it is done.</text>
+<rect x="48" y="291" width="176" height="136" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="48" y="286" width="176" height="136" rx="16" fill="#FFD9D2"/>
+<text x="136.0" y="340" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">A surface</text>
+<text x="136.0" y="361" font-size="14.5" fill="#5B6684" text-anchor="middle">the app's pixels,</text>
+<text x="136.0" y="380" font-size="14.5" fill="#5B6684" text-anchor="middle">in PSRAM</text>
+<path d="M282 316H228" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M282 392H228" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M834 197V232H136V280" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" stroke-dasharray="2 8" marker-end="url(#a)"/>
+<rect x="48" y="533" width="176" height="112" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="48" y="528" width="176" height="112" rx="16" fill="#FFFFFF"/>
+<text x="136.0" y="570" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">The desktop</text>
+<text x="136.0" y="591" font-size="14.5" fill="#5B6684" text-anchor="middle">puts the windows</text>
+<text x="136.0" y="610" font-size="14.5" fill="#5B6684" text-anchor="middle">on top of each other</text>
+<rect x="48" y="671" width="176" height="112" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="48" y="666" width="176" height="112" rx="16" fill="#FFFFFF"/>
+<text x="136.0" y="708" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">The console</text>
+<text x="136.0" y="729" font-size="14.5" fill="#5B6684" text-anchor="middle">text, when nobody else</text>
+<text x="136.0" y="748" font-size="14.5" fill="#5B6684" text-anchor="middle">has the screen</text>
+<rect x="284" y="533" width="176" height="250" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="284" y="528" width="176" height="250" rx="16" fill="#FFD9D2"/>
+<text x="372.0" y="599" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">The canvas</text>
+<text x="372.0" y="620" font-size="14.5" fill="#5B6684" text-anchor="middle">the whole screen,</text>
+<text x="372.0" y="639" font-size="14.5" fill="#5B6684" text-anchor="middle">in PSRAM</text>
+<text x="372.0" y="658" font-size="14.5" fill="#5B6684" text-anchor="middle"></text>
+<text x="372.0" y="677" font-size="14.5" fill="#5B6684" text-anchor="middle">one owner at a time:</text>
+<text x="372.0" y="696" font-size="14.5" fill="#5B6684" text-anchor="middle">the desktop, an app</text>
+<text x="372.0" y="715" font-size="14.5" fill="#5B6684" text-anchor="middle">or the console</text>
+<rect x="520" y="533" width="176" height="112" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="520" y="528" width="176" height="112" rx="16" fill="#FFFFFF"/>
+<text x="608.0" y="570" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">VNC</text>
+<text x="608.0" y="591" font-size="14.5" fill="#5B6684" text-anchor="middle">sends the parts</text>
+<text x="608.0" y="610" font-size="14.5" fill="#5B6684" text-anchor="middle">that changed</text>
+<rect x="756" y="533" width="156" height="112" rx="16" fill="#2B3252" opacity=".10"/>
+<rect x="756" y="528" width="156" height="112" rx="16" fill="#D9F2E4"/>
+<text x="834.0" y="580" font-size="18" font-weight="700" fill="#2B3252" text-anchor="middle">Your computer</text>
+<text x="834.0" y="601" font-size="14.5" fill="#5B6684" text-anchor="middle">a VNC viewer</text>
+<rect x="520" y="666" width="176" height="112" rx="16" fill="#F3F6FD" stroke="#7C88A1" stroke-width="2.5" stroke-dasharray="7 7"/>
+<text x="608.0" y="718.0" font-size="18" font-weight="700" fill="#5B6684" text-anchor="middle">Panel driver</text>
+<text x="608.0" y="739.0" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">planned</text>
+<rect x="756" y="666" width="156" height="112" rx="16" fill="#F3F6FD" stroke="#7C88A1" stroke-width="2.5" stroke-dasharray="7 7"/>
+<text x="834.0" y="708.0" font-size="18" font-weight="700" fill="#5B6684" text-anchor="middle">A screen</text>
+<text x="834.0" y="729.0" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">on the board itself:</text>
+<text x="834.0" y="748.0" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">planned</text>
+<path d="M108 425V522" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<text x="120" y="474" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="start">a window</text>
+<path d="M200 425V492H372V522" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<text x="384" y="481" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="start">an app with the whole screen: full screen, or no desktop at all</text>
+<path d="M226 584H280" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M226 722H280" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M462 584H516" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M698 584H752" fill="none" stroke="#7C88A1" stroke-width="3" stroke-linecap="round" marker-end="url(#a)"/>
+<path d="M462 722H516" fill="none" stroke="#7C88A1" stroke-width="3" stroke-dasharray="6 7" marker-end="url(#a)"/>
+<path d="M698 722H752" fill="none" stroke="#7C88A1" stroke-width="3" stroke-dasharray="6 7" marker-end="url(#a)"/>
+</svg>

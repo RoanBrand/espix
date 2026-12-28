@@ -57,7 +57,7 @@ Many jobs a Raspberry Pi does at home are small enough for a chip like this.
 | | |
 |---|---|
 | **Programs** | Processes, threads, signals, pipes and sockets, as on Linux. On the S31 each program has memory of its own, with `fork` and `mmap` |
-| **Desktop** | Windows, a taskbar and a start menu, with a terminal, files, photos, music, video and settings |
+| **Desktop** | Windows, a taskbar and a start menu, with a terminal, files, photos, music, video and settings. [How drawing works](docs/GRAPHICS.md) |
 | **Your own apps** | From the shell, or graphical with LVGL or SDL2, in a window or full screen |
 | **Screen** | Any VNC viewer, with its keyboard and mouse. Screens attached to the board are planned: HDMI, touchscreens, and small SPI and RGB panels |
 | **USB** | Keyboards, mice, sticks, hard disks and hubs |

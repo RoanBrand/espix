@@ -392,8 +392,7 @@ Both times, an earlier JPEG job had run in the same boot, once the encoder. The
 same file decodes fine from a clean boot. TRM v0.2's reset sequence waits for the
 channel's reset-available bit, with no time limit given.
 **espix:** cannot bound a wait inside IDF;
-[KNOWN-ISSUES.md](KNOWN-ISSUES.md#crashes-and-corruption) describes the arbiter
-and the PPA fallback.
+[KNOWN-ISSUES.md](KNOWN-ISSUES.md#crashes-and-corruption) has what it does instead.
 **Upstream:** a reset that gives up, so the failure becomes a failed decode.
 
 ### A restart leaves the EMAC, USB and SD DMAs running (S3, S31)

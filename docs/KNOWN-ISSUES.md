@@ -80,17 +80,12 @@ of these.
   with five at once, well inside its 25 s budget. Next: the serial console with
   `dmesg -n debug` during a parallel run.
 
-- **The S31's 2D-DMA engine has wedged twice** (chip v0.0): a PPA SRM blit that
-  never completed, and a JPEG decode spinning in `dma2d_hal_rx_reset_channel()`
-  until the interrupt watchdog. Nothing reproduces it (`display ppatest`,
-  `display dmatest`, `tools/vnc-soak.py`), and TRM v0.2's reset sequence waits
-  for the channel's reset-available bit with no bound given. In place: one
-  arbiter for every PPA and JPEG job (`espix_dma2d.h`), and a PPA job past
-  250 ms sends the PPA's work to software until it completes (`display status`
-  counts them). The JPEG reset spin is inside IDF and cannot be bounded. Both
-  wedges (2026-10-15) came before espix's IDF had 1e90de680, which decides PPA
-  idleness under the engine lock, the likeliest cause of the stuck blit; v6.1.1
-  has it.
+- **The S31's JPEG codec may stop in a reset that never ends**: twice (2026-10-15, chip
+  v0.0) a decode spun in `dma2d_hal_rx_reset_channel()` until the interrupt watchdog.
+  Nothing reproduces it, TRM v0.2 gives that wait no limit, and it is inside IDF, so
+  espix cannot bound it. One lock keeps the codec and the drawing lists apart
+  (`espix_dma2d.h`). A list that does not end within 250 ms is stopped and drawn in
+  software; `display status` counts those.
 
 - **Once, the S3's network died under `lvgl-demo` and a TigerVNC viewer**, and
   later its serial console too, until an EN reset. Twelve minutes of scripted

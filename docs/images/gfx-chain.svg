@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 372" role="img" aria-labelledby="t d" font-family="ui-rounded, 'SF Pro Rounded', Nunito, 'Segoe UI', system-ui, sans-serif">
+<title id="t">Why a list</title>
+<desc id="d">Four small jobs one by one each pay for a start and an end. In a chain there is one start and one end, and the four jobs follow each other.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#7C88A1"/></marker></defs>
+<rect width="960" height="372" rx="28" fill="#FFF3DC"/>
+<text x="40" y="56" font-size="19" font-weight="700" fill="#2B3252" text-anchor="start">One job at a time</text>
+<text x="40" y="80" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="start">Every job pays for waking the hardware, and for telling the app that it is done.</text>
+<rect x="40" y="100" width="82" height="44" rx="9" fill="#F4C65A"/>
+<text x="81.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">start</text>
+<rect x="126" y="100" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="138.0" y="128" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+<rect x="154" y="100" width="74" height="44" rx="9" fill="#F4C65A"/>
+<text x="191.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">done</text>
+<rect x="248" y="100" width="82" height="44" rx="9" fill="#F4C65A"/>
+<text x="289.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">start</text>
+<rect x="334" y="100" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="346.0" y="128" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+<rect x="362" y="100" width="74" height="44" rx="9" fill="#F4C65A"/>
+<text x="399.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">done</text>
+<rect x="456" y="100" width="82" height="44" rx="9" fill="#F4C65A"/>
+<text x="497.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">start</text>
+<rect x="542" y="100" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="554.0" y="128" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+<rect x="570" y="100" width="74" height="44" rx="9" fill="#F4C65A"/>
+<text x="607.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">done</text>
+<rect x="664" y="100" width="82" height="44" rx="9" fill="#F4C65A"/>
+<text x="705.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">start</text>
+<rect x="750" y="100" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="762.0" y="128" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+<rect x="778" y="100" width="74" height="44" rx="9" fill="#F4C65A"/>
+<text x="815.0" y="128" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">done</text>
+<text x="40" y="206" font-size="19" font-weight="700" fill="#2B3252" text-anchor="start">The same jobs as a chain</text>
+<text x="40" y="230" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="start">Each job says where the next one is, so the hardware goes on by itself.</text>
+<rect x="40" y="250" width="82" height="44" rx="9" fill="#F4C65A"/>
+<text x="81.0" y="278" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">start</text>
+<rect x="126" y="250" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="138.0" y="278" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+<rect x="154" y="250" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="166.0" y="278" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+<rect x="182" y="250" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="194.0" y="278" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+<rect x="210" y="250" width="24" height="44" rx="9" fill="#2B3252"/>
+<text x="222.0" y="278" font-size="14.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+<rect x="238" y="250" width="74" height="44" rx="9" fill="#F4C65A"/>
+<text x="275.0" y="278" font-size="14.5" font-weight="700" fill="#2B3252" text-anchor="middle">done</text>
+<path d="M322 272H866" fill="none" stroke="#7C88A1" stroke-width="3" stroke-dasharray="2 9" stroke-linecap="round"/>
+<text x="594" y="262" font-size="14.5" font-weight="400" fill="#5B6684" text-anchor="middle">time for something else</text>
+<text x="40" y="334" font-size="15.5" font-weight="600" fill="#2B3252" text-anchor="start">On an S31, a 16x16 copy takes 34 µs by itself and 7 µs in a chain.</text>
+</svg>

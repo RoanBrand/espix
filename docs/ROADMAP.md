@@ -354,23 +354,21 @@ render, 5 to present), the S3 27 FPS.
   terminals' sessions, and draws it all again when the screen comes back.
 - **A full-screen request from the app itself**, so `SDL_WINDOW_FULLSCREEN` no
   longer needs `X-Espix-StopDesktop` in the desktop entry.
-- **A list of drawing jobs in one call, on the PPA (S31).** `gfx_draw(surface,
-  jobs, n)`: each job fills, copies (scaled, converted, turned) or blends from
-  another surface. The kernel gives a job to the PPA or to the processor by its
-  size, as one costs the PPA 57 µs before the first pixel, and software does all of
-  it on the S3. Needs a surface format with alpha and the PPA's blend operation. In
-  this order:
-  - The call, its software path, and `display bench` rows for blending and for many
-    small jobs.
-  - **An SDL render driver** ([SDL.md](SDL.md#next)): a texture is a surface, and a
-    frame one list. A 32-bit texture runs Doom at 3.7 fps today, drawing 565
-    straight at 42.
-  - **An LVGL draw unit for apps**, for large fills, images and layers; most of a
-    user interface is below 64x64, where the processor wins. Then an LVGL image
-    decoder over the kernel's `espix_image_jpeg`, S31 SIMD for masked blends on
-    core 1, and draw threads pinned if a benchmark says so.
-- **PPA jobs queued, not waited for**: the processor draws on while one runs, turns
-  are taken between apps and the desktop, and an ended app's jobs go with it.
+- **Drawing lists in more places** ([GRAPHICS.md](GRAPHICS.md)). SDL's renderer makes them.
+  - **An LVGL draw unit for apps and one for the desktop's text**: its fills, images and
+    letters as lists, which needs LVGL's tasks gathered before they are drawn. Letters are
+    small, and worth the hardware only by the dozen.
+  - **A blend that also scales**: two steps with a buffer between them. Sprites that grow are
+    the processor's today.
+  - **Lists that are not waited for**: the app goes on with the next frame while the hardware
+    draws this one, and a surface knows until when it is in use.
+- **Faster drawing on the S3.** Measured there: GDMA copies large areas at 19 Mpx/s to the
+  processor's 16, and leaves it free; SIMD does nothing for copies and fills, which wait for
+  PSRAM. A blend is half arithmetic, 22 cycles a pixel, so SIMD could gain there, but a task's
+  first SIMD instruction ties it to one core.
+- **Other graphics libraries on these lists**: pixman's fill, copy and composite, which cairo and
+  Wayland compositors draw by; raylib's software renderer; and for TinyGL or PortableGL the
+  clear and the copy to the window.
 - **Windows that never tear**: SDL draws into two surfaces in turn, as
   `espix_gfx_attach()` allows, for an app that can spare the memory.
 - **A full-screen flip**, as KMS does: a present costs 2, 10 and 20 ms at
@@ -386,7 +384,7 @@ render, 5 to present), the S3 27 FPS.
 - **A 24-bit canvas.** Surfaces can be XRGB8888; the canvas and the desktop are
   RGB565. It needs LVGL's RGB888 drawing and the RFB conversion, and costs half
   as much memory again.
-- **Moving pixels**: the S3's GDMA for LVGL band copies; the encoding chosen by
+- **Moving pixels**: the encoding chosen by
   the link's speed (ZRLE below ~10 Mbit/s) and 16 bpp for viewers that take it;
   a two-buffer canvas so an update never mixes frames; hot loops at `-O2` and in
   IRAM where a count of cache fills says it pays.
@@ -405,7 +403,8 @@ and permission chapters are still unpublished.
 - **A physical display and touch.** The P4 with a 10.1" MIPI DSI touchscreen:
   the desktop on the panel, VNC beside it, and the console as a framebuffer
   console. The LCD_CAM of the S3 and the S31 drives RGB and i8080 panels, and SPI
-  the small ones; neither has DSI.
+  the small ones; neither has DSI. The P4 has the S31's PPA, 2D-DMA and JPEG codec, and
+  `draw_hw.c` compiles for it; the costs in `draw.c` are to be measured there.
 - **A camera, as Linux exposes one**: a `/dev/video0` with a V4L2-shaped
   interface, so existing software can use it. The S31 takes a DVP sensor through
   LCD_CAM (8- or 16-bit, YUV and RGB conversion in hardware, no MIPI CSI); its

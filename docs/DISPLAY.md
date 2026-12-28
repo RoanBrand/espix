@@ -4,7 +4,8 @@ espix has no screen of its own. The screen is a canvas in PSRAM and a VNC
 client on a laptop is the monitor, which needs no display hardware and is a
 better development loop than a small panel. The chip's display hardware --
 PPA (fill, blit, scale, rotate, blend, colour convert), the JPEG codec, the
-2D-DMA -- is used and measured through it.
+2D-DMA -- is used and measured through it. [GRAPHICS.md](GRAPHICS.md) is the
+introduction: how an app's drawing gets to the screen, and what the hardware does.
 
 VNC is the family name; the protocol every client speaks is **RFB**
 ([RFC 6143](https://www.rfc-editor.org/rfc/rfc6143.html)). espix implements
@@ -87,7 +88,7 @@ RealVNC scales it to the window, TigerVNC on macOS does not scale.
 
 The S31's PPA scales by sixteenths and leaves the rest of the target untouched, so
 espix makes a size in between out of runs at the two steps around it
-(`ppa_scale_runs()`): 200 rows become 240 as 64 at 19/16, 48 at 20/16 and 88 at
+(`scale_runs()` in `draw_hw.c`): 200 rows become 240 as 64 at 19/16, 48 at 20/16 and 88 at
 19/16. It costs about 1 ms a frame where one direction needs it, 4 ms for both.
 
 `espix_gfx_open_mode()` is a separate entry point rather than two more
@@ -127,7 +128,7 @@ channel per connection, so a forward and a shell cannot share one.
 
 ### The canvas, input and the owner
 
-- **The canvas** (`display.c`) is an RGB565 surface in PSRAM with a damage
+- **The canvas** (`canvas.c`) is an RGB565 surface in PSRAM with a damage
   list. RGB565 is what the PPA, the JPEG encoder and an RGB panel want. 800x600
   is 960 KiB.
 - **Input is a call, not a queue.** `espix_display_input()` serves every source
@@ -229,8 +230,8 @@ PSRAM whether it runs or not.
  shell: windows and chrome, taskbar, start menu, icons, dialogs    window.c input.c shell/
         | one lv_display per surface, DIRECT into its pixels; a flush is damage
  compositor: z-order, damage, repair, copies, overlays, cursor     compositor.c
-        | PPA blits on the S31, software on the S3
- espix_display: canvas, owner, RFB, image and JPEG, the PPA arbiter
+        | drawing lists: 2D-DMA and PPA where the chip has them, else software
+ espix_display: canvas, surfaces, owner, drawing, RFB, image and JPEG
 ```
 
 ### Surfaces and the compositor
@@ -395,52 +396,42 @@ Clients:
 
 ## What it costs
 
-`display bench` times fill and blit at five sizes, software against the
-accelerator, each on the board in its column. Mpx/s, higher is better:
+`display bench` times each drawing job on the board: by the processor, and by the PPA
+and 2D-DMA where the chip has them, as the S31 does and the P4 will
+([GRAPHICS.md](GRAPHICS.md#the-hardware-that-helps)). Millions of pixels a second, higher is better. "Small" is sixty
+jobs of 16x16 in one list, "large" one job of 480x480; both in PSRAM:
 
-| | 32x32 | 64x64 | 128x128 | 256x256 | 800x600 |
-|---|---|---|---|---|---|
-| **S31 fill, software** | 59.9 | 62.0 | 62.5 | 37.8 | 37.8 |
-| **S31 fill, PPA FILL** | 14.9 | 42.8 | 76.5 | 96.0 | **105.1** |
-| **S3 fill, software** | 98 | 108 | 106 | 17.5 | 17.3 |
-| **S31 blit, software** | 25.3 | 25.9 | 26.1 | 17.2 | 17.2 |
-| **S31 blit, PPA SRM** | 7.9 | 20.0 | 37.1 | 47.6 | **49.2** |
-| **S3 blit, software** | 18.3 | 20.8 | 10.5 | 10.4 | 10.4 |
+| | S31 processor, small | S31 hardware, small | S31 processor, large | S31 hardware, large | S3, small | S3, large |
+|---|---|---|---|---|---|---|
+| fill | 32 | 34 | 55 | **102** | 26 | 25 |
+| fill, half see-through | 14 | 16 | 15 | **35** | 13 | 14 |
+| copy, RGB565 | 12 | 23 | 29 | **78** | 9 | 16 |
+| copy, 32-bit | 8.5 | 18 | 15 | **40** | 5.6 | 7.9 |
+| copy, 32-bit to RGB565 | 7.9 | 20 | 11 | **35** | 6.4 | 10 |
+| blend ARGB8888 | 4.5 | 14 | 5.6 | **35** | 3.6 | 4.4 |
+| blend A8 (letters) | 7.2 | 16 | 10 | **35** | 4.9 | 6.7 |
+| scale to twice the size | 4.7 | - | 5.9 | **52** | 4.2 | 5.8 |
+| mirror | 4.3 | 4.1 | 5.6 | **48** | 3.7 | 5.2 |
+| turn by 90 degrees | 4.2 | 4.1 | 5.2 | **47** | 3.6 | 4.8 |
 
-Composite operations, in milliseconds:
+And two larger things:
 
-| | size | S31 software | S31 accelerated | | S3 software |
-|---|---|---|---|---|---|
-| **repaint** -- background, then both windows | 800x600 | 19.1 ms | **7.1 ms** | 2.7x | 37.8 ms |
-| **window** -- frame, title, 20x56 font8x8 text | 456x186 | 7.3 ms | **6.3 ms** | 1.2x | 12.3 ms |
-| **jpeg decode** -- test.jpg, 23 KB | 480x330 | 116.7 ms | **12.4 ms** | 9.4x | 123 ms |
+| | S31 processor | S31 hardware | S3 |
+|---|---|---|---|
+| a frame of 58 jobs in layers, 480x480 | 19.7 ms | **9.7 ms** | 27.9 ms |
+| a JPEG of 480x360 | 171 ms | **13 ms** | 178 ms |
 
-And the encoder's conversion, RGB565 to ARGB8888, on the S31:
-
-| | 32x32 | 128x128 | 456x186 | 800x600 |
-|---|---|---|---|---|
-| **software** | 12.2 | 8.5 | 8.5 | 8.5 |
-| **PPA SRM** | 9.2 | 35.9 | 39.0 | **42.1** |
-
-- **The PPA has a fixed cost per transaction** (about 57 µs: descriptors, DMA
-  start, completion), so it loses below about 64x64 and wins 3-5x above.
-  `ESPIX_DISPLAY_ACCEL_MIN_PX` (2048) is the threshold; most of what a desktop
-  draws (a cursor, a cell, an icon) sits around it.
-- **The software loop is memory-bound**: a blit runs at about half a fill's
-  rate. The PPA brings a better route to memory, not fewer instructions.
-- **Every accelerated number is verified against the pixels first.** PPA FILL's
-  `fill_color_val` takes 0x00RRGGBB whatever the colour mode, which the check
-  caught on the first run.
-- **The JPEG row is checked as a count**: the share of pixels within 16/255 of
-  the software decoder's, 98%. The two decoders round differently; a wrong
-  pitch or byte order drops it to near zero.
-- **PPA conversion is not bit-exact**: it expands 565 as `v << 3` where software
-  replicates the top bits, up to 7/255 off. It is not wired into the encoder.
-- **The S3 has no PPA, 2D-DMA or JPEG codec**, so its software path is the
-  implementation, kept on every target. A full redraw runs at about 26 fps on
-  the S3 against 140 on the S31.
-- **A drag cannot be timed from a VNC client**: the number is the network, not
-  the repaint. The figures above are the honest ones.
+- **A list has a fixed cost on the hardware**: 75 µs, and 3 µs a job, or 45 µs for one
+  that is scaled, mirrored or turned, which cannot be chained. `espix_draw()` compares
+  that with the processor's time and picks per run of jobs ([GRAPHICS.md](GRAPHICS.md)).
+- **Fills and copies in software wait for PSRAM**, so SIMD does nothing for them on the S3.
+  Blends are half arithmetic; [ROADMAP](ROADMAP.md) has what is left to try there.
+- **Both sides are checked against each other**: the bench's last column is the largest
+  difference in any colour. The PPA rounds a blend to within one step of RGB565, and smooths
+  what it scales, where the processor repeats pixels.
+- **The JPEG row is checked as a count**: the share of pixels within 16/255 of the software
+  decoder's. The two round differently; a wrong pitch or byte order drops it to near zero.
+- **A drag cannot be timed from a VNC client**: the number is the network, not the repaint.
 
 **The encoder, on a game.** The server logs its own split every hundred
 updates. Doom at a 320x240 canvas, one viewer: encode 26 ms an update (17.4 ms
@@ -485,8 +476,7 @@ H.264 is not supported. Measured facts for when it is reconsidered:
 
 ## Not done
 
-- **Alpha through PPA BLEND**: nothing has needed it.
-- **PPA conversion and scaling in the encoder**: measured above, not wired in.
+- **Conversion and scaling by the PPA in the encoder**: not wired in.
   It would need a copy of the canvas in the client's format and a 32-bit
   Hextile path; the conversion only dominates a full frame or a photograph.
 - **Skipping unchanged bands**: keep the last-sent canvas per connection and
@@ -496,4 +486,3 @@ H.264 is not supported. Measured facts for when it is reconsidered:
   whole canvas.
 - **Encoding on both cores**: the analysis is not bandwidth-bound, so two
   halves of the tile grid could overlap.
-- **2D-DMA for moves**: PPA SRM does them.
