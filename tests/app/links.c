@@ -115,6 +115,11 @@ int cmd_links(const char *self, const char *dir)
     check("chdir() to a link is to the directory", chdir("ls") == 0 && getcwd(buf, sizeof(buf)) != NULL
                                                        && (snprintf(path, sizeof(path), "%s/d/sub", top), strcmp(buf, path) == 0)
                                                        && holds("../g", "inner") && chdir(top) == 0);
+    const int here = open(".", O_RDONLY | O_DIRECTORY), file = open("f", O_RDONLY);
+    check("fchdir() goes back to an open directory", chdir("/") == 0 && fchdir(here) == 0 && getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, top) == 0);
+    check("and to nothing else", FAILS(ENOTDIR, fchdir(file)) && FAILS(EBADF, fchdir(99)));
+    close(here);
+    close(file);
     check("getcwd() in a directory deleted since is ENOENT", mkdir("left", 0755) == 0 && chdir("left") == 0 && rmdir("../left") == 0
                                                                  && getcwd(buf, sizeof(buf)) == NULL && errno == ENOENT && chdir(top) == 0);
     check("realpath() follows them all", realpath("ls/up", buf) != NULL && (snprintf(path, sizeof(path), "%s/f", top), strcmp(buf, path) == 0)

@@ -121,6 +121,11 @@ int chdir(const char *path)
     return espix_ret(espix_sys1(ESPIX_SYS_CHDIR, path));
 }
 
+int fchdir(int fd)
+{
+    return espix_ret(espix_sys1(ESPIX_SYS_FCHDIR, fd));
+}
+
 char *getcwd(char *buf, size_t size)
 {
     char *const own = (buf == NULL) ? malloc(size != 0 ? size : (size = 256)) : NULL;

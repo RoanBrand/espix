@@ -29,6 +29,7 @@
     X(FLOCK,                  flock,                     32)  /* (fd, LOCK_*) */ \
     X(FTRUNCATE,              ftruncate,                 46)  /* (fd, len_lo, len_hi); Linux's ftruncate64 */ \
     X(CHDIR,                  chdir,                     49)  /* (path) */ \
+    X(FCHDIR,                 fchdir,                    50)  /* (fd of a directory) */ \
     X(SYMLINKAT,              symlinkat,                 36)  /* (target, dirfd or AT_FDCWD, path) */ \
     X(LINKAT,                 linkat,                    37)  /* (dirfd, path, dirfd, new path, AT_SYMLINK_FOLLOW or 0) */ \
     X(UMOUNT2,                umount2,                   39)  /* (path, MNT_FORCE | MNT_DETACH | UMOUNT_NOFOLLOW): EBUSY whatever they say while a file is open */ \

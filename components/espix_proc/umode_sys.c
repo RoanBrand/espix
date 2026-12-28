@@ -1148,6 +1148,13 @@ size_t espix_proc_fd(espix_pid_t pid, int fd, char *buf, size_t cap)
     return strlen(buf);
 }
 
+static int32_t um_sys_fchdir(um_call_t *c)
+{
+    char path[ESPIX_PATH_MAX];
+    const int32_t r = fd_path(c, c->a[0], path);
+    return (r == -EINVAL) ? -ENOTDIR : (r < 0) ? r : um_kret(espix_abi_chdir(path));
+}
+
 static int32_t um_sys_fchmod(um_call_t *c)
 {
     char path[ESPIX_PATH_MAX];

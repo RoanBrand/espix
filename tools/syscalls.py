@@ -27,7 +27,7 @@ RV32 = {
     "statfs64": 43, "fstatfs64": 44, "faccessat": 48, "readv": 65, "writev": 66, "sched_getaffinity": 123,
     "sendmsg": 211, "recvmsg": 212, "riscv_flush_icache": 259, "prlimit64": 261,
     "getcwd": 17, "dup": 23, "dup3": 24, "fcntl64": 25, "ioctl": 29, "flock": 32, "mknodat": 33, "mkdirat": 34, "unlinkat": 35, "symlinkat": 36, "linkat": 37, "umount2": 39, "mount": 40,
-    "truncate64": 45, "ftruncate64": 46, "chdir": 49, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
+    "truncate64": 45, "ftruncate64": 46, "chdir": 49, "fchdir": 50, "fchmod": 52, "fchmodat": 53, "fchownat": 54,
     "fchown": 55, "openat": 56, "close": 57, "pipe2": 59, "getdents64": 61, "llseek": 62, "read": 63,
     "write": 64, "pread64": 67, "pwrite64": 68, "readlinkat": 78, "sync": 81, "fsync": 82, "capget": 90,
     "exit": 93, "exit_group": 94, "waitid": 95, "set_tid_address": 96, "set_robust_list": 99, "get_robust_list": 100, "getitimer": 102, "setitimer": 103,
