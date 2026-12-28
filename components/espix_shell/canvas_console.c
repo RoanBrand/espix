@@ -52,6 +52,9 @@ typedef struct {
     int           busy;         /* inside libvterm: its replies wait */
     char          out[256];
     size_t        out_len;
+    /* The row being drawn: too much for the stack of whoever writes to the console. */
+    const uint8_t *glyphs[ESPIX_TERM_MAX_COLS];
+    espix_px_t     fg[ESPIX_TERM_MAX_COLS], bg[ESPIX_TERM_MAX_COLS];
 } con_t;
 
 typedef struct {
@@ -125,9 +128,9 @@ static void shape_fill(void *ctx, int x1, int y1, int x2, int y2, uint16_t c, ui
 /* Cells c0..c1-1 of a row from libvterm's screen, under the canvas lock. */
 static void draw_cells(con_t *c, espix_canvas_t *cv, int row, int c0, int c1)
 {
-    const uint8_t *glyphs[ESPIX_TERM_MAX_COLS];
-    espix_px_t     fg[ESPIX_TERM_MAX_COLS], bg[ESPIX_TERM_MAX_COLS];
-    const int      y = CON_MARGIN + row * CELL_H;
+    const uint8_t **const glyphs = c->glyphs;
+    espix_px_t *const     fg = c->fg, *const bg = c->bg;
+    const int             y = CON_MARGIN + row * CELL_H;
 
     if (c1 > c->cols) {
         c1 = c->cols;
@@ -511,13 +514,12 @@ esp_err_t espix_console_canvas_start(void)
     ++s_gen;
 
     /*
-     * 8192, not 4096: this task runs commands *inline*, exactly as the SSH
-     * connection task does. 4096 tripped the canary on `ps`, a stack-protection
-     * panic inside _svfprintf_r. A command that needs more declares its own
-     * stack in the command table, where it costs one command, not every console.
+     * This task runs commands *inline*, as the SSH connection task does, and draws what they
+     * write: 7.6 KB at its deepest. A command that needs more declares its own stack in the
+     * command table, where it costs one command, not every console.
      */
     (void)espix_kthread_start(&(const espix_kthread_t){
-        .name = "espix:vnc0", .fn = con_task, .arg = c, .stack = 8192,
+        .name = "espix:vnc0", .fn = con_task, .arg = c, .stack = 10240,
         .priority = 4, .core = tskNO_AFFINITY }, &s_exit.task);
     if (s_exit.task == NULL) {
         s_con.up = false;

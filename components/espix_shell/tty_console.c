@@ -1127,6 +1127,6 @@ esp_err_t espix_console_init(void)
 
     /* It runs commands inline, as an SSH connection's task does. */
     return espix_kthread_start(&(const espix_kthread_t){
-        .name = "console", .fn = console_task, .stack = 8192,
+        .name = "console", .fn = console_task, .stack = 10240,
         .priority = 1, .core = tskNO_AFFINITY }, NULL);
 }
