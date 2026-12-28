@@ -9,6 +9,14 @@ endif()
 idf_component_register(
     SRCS
         "display.c"
+        "canvas.c"
+        "surface.c"
+        "pixels.c"
+        "dma2d.c"
+        "bench.c"
+        "draw.c"
+        "draw_hw.c"
+        "draw_soft.c"
         "font_console.c"
         "rfb.c"
         "vnc_des.c"
@@ -41,10 +49,10 @@ idf_component_register(
         # without the block they compile nothing and this file's code for it is
         # not built either.
         esp_driver_jpeg
-        # Unconditional, and free where it does not apply: esp_driver_ppa
-        # guards its own sources on CONFIG_SOC_PPA_SUPPORTED, so on the S3 it
-        # compiles nothing and this file's PPA code is not built either.
-        esp_driver_ppa
+        # draw_hw.c drives the PPA itself, over IDF's 2D-DMA driver.
+        esp_driver_dma
+        esp_hal_ppa
+        esp_hal_dma
         # rfb.c's SystemView phase markers. Only when tracing is on, so a
         # release does not pull the encoder in just to compile markers out.
         ${espix_display_priv_trace}
@@ -54,4 +62,4 @@ idf_component_register(
 # changes the whole screen -- a game -- and ESP-IDF's default -Og costs them
 # real time in the inner loops. -O2 on the two files on that path is the whole
 # of it, and the rest of the firmware stays as debuggable as it was.
-set_source_files_properties(rfb.c display.c PROPERTIES COMPILE_OPTIONS "-O2")
+set_source_files_properties(rfb.c canvas.c pixels.c draw_hw.c draw_soft.c PROPERTIES COMPILE_OPTIONS "-O2")

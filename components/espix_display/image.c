@@ -579,11 +579,6 @@ done:
     return err;
 }
 
-static const char *jpeg_hw_name(void)
-{
-    return "JPEG codec";
-}
-
 #else   /* no codec, so no hardware path to name */
 
 static espix_surface_t *jpeg_hw(const uint8_t *jpg, size_t len)
@@ -620,11 +615,6 @@ size_t espix_display_jpeg_encode_in_place(int w, int h, int quality, const uint8
 {
     (void)w; (void)h; (void)quality; (void)out;
     return 0;
-}
-
-static const char *jpeg_hw_name(void)
-{
-    return NULL;
 }
 
 #endif
@@ -742,10 +732,10 @@ static int jpeg_agreement(espix_surface_t *a, espix_surface_t *b)
     return (int)(100u * ok / n);
 }
 
-bool espix_image_bench(espix_display_bench_t *row, const uint8_t *jpg, size_t len)
+size_t espix_image_bench(char *out, size_t max, const uint8_t *jpg, size_t len)
 {
-    if (row == NULL || jpg == NULL || len < 4) {
-        return false;
+    if (jpg == NULL || len < 4) {
+        return 0;
     }
 
     const int64_t    t0 = esp_timer_get_time();
@@ -753,32 +743,16 @@ bool espix_image_bench(espix_display_bench_t *row, const uint8_t *jpg, size_t le
     const int64_t    t1 = esp_timer_get_time();
 
     if (sw == NULL) {
-        return false;
+        return 0;
     }
-
-    memset(row, 0, sizeof(*row));
-
-    row->op          = "jpeg";
-    row->w           = espix_surface_width(sw);
-    row->h           = espix_surface_height(sw);
-    row->iters       = 1;
-    row->px_per_iter = (uint64_t)row->w * (uint64_t)row->h;
-    row->us_sw       = (uint32_t)(t1 - t0);
-    row->hw          = jpeg_hw_name();
-
     espix_surface_t *hw = jpeg_hw(jpg, len);
     const int64_t    t2 = esp_timer_get_time();
-
+    size_t           at = snprintf(out, max, "\njpeg %dx%d: %d ms in software", espix_surface_width(sw), espix_surface_height(sw),
+                                   (int)((t1 - t0) / 1000));
     if (hw != NULL) {
-        const int agree = jpeg_agreement(sw, hw);
-
-        row->us_hw = (uint32_t)(t2 - t1);
-        row->hw_ok = agree >= 80;
-
-        espix_klog(ESPIX_KLOG_INFO, TAG,
-                   "codec against TJpgDec on %dx%d: %d%% of pixels agree%s",
-                   row->w, row->h, agree, row->hw_ok ? "" : "  (MISMATCH)");
+        at += snprintf(out + at, max - at, ", %d ms by the codec, %d%% of pixels alike", (int)((t2 - t1) / 1000), jpeg_agreement(sw, hw));
     }
+    at += snprintf(out + at, max - at, "\n");
 
     /*
      * And the same picture back through the encoder. The numbers a Tight+JPEG
@@ -824,5 +798,5 @@ bool espix_image_bench(espix_display_bench_t *row, const uint8_t *jpg, size_t le
 
     espix_surface_free(sw);
     espix_surface_free(hw);
-    return true;
+    return at;
 }

@@ -11,3 +11,6 @@
 
 bool espix_dma2d_take(TickType_t wait);
 void espix_dma2d_give(void);
+
+/* Stop the list that is running, if one is: its memory may go (draw_hw.c). */
+void espix_draw_hw_abort(void);

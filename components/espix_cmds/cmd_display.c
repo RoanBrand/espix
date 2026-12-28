@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "sdkconfig.h"
 
@@ -20,6 +21,7 @@
 #include "espix_shell.h"
 
 #define VNC_DEFAULT_PORT 5900
+#define JPEG_MAX (4 << 20)     /* the bench's */
 
 /*
  * The first interface a client could actually reach: not loopback, and with an
@@ -276,113 +278,30 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    /*
-     * The software path, measured, before there is anything to compare it
-     * with. Mpx/s rather than MB/s because bytes per pixel is a convention and
-     * pixels per second is not -- and it is the figure the accelerators have to
-     * beat on this board rather than on another one.
-     */
     if (strcmp(sub, "bench") == 0) {
-        espix_display_bench_t rows[ESPIX_DISPLAY_BENCH_MAX];
-        size_t n = espix_display_bench(rows, ESPIX_DISPLAY_BENCH_MAX);
+        const size_t max  = 4096;
+        const char  *path = (argc >= 3) ? argv[2] : "/home/esp/test.jpg";
+        char        *out  = malloc(max);
+        size_t       len  = 0;
+        uint8_t     *jpg  = NULL;
+        FILE        *f    = NULL;
 
-        /*
-         * A JPEG row, and the one row that needs an input rather than a size:
-         * decoding is not an operation to sweep, it is the whole of one file,
-         * and the comparison worth having is the two paths on the same picture.
-         * So it comes from a path -- the viewer's own test.jpg by default --
-         * rather than from a synthetic size, and it is simply absent when there
-         * is no file to decode.
-         */
-        if (n < ESPIX_DISPLAY_BENCH_MAX) {
-            const char *path = argc >= 3 ? argv[2] : "/home/esp/test.jpg";
-            uint8_t    *jpg  = NULL;
-            size_t      len  = 0;
-            FILE       *f    = fopen(path, "rb");
-
-            if (f != NULL) {
-                fseek(f, 0, SEEK_END);
-                const long sz = ftell(f);
-                fseek(f, 0, SEEK_SET);
-
-                if (sz > 4 && sz < (4 << 20)) {
-                    jpg = malloc((size_t)sz);
-                    if (jpg != NULL && fread(jpg, 1, (size_t)sz, f) != (size_t)sz) {
-                        free(jpg);
-                        jpg = NULL;
-                    }
-                    if (jpg != NULL) {
-                        len = (size_t)sz;
-                    }
-                }
-                fclose(f);
-            }
-
-            if (jpg == NULL) {
-                espix_eprintf(s, "display bench: cannot read %s\n", path);
-            } else {
-                if (espix_image_bench(&rows[n], jpg, len)) {
-                    n++;
-                }
-                free(jpg);
-            }
+        if (out == NULL) {
+            espix_eprintf(s, "display bench: no memory\n");
+            return 1;
         }
-
-        espix_printf(s, "%-5s %-9s %6s %9s %10s %9s %10s  %s\n",
-                     "OP", "SIZE", "ITERS", "SW ms", "SW Mpx/s",
-                     "HW ms", "HW Mpx/s", "PATH");
-        for (size_t i = 0; i < n; i++) {
-            const espix_display_bench_t *r = &rows[i];
-            char size[16];
-            char hw_ms[16]  = "-";
-            char hw_mpx[16] = "-";
-            snprintf(size, sizeof(size), "%dx%d", r->w, r->h);
-
-            if (r->us_sw == 0) {
-                espix_printf(s, "%-5s %-9s %6u %9s %10s %9s %10s  %s\n",
-                             r->op, size, (unsigned)r->iters, "no memory",
-                             "-", "-", "-", "-");
-                continue;
+        size_t at = espix_display_bench(out, max);
+        if ((f = fopen(path, "rb")) != NULL) {
+            struct stat st;
+            if (fstat(fileno(f), &st) == 0 && st.st_size <= JPEG_MAX && (jpg = malloc((size_t)st.st_size + 1)) != NULL) {
+                len = fread(jpg, 1, (size_t)st.st_size, f);
+                at += espix_image_bench(out + at, max - at, jpg, len);
             }
-
-            const uint64_t px = r->px_per_iter * r->iters;
-
-            if (r->us_hw != 0) {
-                const uint64_t hw10 = px * 10 / r->us_hw;
-                snprintf(hw_ms, sizeof(hw_ms), "%u.%01u",
-                         (unsigned)(r->us_hw / 1000),
-                         (unsigned)((r->us_hw / 100) % 10));
-                snprintf(hw_mpx, sizeof(hw_mpx), "%u.%01u",
-                         (unsigned)(hw10 / 10), (unsigned)(hw10 % 10));
-            }
-
-            const uint64_t mpx10 = px * 10 / r->us_sw;      /* Mpx/s, times ten */
-
-            espix_printf(s, "%-5s %-9s %6u %6u.%01u %7u.%01u %9s %10s  %s\n",
-                         r->op, size, (unsigned)r->iters,
-                         (unsigned)(r->us_sw / 1000),
-                         (unsigned)((r->us_sw / 100) % 10),
-                         (unsigned)(mpx10 / 10), (unsigned)(mpx10 % 10),
-                         hw_ms, hw_mpx,
-                         r->hw != NULL ? r->hw : "-");
+            fclose(f);
         }
-
-        /* A fast wrong answer is worse than a slow right one, so the path is
-         * checked against the pixels before its numbers are worth reading. */
-        int any_hw = 0, all_ok = 1;
-        for (size_t i = 0; i < n; i++) {
-            if (rows[i].hw != NULL) {
-                any_hw = 1;
-                if (!rows[i].hw_ok) {
-                    all_ok = 0;
-                }
-            }
-        }
-        if (any_hw) {
-            espix_printf(s, "\naccelerated path %s\n",
-                         all_ok ? "verified: every pixel matches the software path"
-                                : "FAILED verification -- the HW numbers are wrong");
-        }
+        espix_write(s, out, at);
+        free(jpg);
+        free(out);
         return 0;
     }
 
@@ -420,33 +339,8 @@ static int cmd_display(espix_session_t *s, int argc, char **argv)
         return 0;
     }
 
-    if (strcmp(sub, "dmatest") == 0) {
-        const int  secs   = (argc >= 3) ? atoi(argv[2]) : 20;
-        const bool serial = (argc >= 4) && strcmp(argv[3], "serial") == 0;
-        char       out[200];
-
-        const int bad = espix_display_dma_stress(secs, serial, out, sizeof(out));
-        espix_printf(s, "%s", out);
-        return bad == 0 ? 0 : 1;
-    }
-
-    if (strcmp(sub, "ppatest") == 0) {
-        const int iters = (argc >= 3) ? atoi(argv[2]) : 200;
-        char     *out   = malloc(2048);
-
-        if (out == NULL) {
-            espix_eprintf(s, "display ppatest: no memory\n");
-            return 1;
-        }
-        const bool tight = (argc >= 4) && strcmp(argv[3], "tight") == 0;
-        const int  bad   = espix_display_ppa_stress(iters, tight, out, 2048);
-        espix_printf(s, "%s", out);
-        free(out);
-        return bad == 0 ? 0 : 1;
-    }
-
     espix_eprintf(s, "usage: display [start | stop | status | size <w>x<h> | "
-                     "bench [jpeg] | ppatest [n [tight]]]\n");
+                     "bench [jpeg]]\n");
     return 1;
 }
 

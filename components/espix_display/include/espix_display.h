@@ -47,15 +47,21 @@ typedef uint16_t espix_px_t;
  * What a surface's pixels are. RGB565 is the display's own: the canvas, the
  * window buffers and the RFB encoder are 565 end to end. XRGB8888 is for an
  * app that renders 888 -- the PPA converts it to 565 on present, in hardware,
- * so the app does not pay a per-pixel conversion in its own blit.
+ * so the app does not pay a per-pixel conversion in its own blit. ARGB8888 (its
+ * alpha not multiplied in) and A8 are for what is blended onto another surface.
  */
 typedef enum {
     ESPIX_FMT_RGB565   = 0,
     ESPIX_FMT_XRGB8888 = 1,
+    ESPIX_FMT_ARGB8888 = 2,
+    ESPIX_FMT_A8       = 3,
 } espix_fmt_t;
 
 /* Bytes a pixel takes in that format. */
-size_t espix_fmt_bpp(espix_fmt_t fmt);
+static inline size_t espix_fmt_bpp(espix_fmt_t fmt)
+{
+    return (fmt == ESPIX_FMT_RGB565) ? 2 : (fmt == ESPIX_FMT_A8) ? 1 : 4;
+}
 
 typedef struct {
     int x, y, w, h;
@@ -232,6 +238,8 @@ void     espix_canvas_read_begin(espix_canvas_t *c, const espix_rect_t *r, size_
 void     espix_canvas_read_end(espix_canvas_t *c);
 uint32_t espix_canvas_seq(const espix_canvas_t *c);
 void     espix_canvas_mark_taken(espix_canvas_t *c);
+/* The backend has taken everything up to that seq. */
+bool     espix_canvas_taken(const espix_canvas_t *c, uint32_t seq);
 void     espix_display_set_taken_hook(espix_display_taken_hook_t fn);
 void     espix_display_taken(void);
 /* Has the backend taken the canvas up to seq? True with no viewer: nobody is waiting for it. */
@@ -242,36 +250,11 @@ bool   espix_canvas_damaged(const espix_canvas_t *c);
 /* Benchmark                                                           */
 /* ------------------------------------------------------------------ */
 
-/*
- * What one operation at one size costs, on each path that exists.
- *
- * `us_sw` is the software path -- the only one on the S3, which has no PPA, no
- * 2D-DMA and no JPEG codec at all, and therefore the one every target keeps.
- * `us_hw` is the accelerated path and is zero when there is none, with `hw`
- * naming it. Both are measured on the same board in the same run, because a
- * number from another chip is not a comparison.
- */
-typedef struct {
-    const char *op;         /* "fill" or "blit" */
-    int         w, h;
-    uint32_t    iters;
-    uint64_t    px_per_iter;/* pixels touched per iteration, for the rate */
-    uint32_t    us_sw;      /* the whole run, microseconds */
-    uint32_t    us_hw;      /* ...and accelerated; 0 when there is none */
-    const char *hw;         /* "PPA FILL", "2D-DMA", ... or NULL */
-    bool        hw_ok;      /* the accelerated path produced the right pixels */
-} espix_display_bench_t;
+/* Each drawing operation in software and by the hardware, as a table; its length. */
+size_t espix_display_bench(char *out, size_t len);
 
-#define ESPIX_DISPLAY_BENCH_MAX 24
-
-/* Fills up to `max` rows and returns how many. Allocates its own buffers. */
-size_t espix_display_bench(espix_display_bench_t *out, size_t max);
-
-/* A late PPA transaction the accelerator is waiting for, or how many there were this boot; NULL: none. */
+/* The lists the drawing hardware did not finish this boot; NULL: none. */
 const char *espix_display_accel_fault(void);
-
-/* Below this many pixels the CPU beats the accelerator (measured: see docs/DISPLAY.md). */
-#define ESPIX_DISPLAY_ACCEL_MIN_PX 2048
 
 /*
  * A fill of the caller's own w x h picture (stride w, cache-line aligned, buf_size bytes as a
@@ -279,12 +262,6 @@ const char *espix_display_accel_fault(void);
  * it in software. For a renderer's own draw unit; everything else fills a surface.
  */
 bool espix_display_accel_fill(espix_px_t *px, int w, int h, espix_rect_t r, espix_px_t v);
-
-/* PPA blits checked pixel by pixel: the recorded hang's geometry, then `iters` random; failures or -1. */
-int espix_display_ppa_stress(int iters, bool tight, char *out, size_t len);
-
-/* PPA and the JPEG codec for `secs` seconds, on two tasks or (`serial`) one. */
-int espix_display_dma_stress(int secs, bool serial, char *out, size_t len);
 
 /* ------------------------------------------------------------------ */
 /* Surfaces                                                            */
@@ -459,15 +436,8 @@ bool espix_canvas_copy_rect(const espix_canvas_t *c, espix_rect_t r,
                             espix_px_t *dst, int dw, int dh, int dstride,
                             int dx, int dy);
 
-/*
- * Both paths on one file, for the benchmark: software, and the codec where there
- * is one, with hw_ok saying whether the two agree -- so a fast wrong answer is
- * not worth more than a slow right one. Fills one row and returns false when the
- * file cannot be decoded at all. Which path espix_image_jpeg() picks is the
- * display service's business; this is the comparison, and it is the only reason
- * the hardware path is reachable other than through a picture on the screen.
- */
-bool espix_image_bench(espix_display_bench_t *row, const uint8_t *jpg, size_t len);
+/* The benchmark's line for a JPEG, decoded in software and by the codec; its length, 0 if it is not one. */
+size_t espix_image_bench(char *out, size_t max, const uint8_t *jpg, size_t len);
 
 /* ------------------------------------------------------------------ */
 /* Input                                                               */
