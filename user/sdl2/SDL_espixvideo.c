@@ -36,6 +36,7 @@
 #include "events/SDL_keyboard_c.h"
 #include "events/SDL_windowevents_c.h"
 
+#include "SDL_espix.h"
 #include "espix_gfx.h"
 
 #define ESPIXVID_DRIVER_NAME "espix"
@@ -229,6 +230,17 @@ static int ESPIX_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *form
     *pixels = fb.pixels;
     *pitch  = fb.stride * 2;
     return 0;
+}
+
+SDL_bool ESPIX_WindowPic(SDL_Window *window, espix_pic_t *pic)
+{
+    const ESPIX_WindowData *wd = (window != NULL) ? (const ESPIX_WindowData *)window->driverdata : NULL;
+
+    if (wd == NULL || wd->surf == NULL) {
+        return SDL_FALSE;
+    }
+    *pic = espix_gfx_surface_pic(wd->surf);
+    return SDL_TRUE;
 }
 
 static int ESPIX_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
@@ -554,6 +566,8 @@ static SDL_VideoDevice *ESPIX_CreateDevice(void)
     device->SetWindowTitle           = ESPIX_SetWindowTitle;
     device->SetWindowIcon            = ESPIX_SetWindowIcon;
     device->DestroyWindow            = ESPIX_DestroyWindow;
+    /* Its framebuffer is a surface already: SDL need not put one on a renderer, which here would be on this. */
+    device->checked_texture_framebuffer = SDL_TRUE;
     device->CreateWindowFramebuffer  = ESPIX_CreateWindowFramebuffer;
     device->UpdateWindowFramebuffer  = ESPIX_UpdateWindowFramebuffer;
     device->DestroyWindowFramebuffer = ESPIX_DestroyWindowFramebuffer;

@@ -177,6 +177,7 @@
 
 /* Video: espix_gfx, with the dummy driver as a fallback */
 #define SDL_VIDEO_DRIVER_ESPIX 1
+#define SDL_VIDEO_RENDER_ESPIX 1
 #define SDL_VIDEO_DRIVER_DUMMY 1
 
 /* Filesystem, locale, misc */

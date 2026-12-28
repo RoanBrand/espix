@@ -61,7 +61,7 @@ split="$root/build-libc-$target/split"
 deps=("$conf/SDL_config_espix.h" "$0" "$version_h" "$split/libc.so" "$split/libgcc-pic.a")
 [[ -d "$conf/patches" ]] && deps+=("$conf"/patches/*.patch)
 # The port's own sources: a backend edited must rebuild the library.
-deps+=("$conf"/*.c)
+deps+=("$conf"/*.c "$conf"/*.h "$root"/components/espix_display/include/espix_draw.h)
 if [[ $update_exports == no && -f "$out/libSDL2.so" &&
       -z "$(find "${deps[@]}" -newer "$out/libSDL2.so" 2>/dev/null | head -1)" &&
       -z "$(find "$sdl/src" "$sdl/include" -newer "$out/libSDL2.so" 2>/dev/null | head -1)" ]]; then

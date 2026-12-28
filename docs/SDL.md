@@ -1,7 +1,7 @@
 # SDL2 on espix
 
 SDL2 is the first compatibility layer here for other people's software rather
-than espix's own: an upstream release with three small patches that name the
+than espix's own: an upstream release with four small patches that name the
 platform, built as a shared library every SDL app maps. [USER-MODE.md](USER-MODE.md)
 is the app environment it runs in and [apps/README.md](../apps/README.md) the app
 side.
@@ -17,11 +17,11 @@ other platform. The library's SONAME is `libSDL2.so.<major>`, and an app's
 
 ## What is upstream's and what is the port's
 
-The tree is upstream's. Five hunks are patched in, because SDL chooses a
+The tree is upstream's. Eight hunks are patched in, because SDL chooses a
 platform by name and there is no place outside the tree to say so: the config
 chain in `SDL_config.h`, the platform string in `SDL.c`, dynapi off in
 `SDL_dynapi.h` (an app's `dlopen()` is a stub, so there is nothing to swap
-in), and the video and audio bootstrap tables. They are candidates to send
+in), and the video, audio and render driver tables. They are candidates to send
 upstream.
 
 Everything else is ours and is compiled against the tree:
@@ -29,13 +29,13 @@ Everything else is ours and is compiled against the tree:
 - `user/sdl2/SDL_config_espix.h` -- what picolibc and libespix have. Every name
   in it is in `user/libc.exports.esp32s31`, the list the S31's loader binds an
   app against.
-- `user/sdl2/*.c` -- the espix video and audio backends.
+- `user/sdl2/*.c` -- the espix video and audio backends, and the renderer.
 - `user/sdl2/libSDL2.exports.esp32s31` -- the names an app may bind to, checked
   on every build as libc.so's and liblvgl.so's are.
 
 ## What it costs
 
-On the S31: 616,629 bytes of code, 633,532 staged, and 836 exported names --
+On the S31: 621,138 bytes of code, 638,168 staged, and 836 exported names --
 SDL's public API and nothing else, since it is built with `-fvisibility=hidden`
 as upstream builds it. The shared library is the point -- `/lib/liblvgl.so.9`
 is 811 KB for the same reason -- and the S31's loader maps it once for every
@@ -54,7 +54,7 @@ size it asked for, scaled to the canvas on present by the PPA.
 ## What works today
 
 The video backend is the espix one (`user/sdl2/SDL_espixvideo.c`): a window or
-the screen over `espix_gfx`, the software renderer, and keys, pointer, wheel,
+the screen over `espix_gfx`, [the renderer](#the-renderer), and keys, pointer, wheel,
 resize, focus and close as SDL events. A test app used while porting it ran both
 ways on the S31 -- 48 squares, a scaled and rotated texture, a line -- at 43-61
 frames a second at 640x480 full screen, 38-40 at 800x600, and 80-109 in a 400x300
@@ -94,6 +94,38 @@ process's own 3. SDL's audio thread asks for `TIME_CRITICAL`; as a user it stays
 at 3, which the engine's ring (about 185 ms) covers, and the engine's mixer is
 at 20 on core 1.
 
+## The renderer
+
+`user/sdl2/SDL_render_espix.c` is the renderer an app gets from `SDL_CreateRenderer()`. It is SDL's
+own software renderer with one thing added: a frame's drawing is gathered into one list for
+`espix_draw()`, which picks the processor or the chip's drawing hardware
+([GRAPHICS.md](GRAPHICS.md)): the S31's today, the P4's once espix runs there.
+
+| In the list | By the software renderer, in its place in the frame |
+|---|---|
+| clears and filled rectangles, see-through too | points, slanted lines, triangles (`SDL_RenderGeometry`) |
+| horizontal and vertical lines, outlines | |
+| texture copies, plain, blended, faded with an alpha | copies with a colour mod, or with the `ADD`, `MOD` and `MUL` blend modes |
+| flips and turns by 90, 180 and 270 degrees | turns by any other angle |
+| scaled copies | scaled copies that are cut off by the clip or the window's edge |
+
+On the S31, 640x480, milliseconds to draw a frame, and frames a second with its present:
+
+| | SDL's software renderer | espix's |
+|---|---|---|
+| 300 tiles and 60 sprites | 50 ms, 18.7 fps | **17 ms, 47 fps** |
+| an ARGB8888 picture under four see-through panels | 48 ms, 19 fps | **15 ms, 52 fps** |
+| some of everything, scaling, flips and turns included | 121 ms, 8 fps | **19 ms, 43 fps** |
+
+- **Textures in RGB565, ARGB8888 and RGB888** are espix surfaces, which the hardware can reach.
+  Any other format works, by the software renderer.
+- **A scaled copy is smooth** when the hardware does it. An app that wants hard pixels says so, with
+  `SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest)` or the hint
+  `SDL_RENDER_SCALE_QUALITY=nearest`, and gets them from the processor. A scaled *blend* is the
+  processor's too.
+- **Pixels differ by one or two steps** of RGB565 in blends, as the two round differently.
+- `SDL_RENDER_DRIVER=software` in the environment names SDL's own renderer, to compare.
+
 ## The video backend
 
 SDL's model is a window with a framebuffer and a queue of events; espix's is
@@ -131,20 +163,23 @@ service remembers the previous owner ([DISPLAY.md](DISPLAY.md)).
 
 ## Making an SDL app fast here
 
-SDL itself costs little; what an app asks of it costs a lot. Doom's engine on the S31,
-full screen, `-timedemo demo1 -nosound`, 300 frames:
+SDL itself costs little; what an app asks of it can cost a lot. Doom's engine on the S31,
+full screen, `-timedemo demo1 -nosound`, 300 frames, with SDL's own renderer and with espix's:
 
-| front end | fps |
-|---|---|
-| the native port: palette to 565 into an `espix_gfx_surface`, scaled by the PPA | 42.8 |
-| SDL: the same conversion into `SDL_GetWindowSurface()`, `SDL_UpdateWindowSurface()` | 42.4 |
-| SDL: a 565 streaming texture the window's size, `SDL_RenderCopy()` | 34.1 |
-| doomgeneric's SDL backend as shipped: 640x400, 32-bit, an `RGB888` texture | 3.7 |
+| front end | SDL's renderer | espix's |
+|---|---|---|
+| the native port: palette to 565 into an `espix_gfx_surface`, scaled by the PPA | | 42.3 fps |
+| SDL: the same conversion into `SDL_GetWindowSurface()`, `SDL_UpdateWindowSurface()` | | 44.0 fps |
+| SDL: a 565 streaming texture the window's size, `SDL_RenderCopy()` | 34.1 fps | **39.8 fps** |
+| doomgeneric's SDL backend as shipped: 640x400, 32-bit, an `RGB888` texture | 3.7 fps | **9.6 fps** |
 
-So: draw at the size the game renders and let the present scale it (the PPA does),
-draw 565 (`SDL_PIXELFORMAT_RGB565`, the window surface's format), and prefer the
-window surface to a texture. Each `RGB888` texture, `SDL_RenderClear()` or software
-scale is a full pass over the frame on the CPU.
+- Draw at the size the game renders and let the present scale it: the hardware does that.
+- Draw in 565 (`SDL_PIXELFORMAT_RGB565`, the window surface's format). 32-bit pixels are twice the
+  memory to go through, and in Doom most of what is left is the engine writing them.
+- Let the renderer draw: a texture that is copied, blended or scaled is the hardware's work, where
+  pixels that the app mixes itself are the processor's.
+- In an app with much arithmetic keep to `float`: the S31 computes it in hardware, and `double` in
+  software. One `x * 0.1` makes a double; `-fsingle-precision-constant` makes those `float` too.
 
 ## Two things espix had to fix
 
@@ -193,6 +228,3 @@ Haiku, the PSP, the 3DS and the PS2.
    for a window that asks for the screen, so `SDL_WINDOW_FULLSCREEN` does not
    need `X-Espix-StopDesktop` in the entry.
 2. `testsprite2` from SDL's own tests.
-3. An SDL render driver on the PPA -- `RenderCopy` scaling, converting and
-   blending in hardware -- for games that draw through SDL's renderer: the
-   renderer's one extra copy is the 20% the table above shows.

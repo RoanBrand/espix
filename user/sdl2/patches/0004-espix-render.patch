@@ -1,0 +1,17 @@
+--- a/src/render/SDL_render.c
++++ b/src/render/SDL_render.c
+@@ -97,7 +97,14 @@
+                           SDL_BLENDFACTOR_ZERO, SDL_BLENDFACTOR_ONE, SDL_BLENDOPERATION_ADD)
+ 
+ #ifndef SDL_RENDER_DISABLED
++#if SDL_VIDEO_RENDER_ESPIX
++extern SDL_RenderDriver ESPIX_RenderDriver;
++#endif
++
+ static const SDL_RenderDriver *render_drivers[] = {
++#if SDL_VIDEO_RENDER_ESPIX
++    &ESPIX_RenderDriver,
++#endif
+ #if SDL_VIDEO_RENDER_D3D
+     &D3D_RenderDriver,
+ #endif
