@@ -118,6 +118,8 @@ int cmd_links(const char *self, const char *dir)
     const int here = open(".", O_RDONLY | O_DIRECTORY), file = open("f", O_RDONLY);
     check("fchdir() goes back to an open directory", chdir("/") == 0 && fchdir(here) == 0 && getcwd(buf, sizeof(buf)) != NULL && strcmp(buf, top) == 0);
     check("and to nothing else", FAILS(ENOTDIR, fchdir(file)) && FAILS(EBADF, fchdir(99)));
+    check("fstat() of an open directory is stat() of its name", fstat(here, &st) == 0 && stat(top, &on) == 0 && st.st_ino == on.st_ino && st.st_dev == on.st_dev
+                                                     && st.st_uid == on.st_uid && st.st_mode == on.st_mode && st.st_mtime == on.st_mtime);
     close(here);
     close(file);
     check("getcwd() in a directory deleted since is ENOENT", mkdir("left", 0755) == 0 && chdir("left") == 0 && rmdir("../left") == 0

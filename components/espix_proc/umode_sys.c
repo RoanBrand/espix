@@ -980,6 +980,8 @@ static int32_t um_sys_llseek(um_call_t *c)
     return espix_um_copyout(c->p->as, c->a[3], &pos, sizeof(pos));
 }
 
+static int32_t fd_path(um_call_t *c, uint32_t fd, char path[ESPIX_PATH_MAX]);
+
 static int32_t fd_stat(um_call_t *c, uint32_t fd, struct stat *st)
 {
     const espix_um_fd_t *const e = um_fd_get(c->p, fd);
@@ -989,7 +991,11 @@ static int32_t fd_stat(um_call_t *c, uint32_t fd, struct stat *st)
     if (e->kind == ESPIX_UM_FD_FILE) {
         return um_kret(fstat(e->kfd, st));
     }
-    st->st_mode = (e->kind == ESPIX_UM_FD_DIR)  ? (S_IFDIR | 0755)
+    char path[ESPIX_PATH_MAX];
+    if (e->kind == ESPIX_UM_FD_DIR && fd_path(c, fd, path) == 0 && stat(path, st) == 0) {
+        return 0;
+    }
+    st->st_mode = (e->kind == ESPIX_UM_FD_DIR)  ? (S_IFDIR | 0755) /* deleted since */
                 : (e->kind == ESPIX_UM_FD_SOCK) ? (S_IFSOCK | 0777) : (S_IFCHR | 0620);
     st->st_nlink = 1;
     if (e->kind == ESPIX_UM_FD_SOCK) {

@@ -191,12 +191,12 @@ if dev_testapp_present; then
     assert_contains "a file two processes map shared is one" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped /tmp/mapped-$ESPIX_WORKER")"
     links=/tmp/links-$ESPIX_WORKER
     dev_run "rm -r $links; mkdir $links" >/dev/null 2>&1
-    assert_contains "symbolic links are Linux's" "links: 37 of 37" "$(dev_run "$DEV_TESTAPP links $links")"
+    assert_contains "symbolic links are Linux's" "links: 38 of 38" "$(dev_run "$DEV_TESTAPP links $links")"
     dev_run "rm -r $links" >/dev/null 2>&1
     assert_contains "files in memory are as Linux's" "shm: 47 of 47" "$(dev_run "$DEV_TESTAPP shm")"
     assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped /dev/shm/mapped-$ESPIX_WORKER")"
     dev_run "mkdir /dev/shm/links" >/dev/null 2>&1
-    assert_contains "and have links" "links: 37 of 37" "$(dev_run "$DEV_TESTAPP links /dev/shm/links")"
+    assert_contains "and have links" "links: 38 of 38" "$(dev_run "$DEV_TESTAPP links /dev/shm/links")"
     dev_run "rm -r /dev/shm/links; mkdir /dev/shm/links" >/dev/null 2>&1
     assert_contains "and more names than one" "hardlinks: 37 of 37" "$(dev_run "$DEV_TESTAPP hardlinks /dev/shm/links")"
     dev_run "rm -r /dev/shm/links; mkdir /dev/shm/links $links" >/dev/null 2>&1
@@ -263,7 +263,7 @@ else
         assert_contains "and are mapped shared" "mapped: 31 of 31" "$(dev_run "$DEV_TESTAPP mapped $vol_mnt/espix-names/mapped")"
         case "$vol_type" in ext*)
             dev_run "mkdir $vol_mnt/espix-names/links" >/dev/null 2>&1
-            assert_contains "and its links are Linux's" "links: 37 of 37" "$(dev_run "$DEV_TESTAPP links $vol_mnt/espix-names/links")"
+            assert_contains "and its links are Linux's" "links: 38 of 38" "$(dev_run "$DEV_TESTAPP links $vol_mnt/espix-names/links")"
             dev_run "rm -r $vol_mnt/espix-names/links; mkdir $vol_mnt/espix-names/sock" >/dev/null 2>&1
             assert_contains "and its sockets" "unixsock: 128 of 128" "$(dev_run "$DEV_TESTAPP unixsock $vol_mnt/espix-names/sock")"
             dev_run "rm -r $vol_mnt/espix-names/sock" >/dev/null 2>&1 ;;
