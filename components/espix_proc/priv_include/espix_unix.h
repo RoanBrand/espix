@@ -80,6 +80,7 @@ int32_t espix_unix_recv(espix_unix_t *u, espix_unix_rx_t *rx, bool block, int64_
 
 int     espix_unix_shutdown(espix_unix_t *u, int how);          /* Linux's SHUT_* */
 int     espix_unix_type(const espix_unix_t *u);
+void    espix_unix_set_room(espix_unix_t *u, uint32_t bytes);   /* what it holds unread, for a new one */
 int     espix_unix_name(espix_unix_t *u, bool peer, espix_unix_name_t *out);     /* -ENOTCONN without a peer */
 int32_t espix_unix_unread(espix_unix_t *u);                     /* FIONREAD */
 int     espix_unix_error(espix_unix_t *u);                      /* SO_ERROR, which it clears */
@@ -90,7 +91,8 @@ void    espix_unix_peercred(espix_unix_t *u, struct espix_ucred *out);
 typedef struct espix_unix_wait {
     struct espix_unix_wait *next;
     TaskHandle_t            task;
-    int                     fd;     /* a wake descriptor to write, or -1 to notify the task */
+    int                     fd;     /* a wake descriptor to write, or -1 */
+    SemaphoreHandle_t       sem;    /* else a semaphore to give, or NULL to notify the task */
     uint8_t                 what;   /* unix.c's: room in the queue, or anything else */
 } espix_unix_wait_t;
 
@@ -102,5 +104,6 @@ typedef struct {
 } espix_unix_poll_t;
 
 /* Between the two any change wakes the caller, who may do nothing but wait. Both say whether something asked for is there. */
-bool espix_unix_poll_begin(espix_unix_poll_t *p, int n, int fd);
+bool espix_unix_poll_begin(espix_unix_poll_t *p, int n, int fd, SemaphoreHandle_t sem);
 bool espix_unix_poll_end(espix_unix_poll_t *p, int n);
+bool espix_unix_poll_look(espix_unix_poll_t *p, int n);    /* what is there now, without the wait */

@@ -337,6 +337,10 @@ typedef struct {
     int               wake_fd;
     int               in_select;      /* atomic */
 
+    /* Its tasks waiting on a semaphore (espix_proc_wait_begin()), and a count of its wakes. Both under the table lock. */
+    struct espix_proc_waiter *waiters;
+    uint32_t          wakes;
+
     /*
      * The interval timer behind alarm() and setitimer(), and so the only source
      * of SIGALRM. One per process, as POSIX allows, created on first use and
@@ -429,6 +433,20 @@ typedef struct {
  * act -- the sleep would resume and the flag go unread until it expired.
  */
 espix_sigmask_t espix_sigcheck_mask(void);
+/* The same for a caller that holds something: without an MMU a handler or an exit is left for the call's end, where nothing is. */
+espix_sigmask_t espix_sigcheck_held(void);
+int             espix_proc_select_begin_held(uint64_t *got);
+
+/*
+ * A wait on a semaphore of the caller's, which a signal is to end: from begin() on, what wakes the process gives it.
+ * begin() is a check for signals (espix_sigcheck_held()); when it returns anything but 0 the call is over and there is no end() to call.
+ */
+typedef struct espix_proc_waiter {
+    struct espix_proc_waiter *next;
+    SemaphoreHandle_t         sem;
+} espix_proc_waiter_t;
+espix_sigmask_t espix_proc_wait_begin(espix_proc_waiter_t *w, SemaphoreHandle_t sem);
+void            espix_proc_wait_end(espix_proc_waiter_t *w);
 
 /* A pending signal that would terminate the process now, or 0. */
 int espix_proc_termsig(const espix_proc_slot_t *slot);
@@ -789,8 +807,8 @@ struct timeval;
 struct pollfd;
 int   espix_abi_select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *errorfds, struct timeval *timeout);
 int   espix_abi_poll(struct pollfd *fds, unsigned int nfds, int timeout);
-/* poll() beside something that has no descriptor: `begin` and `end` are called around each wait, and say
- * whether it is ready, which ends the call. */
+/* poll() for a system call, which holds what it asks about (espix_sigcheck_held()), and beside something that has no
+ * descriptor: `begin` and `end`, if any, are called around each wait, and say whether it is ready, which ends the call. */
 typedef struct {
     bool (*begin)(void *arg);
     bool (*end)(void *arg);

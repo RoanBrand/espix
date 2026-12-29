@@ -424,15 +424,17 @@ IDF's behind it. A message waits in its receiver's queue in memory of its own, s
 an idle connection holds some 200 bytes, and a queue takes 64 KB before its senders
 wait. Its name on `/` is a file that holds a number, marked as a socket in the mode
 attribute, as a symbolic link is; on ext it is the inode. A rename keeps the number,
-and a name whose socket has gone is refused. `poll()` on Unix sockets alone waits
-without `esp_vfs_select()`, in 35 µs rather than 450. A message that carries
+and a name whose socket has gone is refused. A message that carries
 descriptors holds each until it is received, and sockets that only such messages
 hold, sent into one another and forgotten, are found and closed, as Linux's
 garbage collector does.
 
 **A blocking call waits where a signal can end it.** lwIP's socket is always
-non-blocking; a call the app made blocking waits in `esp_vfs_select()` beside the
-process's wake eventfd, as an M-mode app's `select` and `poll` do. A signal
+non-blocking; a call the app made blocking waits in lwIP's own `poll()`, on a
+semaphore each thread has, and Unix sockets and signals give that semaphore too.
+`poll()` and `select()` do the same when all they ask about is sockets: 80 µs a
+wait, against up to 1 ms in `esp_vfs_select()`, which still serves devices and
+terminals, beside the process's wake eventfd. A signal gives the semaphore or
 writes the eventfd: a due handler ends the call with EINTR (restarted under
 `SA_RESTART`, except `poll`), a stop parks the thread inside the wait, and an
 ignored signal leaves it waiting. `SO_RCVTIMEO` and `SO_SNDTIMEO` are the

@@ -63,7 +63,7 @@ struct espix_unix {
     struct espix_unix *peer;            /* whom it sends to; a stream's stays when it has closed, for its name */
     struct espix_unix *next_bound;
     espix_unix_msg_t  *head, *tail;
-    uint32_t           used;
+    uint32_t           used, room;      /* unread bytes, and how many it takes; 0 for QUEUE_MAX */
     struct espix_unix *queue, *next;    /* a listener's connections not yet accepted */
     uint32_t           queued, backlog;
     struct espix_ucred own, peers;
@@ -187,6 +187,8 @@ static void wake(const espix_unix_t *u, unsigned what)
         }
         if (w->fd >= 0) {
             (void)espix_fs_wake_notify(w->fd);
+        } else if (w->sem != NULL) {
+            (void)xSemaphoreGive(w->sem);
         } else {
             (void)xTaskNotifyGiveIndexed(w->task, ESPIX_NOTIFY_SIG_IDX);
         }
@@ -689,7 +691,7 @@ static int32_t try_send(void *op, espix_unix_t **other)
         s->sink = to->sink;
         return 0;
     }
-    if (to->head != NULL && to->used + weight(s->m) > QUEUE_MAX) {
+    if (to->head != NULL && to->used + weight(s->m) > (to->room ? to->room : QUEUE_MAX)) {
         *other = to;
         return -EAGAIN;
     }
@@ -959,12 +961,25 @@ static bool look(espix_unix_poll_t *p, int n)
     return any;
 }
 
-bool espix_unix_poll_begin(espix_unix_poll_t *p, int n, int fd)
+void espix_unix_set_room(espix_unix_t *u, uint32_t bytes)
+{
+    u->room = bytes;
+}
+
+bool espix_unix_poll_look(espix_unix_poll_t *p, int n)
+{
+    lock();
+    const bool any = look(p, n);
+    unlock();
+    return any;
+}
+
+bool espix_unix_poll_begin(espix_unix_poll_t *p, int n, int fd, SemaphoreHandle_t sem)
 {
     lock();
     for (int i = 0; i < n; i++) {
-        p[i].on_u    = (espix_unix_wait_t){ .task = xTaskGetCurrentTaskHandle(), .fd = fd, .what = NEWS };
-        p[i].on_peer = (espix_unix_wait_t){ .task = xTaskGetCurrentTaskHandle(), .fd = fd, .what = ROOM };
+        p[i].on_u    = (espix_unix_wait_t){ .task = xTaskGetCurrentTaskHandle(), .fd = fd, .sem = sem, .what = NEWS };
+        p[i].on_peer = (espix_unix_wait_t){ .task = xTaskGetCurrentTaskHandle(), .fd = fd, .sem = sem, .what = ROOM };
         p[i].peer = p[i].u->peer;
         wait_link(p[i].u, &p[i].on_u);
         if (p[i].peer != NULL) {

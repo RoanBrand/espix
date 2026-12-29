@@ -216,11 +216,8 @@ picolibc stays the kernel's libc.
   the processor draws and mixes, so a direct call costs least. `getaddrinfo` goes
   into libc over `/etc/resolv.conf`, where a signal can end a slow lookup. `vfork`
   stays the S3's: its apps call the kernel on their own stack.
-- **A cheaper `poll()`** (S31: 0.3 ms a call, 0.9 beside a socket). IDF's
-  `esp_vfs_select()` takes a lock for each descriptor number up to the highest
-  asked about, and lwIP's are the last; espix's own wait would ask only the ones
-  in the set.
-
+- **A cheaper `poll()` for pipes, devices and terminals** (S31: 0.3 ms a call).
+  Sockets already wait without IDF's `esp_vfs_select()`.
 - **The S3's OS calls in the shared libc.** Members that call the OS are copied
   into every S3 app today; they could be bound once when `libc.so` loads.
 - **A `libc.so` backed by the kernel's picolibc**: a synthetic file whose pure

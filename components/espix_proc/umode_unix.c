@@ -252,6 +252,7 @@ void espix_proc_set_tun(const espix_proc_tun_t *ops)
 /* As a netlink socket is, a pair of datagram sockets: what the kernel puts in the other end, the app reads a packet at a time. */
 int32_t um_tun_open(um_call_t *c, uint32_t flags)
 {
+    enum { ROOM = 256 * 1024 };     /* more than a TCP connection sends at once: what does not fit is lost */
     espix_unix_t *un[2];
     const int r = (s_tun == NULL) ? -ENODEV : espix_unix_pair(SOCK_DGRAM, un);
     if (r != 0) {
@@ -264,6 +265,7 @@ int32_t um_tun_open(um_call_t *c, uint32_t flags)
     }
     s->nl     = un[1];
     s->is_tun = true;
+    espix_unix_set_room(un[0], ROOM);
     return um_sock_install(c, s, (flags & LX_O_CLOEXEC) != 0);
 }
 
@@ -804,7 +806,7 @@ int32_t um_unix_getopt(espix_um_sock_t *s, int level, int name, void *v, uint32_
 static bool also_begin(void *arg)
 {
     um_unix_poll_t *const p = arg;
-    return espix_unix_poll_begin(p->p, p->n, p->fd);
+    return espix_unix_poll_begin(p->p, p->n, p->fd, NULL);
 }
 
 static bool also_end(void *arg)
@@ -841,7 +843,7 @@ int um_unix_poll(um_unix_poll_t *p, struct pollfd *k, uint32_t nfds, int ms)
         if (also_end(p) || (end >= 0 && esp_timer_get_time() >= end)) {
             return 0;
         }
-        if (espix_sigcheck_mask() != 0) {
+        if (espix_sigcheck_held() != 0) {
             return -EINTR;
         }
     }

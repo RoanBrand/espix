@@ -187,7 +187,7 @@ static int select_also(int nfds, fd_set *readfds, fd_set *writefds, fd_set *erro
 
     for (;;) {
         uint64_t got;
-        const int wake = espix_proc_select_begin(&got);
+        const int wake = (also != NULL) ? espix_proc_select_begin_held(&got) : espix_proc_select_begin(&got);
         if (got != 0) {
             espix_proc_select_end();
             errno = EINTR;
@@ -219,7 +219,7 @@ static int select_also(int nfds, fd_set *readfds, fd_set *writefds, fd_set *erro
             tvp = &left;
         }
 
-        const bool there = also != NULL && also->begin(also->arg);
+        const bool there = also != NULL && also->begin != NULL && also->begin(also->arg);
         if (there) {
             left = (struct timeval){ 0 };
             tvp  = &left;
@@ -227,7 +227,7 @@ static int select_also(int nfds, fd_set *readfds, fd_set *writefds, fd_set *erro
         }
         int rc = esp_vfs_select(n, rd, writefds, errorfds, tvp);
         const int err = errno;
-        const bool came = also != NULL && also->end(also->arg);
+        const bool came = also != NULL && also->end != NULL && also->end(also->arg);
 
         bool woken = false;
         if (rc > 0 && rd != NULL && wake >= 0 && wake < FD_SETSIZE && FD_ISSET(wake, rd)) {
@@ -252,7 +252,7 @@ static int select_also(int nfds, fd_set *readfds, fd_set *writefds, fd_set *erro
          * the process now instead of waiting for a delivery point that a
          * program blocked in select() would never reach.
          */
-        if (woken && espix_sigcheck_mask() != 0) {
+        if (woken && ((also != NULL) ? espix_sigcheck_held() : espix_sigcheck_mask()) != 0) {
             errno = EINTR;
             return -1;
         }

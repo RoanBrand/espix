@@ -147,20 +147,51 @@ static int64_t deadline_of(int64_t us)
     return (us > 0) ? esp_timer_get_time() + us : -1;
 }
 
+/*
+ * A poll of lwIP's sockets in k, with the Unix sockets of `un` beside them, until `end` (-1: none). lwIP waits on a
+ * semaphore it has for each thread, and a Unix socket's news and a signal give that too: a tenth of what IDF's select()
+ * costs. 0 with the events set, or -EINTR.
+ */
+static int32_t sockets_poll(struct pollfd *k, uint32_t nfds, um_unix_poll_t *un, int64_t end)
+{
+    const SemaphoreHandle_t sem = (SemaphoreHandle_t)sys_thread_sem_get();
+    if (sem == NULL) {
+        return -ENOMEM;
+    }
+    for (;;) {
+        espix_proc_waiter_t w;
+        if (espix_proc_wait_begin(&w, sem) != 0) {
+            return -EINTR;
+        }
+        int ms = -1;
+        if (un->n > 0 && espix_unix_poll_begin(un->p, un->n, -1, sem)) {
+            ms = 0;
+        } else if (end >= 0) {
+            /* lwIP waits a tick more than it is asked to. */
+            const int64_t us = end - esp_timer_get_time();
+            const int64_t tk = (us > 0) ? espix_ticks_from_us(us, configTICK_RATE_HZ, portMAX_DELAY) - 1 : -1;
+            ms = (tk < 0) ? 0 : (int)MIN(MAX(tk * portTICK_PERIOD_MS, 1), 3600000);
+        }
+        const int  n    = lwip_poll(k, nfds, ms);
+        const int  why  = errno;
+        const bool came = un->n > 0 && espix_unix_poll_end(un->p, un->n);
+        espix_proc_wait_end(&w);
+        if (n < 0) {
+            return -why;
+        }
+        if (n > 0 || came || (end >= 0 && esp_timer_get_time() >= end)) {
+            return 0;
+        }
+    }
+}
+
 /* Until kfd can be read (or written), a signal is due, or the deadline passes: 0, -EINTR or -EAGAIN. */
 static int32_t sock_wait(int kfd, bool out, int64_t deadline)
 {
-    fd_set set;
-    FD_ZERO(&set);
-    FD_SET(kfd, &set);
-    struct timeval tv, *tvp = NULL;
-    if (deadline >= 0) {
-        const int64_t us = MAX(deadline - esp_timer_get_time(), 0);
-        tv = (struct timeval){ .tv_sec = us / 1000000, .tv_usec = us % 1000000 };
-        tvp = &tv;
-    }
-    const int rc = espix_abi_select(kfd + 1, out ? NULL : &set, out ? &set : NULL, NULL, tvp);
-    return (rc > 0) ? 0 : (rc == 0) ? -EAGAIN : -errno;
+    struct pollfd  k    = { .fd = kfd, .events = out ? POLLOUT : POLLIN };
+    um_unix_poll_t none = { 0 };
+    const int32_t  r    = sockets_poll(&k, 1, &none, deadline);
+    return (r != 0) ? r : (k.revents != 0) ? 0 : -EAGAIN;
 }
 
 /* ------------------------------------------------------------------ */
@@ -253,6 +284,25 @@ static int32_t sock_ksend(um_call_t *c, espix_um_sock_t *s, const void *buf, uin
     }
 }
 
+/* The caller's memory at uva as the kernel's, pinned: a piece a page. How many, or 0: too many, or not all of it there. */
+static int span_pin(espix_um_as_t *as, uint32_t uva, uint32_t len, uint32_t need, struct iovec *v, int max)
+{
+    int n = 0;
+    for (uint32_t done = 0; done < len; n++) {
+        const uint32_t va = uva + done;
+        void *const    k  = (n < max) ? espix_um_user_pin(as, va, need) : NULL;
+        if (k == NULL) {
+            while (n-- > 0) {
+                espix_um_user_unpin(as);
+            }
+            return 0;
+        }
+        v[n] = (struct iovec){ .iov_base = k, .iov_len = MIN(len - done, PG - (va & (PG - 1))) };
+        done += v[n].iov_len;
+    }
+    return n;
+}
+
 static int32_t sock_send(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_t len, int flags,
                          const struct sockaddr *to, socklen_t tolen)
 {
@@ -264,6 +314,12 @@ static int32_t sock_send(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
     if (s->type != SOCK_STREAM || to != NULL) {
         if (len > UM_DGRAM_MAX) {
             return -EMSGSIZE;
+        }
+        struct iovec v;
+        if (!block && span_pin(c->p->as, uva, len, PTE_R, &v, 1) == 1) {
+            const int32_t r = sock_ksend(c, s, v.iov_base, len, flags, to, tolen);
+            espix_um_user_unpin(c->p->as);
+            return r;
         }
         void *buf = malloc(MAX(len, 1u));
         if (buf == NULL) {
@@ -344,7 +400,29 @@ static int32_t sock_recv(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
     const int kflags = flags | MSG_DONTWAIT;
     const int64_t deadline = deadline_of(s->rcv_us);
 
-    /* A datagram, a peek or a sender's address takes one call, so it comes through a buffer. */
+    /* A datagram that is there goes straight to where it is wanted. */
+    if (s->type != SOCK_STREAM) {
+        struct iovec            v[3];
+        struct sockaddr_storage from;
+        const int n = span_pin(c->p->as, uva, MIN(len, UM_DGRAM_MAX), PTE_W, v, 3);
+        if (n > 0) {
+            struct msghdr m = { .msg_name = &from, .msg_namelen = sizeof(from), .msg_iov = v, .msg_iovlen = n };
+            const ssize_t got = lwip_recvmsg(s->kfd, &m, kflags);
+            const int     err = errno;
+            for (int i = 0; i < n; i++) {
+                espix_um_user_unpin(c->p->as);
+            }
+            if (got >= 0) {
+                /* lwIP says how long it was, not what fitted. */
+                const int32_t r = addr_out(c, ufrom, ufromlen, &from, m.msg_namelen);
+                return (r == 0) ? (int32_t)MIN((uint32_t)got, len) : r;
+            }
+            if (err != EAGAIN || !block) {
+                return (err == EAGAIN) ? recv_none(s) : -err;
+            }
+        }
+    }
+    /* One to wait for, a peek or a sender's address takes one call, so it comes through a buffer. */
     if (s->type != SOCK_STREAM || (flags & MSG_PEEK) || ufrom != 0) {
         const uint32_t cap = MIN(len, UM_DGRAM_MAX);
         void *buf = malloc(MAX(cap, 1u));
@@ -1101,6 +1179,21 @@ int32_t um_sys_ioctl(um_call_t *c)
 
 #define POLL_ANY (POLLIN | POLLRDNORM | POLLOUT | POLLWRNORM)
 
+/* The sockets as they are now; true when that is the answer: one of them is ready, or `enough`, no waiting asked for. */
+static bool poll_look(struct pollfd *k, espix_um_sock_t *const *held, uint32_t nfds, um_unix_poll_t *un, bool enough)
+{
+    struct pollfd s[nfds ? nfds : 1];
+    for (uint32_t i = 0; i < nfds; i++) {
+        s[i] = (struct pollfd){ .fd = (held[i] != NULL) ? k[i].fd : -1, .events = k[i].events };
+    }
+    enough |= lwip_poll(s, nfds, 0) > 0;
+    enough |= un->n > 0 && espix_unix_poll_look(un->p, un->n);
+    for (uint32_t i = 0; enough && i < nfds; i++) {
+        k[i].revents = s[i].revents;
+    }
+    return enough;
+}
+
 /*
  * Sockets, devices and stdin's tty wait in espix_abi_poll(); a regular file or directory is always
  * ready, as POSIX has it, and so is stdout. stdin with no tty behind it (a redirect) is ready too.
@@ -1147,11 +1240,14 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
 
     int  ready = 0;
     bool ask   = false;         /* whether select() has anything to say that is not known here */
+    bool plain = true;          /* whether all of it can be looked at without select(): no device, no terminal */
+    bool piped = false, lwip = false;
     for (uint32_t i = 0; i < nfds; i++) {
         struct stat st;
         if (files[i] >= 0) {
             if (espix_pipe_is(files[i])) {
                 k[i].fd = files[i];
+                piped   = true;
                 ready += (espix_pipe_events(files[i]) & (u[i].events | POLLERR | POLLHUP)) != 0;
             } else if (fstat(files[i], &st) != 0) {
                 u[i].revents = POLLNVAL;
@@ -1160,9 +1256,12 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
             } else {
                 k[i].fd = files[i];
                 ask     = true;
+                plain   = false;
             }
         } else {
-            ask |= k[i].fd >= 0;
+            ask   |= k[i].fd >= 0;
+            plain &= k[i].fd < 0 || held[i] != NULL;
+            lwip  |= k[i].fd >= 0 && held[i] != NULL;
         }
         ready += u[i].revents != 0;
     }
@@ -1175,9 +1274,17 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
                 un.p[at++] = (espix_unix_poll_t){ .u = held[i]->un, .events = asked[i] };
             }
         }
-        r = (un.p != NULL) ? um_unix_poll(&un, k, nfds, ready ? 0 : ms) : -ENOMEM;
+        r = (un.p != NULL) ? 0 : -ENOMEM;
+    }
+    if (r != 0 || (plain && poll_look(k, held, nfds, &un, ready > 0 || ms == 0))) {
+        /* Known without a wait. */
+    } else if (plain && lwip && !piped) {
+        r = sockets_poll(k, nfds, &un, (ms >= 0) ? esp_timer_get_time() + (int64_t)ms * 1000 : -1);
+    } else if (un.n > 0) {
+        r = um_unix_poll(&un, k, nfds, ready ? 0 : ms);
     } else if (ask || ready == 0) {
-        r = (espix_abi_poll(k, nfds, ready ? 0 : ms) < 0) ? -errno : 0;
+        static const espix_poll_also_t none;
+        r = (espix_abi_poll_also(k, nfds, ready ? 0 : ms, &none) < 0) ? -errno : 0;
     }
     short got[nfds ? nfds : 1];
     for (uint32_t i = 0, at = 0; i < nfds; i++) {
@@ -1307,11 +1414,14 @@ static int32_t wait_masked(um_call_t *c, uint32_t uset, uint32_t len, int ms, in
     }
     const espix_sigmask_t mask = set & ~ESPIX_SIG_UNCATCHABLE;
     if (um_nommu(c)) {
-        /* Without an MMU a handler runs inside the wait, so the mask goes straight back. */
+        /* Without an MMU a handler runs here, under this mask, so the caller's goes straight back. */
         espix_proc_slot_t *const s = c->t->slot;
         const espix_sigmask_t saved = s->sig_blocked;
         s->sig_blocked = mask;
         const int32_t n = wait(c, ms);
+        if (n == -EINTR) {
+            (void)espix_sigcheck_mask();
+        }
         s->sig_blocked = saved;
         return n;
     }

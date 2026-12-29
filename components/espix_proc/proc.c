@@ -467,6 +467,10 @@ void espix_proc_wake_locked(espix_proc_slot_t *slot)
     if (slot->in_select > 0 && slot->wake_fd >= 0) {
         (void)espix_fs_wake_notify(slot->wake_fd);
     }
+    __atomic_add_fetch(&slot->wakes, 1, __ATOMIC_SEQ_CST);
+    for (const espix_proc_waiter_t *w = slot->waiters; w != NULL; w = w->next) {
+        (void)xSemaphoreGive(w->sem);
+    }
 #if CONFIG_ESPIX_UMODE
     /* And a thread computing in U on the other core, now rather than at its next tick. */
     if (slot->app != NULL && slot->app->um != NULL) {
@@ -534,6 +538,7 @@ void espix_proc_release_resources(espix_proc_slot_t *slot)
     const int wake_fd = slot->wake_fd;
     slot->wake_fd   = -1;
     slot->in_select = 0;
+    slot->waiters   = NULL;
     xSemaphoreGive(g_espix_proc_lock);
     espix_fs_wake_close(wake_fd);
 
@@ -1626,6 +1631,29 @@ espix_sigmask_t espix_sigcheck_mask(void)
     return got;
 }
 
+espix_sigmask_t espix_sigcheck_held(void)
+{
+    espix_proc_slot_t *const slot = espix_proc_self();
+    if (slot == NULL || ends_in_user_mode(slot)) {
+        return espix_sigcheck_mask();
+    }
+    const espix_sigmask_t due = slot->sig_pending & ~slot->sig_blocked;
+    espix_sigmask_t ends = 0;
+    if (due != 0 && slot->info.task == xTaskGetCurrentTaskHandle()) {
+        ends = espix_sig_terminating(slot);
+    }
+    for (int sig = 1; due != 0 && sig < NSIG; sig++) {
+        const void *const h = (void *)espix_sig_act(slot, sig).handler;
+        ends |= (h != (void *)SIG_DFL && h != (void *)SIG_IGN) ? espix_sigbit(sig) : 0;
+    }
+    espix_sigmask_t got = due & ends;
+    if (got == 0 && (due != 0 || slot->sig_stop_req)) {
+        got = sig_dispatch(slot, false);        /* what is ignored, or stops it; or a handler for one that came just now */
+        sig_park(slot, false);
+    }
+    return got | ((slot->stop_requested || slot->threads_end) ? ESPIX_SIG_STOPPING : 0);
+}
+
 bool espix_sigcheck(void)
 {
     return (espix_sigcheck_mask() & ESPIX_SIG_STOPPING) != 0;
@@ -2129,7 +2157,7 @@ bool espix_proc_sigsets(espix_pid_t pid, uint64_t sets[4])
     return slot != NULL;
 }
 
-int espix_proc_select_begin(uint64_t *got)
+static int select_begin(uint64_t *got, espix_sigmask_t (*check)(void))
 {
     espix_proc_slot_t *slot = espix_proc_self();
     if (got != NULL) {
@@ -2155,7 +2183,7 @@ int espix_proc_select_begin(uint64_t *got)
      * this line finds in_select set and writes the fd, so there is no window in
      * which a signal is set but nobody is coming to write it.
      */
-    const espix_sigmask_t r = espix_sigcheck_mask();
+    const espix_sigmask_t r = check();
     if (got != NULL) {
         *got = r;
     }
@@ -2163,12 +2191,60 @@ int espix_proc_select_begin(uint64_t *got)
     return slot->wake_fd;
 }
 
+int espix_proc_select_begin(uint64_t *got)      { return select_begin(got, espix_sigcheck_mask); }
+int espix_proc_select_begin_held(uint64_t *got) { return select_begin(got, espix_sigcheck_held); }
+
 void espix_proc_select_end(void)
 {
     espix_proc_slot_t *slot = espix_proc_self();
     if (slot != NULL) {
         __atomic_sub_fetch(&slot->in_select, 1, __ATOMIC_SEQ_CST);
     }
+}
+
+espix_sigmask_t espix_proc_wait_begin(espix_proc_waiter_t *w, SemaphoreHandle_t sem)
+{
+    espix_proc_slot_t *const slot = espix_proc_self();
+    if (slot == NULL) {
+        return 0;
+    }
+    w->sem = sem;
+    for (;;) {
+        const uint32_t        seen = __atomic_load_n(&slot->wakes, __ATOMIC_SEQ_CST);
+        const espix_sigmask_t got  = espix_sigcheck_held();
+        if (got != 0) {
+            return got;
+        }
+        espix_proc_nokill_enter();
+        xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+        const bool quiet = slot->wakes == seen;
+        if (quiet) {
+            w->next       = slot->waiters;
+            slot->waiters = w;
+        }
+        xSemaphoreGive(g_espix_proc_lock);
+        if (quiet) {
+            return 0;
+        }
+        espix_proc_nokill_leave();      /* woken since the check: look again */
+    }
+}
+
+void espix_proc_wait_end(espix_proc_waiter_t *w)
+{
+    espix_proc_slot_t *const slot = espix_proc_self();
+    if (slot == NULL) {
+        return;
+    }
+    xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
+    espix_proc_waiter_t **at = &slot->waiters;
+    while (*at != NULL && *at != w) {
+        at = &(*at)->next;
+    }
+    *at = (*at != NULL) ? w->next : NULL;
+    xSemaphoreGive(g_espix_proc_lock);
+    (void)xSemaphoreTake(w->sem, 0);    /* given twice, it would end the caller's next wait on it */
+    espix_proc_nokill_leave();
 }
 
 esp_err_t espix_proc_signal_group(espix_pid_t pgid, int sig)
