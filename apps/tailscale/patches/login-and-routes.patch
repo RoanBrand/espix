@@ -1,5 +1,5 @@
 diff --git a/src/client.c b/src/client.c
-index 01bd45d..8dc3d02 100644
+index 01bd45d..07fbe02 100644
 --- a/src/client.c
 +++ b/src/client.c
 @@ -61,9 +61,11 @@ struct tsnet_client {
@@ -21,7 +21,7 @@ index 01bd45d..8dc3d02 100644
      tsnet_hostinfo_t h = {c->ipn_version, c->id.backend_log_id, c->os,     c->os_version,
 -                          c->hostname,    c->machine,          c->have_netinfo ? &c->netinfo : NULL};
 +                          c->hostname,    c->machine,          c->have_netinfo ? &c->netinfo : NULL,
-+                          c->cfg.routes};
++                          c->cfg.routes, c->cfg.dns_port};
      return h;
  }
  
@@ -150,7 +150,7 @@ index 01bd45d..8dc3d02 100644
      set_state(c, TSNET_CLIENT_LOGGED_IN, "registered");
      c->map_next = tsnet_now_ms(); // restartMap
 diff --git a/src/client.h b/src/client.h
-index 7de9471..51e5ea0 100644
+index 7de9471..54754dd 100644
 --- a/src/client.h
 +++ b/src/client.h
 @@ -2,7 +2,8 @@
@@ -172,11 +172,12 @@ index 7de9471..51e5ea0 100644
  // RST_STREAM+PING Go sends when it cancels a stream that has read no frame, and pausing while no network interface
  // is up (ipnlocal's linkChange). Untested: how soon a path that dies without a reset is dialed again (docs/design.md).
  #include <stdbool.h>
-@@ -35,6 +36,7 @@ typedef struct {
+@@ -35,6 +36,8 @@ typedef struct {
      const char *auth_key;
      bool ephemeral;
      const char *hostname, *ipn_version, *os, *os_version, *machine; // Hostinfo (tailcfg.h)
 +    const char *routes; // Hostinfo's RoutableIPs, comma-separated, or NULL. Not copied.
++    uint16_t dns_port;  // Hostinfo's Services (tailcfg.h), or 0
      // The callbacks run inside tsnet_client_step and must not call any tsnet_client function.
      void *ctx;
      // The netmap changed (TSNET_NM_* flags). The netmap is valid during the call.
@@ -194,13 +195,23 @@ index 178f188..a4ea0cf 100644
  // `status` is 0 when the request failed before a response. `resp` is the parsed 200 body, or NULL if it didn't parse.
  tsnet_login_outcome_t tsnet_login_outcome(int status, bool has_retry_after, const tsnet_register_resp_t *resp,
 diff --git a/src/tailcfg.c b/src/tailcfg.c
-index ecd5d4a..7263ef6 100644
+index ecd5d4a..d139936 100644
 --- a/src/tailcfg.c
 +++ b/src/tailcfg.c
-@@ -168,6 +168,16 @@ static cJSON *hostinfo(const tsnet_hostinfo_t *h)
+@@ -168,6 +168,26 @@ static cJSON *hostinfo(const tsnet_hostinfo_t *h)
      add_str_nonempty(o, "OSVersion", h->os_version);
      add_str_nonempty(o, "Hostname", h->hostname);
      add_str_nonempty(o, "Machine", h->machine);
++    if (h->dns_port) { // peerAPIServicesLocked: PeerAPI4 with its port, PeerAPIDNS with version 1
++        cJSON *a = cJSON_AddArrayToObject(o, "Services");
++        const struct { const char *proto; int port; } all[] = {{"peerapi4", h->dns_port}, {"peerapi-dns-proxy", 1}};
++        for (int i = 0; i < 2; i++) {
++            cJSON *s = cJSON_CreateObject();
++            cJSON_AddStringToObject(s, "Proto", all[i].proto);
++            cJSON_AddNumberToObject(s, "Port", all[i].port);
++            cJSON_AddItemToArray(a, s);
++        }
++    }
 +    if (h->routes && h->routes[0]) {
 +        cJSON *a = cJSON_AddArrayToObject(o, "RoutableIPs");
 +        for (const char *r = h->routes; *r;) {
@@ -215,14 +226,15 @@ index ecd5d4a..7263ef6 100644
      if (n) {
          // In NetInfo's field order. The opt.Bools are written when set; omitzero leaves out the rest.
 diff --git a/src/tailcfg.h b/src/tailcfg.h
-index 8622280..0878052 100644
+index 8622280..8479a57 100644
 --- a/src/tailcfg.h
 +++ b/src/tailcfg.h
-@@ -60,6 +60,7 @@ typedef struct {
+@@ -60,6 +60,8 @@ typedef struct {
      const char *hostname;       // Hostname
      const char *machine;        // Machine (uname -m's role)
      const struct tsnet_net_info *net_info; // NetInfo, or NULL for none yet
 +    const char *routes;         // RoutableIPs, comma-separated: subnet routes, and an exit node's 0.0.0.0/0 and ::/0
++    uint16_t dns_port;          // Services: where this node answers DNS over HTTP to who has it as exit node, or 0
  } tsnet_hostinfo_t;
  
  #define TSNET_NETINFO_LATENCIES 32

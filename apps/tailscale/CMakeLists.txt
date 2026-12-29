@@ -44,7 +44,7 @@ if(ESPIX_TARGET STREQUAL "esp32s3")
 endif()
 
 add_executable(tailscaled
-    src/tailscaled.c src/tun.c ${CLIENT} "${TS}/platform/net_posix.c" "${TS}/platform/host/platform_host.c"
+    src/tailscaled.c src/tun.c src/doh.c ${CLIENT} "${TS}/platform/net_posix.c" "${TS}/platform/host/platform_host.c"
     ${MBEDTLS} ${ZSTD} "${TP}/monocypher/src/monocypher.c" "${TP}/monocypher/src/optional/monocypher-ed25519.c"
     "${TP}/tweetnacl/src/tweetnacl.c" "${APP}/third_party/cJSON/cJSON.c" ${ROUNDS})
 target_include_directories(tailscaled PRIVATE
@@ -58,7 +58,7 @@ target_compile_definitions(tailscaled PRIVATE
 target_compile_options(tailscaled PRIVATE -Os)
 # Without an MMU a stack does not grow, and checking a server's certificates goes 15 KB deep.
 target_link_options(tailscaled PRIVATE -Wl,-z,stack-size=32768)
-set_source_files_properties(src/tailscaled.c src/tun.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
+set_source_files_properties(src/tailscaled.c src/tun.c src/doh.c PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 
 # What every packet goes through.
 set(FAST src/tun.c "${TS}/platform/net_posix.c" "${TP}/monocypher/src/monocypher.c")

@@ -37,6 +37,8 @@ struct tsnet_tun {
 static int     s_fd = -1;
 static uint8_t s_ip4[4];
 
+static uint16_t       s_let_in;
+static tsnet_tun_t   *s_tun;
 static tsnet_prefix_t s_offers[OFFERS];     /* what others may reach through this node */
 static size_t         s_n_offers;
 
@@ -148,12 +150,14 @@ tsnet_tun_t *tsnet_tun_new(const tsnet_tun_cfg_t *cfg)
     }
     t->cfg = *cfg;
     tsnet_aips_init(&t->routes);
+    s_tun = t;
     return t;
 }
 
 void tsnet_tun_free(tsnet_tun_t *t)
 {
     if (t != NULL) {
+        s_tun = NULL;
         tsnet_aips_free(&t->routes);
         tsnet_filter_free(t->filter);
         free(t->jailed);
@@ -234,6 +238,27 @@ static void answer(tsnet_tun_t *t, const uint8_t *pkt, size_t len)
     }
 }
 
+void tun_let_in(uint16_t port)
+{
+    s_let_in = port;
+}
+
+static bool let_in(const uint8_t *pkt, size_t len)
+{
+    const size_t head = (size_t)(pkt[0] & 15) * 4;
+    return s_let_in != 0 && pkt[9] == IPPROTO_TCP && len >= head + 20 && (pkt[6] & 0x3F) == 0 && pkt[7] == 0 &&
+           memcmp(pkt + 16, s_ip4, 4) == 0 && (pkt[head + 2] << 8 | pkt[head + 3]) == s_let_in;
+}
+
+bool tun_may_internet(const uint8_t ip4[4])
+{
+    /* The start of a connection to port 53 of an address of the internet, as tailscaled asks its own filter. */
+    uint8_t pkt[40] = { [0] = 0x45, [3] = sizeof pkt, [8] = 64, [9] = IPPROTO_TCP, [16] = 1, 1, 1, 1,
+                        [20] = 0x80, [23] = 53, [32] = 0x50, [33] = 0x02 };
+    memcpy(pkt + 12, ip4, 4);
+    return s_tun != NULL && tsnet_filter_in(s_tun->filter, pkt, sizeof pkt);
+}
+
 void tsnet_tun_deliver(tsnet_tun_t *t, const uint8_t peer[32], const uint8_t *pkt, size_t len)
 {
     uint8_t own[TSNET_TSMP_PONG_LEN];
@@ -247,7 +272,7 @@ void tsnet_tun_deliver(tsnet_tun_t *t, const uint8_t peer[32], const uint8_t *pk
         return;
     }
     const bool jailed = jailed_at(t, peer) < t->n_jailed;
-    if (!(jailed ? tsnet_filter_in_jailed : tsnet_filter_in)(t->filter, pkt, len)) {
+    if (!(jailed ? tsnet_filter_in_jailed : tsnet_filter_in)(t->filter, pkt, len) && (jailed || !let_in(pkt, len))) {
         answer(t, own, tsnet_tsmp_reject(pkt, len, jailed ? TSNET_REJECT_SHIELDS : TSNET_REJECT_ACLS, own));
         return;
     }

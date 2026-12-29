@@ -33,11 +33,11 @@ and after each start.
   console, the machine's menu, "Edit route settings". `tailscale status` says while it waits. The
   other machines reach a printer or a router by its usual address then; Linux ones only with
   `tailscale set --accept-routes`. To those devices it all comes from the board.
-- **An exit node** lets nobody into your home network, unless you offer that as well. About 7 Mbit/s
-  on the S31 and 5 on the S3.
+- **An exit node** lets nobody into your home network, unless you offer that as well. It also answers
+  the names those machines ask for, by the DNS server the board uses itself. About 7 Mbit/s on the
+  S31 and 5 on the S3.
 - **Not yet**: using another machine's routes or exit node, names of peers (MagicDNS), IPv6,
-  Tailscale SSH. The board does not answer DNS for those who use it as their exit node: if names
-  stop working there, set a DNS server in the admin console under "DNS".
+  Tailscale SSH.
 - **It runs as a user of its own.** It opens the interface as root and gives root up before it
   connects to anything. Its keys are in `/var/lib/tailscale`, which only that user reads.
 - **It starts itself again** when it is given another setting or address, since only root may set

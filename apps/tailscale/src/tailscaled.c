@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "crypto.h"
+#include "doh.h"
 #include "platform.h"
 #include "server.h"
 #include "tailscaled.h"
@@ -503,6 +504,14 @@ static void client_start(void)
 {
     static struct utsname u;
     static char host[64];
+    uint8_t  ip4[4];
+    uint16_t port = 0;
+    if (s_set.exit_node && saved("address", ip4, sizeof ip4) == sizeof ip4) {
+        if ((port = doh_open(ip4, tun_may_internet)) == 0) {
+            syslog(LOG_ERR, "no DNS for who has this node as exit node: %m");
+        }
+        tun_let_in(port);
+    }
     uname(&u);
     gethostname(host, sizeof host - 1);
     const tsnet_server_cfg_t cfg = {
@@ -515,6 +524,7 @@ static void client_start(void)
             .os_version  = u.release,
             .machine     = u.machine,
             .routes      = s_offers,
+            .dns_port    = port,
         },
         .use_derp_http = getenv("TS_DEBUG_USE_DERP_HTTP") != NULL,      /* Tailscale's own: relays without TLS */
         .on_state  = on_state,
@@ -637,7 +647,7 @@ int main(int argc, char **argv)
     }
 
     for (;;) {
-        tsnet_poll_t p[TSNET_SERVER_POLL_MAX + 1 + CALLERS];
+        tsnet_poll_t p[TSNET_SERVER_POLL_MAX + 1 + CALLERS + DOH_POLL];
         int  ms   = 1000;
         bool busy = false;
 
@@ -654,7 +664,9 @@ int main(int argc, char **argv)
         if (s_again && !busy) {
             return AGAIN;
         }
-        tsnet_poll(p, own + 1 + CALLERS, ms < 0 || ms > 1000 ? 1000 : ms);
+        const int dns = doh_poll(&p[own + 1 + CALLERS], &ms);
+        tsnet_poll(p, own + 1 + CALLERS + dns, ms < 0 || ms > 1000 ? 1000 : ms);
+        doh_step(&p[own + 1 + CALLERS], dns);
 
         if (s_server != NULL) {
             tsnet_server_step(s_server);
