@@ -92,8 +92,14 @@ CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
 # A 32 KB instruction cache rather than 16: all code runs from PSRAM through
 # it. Measured with lvgl-demo and a viewer at 800x600: the encoder's update
 # 90 ms rather than 121, a viewer 8.5 updates a second rather than 6.5, LVGL
-# 10-20% faster. It costs 16 KB of internal RAM: make test's low-water mark
-# fell from 55 KB to 35 KB, all passing. A 64 KB data cache would take another
-# 32 KB, which the S3 does not have.
+# 10-20% faster. It costs 16 KB of internal RAM. A 64 KB data cache would
+# take 32 KB more, for LVGL at 28 fps rather than 25 and Doom at 38.4 rather
+# than 37.5; internal RAM then fell to 7 KB, too little for a TLS connection.
 #
 CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+
+#
+# Half the S31's window: a download is a tenth slower for it, and connections
+# nobody reads hold half as much of this chip's 8 MB of PSRAM.
+#
+CONFIG_LWIP_TCP_WND_DEFAULT=32400

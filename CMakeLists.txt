@@ -226,9 +226,10 @@ if(NOT espix_umode_patch_result EQUAL 0)
 endif()
 
 # Stop the EMAC, USB OTG and SD DMAs on a restart, which otherwise write into the
-# next boot's heap; the S31's flash at 120 MHz, and its reset before a restart. See
-# tools/patch-idf.py.
+# next boot's heap; the S31's flash at 120 MHz, and its reset before a restart; network
+# buffers in PSRAM. See tools/patch-idf.py.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch-idf.py"
     "${IDF_PATH}/components/esp_system/port/soc/esp32s3/system_internal.c"
     "${IDF_PATH}/components/esp_system/port/soc/esp32s31/system_internal.c")
 execute_process(

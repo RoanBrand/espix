@@ -3046,9 +3046,7 @@ static void rfb_task(void *arg)
      * set, those allocations come from the heap, and
      * CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP makes lwIP ask PSRAM first -- so a
      * busy VNC session's queue does not eat the internal RAM an SSH session
-     * needs. It is TCP_WND that holds memory, by advertising how much a peer
-     * may have in flight, which is why the receive window stays at its modest
-     * default: the only thing this connection receives is pointer events.
+     * needs.
      */
 
         /*

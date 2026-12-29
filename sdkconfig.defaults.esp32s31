@@ -160,9 +160,8 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 # PSRAM-first. So a busy VNC queue costs PSRAM, not the internal RAM Bluetooth
 # needs.
 #
-# 114688 needs window scaling to exceed the 65535 the range otherwise allows, but
-# TCP_RCV_SCALE=0 advertises an unscaled receive window, so only the send side
-# grows. Nothing else moves with it: TCP_SND_QUEUELEN is derived from TCP_SND_BUF
+# 114688 needs window scaling to exceed the 65535 the range otherwise allows;
+# TCP_RCV_SCALE=0 advertises an unscaled receive window. Nothing else moves with it: TCP_SND_QUEUELEN is derived from TCP_SND_BUF
 # in opt.h, and the MEMP_NUM_* / PBUF_POOL_SIZE counts are heap-backed here.
 #
 # It is 114688 rather than more because lwIP derives TCP_SNDLOWAT = TCP_SND_BUF/2
@@ -172,12 +171,12 @@ CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
 # ceiling is what keeps the per-byte wire cost down; going higher would mean
 # overriding the low-water mark as well.
 #
-# The receive window stays at 5760. Raising it broke the OTA: a large SFTP upload
-# stalled partway -- "peer stopped N bytes into a 2064-byte packet" -- while
-# everything else was fine, because the upload is the one path that depends on how
-# much a peer may have in flight. Against LWIP_TCP_RECVMBOX_SIZE=6 and a 1440-byte
-# MSS that is marginal, and an overflowing receive mailbox drops packets rather
-# than back-pressuring.
+# The Ethernet DMA receives into PSRAM (tools/esp_eth-psram.patch), a whole frame to a buffer:
+# thirty, which a burst at a gigabit needs. It transmits from internal RAM (eth-psram-tx.patch), 6 KB.
+CONFIG_ETH_DMA_USE_PSRAM=y
+CONFIG_ETH_DMA_BUFFER_SIZE=1536
+CONFIG_ETH_DMA_RX_BUFFER_NUM=30
+CONFIG_ETH_DMA_TX_BUFFER_NUM=4
 
 
 # The task watchdog keeps its idle-task check, at the slowest interval IDF allows

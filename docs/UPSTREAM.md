@@ -73,6 +73,29 @@ that `bridgeif_input()` can find it. The bridge already keeps its ports in an
 array of at most `BRIDGEIF_MAX_PORTS`, so a search finds the same record without
 growing every netif. **espix:** the same patch.
 
+### Network buffers take internal RAM that PSRAM could hold
+
+In v6.1.1 the Ethernet DMA's buffers, the packets it has received and the storage
+of every socket's queue are in internal RAM, whatever
+`CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP` says. A 64 KB TCP window needs queues of
+64, and a gigabit burst thirty whole frames.
+**espix:** `tools/patch-idf.py` applies upstream's `CONFIG_ETH_DMA_USE_PSRAM`
+(`esp_eth-psram.patch`), and two small ones: received packets in PSRAM
+(`eth-psram-tx.patch`), and a queue's storage, but not its lock
+(`lwip-mbox-psram.patch`).
+**Upstream:** the first is on `release/v6.1` after v6.1.1 (`2e61056dbc`); the other
+two are not filed.
+
+### Ethernet cuts frames short with its buffers in PSRAM (S31)
+
+`CONFIG_ETH_DMA_USE_PSRAM` moves the transmit buffers too. The MAC starts to send
+before it has a whole frame, as its FIFO is too small for one, and at a gigabit
+PSRAM that is busy can be too late: one frame in a thousand ended in an underflow
+(TDES0) during an `scp` from the board, and a download could stop for minutes.
+Nothing reports it.
+**espix:** transmits from internal RAM (`eth-psram-tx.patch`).
+**Upstream:** not filed. PSRAM for the receive side only, and the underflows counted.
+
 ### IDF's bridge defaults leave out IPv6 autoconfiguration
 
 `ESP_NETIF_INHERENT_DEFAULT_BR()` lacks `ESP_NETIF_DEFAULT_IPV6_AUTOCONFIG_FLAGS`,

@@ -426,7 +426,13 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 # and network buffers, not what the silicon is. The S3 wants every one of them.
 #
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=114688
-CONFIG_LWIP_TCP_WND_DEFAULT=5760
+# A sender may have 64 KB on the way. What waits for a slow reader is in PSRAM, and so are the
+# sockets' queues (tools/lwip-mbox-psram.patch), which must hold a window's packets or lose them.
+# Wi-Fi's limit is one for all connections, so it is past what those nobody reads can fill.
+CONFIG_LWIP_TCP_WND_DEFAULT=64800
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=1024
 CONFIG_LWIP_WND_SCALE=y
 CONFIG_LWIP_TCP_RCV_SCALE=0
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=60

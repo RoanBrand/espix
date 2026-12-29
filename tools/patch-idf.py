@@ -13,6 +13,13 @@ diff and its line below then.
       The flash chip is reset before a restart, as the S31's ROM needs it.
   s31-flash-mode.patch  ours.
       The kernel puts the S31's flash on four lines itself, whatever bootloader ran.
+  esp_eth-psram.patch  upstream 2e61056dbc and others, on release/v6.1 after v6.1.1.
+      The Ethernet DMA's buffers may be in PSRAM.
+  eth-psram-tx.patch  ours; docs/UPSTREAM.md.
+      But not those to transmit from: PSRAM can be too late at a gigabit. And a received
+      packet waits for its reader in PSRAM, as WiFi's do.
+  lwip-mbox-psram.patch  ours.
+      The storage of a socket's queue is in PSRAM; only its lock has to be internal.
 """
 
 import os
@@ -22,7 +29,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PATCHES = ("esp_system-restart-dma.patch", "s31-flash-120m.patch", "s31-flash-restart.patch",
-           "s31-flash-mode.patch")
+           "s31-flash-mode.patch", "esp_eth-psram.patch", "eth-psram-tx.patch",
+           "lwip-mbox-psram.patch")
+# A patch that changes what another added: with it there, so is the other.
+ON_TOP = {"esp_eth-psram.patch": "eth-psram-tx.patch"}
 
 
 def die(msg):
@@ -35,6 +45,10 @@ def git_apply(idf, patch, *args):
                           capture_output=True, text=True)
 
 
+def there(idf, patch):
+    return patch is not None and git_apply(idf, patch, "--reverse", "--check").returncode == 0
+
+
 def main():
     argv = sys.argv
     if "--idf-path" in argv and argv.index("--idf-path") + 1 < len(argv):
@@ -45,7 +59,7 @@ def main():
         die("no IDF path: pass --idf-path, or set IDF_PATH")
 
     for patch in PATCHES:
-        if git_apply(idf, patch, "--reverse", "--check").returncode == 0:
+        if there(idf, patch) or there(idf, ON_TOP.get(patch)):
             continue
         done = git_apply(idf, patch)
         if done.returncode != 0:

@@ -1,0 +1,68 @@
+diff --git a/components/lwip/port/freertos/include/arch/sys_arch.h b/components/lwip/port/freertos/include/arch/sys_arch.h
+index a6c35b4b3ed..5f89a743db7 100644
+--- a/components/lwip/port/freertos/include/arch/sys_arch.h
++++ b/components/lwip/port/freertos/include/arch/sys_arch.h
+@@ -26,12 +26,11 @@ typedef TaskHandle_t sys_thread_t;
+  * @brief Mailbox structure using static allocation to prevent heap fragmentation
+  *
+  * This structure uses FreeRTOS static queue allocation instead of dynamic allocation.
+- * The buffer[] field is a flexible array member that points to the queue storage
+- * allocated immediately after this structure.
++ * The queue's storage is a block of its own, which may be in PSRAM.
+  */
+ typedef struct sys_mbox_s {
+   StaticQueue_t os_mbox;  /**< FreeRTOS static queue structure */
+-  uint8_t buffer[];       /**< Flexible array member for queue storage */
++  uint8_t *buffer;
+ }* sys_mbox_t;
+ 
+ /** This is returned by _fromisr() sys functions to tell the outermost function
+diff --git a/components/lwip/port/freertos/sys_arch.c b/components/lwip/port/freertos/sys_arch.c
+index cad2ff12437..2c24fa39827 100644
+--- a/components/lwip/port/freertos/sys_arch.c
++++ b/components/lwip/port/freertos/sys_arch.c
+@@ -209,7 +209,7 @@ sys_sem_free(sys_sem_t *sem)
+  *
+  * Uses FreeRTOS static queue allocation to prevent heap fragmentation.
+  * Allocates memory for the mailbox structure plus the queue storage buffer.
+- * The buffer[] flexible array member points to the queue storage area.
++ * The storage goes to PSRAM when lwIP may use it: only the queue's lock has to be internal.
+  *
+  * @param mbox pointer to the mailbox pointer (will be allocated)
+  * @param size size of the mailbox (number of messages)
+@@ -218,7 +218,18 @@ sys_sem_free(sys_sem_t *sem)
+ err_t
+ sys_mbox_new(sys_mbox_t *mbox, int size)
+ {
+-  *mbox = (sys_mbox_t)heap_caps_malloc(sizeof(struct sys_mbox_s) + (size * sizeof(void *)), ( MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT ));
++  *mbox = (sys_mbox_t)heap_caps_malloc(sizeof(struct sys_mbox_s), ( MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT ));
++  if (*mbox != NULL) {
++#if CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
++    (*mbox)->buffer = heap_caps_malloc_prefer(size * sizeof(void *), 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
++#else
++    (*mbox)->buffer = heap_caps_malloc(size * sizeof(void *), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
++#endif
++    if ((*mbox)->buffer == NULL) {
++      heap_caps_free(*mbox);
++      *mbox = NULL;
++    }
++  }
+   if (*mbox == NULL){
+     LWIP_DEBUGF(SYS_DEBUG, ("fail to new *mbox\n"));
+     return ERR_MEM;
+@@ -228,6 +239,7 @@ sys_mbox_new(sys_mbox_t *mbox, int size)
+ 
+   if ((QueueHandle_t)&(*mbox)->os_mbox != res) {
+     LWIP_DEBUGF(SYS_DEBUG, ("fail to new (*mbox)->os_mbox\n"));
++    heap_caps_free((*mbox)->buffer);
+     heap_caps_free(*mbox);
+     return ERR_MEM;
+   }
+@@ -376,6 +388,7 @@ sys_mbox_free(sys_mbox_t *mbox)
+   LWIP_ASSERT("mbox quence not empty", msgs_waiting == 0);
+ 
+   vQueueDelete((QueueHandle_t)&(*mbox)->os_mbox);
++  heap_caps_free((*mbox)->buffer);
+   heap_caps_free(*mbox);
+   *mbox = NULL;
+ 

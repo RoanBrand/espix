@@ -373,6 +373,8 @@ picolibc stays the kernel's libc.
   and littlefs read in time.
 - **Reads sized to the medium**, and the USB transfer size to amortise BOT.
 - **littlefs tuning**, once internal RAM allows a larger cache.
+- **The S3's 64 KB data cache**, once it has 32 KB more of internal RAM to give:
+  LVGL draws 12% faster with it, Doom 2%.
 - **Negotiate the sink's rate** before resampling: pass PCM through when the
   sink takes the source's rate.
 - **Codec settings computed**: intersect what espix encodes with what the sink
