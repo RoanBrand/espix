@@ -1081,7 +1081,7 @@ static bool move_copy(const desk_layer_t *l, espix_rect_t from, int x, int y,
  * composited, damaged everywhere but the copy's destination, which the copy brings. One hold of
  * the canvas lock, so the encoder never takes the pixels without the note.
  *
- * `lazy`, for a drag whose viewer draws the pointer: the destination is not composited either.
+ * `lazy`, for a drag whose viewer draws the pointer and takes copies: the destination is not composited either.
  * The viewer has those pixels by the copy and the encoder reads only damage, so the window's body
  * -- most of a motion's cost where a CPU composites -- waits for the drop (body_settle()). Where
  * the encoder draws the pointer it reads the canvas under it, which would be stale there.
@@ -1186,7 +1186,7 @@ void comp_layer_move(desk_layer_t *l, int x, int y)
 
     espix_canvas_t *c = espix_display_canvas();
     if (copy && c != NULL && desk_on_screen()) {
-        flush_moved(c, src, dst, dragged && espix_canvas_cursor_is_remote(c));
+        flush_moved(c, src, dst, dragged && espix_canvas_drag_is_remote(c));
     } else {
         comp_flush();
     }

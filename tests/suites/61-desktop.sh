@@ -132,6 +132,13 @@ case $drag in
     *"stale=0 "*) espix_pass "nor with a whole frame taken mid-drag ($drag)" ;;
     *)            espix_fail "nor with a whole frame taken mid-drag" "$drag" ;;
 esac
+# macOS draws the pointer too but takes no copies: it is sent the window as pixels, so they have to be there.
+title=$(dev_desk_at window About)
+drag=$("$PY" "$VK" "$ESPIX_HOST" macos "drag:$title,5,-3,16" 2>&1)
+case $drag in
+    *"copies=0 stale=0 "*) espix_pass "nor for a viewer that draws the pointer and takes no copies ($drag)" ;;
+    *)                     espix_fail "nor for a viewer that draws the pointer and takes no copies" "$drag" ;;
+esac
 
 # A window's corner dragged up and left: it is resized to where the pointer let go.
 desk_settings() {

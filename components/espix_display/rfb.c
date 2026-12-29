@@ -2269,14 +2269,14 @@ static bool update_send(rfb_conn_t *c)
     return true;
 }
 
-/* Whether the viewer draws the pointer, so the canvas knows if a move is damage. */
-static void cursor_remote(bool on)
+/* Whether the viewer draws the pointer, and moves pixels itself: the canvas knows by it what is damage and what is read. */
+static void cursor_remote(bool on, bool copies)
 {
     espix_canvas_t *cv = espix_display_canvas();
 
     if (cv != NULL) {
         espix_canvas_lock(cv);
-        espix_canvas_cursor_remote(cv, on);
+        espix_canvas_cursor_remote(cv, on, copies);
         espix_canvas_unlock(cv);
     }
 }
@@ -2393,6 +2393,9 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         const bool raw = first == RFB_ENC_RAW;
         c->hextile  = hextile && !raw;
         c->zrle     = zrle && !raw;
+        if (cursor != c->cursor_enc || copyrect != c->copyrect) {
+            cursor_remote(cursor, copyrect);
+        }
         c->copyrect = copyrect;
         c->eds      = eds;
         c->desksize = desksize;
@@ -2401,7 +2404,6 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
         if (cursor != c->cursor_enc) {
             c->cursor_enc = cursor;
             c->cursor_gen = 0;
-            cursor_remote(cursor);
         }
         c->lossy    = (qmax >= 1);          /* level 0 is lossless, so 1 is the flag */
         /*
@@ -2947,7 +2949,7 @@ static void rfb_serve(int fd)
 
 done:
     if (c.cursor_enc) {
-        cursor_remote(false);
+        cursor_remote(false, false);
     }
     heap_caps_free(c.cur);
     /* Internal RAM is not kept: there is too little of it to hold for a viewer to come back. */

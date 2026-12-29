@@ -33,6 +33,7 @@ struct espix_canvas {
     void            *photo_ctx;
     espix_cursor_t   cursor;
     bool             cursor_remote;   /* the viewer draws it */
+    bool             copies;          /* and takes a move as a copy */
     uint32_t         full_reads;      /* whole canvases the backend has taken */
     espix_rect_t     hole;            /* pixels the owner has not drawn; damage does not grow into them */
     uint32_t         seq;         /* one more for every change */
@@ -656,13 +657,14 @@ void espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bool shown)
     cursor_changed(c, was);
 }
 
-bool espix_canvas_cursor_is_remote(const espix_canvas_t *c) { return c->cursor_remote; }
+bool espix_canvas_drag_is_remote(const espix_canvas_t *c) { return c->cursor_remote && c->copies; }
 
 void     espix_canvas_mark_full(espix_canvas_t *c)          { c->full_reads++; }
 uint32_t espix_canvas_full_reads(const espix_canvas_t *c)   { return c->full_reads; }
 
-void espix_canvas_cursor_remote(espix_canvas_t *c, bool on)
+void espix_canvas_cursor_remote(espix_canvas_t *c, bool on, bool copies)
 {
+    c->copies = copies;
     if (c->cursor_remote != on) {
         c->cursor_remote = on;
         const espix_rect_t box = espix_canvas_cursor(c);

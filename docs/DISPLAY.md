@@ -411,7 +411,8 @@ Clients:
   three-byte pixels, and asks for another update once for every rectangle it
   gets, so an update without any would be its last. After a change of size it may
   hold its request back until something else comes, so the server sends the new
-  screen unasked after half a second.
+  screen unasked after half a second. It takes no CopyRect, so a dragged window goes to
+  it as pixels: 16 to 19 updates a second for one of 600x470, where copies make 51.
 - **RealVNC** offers DesktopSize, not ExtendedDesktopSize, and scales to its
   window. It takes ZRLE. It starts in 64 colours, puts Raw first in its list, asks for 13 rows
   and times them, and only then asks for all colours: so a viewer that has Raw

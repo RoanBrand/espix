@@ -16,6 +16,8 @@ Each STEP, in order:
     dragx:X,Y,DX,DY,N   the same, asking for a whole frame halfway through, as a viewer that
                         connects mid-drag does
     cursor              (first step only) a viewer that draws the pointer itself
+    macos               (first step only) one that offers what macOS Screen Sharing does: ZRLE and the
+                        pointer, no CopyRect
     jpeg:PATH           write a small test JPEG to PATH on this machine (no host needed)
     pump:S              take updates for S seconds, as a viewer does while it waits
     check               take updates until the screen is still, then print "check stale=S": the
@@ -124,10 +126,12 @@ def main():
         with open(steps[0][5:], "wb") as f:
             f.write(base64.b64decode("".join(TEST_JPEG)))
         return
-    cursor = bool(steps) and steps[0] == "cursor"
-    if cursor:
+    kinds = {"cursor": {"cursor": True},
+             "macos": {"cursor": True, "copyrect": False, "hextile": False, "zrle": True, "depth": 32}}
+    kind = kinds.get(steps[0] if steps else "", {})
+    if kind:
         steps = steps[1:]
-    c = Rfb(sys.argv[1], cursor=cursor)
+    c = Rfb(sys.argv[1], **kind)
     c.connect()
     c.frame(full=True)
     for step in steps:

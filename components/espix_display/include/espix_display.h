@@ -213,9 +213,10 @@ void                  espix_canvas_cursor_at(espix_canvas_t *c, int x, int y, bo
 const espix_cursor_t *espix_canvas_cursor_get(const espix_canvas_t *c);
 /* Its box on the canvas, empty when hidden. */
 espix_rect_t          espix_canvas_cursor(const espix_canvas_t *c);
-/* The viewer draws it: a move is not damage. */
-void                  espix_canvas_cursor_remote(espix_canvas_t *c, bool on);
-bool                  espix_canvas_cursor_is_remote(const espix_canvas_t *c);
+/* The viewer draws it: a move is not damage. `copies`: it also moves pixels itself when told to. */
+void                  espix_canvas_cursor_remote(espix_canvas_t *c, bool on, bool copies);
+/* Both, so that nothing reads a dragged rectangle from the canvas and its owner may leave it undrawn. */
+bool                  espix_canvas_drag_is_remote(const espix_canvas_t *c);
 /* The backend took (or will take) pixels beyond the damage -- a whole frame, or a moved rectangle
  * put back as damage -- for an owner that left part of the canvas stale while a viewer had it by
  * copies, and the count of those. Both under the lock. */
