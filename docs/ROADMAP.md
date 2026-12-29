@@ -11,13 +11,20 @@ and use real ports to find what is missing.
 
 ## Next
 
-The open bugs in [KNOWN-ISSUES](KNOWN-ISSUES.md) come first; what follows is
-unordered.
+The open bugs in [KNOWN-ISSUES](KNOWN-ISSUES.md) come first. Then:
+
+- **Tailscale**, as an app over `/dev/net/tun`
+  ([below](#networking-and-time)).
+- **A web browser, more games and WebAssembly apps** ([Apps and ports](#apps-and-ports)).
+- **USB devices over the network, and Zigbee** ([Networking and time](#networking-and-time)).
+
+The rest is unordered.
 
 ## Contents
 
 - [Packages and storage](#packages-and-storage)
 - [Apps and ports](#apps-and-ports)
+- [Programs built for other systems](#programs-built-for-other-systems)
 - [Processes](#processes)
 - [The app ABI](#the-app-abi)
 - [Filesystem](#filesystem)
@@ -70,12 +77,19 @@ unordered.
 
 ## Apps and ports
 
-- **MicroPython**, its Unix port as an espix app: a REPL in a terminal, scripts
-  from files, `os`, sockets, `select` and time, and later an `espix` module for
-  the screen, sound and GPIO. A good test of libc, sockets and threads.
-- **TinyGo**, as an espix target that produces a POSIX app, not the bare-metal
-  ESP32 one: a target description, the syscall layer, and its scheduler and
-  garbage collector over espix threads.
+- **MicroPython, further**: an `espix` module for the screen, sound and GPIO
+  ([apps/micropython](../apps/micropython/README.md)).
+- **curl, and TLS for apps**: mbedTLS as a library in `/lib`, from the source the kernel is built with.
+  The browser needs both, and Mosquitto and MicroPython gain by them.
+- **A web browser**: [NetSurf](https://www.netsurf-browser.org/) in a window, over its framebuffer
+  front end. Its JavaScript is optional. The S31's 16 MB may be tight, and the P4 has 32.
+- **More games**, as SDL2 or `espix_gfx` ports:
+  [Simon Tatham's puzzles](https://www.chiark.greenend.org.uk/~sgtatham/puzzles/) (MIT, with a small
+  interface to port), [OpenLara](https://github.com/alexkid77/openlara_esp32p4), which runs on an S31,
+  and a Game Boy emulator.
+- **WebAssembly apps**: [WAMR](https://github.com/wasm-micro-runtime/wasm-micro-runtime) (Apache-2.0) as
+  what starts a `.wasm` file, with WASI over espix's calls. One file for every chip, and a fence around
+  an app where there is no MMU.
 - **Arduino sketches as apps.** `apps/neopixel` (an IDF app on the S3) has the
   shape: a shim supplies `main()`, runs the global constructors, makes `delay()`
   a cancellation point, and runs `teardown()` on a signal. The direction is an
@@ -100,6 +114,33 @@ unordered.
 - **Quake 2** stopped at the memory wall: with everything trimmed, the demo map
   needs 15-16.5 MB against 13.5 MB of usable PSRAM. A 24 MB board runs it as it
   is; on 16 MB the engine's statics would have to move into its hunk.
+
+## Programs built for other systems
+
+Two pieces carry all of it. **`binfmt_misc`** is Linux's way to say which program starts which kind of
+file, and `binfmt.c` is where it goes. An **emulator of the processor alone** answers the program's system
+calls with espix's, so each program is an ordinary espix process, with its own terminal or window and no
+computer around it. A processor of the same kind needs no emulator, only a loader.
+
+- **DOS programs** (`.exe`, `.com`): the processor core of [tiny386](https://github.com/hchunhui/tiny386)
+  (BSD-3-Clause), whose interface is apart from its PC, and DOS's own calls over espix's files; text goes
+  to the terminal and graphics to a window of 256 colours.
+- **Linux i386 programs**: the same core, and the calls are espix's already, but for i386's numbers.
+- **Windows programs**, a piece at a time: Windows' calls written anew for small ones, as
+  [retrowin32](https://github.com/evmar/retrowin32) (Apache-2.0) does. An old one could also have a
+  Windows 3.1 of the user's under it, with that program as its only window. Wine is too large for these boards.
+- **x86 translated to RISC-V**, not interpreted, on the S31 and the P4:
+  [tab5-pc](https://github.com/yejun/tab5-pc) (MIT) and [ESPC386](https://github.com/shuveb/espc386)
+  (BSD-3-Clause) reach a 486's speed that way.
+- **Linux programs for the S31's own processor**, ready-made: Espressif's Linux for it is musl on the same
+  chip. Static ones first; dynamic ones need [musl's `ld.so`](#the-app-abi).
+- **Linux programs for the S3's**: FDPIC files, and Xtensa Linux's own call numbers.
+- **RISC-V programs on the S3 and Xtensa's on the S31**, emulated. The emulator also gives a program
+  addresses of its own, so `fork()` and programs linked for one address run without an MMU.
+- **A whole PC in a window**: tiny386 complete, with its disks as files.
+
+A program for an MMU often runs without one: a position-independent one loads anywhere, and Linux itself
+loads those so. `fork()` is what it then lacks.
 
 ## Processes
 
@@ -233,6 +274,10 @@ picolibc stays the kernel's libc.
   too, they would save reading it again; a program's text, matched by CRC today,
   would be shared by file. Needs clean pages dropped under pressure, and a file
   known by its ID once it is closed; built on the block cache above.
+- **Programs loaded a page at a time (S31)**, as Linux does and `mmap` here already does with a file: a
+  page is read when it is first touched. Today a program's whole file is read before it starts, beside the
+  pages made from it. What the loader does to the text would then be done to each page as it comes: atomic
+  instructions replaced, and copies shared. With the page cache, clean pages can go when memory is short.
 - **ext4 extended attributes**, once espix has `getxattr()` and its family:
   FreeBSD's `ext2_extattr.c` (BSD-2-Clause, about 1,000 lines) ported behind
   lwext4's xattr API, as the extent code was; upstream's `ext4_xattr.c` is GPL.
@@ -290,6 +335,18 @@ picolibc stays the kernel's libc.
 
 ## Networking and time
 
+- **Tailscale**: [tailscale-embedded](https://github.com/mlevit/tailscale-embedded) (MIT) as `tailscaled`
+  and `tailscale`, over `/dev/net/tun`. After its first version: subnet routes and an exit node over
+  espix's NAT, MagicDNS names, and IPv6.
+- **One set of ciphers for WireGuard, SSH and Tailscale**, fast on both chips. No hardware here does
+  ChaCha20-Poly1305 or Curve25519, and the S31's SIMD does not help: its 32-bit additions saturate and it
+  has no rotate. Plain code does: the S31 rotates in one instruction, and the VPN server's is the
+  reference version, a byte at a time.
+- **USB devices over the network**: USB/IP, Linux's own protocol, for a printer, a scanner or a stick
+  plugged into espix.
+- **A Zigbee coordinator on the S31's radio**, for Zigbee2MQTT and Home Assistant over the network, as
+  [esp-coordinator](https://github.com/tostmann/esp-coordinator) is on the C6. Over Ethernet, WiFi and
+  Zigbee need not share the radio's time. Thread has the same radio.
 - **A firewall.**
 - **rtnetlink that sets and tells**: `ip addr add` and the rest from any `ip`, and
   `ip monitor`'s news of changes; IPv6's routes and neighbours in its lists.
@@ -437,6 +494,11 @@ and permission chapters are still unpublished.
     one at 720p.
   - Around it: MP4 demuxing (minimp4), AAC audio, and the codec's patent terms
     before it ships on by default.
+- **USB serial adapters** as `/dev/ttyUSB0`, and Linux's usbfs for libusb: radio receivers then hear
+  meters and sensors at 433 and 868 MHz, which no ESP32's own radio does.
+- **HDMI on the P4**, through a bridge chip: the monitor's modes read from it, plugging noticed, and sound.
+- **Addresses of their own for programs on the P4 and the S3**, through the page table that maps PSRAM, as
+  [GrieferPig's Linux](https://github.com/GrieferPig/esp32-s31-p4-linux) does on the P4 (GPL: the idea only).
 - **USB HID gamepads**, for Doom and SDL.
 - **More USB on the S31**: two storage devices behind a hub (16 host channels;
   untried), and its USB DMA buffers in PSRAM (`USB_HOST_DWC_DMA_CAP_MEMORY_IN_PSRAM`,
