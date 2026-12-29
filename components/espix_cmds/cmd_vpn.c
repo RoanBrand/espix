@@ -93,6 +93,17 @@ static bool router_dns(char *out, size_t len)
     return true;
 }
 
+/* What the user answers; false when that is nothing, or nobody is there to ask. */
+static bool ask(espix_session_t *s, const char *prompt, char *out, size_t len)
+{
+    char line[128];
+    if (s->read_line == NULL || s->read_line(s, prompt, line, sizeof(line)) <= 0 || line[0] == 0) {
+        return false;
+    }
+    strlcpy(out, line, len);
+    return true;
+}
+
 /*
  * The server's settings, once. Asked for when there is nothing yet -- no
  * server key means no server section, which is what a client-only config looks
@@ -140,17 +151,13 @@ static int vpn_setup(espix_session_t *s, int argc, char **argv)
         espix_printf(s, "Setting up the VPN server; enter accepts what is in brackets.\n");
 
         espix_printf(s, "port [%s]: ", port);
-        if (s->read_line(s, "", line, sizeof(line)) > 0 && line[0] != 0) {
-            strlcpy(port, line, sizeof(port));
-        }
+        (void)ask(s, "", port, sizeof(port));
 
         espix_printf(s, "public name or address [%s]: ", endpoint);
-        if (s->read_line(s, "", line, sizeof(line)) > 0 && line[0] != 0) {
-            strlcpy(endpoint, line, sizeof(endpoint));
-        }
+        (void)ask(s, "", endpoint, sizeof(endpoint));
 
         espix_printf(s, "dns for clients (public|router|an address) [%s]: ", dns);
-        if (s->read_line(s, "", line, sizeof(line)) > 0 && line[0] != 0) {
+        if (ask(s, "", line, sizeof(line))) {
             char gw[24];
             if (strcmp(line, "public") == 0) {
                 strlcpy(dns, "1.1.1.1, 8.8.8.8", sizeof(dns));
@@ -162,7 +169,7 @@ static int vpn_setup(espix_session_t *s, int argc, char **argv)
         }
 
         espix_printf(s, "tunnel network (random|an address) [%s]: ", subnet);
-        if (s->read_line(s, "", line, sizeof(line)) > 0 && line[0] != 0) {
+        if (ask(s, "", line, sizeof(line))) {
             if (strcmp(line, "random") == 0) {
                 (void)espix_net_vpn_random_subnet(subnet, sizeof(subnet));
             } else {
@@ -171,9 +178,7 @@ static int vpn_setup(espix_session_t *s, int argc, char **argv)
         }
 
         espix_printf(s, "access for new clients (all|home|clients|espix) [%s]: ", access);
-        if (s->read_line(s, "", line, sizeof(line)) > 0 && line[0] != 0) {
-            strlcpy(access, line, sizeof(access));
-        }
+        (void)ask(s, "", access, sizeof(access));
     }
 
     if (endpoint[0] == 0) {
@@ -209,11 +214,7 @@ static int vpn_add(espix_session_t *s, const char *name, const char *access_arg)
     if (access_arg != NULL && access_arg[0] != 0) {
         strlcpy(access, access_arg, sizeof(access));
     } else {
-        char line[32];
-        if (s->read_line(s, "access (all|home|clients|espix) [all]: ", line,
-                         sizeof(line)) > 0 && line[0] != 0) {
-            strlcpy(access, line, sizeof(access));
-        }
+        (void)ask(s, "access (all|home|clients|espix) [all]: ", access, sizeof(access));
     }
     if (access[0] == 0) {
         (void)espix_net_vpn_conf_get("access", access, sizeof(access));
