@@ -390,8 +390,7 @@ render, 5 to present), the S3 27 FPS.
 - **Moving pixels**: updates sent before they are asked for (RFB's ContinuousUpdates and
   Fence, which TigerVNC has), packed while the one before is still on its way; a palette
   taken from an app that draws in 256 colours, instead of found again; a two-buffer canvas
-  so an update never mixes frames; and the pointer read while an update is packed, which
-  a drag sent as pixels waits for (macOS's viewer, which takes no copies).
+  so an update never mixes frames.
 - **Terminals**: send the libvterm patches upstream, find where the S31's
   500-line listing spends 0.77 s, console scrollback, and an anti-aliased console
   font where LVGL is built.

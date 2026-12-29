@@ -163,6 +163,8 @@ channel per connection, so a forward and a shell cannot share one.
   While one is owed, a change to the canvas wakes the loop through an eventfd. On a
   still screen it is answered with one pixel, twice a second: a viewer that then
   says nothing for 30 seconds is gone, and is dropped.
+- **It reads before it sends.** An update goes out once nothing more is waiting to be
+  read, so a mouse faster than the updates never leaves its motions queued.
 - **A viewer's buffers outlive it.** A row, a tile and a 64 KB output
   buffer stay allocated for the next viewer, and go with `vnc stop` or a canvas
   resize, so a reconnect works on an S3 whose PSRAM an app has fragmented.
@@ -412,7 +414,7 @@ Clients:
   gets, so an update without any would be its last. After a change of size it may
   hold its request back until something else comes, so the server sends the new
   screen unasked after half a second. It takes no CopyRect, so a dragged window goes to
-  it as pixels: 16 to 19 updates a second for one of 600x470, where copies make 51.
+  it as pixels: 12 to 20 updates a second for one of 600x470, where copies make 51.
 - **RealVNC** offers DesktopSize, not ExtendedDesktopSize, and scales to its
   window. It takes ZRLE. It starts in 64 colours, puts Raw first in its list, asks for 13 rows
   and times them, and only then asks for all colours: so a viewer that has Raw

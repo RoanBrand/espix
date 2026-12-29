@@ -108,6 +108,8 @@
  * always sent in reply. */
 #define LIVENESS_US    (30 * 1000 * 1000)
 
+#define READ_MAX       500            /* messages before an update goes out all the same */
+
 /* Ten seconds of a peer stalled part-way through a message, at POLL_US a try. */
 #define READ_STALL_LIMIT STALL_LIMIT
 #define OUT_CAP        (64 * 1024)    /* encode buffer, flushed to the socket */
@@ -268,7 +270,7 @@ static uint32_t rd32(const uint8_t *p) {
 
 static int recv_byte(int fd, uint8_t *b)
 {
-    const ssize_t n = recv(fd, b, 1, 0);
+    const ssize_t n = recv(fd, b, 1, MSG_DONTWAIT);
     if (n == 1) {
         return 1;
     }
@@ -2474,7 +2476,7 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
                 espix_canvas_unlock(cv);
             }
         }
-        return update_send(c);
+        return true;                        /* sent once there is nothing more to read */
     }
 
     case RFB_KEY_EVENT: {
@@ -2894,9 +2896,29 @@ static void rfb_serve(int fd)
 
     espix_display_set_damage_hook(rfb_damage_hook);
 
+    int read = 0;                           /* messages in a row */
+
     while (s_run) {
         uint8_t type;
 
+        /*
+         * All it has said comes before the next update: with one between every two motions of its pointer,
+         * a mouse faster than the updates would leave the rest of them waiting.
+         */
+        const int rc = (read < READ_MAX) ? recv_byte(fd, &type) : -1;
+        if (rc == 1) {
+            vnc_state(VNC_HANDLING);
+            c.last_rx_us = esp_timer_get_time();
+            if (!rfb_handle(&c, type)) {
+                break;
+            }
+            read++;
+            continue;
+        }
+        if (rc != -1) {
+            break;
+        }
+        read = 0;
         vnc_state(VNC_WAIT);
 
         /* macOS may hold its request for a new size back until something comes, so that is sent unasked. */
@@ -2911,28 +2933,9 @@ static void rfb_serve(int fd)
             break;
         }
 
-        if (conn_wait(fd, c.pending, c.pending && c.deferred > 0) == 0) {
-            /* Idle viewers are answered twice a second, so this much silence means gone. */
-            if (esp_timer_get_time() - c.last_rx_us > LIVENESS_US) {
-                espix_klog(ESPIX_KLOG_WARN, TAG,
-                           "client silent for %d s after an answer; dropping it",
-                           (int)(LIVENESS_US / 1000000));
-                break;
-            }
-            continue;
-        }
-
-        const int rc = recv_byte(fd, &type);
-        if (rc == -1) {
-            continue;                   /* readable, then not: a spurious wake */
-        }
-        if (rc <= 0) {
-            break;
-        }
-
-        vnc_state(VNC_HANDLING);
-        c.last_rx_us = esp_timer_get_time();
-        if (!rfb_handle(&c, type)) {
+        /* Idle viewers are answered twice a second, so this much silence means gone. */
+        if (conn_wait(fd, c.pending, c.pending && c.deferred > 0) == 0 && esp_timer_get_time() - c.last_rx_us > LIVENESS_US) {
+            espix_klog(ESPIX_KLOG_WARN, TAG, "client silent for %d s after an answer; dropping it", (int)(LIVENESS_US / 1000000));
             break;
         }
     }
