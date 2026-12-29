@@ -171,14 +171,15 @@ CONFIG_LWIP_IPV6_AUTOCONFIG=y
 CONFIG_LWIP_MAX_SOCKETS=40
 
 # Sockets as Linux has them: FIONREAD (lwIP compiles it only with SO_RCVBUF),
-# SO_LINGER, fragmented datagrams reassembled, every address a name has, and
-# more live TCP connections than the default 16.
+# SO_LINGER, fragmented datagrams reassembled, every address a name has, more
+# live TCP connections than the default 16, and 16 that wait for accept().
 CONFIG_LWIP_SO_RCVBUF=y
 CONFIG_LWIP_SO_LINGER=y
 CONFIG_LWIP_IP4_REASSEMBLY=y
 CONFIG_LWIP_IP6_REASSEMBLY=y
 CONFIG_LWIP_DNS_MAX_HOST_IP=4
 CONFIG_LWIP_MAX_ACTIVE_TCP=32
+CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE=16
 
 #
 # For size, which is as fast as -O2 here: a smaller kernel misses the I-cache less

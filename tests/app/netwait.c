@@ -110,6 +110,35 @@ static void datagrams(void)
     close(s[1]);
 }
 
+/* Connections that nobody has accepted yet: all of them wait, and what they sent with them. */
+static void crowd(void)
+{
+    struct sockaddr_in at;
+    int       c[12], in = 0, right = 0;
+    const int door = local(SOCK_STREAM, &at);
+    check("a server with a queue of 16", door >= 0 && listen(door, 16) == 0);
+    for (int i = 0; i < 12; i++) {
+        const uint8_t me = (uint8_t)i;
+        c[i] = socket(AF_INET, SOCK_STREAM, 0);
+        in += connect(c[i], (struct sockaddr *)&at, sizeof(at)) == 0 && send(c[i], &me, 1, MSG_NOSIGNAL) == 1;
+    }
+    check("12 connect while it is busy", in == 12);
+    for (int i = 0; i < 12; i++) {
+        struct pollfd w = { .fd = door, .events = POLLIN };
+        uint8_t   who = 99, back = 99;
+        const int s = (poll(&w, 1, 2000) == 1) ? accept(door, NULL, NULL) : -1;
+        if (s >= 0 && read(s, &who, 1) == 1 && who < 12 && send(s, &who, 1, MSG_NOSIGNAL) == 1) {
+            right += read(c[who], &back, 1) == 1 && back == who;
+        }
+        close(s);
+    }
+    check("and each is served in the end", right == 12);
+    for (int i = 0; i < 12; i++) {
+        close(c[i]);
+    }
+    close(door);
+}
+
 /* One end of a ball game: waits in one poll for its UDP socket and its Unix socket, and answers on the other kind. */
 struct player {
     int  udp, un, rounds, late, wrong;
@@ -307,6 +336,7 @@ int cmd_netwait(const char *self, const char *arg)
     }
     check_start("netwait", self, NULL);
     datagrams();
+    crowd();
     rallies();
     ends();
     slow_reader();

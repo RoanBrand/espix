@@ -607,7 +607,9 @@ int32_t um_sys_listen(um_call_t *c)
     int32_t r;
     espix_um_sock_t *s = sock_get(c, c->a[0], &r);
     if (s != NULL) {
-        r = (s->un != NULL) ? espix_unix_listen(s->un, (int)c->a[1]) : um_kret(lwip_listen(s->kfd, (int)c->a[1]));
+        /* More would be reset, where Linux lets them wait: this is its somaxconn, which caps without a word too. */
+        const int most = MIN(c->a[1], (uint32_t)CONFIG_LWIP_TCP_ACCEPTMBOX_SIZE);
+        r = (s->un != NULL) ? espix_unix_listen(s->un, (int)c->a[1]) : um_kret(lwip_listen(s->kfd, most));
         um_sock_close(s);
     }
     return r;
