@@ -1263,14 +1263,15 @@ typedef struct {
     int       qlevel;         /* the level to use, 0-9; -1 when none was offered */
     bool      pending;        /* an update is owed to the client */
 uint32_t  deferred;       /* frames abandoned because the socket was full */
-int64_t   last_empty_us;  /* when the client was last answered with nothing */
+int64_t   last_still_us;  /* when the client was last told that nothing changed */
+int64_t   resized_us;     /* when it was told of a new size, until it asks for something */
 int64_t   last_rx_us;     /* when anything at all was last heard from it */
     bool      pending_full;   /* ...and it asked for a whole frame */
     bool      copyrect;       /* ...and it can be told to move pixels itself */
     bool      eds;            /* ...and it can be resized without reconnecting */
     bool      desksize;       /* ...or it takes the older DesktopSize instead */
     bool      logged_req;     /* the first request is worth one line */
-    bool      logged_send;    /* and so is the first update */
+    uint32_t  sent_as;        /* the encoding and bits a pixel last logged */
     int       fb_w, fb_h;     /* the canvas size the client and row were set up for */
     espix_px_t *tile;         /* a tile taken whole from the canvas to encode */
     espix_rect_t cursor_sent; /* where the pointer's sprite was in the last update */
@@ -1720,6 +1721,7 @@ static bool connection_resize(rfb_conn_t *c, int w, int h)
     c->row     = row;
     c->fb_w = w;
     c->fb_h = h;
+    c->resized_us = esp_timer_get_time();
 
     if (!c->eds && !c->desksize) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
@@ -1733,33 +1735,38 @@ static bool connection_resize(rfb_conn_t *c, int w, int h)
 }
 
 /*
- * Answer a request for something that has not changed, with an update that
- * carries no rectangles.
- *
- * This is what makes a client's silence mean something. A viewer sends a
- * request and waits; with nothing to send this server used to say nothing, so
- * a quiet client and a client that had gone were the same thing from in here:
- * there was no write that could fail and no read that would return, and the
- * viewer's own patience ran out first (measured: sixty seconds, then it
- * disconnects). Four zero bytes say "nothing changed" -- and, twice a second at
- * worst, they are also the write that fails when the client is no longer
- * there, which is the liveness signal this loop never had.
- *
- * A *full* request never reaches here: that asks for the whole screen and is
- * answered with the whole screen.
+ * Answer a request for something that has not changed with one pixel, as it is, twice a second at most.
+ * A viewer asks again after it, so silence means it has gone; no rectangles at all would do for most,
+ * but macOS asks once for every rectangle it gets.
  */
-static bool update_send_empty(rfb_conn_t *c)
+static bool update_send_still(rfb_conn_t *c, espix_canvas_t *cv)
 {
     const int64_t now = esp_timer_get_time();
 
-    if (now - c->last_empty_us < 500000) {
+    if (now - c->last_still_us < 500000) {
         return true;                    /* owed, and answered recently */
     }
-    c->last_empty_us = now;
+    c->last_still_us = now;
 
-    const uint8_t hdr[4] = { 0, 0, 0, 0 };   /* FramebufferUpdate, no rects */
+    /* The corner: never of a window being dragged, whose pixels on the canvas may be old. */
+    const int x = c->fb_w - 1, y = c->fb_h - 1;
+    uint8_t   msg[4 + 12 + 4] = { 0, 0, 0, 1 };     /* FramebufferUpdate, one rectangle, Raw */
 
-    return write_full(c->fd, hdr, sizeof(hdr));
+    wr16(msg + 4, (uint16_t)x);
+    wr16(msg + 6, (uint16_t)y);
+    wr16(msg + 8, 1);
+    wr16(msg + 10, 1);
+    wr32(msg + 12, RFB_ENC_RAW);
+
+    espix_canvas_lock(cv);
+    if (espix_canvas_width(cv) != c->fb_w || espix_canvas_height(cv) != c->fb_h) {
+        espix_canvas_unlock(cv);
+        return true;                    /* it is changing size: the next update says so */
+    }
+    const rfb_src_t src = { espix_canvas_pixels(cv), c->fb_w, c->cursor_enc ? NULL : espix_canvas_cursor_get(cv) };
+    const int       n   = rfb_pix(*rfb_take(c->tile, &src, x, y, 1, 1), msg + 16, &c->pf);
+    espix_canvas_unlock(cv);
+    return write_full(c->fd, msg, 16 + (size_t)n);
 }
 
 /* The pointer's shape for a viewer that draws it (RFB's Cursor): pixels, then a bitmask, MSB first;
@@ -1899,7 +1906,7 @@ static bool update_send(rfb_conn_t *c)
 
     if (n == 0 && nmove == 0 && !shape_news && !pos_news) {
         espix_canvas_unlock(cv);
-        return update_send_empty(c);
+        return update_send_still(c, cv);
     }
 
     RFB_MARK_START(RFB_MARK_CANVAS);
@@ -2094,8 +2101,9 @@ static bool update_send(rfb_conn_t *c)
 
     const uint32_t packed = packs_in(c);
 
-    if (!c->logged_send) {
-        c->logged_send = true;
+    const uint32_t as = (packed != 0 ? packed : c->hextile ? RFB_ENC_HEXTILE : RFB_ENC_RAW) << 8 | c->pf.bpp;
+    if (c->sent_as != as) {
+        c->sent_as = as;
         espix_klog(ESPIX_KLOG_INFO, TAG, "sending %dx%d at %u bpp, %s",
                    cw, ch, c->pf.bpp, packed == RFB_ENC_TIGHT ? "tight" : packed != 0 ? "zrle" : c->hextile ? "hextile" : "raw");
     }
@@ -2307,6 +2315,7 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
             return false;
         }
         const uint16_t n = rd16(buf + 1);
+        int            first    = -1;       /* of those that carry pixels */
         bool           hextile  = false;
         bool           zrle     = false;
         bool           copyrect = false;
@@ -2335,6 +2344,9 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
                 sig = (sig ^ enc) * 16777619u;
             }
 
+            if (first < 0 && senc >= 0 && enc != RFB_ENC_COPYRECT) {
+                first = senc;
+            }
             if (enc == RFB_ENC_HEXTILE) {
                 hextile = true;
             } else if (enc == RFB_ENC_ZRLE) {
@@ -2377,12 +2389,14 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
                 }
             }
         }
-        c->hextile  = hextile;
-        c->zrle     = zrle;
+        /* One that has Raw before all others is sent that: RealVNC times the line with it. */
+        const bool raw = first == RFB_ENC_RAW;
+        c->hextile  = hextile && !raw;
+        c->zrle     = zrle && !raw;
         c->copyrect = copyrect;
         c->eds      = eds;
         c->desksize = desksize;
-        c->tight    = tight;
+        c->tight    = tight && !raw;
         c->pointer_pos = ptrpos;
         if (cursor != c->cursor_enc) {
             c->cursor_enc = cursor;
@@ -2412,8 +2426,8 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
          * reconnect: both are *client* capabilities, and a client that offers
          * neither gives no other way to tell from the outside.
          */
-        espix_klog(ESPIX_KLOG_INFO, TAG, "client offered %u encodings: zrle %s, hextile "
-                   "%s, copyrect %s, tight %s, lossy %s (levels %d-%d)", n, zrle ? "yes" : "no",
+        espix_klog(ESPIX_KLOG_INFO, TAG, "client offered %u encodings%s: zrle %s, hextile "
+                   "%s, copyrect %s, tight %s, lossy %s (levels %d-%d)", n, raw ? ", raw first" : "", zrle ? "yes" : "no",
                    hextile ? "yes" : "no", copyrect ? "yes" : "no",
                    tight ? "yes" : "no", c->lossy ? "yes" : "no", qmin, qmax);
         /* The list separately, so neither line is long enough to be cut. */
@@ -2442,8 +2456,22 @@ static bool rfb_handle(rfb_conn_t *c, uint8_t type)
                        (unsigned)rd16(buf + 1), (unsigned)rd16(buf + 3),
                        buf[0] ? " incremental" : " full");
         }
-        c->pending_full = (buf[0] == 0);
         c->pending = true;
+        c->pending_full = false;
+        c->resized_us = 0;
+        espix_canvas_t *const cv = espix_display_canvas();
+        if (buf[0] == 0 && cv != NULL) {
+            const espix_rect_t r = { rd16(buf + 1), rd16(buf + 3), rd16(buf + 5), rd16(buf + 7) };
+
+            if (r.x == 0 && r.y == 0 && r.w >= espix_canvas_width(cv) && r.h >= espix_canvas_height(cv)) {
+                c->pending_full = true;
+            } else {                        /* a part of it: as if that had been drawn */
+                espix_canvas_lock(cv);
+                espix_canvas_mark_full(cv);
+                espix_canvas_damage(cv, r);
+                espix_canvas_unlock(cv);
+            }
+        }
         return update_send(c);
     }
 
@@ -2868,6 +2896,12 @@ static void rfb_serve(int fd)
         uint8_t type;
 
         vnc_state(VNC_WAIT);
+
+        /* macOS may hold its request for a new size back until something comes, so that is sent unasked. */
+        if (c.resized_us != 0 && !c.pending && esp_timer_get_time() - c.resized_us > 500000) {
+            c.pending = c.pending_full = true;
+            c.resized_us = 0;
+        }
 
         /* Armed before looking, so damage between the look and the sleep still wakes it. */
         s_wake_armed = c.pending;

@@ -132,7 +132,7 @@ class Reader:
 class Rfb:
     def __init__(self, host, port=5900, password=PASSWORD, timeout=30.0,
                  raw_only=False, copyrect=True, eds=False, tight=False, zrle=False, cursor=False,
-                 hextile=True, lossy=True):
+                 hextile=True, lossy=True, depth=24):
         self.host = host
         self.port = port
         self.password = password
@@ -150,6 +150,7 @@ class Rfb:
         # ZRLE: palettes and runs through one zlib stream, as TigerVNC and macOS ask for it.
         self.zrle = zrle
         self.hextile = hextile
+        self.depth = depth              # macOS says 32 for the same three bytes of colour
         self._zlib = None
         # Draw the pointer here, from the shape the server sends (Cursor, PointerPos).
         self.cursor = cursor
@@ -221,12 +222,16 @@ class Rfb:
         name_len = struct.unpack(">I", self._read(4))[0]
         self._read(name_len)
 
-        # 32bpp, depth 24, little-endian, true colour: four bytes a pixel, so
+        # 32bpp, depth 24 or 32, little-endian, true colour: four bytes a pixel, so
         # the framebuffer indexes are arithmetic.
-        self.sock.sendall(bytes([0, 0, 0, 0, 32, 24, 0, 1]) +
+        self.sock.sendall(bytes([0, 0, 0, 0, 32, self.depth, 0, 1]) +
                           struct.pack(">HHH", 255, 255, 255) +
                           bytes([16, 8, 0, 0, 0, 0]))
+        self.offer()
+        return self
 
+    def offer(self, raw_first=False):
+        """Say what it takes; raw_first is how RealVNC times the line."""
         if self.raw_only:
             encodings = [ENC_RAW]
         elif self.tight:
@@ -244,9 +249,10 @@ class Rfb:
             encodings.append(ENC_EXTENDED_DESKTOP_SIZE)
         if self.cursor:
             encodings += [ENC_CURSOR, ENC_POINTER_POS]
+        if raw_first:
+            encodings = [ENC_RAW] + [e for e in encodings if e != ENC_RAW]
         self.sock.sendall(bytes([2, 0]) + struct.pack(">H", len(encodings)) +
                           b"".join(struct.pack(">i", e) for e in encodings))
-        return self
 
     def _read(self, n):
         out = b""
@@ -304,7 +310,7 @@ class Rfb:
 
     # -- output -------------------------------------------------------
 
-    def frame(self, full=False):
+    def frame(self, full=False, area=None):
         """One FramebufferUpdate, into this client's framebuffer.
 
         Incremental by default -- which is what a viewer asks for and what makes
@@ -312,14 +318,16 @@ class Rfb:
         `full=True` asks for the lot, which is what a check wants when it has to
         be sure of every pixel; the first frame on a connection is always full.
 
+        `area` (x, y, w, h) asks afresh for that part alone.
+
         The return is a *copy*, so a caller can hold on to it while the next
         update lands.
         """
         if self.fb is None:
             full = True
 
-        request = bytes([3, 0 if full else 1]) + \
-            struct.pack(">HHHH", 0, 0, self.width, self.height)
+        request = bytes([3, 0 if full or area else 1]) + \
+            struct.pack(">HHHH", *(area or (0, 0, self.width, self.height)))
         self.sock.sendall(request)
 
         if full:
@@ -337,7 +345,9 @@ class Rfb:
                 for _ in range(r.u16()):
                     x, y, w, h = r.u16(), r.u16(), r.u16(), r.u16()
                     enc = struct.unpack(">i", r.take(4))[0]
-                    key = {ENC_RAW: "raw", ENC_HEXTILE: "hextile"}.get(enc, enc)
+                    # One raw pixel is the server's "nothing has changed".
+                    key = "still" if (enc, w, h) == (ENC_RAW, 1, 1) else \
+                        {ENC_RAW: "raw", ENC_HEXTILE: "hextile"}.get(enc, enc)
                     self.wire["encodings"][key] = \
                         self.wire["encodings"].get(key, 0) + 1
                     if enc == ENC_RAW:
@@ -492,7 +502,7 @@ class Rfb:
 
     def _zrle(self, fb, x, y, w, h, r):
         """RFC 6143 7.7.6: a length, then zlib data that continues one stream per connection.
-        Pixels are 3-byte CPIXELs for this 32bpp, depth-24 format."""
+        Pixels are 3-byte CPIXELs for this 32bpp format."""
         n = r.u32()
         if self._zlib is None:
             self._zlib = zlib.decompressobj()

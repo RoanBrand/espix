@@ -159,9 +159,10 @@ channel per connection, so a forward and a shell cannot share one.
   the destination (`read_carry()`), and a resize keeps the pixels being read
   until it ends (`espix_canvas_read_begin`). An app may hold that lock for as long
   as it takes to copy a frame in, so the server takes it once an update.
-- **What wakes it.** A viewer keeps one `FramebufferUpdateRequest` outstanding,
-  and the server holds it rather than answering empty. While one is owed, a
-  change to the canvas wakes the loop through an eventfd.
+- **What wakes it.** A viewer keeps one `FramebufferUpdateRequest` outstanding.
+  While one is owed, a change to the canvas wakes the loop through an eventfd. On a
+  still screen it is answered with one pixel, twice a second: a viewer that then
+  says nothing for 30 seconds is gone, and is dropped.
 - **A viewer's buffers outlive it.** A row, a tile and a 64 KB output
   buffer stay allocated for the next viewer, and go with `vnc stop` or a canvas
   resize, so a reconnect works on an S3 whose PSRAM an app has fragmented.
@@ -406,9 +407,15 @@ Clients:
 - **macOS Screen Sharing** speaks 3.3, requires a password, and after a
   successful VNC-auth exchange wants the SecurityResult (unlike the None case);
   without it, it waits ten seconds and fails. It is Retina-aware, the better
-  client on a Mac.
+  client on a Mac. It takes ZRLE, for which it says depth 32 and reads
+  three-byte pixels, and asks for another update once for every rectangle it
+  gets, so an update without any would be its last. After a change of size it may
+  hold its request back until something else comes, so the server sends the new
+  screen unasked after half a second.
 - **RealVNC** offers DesktopSize, not ExtendedDesktopSize, and scales to its
-  window.
+  window. It takes ZRLE. It starts in 64 colours, puts Raw first in its list, asks for 13 rows
+  and times them, and only then asks for all colours: so a viewer that has Raw
+  first is sent Raw, and one that asks for a part of the screen gets that part.
 
 ## What it costs
 

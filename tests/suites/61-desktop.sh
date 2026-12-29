@@ -169,19 +169,41 @@ def look(**kw):
 h, eh = look()
 t, et = look(tight=True, zrle=True)
 z, ez = look(zrle=True)
+m, _ = look(zrle=True, depth=32)
 print("%s; %s; %s" % (et, ez, eh))
-print("tight differs in %d, zrle in %d" % (count_differing(t, h), count_differing(z, h)))' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
+print("tight differs in %d, zrle in %d, zrle as macOS asks in %d" % tuple(count_differing(f, h) for f in (t, z, m)))' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
 if printf '%s\n' "$enc" | grep -qE '^tight=[1-9][0-9]* zrle=0 hextile=0; tight=0 zrle=[1-9][0-9]* hextile=0; tight=0 zrle=0 hextile=[1-9]'; then
     espix_pass "a viewer is sent Tight if it has it, else ZRLE, else Hextile"
 else
     espix_fail "a viewer is sent Tight if it has it, else ZRLE, else Hextile" "$enc"
 fi
-en=$(printf '%s\n' "$enc" | sed -n 's/^tight differs in \([0-9]*\), zrle in \([0-9]*\)$/\1 \2/p')
-if [ -n "$en" ] && [ "${en%% *}" -lt 500 ] && [ "${en##* }" -lt 500 ]; then
+if printf '%s\n' "$enc" | grep -qE '^tight differs in [0-4]?[0-9]?[0-9], zrle in [0-4]?[0-9]?[0-9], zrle as macOS asks in [0-4]?[0-9]?[0-9]$'; then
     espix_pass "and all three show the same picture ($(printf '%s\n' "$enc" | tail -1))"
 else
     espix_fail "and all three show the same picture" "$enc"
 fi
+
+# RealVNC times the line before it asks for all colours: Raw first in its list, and a few rows afresh.
+line=$("$PY" -c '
+import sys
+sys.path.insert(0, sys.argv[2])
+from rfb import Rfb
+c = Rfb(sys.argv[1], zrle=True); c.connect(); c.frame(full=True); e = c.wire["encodings"]
+def sent(what):
+    was, at = dict(e), c.wire["bytes"]
+    what()
+    return " ".join("%s" % k for k in sorted(e, key=str) if e[k] != was.get(k, 0) and k != "still"), c.wire["bytes"] - at
+c.offer(raw_first=True)
+kind, n = sent(lambda: c.frame(area=(0, 0, c.width, 13)))
+c.offer()
+print(kind, "the rows" if c.width * 13 * 4 <= n < c.width * c.height * 2 else n, "then", sent(lambda: c.frame(full=True))[0])
+for _ in range(4):
+    c.frame()
+print("still" if e.get("still") else "nothing")
+c.close()' "$ESPIX_HOST" "$ESPIX_ROOT/tests/lib" 2>&1)
+assert_eq "a viewer that puts Raw first is sent that, and the rows it asks for alone" "raw the rows then 16" "${line%%$'\n'*}"
+# macOS asks once for every rectangle it gets, so an answer without one would be its last.
+assert_eq "a still screen is answered with a pixel" "still" "${line##*$'\n'}"
 
 # The start menu brings an app forward.
 "$PY" "$VK" "$ESPIX_HOST" "click:$(dev_desk_at start)" >/dev/null 2>&1

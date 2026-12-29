@@ -135,6 +135,7 @@ int test_pack(void)
     static const int    colors[] = { 1, 2, 3, 4, 16, 17, 127, 128, 200, 256, 257, 5000, 65536 }, runs[] = { 1, 3, 40, 700 };
     static const rfb_pf_t formats[] = {
         { .bpp = 32, .depth = 24, .true_color = 1, .rmax = 255, .gmax = 255, .bmax = 255, .rshift = 16, .gshift = 8 },
+        { .bpp = 32, .depth = 32, .true_color = 1, .rmax = 255, .gmax = 255, .bmax = 255, .rshift = 16, .gshift = 8 },     /* macOS */
         { .bpp = 32, .depth = 32, .true_color = 1, .rmax = 1023, .gmax = 1023, .bmax = 1023, .rshift = 20, .gshift = 10 },
         { .bpp = 16, .depth = 16, .true_color = 1, .rmax = 31, .gmax = 63, .bmax = 31, .rshift = 11, .gshift = 5 },
         { .bpp = 8, .depth = 8, .true_color = 1, .rmax = 7, .gmax = 7, .bmax = 3, .gshift = 3, .bshift = 6 },
@@ -149,9 +150,9 @@ int test_pack(void)
     for (size_t c = 0; c < sizeof(colors) / sizeof(colors[0]); c++) {
         for (size_t u = 0; u < sizeof(runs) / sizeof(runs[0]); u++) {
             picture(colors[c], runs[u]);
-            for (int t = 0; t < 16; t++, done++) {
+            for (int t = 0; t < 20; t++, done++) {
                 const rfb_pf_t *const pf = &formats[t / 4];
-                const int             size = (t < 4) ? 3 : pf->bpp / 8;
+                const int             size = (t < 4 || t == 5 || t == 7) ? 3 : pf->bpp / 8;
                 const espix_rect_t r = { .w = (t % 4 < 2) ? W : 1 + rand() % W, .h = (t % 4 < 2) ? H : 1 + rand() % H };
                 const rfb_src_t    src = { s_px, W, NULL };
                 const size_t       n = (t & 1 ? rfb_pack_zrle : rfb_pack_tight)(k, s_out, tile, &src, r, pf);

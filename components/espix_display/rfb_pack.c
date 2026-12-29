@@ -189,11 +189,14 @@ size_t rfb_pack_tight(rfb_packer_t *k, uint8_t *out, espix_px_t *tile, const rfb
 /* ZRLE                                                                */
 /* ------------------------------------------------------------------ */
 
-/* A pixel of its own: three bytes when the colour fits in three of a 32-bit pixel's four, from *off on. */
+/*
+ * A pixel of its own: three bytes when the colour fits in three of a 32-bit pixel's four, from *off on. Its
+ * depth is not asked, as other servers do not either: macOS says 32 and reads three.
+ */
 static int zrle_bytes(const rfb_pf_t *pf, int *off)
 {
     *off = 0;
-    if (pf->bpp == 32 && pf->true_color && pf->depth <= 24) {
+    if (pf->bpp == 32 && pf->true_color) {
         const uint32_t mask = ((uint32_t)pf->rmax << pf->rshift) | ((uint32_t)pf->gmax << pf->gshift)
                               | ((uint32_t)pf->bmax << pf->bshift);
         if ((mask & 0xFF000000u) == 0) {
