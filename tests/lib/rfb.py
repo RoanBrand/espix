@@ -78,8 +78,12 @@ def _vnc_key(password):
     except ImportError:
         pass
     try:
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-        return Cipher(algorithms.TripleDES(bytes(key) * 3), modes.ECB())
+        from cryptography.hazmat.primitives.ciphers import Cipher, modes
+        try:
+            from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+        except ImportError:
+            from cryptography.hazmat.primitives.ciphers.algorithms import TripleDES
+        return Cipher(TripleDES(bytes(key) * 3), modes.ECB())
     except ImportError:
         return None
 
