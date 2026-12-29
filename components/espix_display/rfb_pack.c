@@ -72,6 +72,21 @@ static void palette_begin(rfb_packer_t *k)
     k->ncolors = k->runs = 0;
 }
 
+/* How many of n pixels from px on are c, in fours: most of a desktop is long runs. */
+static inline __attribute__((always_inline)) int run_fours(const espix_px_t *px, int n, espix_px_t c)
+{
+    typedef uint32_t __attribute__((may_alias)) two_t;
+    const uint32_t both = c | (uint32_t)c << 16;
+    int            i = 0;
+
+    if (((uintptr_t)px & 3) == 0) {
+        while (i + 4 <= n && ((const two_t *)(px + i))[0] == both && ((const two_t *)(px + i))[1] == both) {
+            i += 4;
+        }
+    }
+    return i;
+}
+
 /* Pixels as numbers in the palette, which takes in the colours it has not got; false once those are more than max. */
 static bool palette_add(rfb_packer_t *k, uint8_t *out, const espix_px_t *px, int n, int max)
 {
@@ -93,6 +108,13 @@ static bool palette_add(rfb_packer_t *k, uint8_t *out, const espix_px_t *px, int
                 k->slot[h] = was = c << 8 | (uint32_t)k->ncolors++;
             }
             runs++;
+        } else if ((x & 15) == 0) {                 /* not at every pixel: a game's runs are short */
+            const int same = run_fours(px + x, n - x, px[x]);
+            if (same > 0) {
+                memset(out + x, (int)(was & 0xFF), (size_t)same);
+                x += same - 1;
+                continue;
+            }
         }
         out[x] = (uint8_t)was;
     }
@@ -298,6 +320,9 @@ static uint8_t *zrle_tile(rfb_packer_t *k, uint8_t *o, const espix_px_t *px, int
     for (int i = 0; i < n;) {
         const int from = i;
         while (++i < n && px[i] == px[from]) {
+            if ((i & 15) == 0) {
+                i += MAX(run_fours(px + i, n - i, px[from]) - 1, 0);
+            }
         }
         if (as == RUNS) {
             o = zrle_run(zrle_pixel(o, px[from], pf, bytes, off), i - from);
