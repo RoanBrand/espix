@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/param.h>
 
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -139,19 +140,26 @@ static int session_vprintf(espix_session_t *s, bool is_err,
 {
     /* The session's own buffer, not this frame's -- see the field's note. A NULL
      * session, which is a command with no terminal attached, keeps the local. */
-    char  local[ESPIX_LINE_MAX];
-    char *buf = (s != NULL) ? s->printf_buf : local;
+    char    local[ESPIX_PRINT_MAX];
+    char   *buf = (s != NULL) ? s->printf_buf : local;
+    va_list again;
+    va_copy(again, ap);
 
-    const int n = vsnprintf(buf, ESPIX_LINE_MAX, fmt, ap);
-    if (n < 0) {
-        return n;
+    int   n    = vsnprintf(buf, ESPIX_PRINT_MAX, fmt, ap);
+    char *more = NULL;
+    if (n >= ESPIX_PRINT_MAX) {
+        more = heap_caps_malloc((size_t)n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (more != NULL) {
+            buf = more;
+            (void)vsnprintf(buf, (size_t)n + 1, fmt, again);
+        } else {
+            n = ESPIX_PRINT_MAX - 1;
+        }
     }
-
-    /* Truncation is reported as-written rather than retried on the heap: no
-     * espix command legitimately emits a single line this long. */
-    const size_t len = ((size_t)n < ESPIX_LINE_MAX) ? (size_t)n : ESPIX_LINE_MAX - 1;
-
-    return is_err ? session_err(s, buf, len) : session_out(s, buf, len);
+    va_end(again);
+    const int r = (n < 0) ? n : is_err ? session_err(s, buf, (size_t)n) : session_out(s, buf, (size_t)n);
+    free(more);
+    return r;
 }
 
 int espix_printf(espix_session_t *s, const char *fmt, ...)
@@ -882,13 +890,9 @@ static int espix_split_argv(const char *line, char *out, char **argv, int argv_s
  * be before `;`, `&&` and `||` were parsed. Split out so the sequencer below
  * can run it once per segment.
  */
-static int exec_one(espix_session_t *s, const char *line)
+/* `words` has twice the line's length, `expanded` ESPIX_LINE_MAX. */
+static int exec_words(espix_session_t *s, const char *line, char *words, char *expanded)
 {
-    if (line == NULL) {
-        return ESPIX_SHELL_EMPTY;
-    }
-
-    char  words[2 * ESPIX_LINE_MAX];     /* `line` is part of one that fits in ESPIX_LINE_MAX */
     char *argv[ESPIX_ARGS_MAX];
 
     int argc = espix_split_argv(line, words, argv, ESPIX_ARGS_MAX - 1);
@@ -905,12 +909,11 @@ static int exec_one(espix_session_t *s, const char *line)
      * both consume argv entries: expanding afterwards would leave `> $HOME/log`
      * writing to a file literally called `$HOME/log`.
      */
-    char expanded[ESPIX_LINE_MAX];
     size_t used = 0;
     for (int i = 0; i < argc; i++) {
         char *dst = expanded + used;
-        if (used >= sizeof(expanded) ||
-            !expand_token(s, argv[i], dst, sizeof(expanded) - used)) {
+        if (used >= ESPIX_LINE_MAX ||
+            !expand_token(s, argv[i], dst, ESPIX_LINE_MAX - used)) {
             espix_eprintf(s, "espix: line too long after expansion\n");
             return 1;
         }
@@ -1048,6 +1051,22 @@ static int exec_one(espix_session_t *s, const char *line)
      * including a spawned app, which copied what it needed at spawn. */
     espix_env_scope_end(s, &scope);
     s->background = prev_background;
+    return status;
+}
+
+static int exec_one(espix_session_t *s, const char *line)
+{
+    if (line == NULL) {
+        return ESPIX_SHELL_EMPTY;
+    }
+    const size_t twice = 2 * (strlen(line) + 1);
+    char *const  room  = heap_caps_malloc(twice + ESPIX_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (room == NULL) {
+        espix_eprintf(s, "espix: out of memory\n");
+        return 1;
+    }
+    const int status = exec_words(s, line, room, room + twice);
+    free(room);
     return status;
 }
 
@@ -1404,17 +1423,10 @@ static int run_pipeline(espix_session_t *s, char *line)
     return status;
 }
 
-int espix_shell_exec(espix_session_t *s, const char *line)
+/* The line is cut up in place: each operator becomes the terminator of the segment before it, so exec_one() is handed a
+ * plain command. */
+static int exec_line(espix_session_t *s, char *buf)
 {
-    if (line == NULL) {
-        return ESPIX_SHELL_EMPTY;
-    }
-
-    /* The line is cut up in place: each operator becomes the terminator of the
-     * segment before it, so exec_one() is handed a plain command. */
-    char buf[ESPIX_LINE_MAX];
-    strlcpy(buf, line, sizeof(buf));
-
     int  status  = ESPIX_SHELL_EMPTY;
     bool ran     = false;
     int  pending = 0;   /* 0 = run, 1 = run if last succeeded, 2 = if it failed */
@@ -1487,6 +1499,23 @@ int espix_shell_exec(espix_session_t *s, const char *line)
     }
 
     return ran ? status : ESPIX_SHELL_EMPTY;
+}
+
+int espix_shell_exec(espix_session_t *s, const char *line)
+{
+    if (line == NULL) {
+        return ESPIX_SHELL_EMPTY;
+    }
+    const size_t size = strlen(line) + 1;
+    char *const  buf  = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (buf == NULL) {
+        espix_eprintf(s, "espix: out of memory\n");
+        return 1;
+    }
+    memcpy(buf, line, size);
+    const int status = exec_line(s, buf);
+    free(buf);
+    return status;
 }
 
 /*
@@ -1607,16 +1636,20 @@ void espix_shell_session_run(espix_session_t *s)
         return;
     }
 
+    char *const line = heap_caps_malloc(ESPIX_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (line == NULL) {
+        espix_eprintf(s, "espix: out of memory\n");
+        return;
+    }
     espix_shell_set_current(s);
     espix_shell_session_begin(s);
 
-    char line[ESPIX_LINE_MAX];
     char prompt[ESPIX_PATH_MAX + 16];
 
     while (!s->want_exit) {
         build_prompt(s, prompt, sizeof(prompt));
 
-        const int n = s->read_line(s, prompt, line, sizeof(line));
+        const int n = s->read_line(s, prompt, line, ESPIX_LINE_MAX);
         if (n < 0) {
             break;                          /* EOF or transport gone */
         }
@@ -1625,9 +1658,8 @@ void espix_shell_session_run(espix_session_t *s)
         }
         /* A full buffer may be a cut line, and running what is left of one --
          * an rm missing its last names -- is worse than running none of it. */
-        if ((size_t)n >= sizeof(line) - 1) {
-            espix_eprintf(s, "espix: line too long (max %u)\n",
-                          (unsigned)(sizeof(line) - 2));
+        if (n >= ESPIX_LINE_MAX - 1) {
+            espix_eprintf(s, "espix: line too long (max %u)\n", (unsigned)(ESPIX_LINE_MAX - 2));
             continue;
         }
 
@@ -1646,4 +1678,5 @@ void espix_shell_session_run(espix_session_t *s)
     (void)espix_shell_session_end(s);
 
     espix_shell_set_current(NULL);
+    free(line);
 }

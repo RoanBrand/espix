@@ -303,9 +303,6 @@ out, and a bridge port no longer gets a link-local of its own -- it shares
 
 ## 11. What is not done
 
-- The dataset hex is ~500 digits and the shell caps a line at 255 bytes, which is
-  why `thread join` takes `-f <file>`: `thread dataset > f`, then
-  `thread join -f f`.
 - NAT64 end to end, from a Thread client through the border router to IPv4, has
   not been shown: it needs a second Thread device (section 9). `host` resolves
   both families, and the AAAA path is verified against ipv6.google.com.

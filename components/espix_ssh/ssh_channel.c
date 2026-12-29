@@ -66,7 +66,7 @@
  * reading then waited on both for ever. 64 KB, in PSRAM, is a window round
  * trip well past what the transport moves.
  */
-#define TTY_INPUT_PTY  1024
+#define TTY_INPUT_PTY  4096     /* Linux's: what is pasted waits here for the editor */
 #define TTY_INPUT_PIPE 65536
 
 /* What a channel advertises when it opens, before it knows which it is: the pipe's, honest for both. */
@@ -1728,7 +1728,7 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
                        c->user, (unsigned)ch->exec_len, ESPIX_LINE_MAX - 1);
         } else {
             /* A command line can carry a URL with a password in it. */
-            char safe[ESPIX_LINE_MAX];
+            char safe[ESPIX_KLOG_LINE_MAX + 1];
             espix_net_redact_url(ch->exec_cmd, safe, sizeof(safe));
             espix_klog(ESPIX_KLOG_INFO, TAG, "exec for %s: %s", c->user, safe);
         }

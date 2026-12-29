@@ -225,7 +225,7 @@ char *espix_shell_hint(const char *buf, int *color, int *bold)
 
     /* Printed verbatim and, with no free-hints callback registered, not owned
      * by the editor — so a static buffer is safe here. */
-    static char hint[ESPIX_LINE_MAX];
+    static char hint[ESPIX_PRINT_MAX];
     snprintf(hint, sizeof(hint), " %s", cmd->usage);
 
     *color = 33;    /* dim yellow */

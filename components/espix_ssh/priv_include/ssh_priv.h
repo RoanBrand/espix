@@ -22,6 +22,7 @@ extern "C" {
  * treated as abuse and drops the connection.
  */
 #define SSH_MAX_PACKET   4096
+#define SSH_MAX_REQUEST  35000      /* RFC 4253's own limit: a logged-in user's request, such as a long command */
 
 /*
  * Cache-line alignment for the buffers the crypto accelerators touch.
@@ -214,6 +215,8 @@ typedef struct {
     ssh_dir_t tx;
 
     uint8_t  in_buf[SSH_MAX_PACKET] __attribute__((aligned(SSH_DMA_ALIGN)));
+    uint8_t *in_big;                /* a packet past in_buf, borrowed until the next one */
+    bool     logged_in;
     uint8_t *in_payload;
     size_t   in_len;
 

@@ -84,7 +84,7 @@ struct espix_term {
     espix_session_t        session;
 
     /* A line waiting for the first prompt; see espix_term_feed(). */
-    char                   startup[ESPIX_LINE_MAX];
+    char                  *startup;     /* a line to run before any is read, or NULL */
 };
 
 /* Wake the shell's foreground wait, which sleeps on its task's notification. */
@@ -126,7 +126,8 @@ void espix_term_feed(espix_term_t *t, const char *line)
     if (t == NULL || line == NULL) {
         return;
     }
-    strlcpy(t->startup, line, sizeof(t->startup));
+    free(t->startup);
+    t->startup = strdup(line);
 }
 
 bool espix_term_resize(espix_term_t *t, int cols, int rows)
@@ -278,9 +279,10 @@ static int term_read_line(espix_session_t *s, const char *prompt,
      * echo it by hand -- the editor is what normally echoes, and it is being
      * stepped over here, so the screen has to show the command that ran.
      */
-    if (t->startup[0] != '\0') {
+    if (t->startup != NULL) {
         strlcpy(buf, t->startup, len);
-        t->startup[0] = '\0';
+        free(t->startup);
+        t->startup = NULL;
 
         term_write(s, buf, strlen(buf));
         term_write(s, "\r\n", 2);
@@ -528,5 +530,6 @@ void espix_term_free(espix_term_t *t)
         vSemaphoreDelete(t->lock);
         t->lock = NULL;
     }
+    free(t->startup);
     free(t);
 }

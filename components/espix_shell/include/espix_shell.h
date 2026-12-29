@@ -61,7 +61,8 @@ extern "C" {
 
 typedef struct espix_env espix_env_t;
 
-#define ESPIX_LINE_MAX 256
+#define ESPIX_LINE_MAX  4096    /* a command line, as Linux's terminals have it; only ever borrowed, from PSRAM */
+#define ESPIX_PRINT_MAX 256     /* one espix_printf() */
 #define ESPIX_ARGS_MAX 32
 #define ESPIX_SESSION_USER_MAX 17   /* 16 + NUL; matches espix_auth's limit */
 
@@ -308,7 +309,7 @@ struct espix_session {
 
     /*
      * Where espix_printf() formats, rather than on the stack of whoever called
-     * it. 256 bytes is not much, but it is on *every* command's stack, and a
+     * it: a longer line borrows. 256 bytes is not much, but on *every* command's stack, and a
      * command task is sized for its own frames -- a line buffer it does not own
      * should not be part of that sizing. One per session, because two sessions
      * can print at once and each needs its own.
@@ -317,7 +318,7 @@ struct espix_session {
      * completion before the next begins, and the shell does not print through
      * it while it waits. A pipe stage or a job has a session copy of its own.
      */
-    char        printf_buf[ESPIX_LINE_MAX];
+    char        printf_buf[ESPIX_PRINT_MAX];
 };
 
 /*

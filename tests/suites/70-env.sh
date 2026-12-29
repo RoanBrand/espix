@@ -411,9 +411,13 @@ assert_contains "wait \$! returns its status" "st=0" "$bg_out"
 assert_contains "a bare wait waits for every job" "no jobs" "$(dev_run 'sleep 1 & sleep 1 & wait; jobs')"
 assert_contains "wait on a pid that is no child of the shell" "st=127" "$(dev_run 'wait 99999; echo st=$?' 2>&1)"
 
-# A line past the limit is refused whole. It used to be cut and run: an rm of
-# twelve files removed nine.
-long="echo $(printf 'x%.0s' $(seq 1 300))"
+# What a line grows to past the limit is refused whole: cut and run, an rm of twelve files removed nine.
 assert_contains "a line past the limit is refused, not cut" "line too long" \
-    "$(dev_run "$long" 2>&1)"
+    "$(dev_once "A=$(printf 'x%.0s' $(seq 150)); echo $(printf '$A%.0s' $(seq 30))" 2>&1)"
 assert_eq "and the session goes on" "ok" "$(dev_run 'echo ok')"
+
+# A line is as long as a terminal's on Linux, all the way: over SSH, by sudo, expanded and printed.
+long=$(printf 'x%.0s' $(seq 3000))
+assert_eq "a line of 3000 characters runs whole" "$long" "$(dev_run "echo $long")"
+assert_eq "and by sudo" "$long" "$(dev_run "sudo echo $long")"
+assert_eq "and grows by what is in it" "2001" "$(dev_once "A=$(printf 'y%.0s' $(seq 100)); echo $(printf '$A%.0s' $(seq 20)) | wc -c" | tr -d ' ')"

@@ -1047,14 +1047,25 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
     /* Bound before it is used as a size. The lower bound also keeps a malformed
      * length from underflowing the payload arithmetic below. */
     const size_t blk = block_size(&c->rx);
-    if (packet_len < blk || packet_len > SSH_MAX_PACKET - 4 ||
+    if (packet_len < blk || packet_len > (c->logged_in ? SSH_MAX_REQUEST : SSH_MAX_PACKET) - 4 ||
         (aligned_len(&c->rx, packet_len) % blk) != 0) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "bad packet length %u (blk %u)",
                    (unsigned)packet_len, (unsigned)blk);
         return ESP_ERR_INVALID_SIZE;
     }
 
-    if (read_exact(c, c->in_buf, packet_len) != ESP_OK) {
+    free(c->in_big);
+    c->in_big = NULL;
+    uint8_t *in = c->in_buf;
+    if (packet_len > SSH_MAX_PACKET - 4) {
+        in = c->in_big = heap_caps_aligned_alloc(SSH_DMA_ALIGN, (packet_len + SSH_DMA_ALIGN - 1) & ~(SSH_DMA_ALIGN - 1),
+                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (in == NULL) {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    if (read_exact(c, in, packet_len) != ESP_OK) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -1090,7 +1101,7 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
          */
         uint8_t expected[SSH_MAC_LEN];
         mac_parts(&c->rx, seq, sizeof(seq), header, sizeof(header),
-                  c->in_buf, packet_len, expected);
+                  in, packet_len, expected);
 
         if (!mac_equal(expected, mac, sizeof(mac))) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "MAC mismatch on packet %u",
@@ -1099,22 +1110,25 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
         }
 
         /* Authenticated: only now is it safe to decrypt in place. */
-        if (!ctr_in_place(&c->rx.cipher, c->in_buf, packet_len)) {
+        if (!ctr_in_place(&c->rx.cipher, in, packet_len)) {
             return ESP_FAIL;
         }
     }
 
-    const uint8_t padding = c->in_buf[0];
+    const uint8_t padding = in[0];
     if (padding < MIN_PADDING || (size_t)padding + 1 > packet_len) {
         return ESP_ERR_INVALID_SIZE;
     }
 
-    c->in_payload = c->in_buf + 1;
+    c->in_payload = in + 1;
     c->in_len     = packet_len - padding - 1;
     c->seq_in++;
 
     if (c->in_len == 0) {
         return ESP_ERR_INVALID_SIZE;    /* every packet carries a message id */
+    }
+    if (c->in_big != NULL && c->in_payload[0] != SSH_MSG_CHANNEL_REQUEST) {
+        return ESP_ERR_INVALID_SIZE;    /* no other is read with room for more than a window's worth */
     }
     return ESP_OK;
 }

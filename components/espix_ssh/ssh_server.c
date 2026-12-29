@@ -396,6 +396,7 @@ static void connection_task(void *arg)
 
         /* Authenticated: hand the connection to the session channel, which
          * owns it until the user logs out. */
+        c->logged_in = true;
         ssh_channel_run(c);
     } while (0);
 
@@ -407,6 +408,7 @@ static void connection_task(void *arg)
     }
     close_gracefully(c->fd);
     ssh_kex_release(c);     /* the PSA slots free(c) cannot reach */
+    free(c->in_big);
     free(c);
 
     sessions_release();

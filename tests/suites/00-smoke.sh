@@ -37,7 +37,7 @@ assert_status "an unknown command exits 127" 127 dev_status 'definitelynotacomma
 # (R-P7.10). Refusing made the client say only "exec request failed on channel
 # 0", which it cannot tell from a login failure; accepting, printing the reason
 # and exiting 130 puts it where the user is looking.
-long_cmd=$(printf 'x%.0s' $(seq 1 300))
+long_cmd=$(printf 'x%.0s' $(seq 1 5000))
 assert_contains "an over-long exec names the limit" "limit is" \
     "$(dev_once "$long_cmd" 2>&1)"
 assert_status "and it exits 130" 130 dev_status "$long_cmd"

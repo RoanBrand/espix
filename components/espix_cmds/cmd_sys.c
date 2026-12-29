@@ -2344,20 +2344,19 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
     /* Rejoin, because the dispatcher takes a line rather than an argv. Args
      * that were quoted on the way in lose their quoting here, which is the
      * same thing the shell's own re-parsing does elsewhere. */
-    char line[ESPIX_LINE_MAX];
-    size_t n = 0;
-
+    size_t size = 1;
     for (int i = first; i < argc; i++) {
-        const int wrote = snprintf(line + n, sizeof(line) - n, "%s%s",
-                                   (i > first) ? " " : "", argv[i]);
-        if (wrote < 0 || (size_t)wrote >= sizeof(line) - n) {
-            if (s->exec != NULL) {
-                break;                  /* only the log's copy; the program gets the words themselves */
-            }
-            espix_eprintf(s, "sudo: command line too long\n");
-            return 1;
-        }
-        n += (size_t)wrote;
+        size += strlen(argv[i]) + 1;
+    }
+    char *line = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (line == NULL) {
+        espix_eprintf(s, "sudo: out of memory\n");
+        return 1;
+    }
+    line[0] = '\0';
+    for (int i = first; i < argc; i++) {
+        strlcat(line, argv[i], size);
+        strlcat(line, (i + 1 < argc) ? " " : "", size);
     }
 
     /*
@@ -2381,6 +2380,10 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
 
     espix_klog(ESPIX_KLOG_INFO, "sudo", "%s runs as %s: %s", s->user,
                (as != NULL) ? as : "root", line);
+    if (s->exec != NULL) {
+        free(line);                     /* the program gets the words themselves, and may not come back */
+        line = NULL;
+    }
 
     if (as != NULL) {
         s->uid     = target.uid;
@@ -2401,6 +2404,7 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
     const int status = (s->exec != NULL)
                      ? sudo_exec(s, saved_user, (as != NULL) ? target.home : "/", argc - first, argv + first)
                      : espix_shell_run_line(s, line);
+    free(line);
 
     s->uid     = saved_uid;
     s->gid     = saved_gid;
