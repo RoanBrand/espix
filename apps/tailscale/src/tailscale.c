@@ -15,6 +15,9 @@ static const char s_usage[] =
     "\n"
     "  up [--hostname=NAME] [--auth-key=KEY] [--login-server=URL]\n"
     "                    connect, and log in if need be; KEY may be file:PATH\n"
+    "  set, up [--advertise-routes=NET,...] [--advertise-exit-node[=false]]\n"
+    "                    let others of the tailnet reach these networks, or the internet, through\n"
+    "                    this machine, once the admin console approves; NET is as 192.168.1.0/24\n"
     "  down              disconnect\n"
     "  status            this machine and its peers\n"
     "  ip [PEER]         its tailnet address\n"
@@ -75,6 +78,18 @@ static char *ask(const char *text)
     return body(call(text));
 }
 
+/* tailscaled starts again with what it was told: until it answers, in this state if one is given. */
+static void back(const char *in)
+{
+    for (int left = 50; left > 0; left--) {
+        usleep(100000);
+        const char *const says = call("state\n");
+        if (says != NULL && strncmp(says, "ok\n", 3) == 0 && (in == NULL || strncmp(says + 3, in, strlen(in)) == 0)) {
+            break;
+        }
+    }
+}
+
 /* tailscaled starts again with what it is told, and then has a login link, or is connected. */
 static int up(const char *settings)
 {
@@ -82,6 +97,9 @@ static int up(const char *settings)
     char shown[512] = "";
     int  gone = 0;
 
+    for (int left = 20; left > 0 && call("state\n") == NULL; left--) {
+        usleep(100000);                 /* its service may have been started just now */
+    }
     ask(settings);
     for (;;) {
         usleep(STEP_US);
@@ -147,7 +165,11 @@ static size_t setting(char *to, size_t size, const char *arg)
     static const char *const names[][2] = {
         { "--auth-key=", "auth-key=" }, { "--authkey=", "auth-key=" },
         { "--hostname=", "hostname=" }, { "--login-server=", "login-server=" },
+        { "--advertise-routes=", "advertise-routes=" }, { "--advertise-exit-node=", "advertise-exit-node=" },
     };
+    if (strcmp(arg, "--advertise-exit-node") == 0) {
+        arg = "--advertise-exit-node=true";
+    }
     char key[256] = "";
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         const size_t n = strlen(names[i][0]);
@@ -179,8 +201,8 @@ int main(int argc, char **argv)
     const char *const cmd = i < argc ? argv[i++] : "";
     char text[1024];
 
-    if (strcmp(cmd, "up") == 0) {
-        size_t n = (size_t)snprintf(text, sizeof text, "up\n");
+    if (strcmp(cmd, "up") == 0 || (strcmp(cmd, "set") == 0 && i < argc)) {
+        size_t n = (size_t)snprintf(text, sizeof text, "%s\n", cmd);
         for (; i < argc; i++) {
             const size_t more = setting(text + n, sizeof text - n, argv[i]);
             if (more == 0 || (n += more) >= sizeof text) {
@@ -188,18 +210,16 @@ int main(int argc, char **argv)
                 return 2;
             }
         }
-        return up(text);
+        if (cmd[0] == 'u') {
+            return up(text);
+        }
+        ask(text);
+        back(NULL);
+        return 0;
     }
     if (strcmp(cmd, "down") == 0 && i == argc) {
         ask("down\n");
-        /* tailscaled starts again with it. */
-        for (int left = 50; left > 0; left--) {
-            const char *const says = call("state\n");
-            if (says != NULL && strncmp(says, "ok\nStopped", 10) == 0) {
-                break;
-            }
-            usleep(100000);
-        }
+        back("Stopped");
         return 0;
     }
     if (strcmp(cmd, "status") == 0 && i == argc) {

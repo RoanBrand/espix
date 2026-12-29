@@ -22,7 +22,8 @@ IPv4, and neither is a firewall: nothing is blocked.
     nat off wlan1
 
 An access point started with `wifi ap start` turns NAPT on for `wlan1` itself,
-so an AP with an uplink is a working gateway. **The AP's clients are NATed, not
+so an AP with an uplink is a working gateway. A program's interface, such as
+Tailscale's `tailscale0`, takes `nat on` like any other. **The AP's clients are NATed, not
 put on your subnet.**
 
 ## Bridging (one L2 segment)

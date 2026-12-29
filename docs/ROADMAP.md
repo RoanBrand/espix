@@ -332,8 +332,8 @@ picolibc stays the kernel's libc.
 
 ## Networking and time
 
-- **[Tailscale](../apps/tailscale/README.md)**: subnet routes and an exit node over espix's NAT,
-  MagicDNS names, and IPv6.
+- **[Tailscale](../apps/tailscale/README.md)**: DNS for those who use the board as their exit node
+  (Tailscale's asks it over HTTP), MagicDNS names, other machines' routes, and IPv6.
 - **Several packets to a system call** (`recvmmsg`, `sendmmsg`, and more than one to a read of
   `/dev/net/tun`), where Tailscale's time goes, as Linux does it.
 - **USB devices over the network**: USB/IP, Linux's own protocol, for a printer, a scanner or a stick

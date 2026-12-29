@@ -17,9 +17,9 @@
 #include "tailscaled.h"
 #include "wg.h"
 
-#define NAME    "tailscale0"
 #define TSMP    99          /* tailscaled's own messages, never the IP stack's */
 #define ANSWERS 8           /* of ours to those, waiting for the next step */
+#define OFFERS  128
 
 struct tsnet_tun {
     tsnet_tun_cfg_t cfg;
@@ -36,6 +36,9 @@ struct tsnet_tun {
 
 static int     s_fd = -1;
 static uint8_t s_ip4[4];
+
+static tsnet_prefix_t s_offers[OFFERS];     /* what others may reach through this node */
+static size_t         s_n_offers;
 
 static int address(int s, struct ifreq *ifr, unsigned long what, const uint8_t ip4[4])
 {
@@ -54,7 +57,7 @@ int tun_open(const uint8_t ip4[4])
     const int fd = open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     const int s  = socket(AF_INET, SOCK_DGRAM, 0);
     ifr.ifr_flags = IFF_TUN | IFF_NO_PI;
-    strcpy(ifr.ifr_name, NAME);
+    strcpy(ifr.ifr_name, TUN_NAME);
     int ok = fd >= 0 && s >= 0 && ioctl(fd, TUNSETIFF, &ifr) == 0 &&
              address(s, &ifr, SIOCSIFADDR, ip4) == 0 && address(s, &ifr, SIOCSIFNETMASK, mask) == 0;
     ifr.ifr_mtu = TSNET_WG_TUN_MTU;
@@ -72,6 +75,68 @@ int tun_open(const uint8_t ip4[4])
     memcpy(s_ip4, ip4, 4);
     s_fd = fd;
     return 0;
+}
+
+static int offer(uint32_t net, int bits)
+{
+    if (s_n_offers == OFFERS) {
+        return -1;
+    }
+    tsnet_prefix_t *const p = &s_offers[s_n_offers++];
+    memset(p, 0, sizeof *p);
+    net = htonl(net);
+    memcpy(p->ip.ip, &net, 4);
+    p->bits = (uint8_t)bits;
+    return 0;
+}
+
+static bool within(uint32_t ip, uint32_t net, int bits)
+{
+    return bits == 0 || (ip ^ net) >> (32 - bits) == 0;
+}
+
+/* Of net/bits, what an exit node is the way to, as Tailscale has it: the internet, and not this home's own networks. */
+static int offer_internet(uint32_t net, int bits)
+{
+    static const struct { uint32_t net; int bits; } not[] = {
+        { 0x00000000, 8 }, { 0x0A000000, 8 }, { 0x64400000, 10 }, { 0x7F000000, 8 },
+        { 0xA9FE0000, 16 }, { 0xAC100000, 12 }, { 0xC0A80000, 16 }, { 0xE0000000, 3 },
+    };
+    for (size_t i = 0; i < sizeof not / sizeof not[0]; i++) {
+        if (bits >= not[i].bits && within(net, not[i].net, not[i].bits)) {
+            return 0;
+        }
+        if (bits < not[i].bits && within(not[i].net, net, bits)) {
+            return offer_internet(net, bits + 1) | offer_internet(net | 1u << (31 - bits), bits + 1);
+        }
+    }
+    return offer(net, bits);
+}
+
+int tun_offer(const char *routes, bool internet)
+{
+    s_n_offers = 0;
+    while (*routes != '\0') {
+        char text[32];
+        tsnet_prefix_t p;
+        uint32_t net;
+        const size_t n = strcspn(routes, ",");
+        if (n >= sizeof text) {
+            return -1;
+        }
+        memcpy(text, routes, n);
+        text[n] = '\0';
+        if (tsnet_prefix_parse(&p, text) != 0 || p.ip.is6 || p.bits == 0) {
+            return -1;
+        }
+        memcpy(&net, p.ip.ip, 4);
+        net = ntohl(net);
+        if ((p.bits < 32 && net << p.bits != 0) || offer(net, p.bits) != 0) {
+            return -1;
+        }
+        routes += n + (routes[n] == ',');
+    }
+    return internet ? offer_internet(0, 0) : 0;
 }
 
 tsnet_tun_t *tsnet_tun_new(const tsnet_tun_cfg_t *cfg)
@@ -149,7 +214,15 @@ void tsnet_tun_remove_peer(tsnet_tun_t *t, const uint8_t peer[32])
 
 int tsnet_tun_set_filter(tsnet_tun_t *t, const char *rules_json, const tsnet_prefix_t *local, size_t n_local)
 {
-    return tsnet_filter_set(t->filter, rules_json, local, n_local);
+    tsnet_prefix_t *const all = malloc((n_local + s_n_offers) * sizeof *all);
+    if (all == NULL) {
+        return -1;
+    }
+    memcpy(all, local, n_local * sizeof *all);
+    memcpy(all + n_local, s_offers, s_n_offers * sizeof *all);
+    const int r = tsnet_filter_set(t->filter, rules_json, all, n_local + s_n_offers);
+    free(all);
+    return r;
 }
 
 /* WireGuard must not be called from here: an answer waits for the step. */

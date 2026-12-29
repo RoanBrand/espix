@@ -1,5 +1,5 @@
 diff --git a/src/client.c b/src/client.c
-index 01bd45d..09564d7 100644
+index 01bd45d..8dc3d02 100644
 --- a/src/client.c
 +++ b/src/client.c
 @@ -61,9 +61,11 @@ struct tsnet_client {
@@ -15,7 +15,17 @@ index 01bd45d..09564d7 100644
      tsnet_backoff_t map_bo;
      tsnet_mapmsg_t *mm;
      tsnet_netmap_t nm;
-@@ -148,12 +150,21 @@ static void auth_fail(tsnet_client_t *c, const char *why)
+@@ -128,7 +130,8 @@ static void public_of(uint8_t pub[TSNET_KEY_LEN], const uint8_t priv[TSNET_KEY_L
+ static tsnet_hostinfo_t hostinfo(const tsnet_client_t *c)
+ {
+     tsnet_hostinfo_t h = {c->ipn_version, c->id.backend_log_id, c->os,     c->os_version,
+-                          c->hostname,    c->machine,          c->have_netinfo ? &c->netinfo : NULL};
++                          c->hostname,    c->machine,          c->have_netinfo ? &c->netinfo : NULL,
++                          c->cfg.routes};
+     return h;
+ }
+ 
+@@ -148,12 +151,21 @@ static void auth_fail(tsnet_client_t *c, const char *why)
  {
      uint32_t d = tsnet_backoff_fail(&c->auth_bo, rnd32());
      c->auth_next = tsnet_now_ms() + d;
@@ -38,7 +48,7 @@ index 01bd45d..09564d7 100644
      uint32_t d = tsnet_backoff_fail(&c->map_bo, rnd32());
      c->map_next = tsnet_now_ms() + d;
      tsnet_log(TSNET_LOG_WARN, "control: map poll: %s (backoff %u ms)", why, (unsigned)d);
-@@ -237,7 +248,6 @@ static void on_message(void *ctx, const char *json, size_t len, bool keep_alive)
+@@ -237,7 +249,6 @@ static void on_message(void *ctx, const char *json, size_t len, bool keep_alive)
      if (keep_alive_msg) {
          return;
      }
@@ -46,7 +56,7 @@ index 01bd45d..09564d7 100644
      if (tsnet_self_expired(c->nm.has_node ? &c->nm.node : NULL, (int64_t)time(NULL))) {
          set_state(c, TSNET_CLIENT_NEEDS_AUTH, "node key expired"); // ipnlocal: keyExpired is NeedsLogin; polls go on
      } else {
-@@ -307,18 +317,22 @@ static void rq_start(rq_t *r, uint32_t id)
+@@ -307,18 +318,22 @@ static void rq_start(rq_t *r, uint32_t id)
      r->id = id;
  }
  
@@ -72,7 +82,7 @@ index 01bd45d..09564d7 100644
                                  .auth_key = send_key ? c->auth_key : NULL, .ephemeral = c->cfg.ephemeral};
      public_of(req.node_key, c->try_key);
      public_of(req.old_node_key, c->old_key);
-@@ -335,7 +349,8 @@ static void start_register(tsnet_client_t *c)
+@@ -335,7 +350,8 @@ static void start_register(tsnet_client_t *c)
          return;
      }
      rq_start(&c->reg, id);
@@ -82,7 +92,7 @@ index 01bd45d..09564d7 100644
  }
  
  // sendMapRequest: a streaming poll with keep-alives, asking for zstd, in a new map session.
-@@ -354,6 +369,7 @@ static void start_map(tsnet_client_t *c)
+@@ -354,6 +370,7 @@ static void start_map(tsnet_client_t *c)
          return;
      }
      rq_start(&c->map, id);
@@ -90,7 +100,7 @@ index 01bd45d..09564d7 100644
      tsnet_mapmsg_free(c->mm);
      c->mm = mm;
      tsnet_netmap_free(&c->nm);
-@@ -426,25 +442,37 @@ static void register_done(tsnet_client_t *c)
+@@ -426,25 +443,37 @@ static void register_done(tsnet_client_t *c)
          return;
      }
      case TSNET_LOGIN_FAILED:
@@ -130,7 +140,7 @@ index 01bd45d..09564d7 100644
          return;
      case TSNET_LOGIN_OK:
          break;
-@@ -455,6 +483,8 @@ static void register_done(tsnet_client_t *c)
+@@ -455,6 +484,8 @@ static void register_done(tsnet_client_t *c)
      }
      c->logged_in = true;
      c->regen = false;
@@ -140,7 +150,7 @@ index 01bd45d..09564d7 100644
      set_state(c, TSNET_CLIENT_LOGGED_IN, "registered");
      c->map_next = tsnet_now_ms(); // restartMap
 diff --git a/src/client.h b/src/client.h
-index 7de9471..a474d8a 100644
+index 7de9471..51e5ea0 100644
 --- a/src/client.h
 +++ b/src/client.h
 @@ -2,7 +2,8 @@
@@ -162,6 +172,14 @@ index 7de9471..a474d8a 100644
  // RST_STREAM+PING Go sends when it cancels a stream that has read no frame, and pausing while no network interface
  // is up (ipnlocal's linkChange). Untested: how soon a path that dies without a reset is dialed again (docs/design.md).
  #include <stdbool.h>
+@@ -35,6 +36,7 @@ typedef struct {
+     const char *auth_key;
+     bool ephemeral;
+     const char *hostname, *ipn_version, *os, *os_version, *machine; // Hostinfo (tailcfg.h)
++    const char *routes; // Hostinfo's RoutableIPs, comma-separated, or NULL. Not copied.
+     // The callbacks run inside tsnet_client_step and must not call any tsnet_client function.
+     void *ctx;
+     // The netmap changed (TSNET_NM_* flags). The netmap is valid during the call.
 diff --git a/src/policy.h b/src/policy.h
 index 178f188..a4ea0cf 100644
 --- a/src/policy.h
@@ -175,3 +193,36 @@ index 178f188..a4ea0cf 100644
  } tsnet_login_outcome_t;
  // `status` is 0 when the request failed before a response. `resp` is the parsed 200 body, or NULL if it didn't parse.
  tsnet_login_outcome_t tsnet_login_outcome(int status, bool has_retry_after, const tsnet_register_resp_t *resp,
+diff --git a/src/tailcfg.c b/src/tailcfg.c
+index ecd5d4a..7263ef6 100644
+--- a/src/tailcfg.c
++++ b/src/tailcfg.c
+@@ -168,6 +168,16 @@ static cJSON *hostinfo(const tsnet_hostinfo_t *h)
+     add_str_nonempty(o, "OSVersion", h->os_version);
+     add_str_nonempty(o, "Hostname", h->hostname);
+     add_str_nonempty(o, "Machine", h->machine);
++    if (h->routes && h->routes[0]) {
++        cJSON *a = cJSON_AddArrayToObject(o, "RoutableIPs");
++        for (const char *r = h->routes; *r;) {
++            char one[64];
++            size_t n = strcspn(r, ",");
++            snprintf(one, sizeof one, "%.*s", (int)n, r);
++            cJSON_AddItemToArray(a, cJSON_CreateString(one));
++            r += n + (r[n] == ',');
++        }
++    }
+     const tsnet_net_info_t *n = h->net_info;
+     if (n) {
+         // In NetInfo's field order. The opt.Bools are written when set; omitzero leaves out the rest.
+diff --git a/src/tailcfg.h b/src/tailcfg.h
+index 8622280..0878052 100644
+--- a/src/tailcfg.h
++++ b/src/tailcfg.h
+@@ -60,6 +60,7 @@ typedef struct {
+     const char *hostname;       // Hostname
+     const char *machine;        // Machine (uname -m's role)
+     const struct tsnet_net_info *net_info; // NetInfo, or NULL for none yet
++    const char *routes;         // RoutableIPs, comma-separated: subnet routes, and an exit node's 0.0.0.0/0 and ::/0
+ } tsnet_hostinfo_t;
+ 
+ #define TSNET_NETINFO_LATENCIES 32

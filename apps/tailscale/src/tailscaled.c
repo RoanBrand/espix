@@ -11,6 +11,7 @@
 #include <mbedtls/platform_time.h>
 #include <psa/crypto.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
 #include <unistd.h>
@@ -39,8 +41,8 @@
 #define CALLERS   4
 
 typedef struct {
-    bool up;
-    char server[256], name[64], key[256];
+    bool up, exit_node;
+    char server[256], name[64], key[256], routes[256];
 } settings_t;
 
 typedef struct {
@@ -67,6 +69,7 @@ static bool            s_again;         /* end, to be started again, once the ca
 static tsnet_server_t *s_server;
 static tsnet_client_state_t s_state;
 static char            s_why[512];
+static char            s_offers[320], s_waits[320];     /* the routes offered, and those nobody has approved yet */
 static peer_t          s_self, *s_peers;
 static size_t          s_n_peers;
 static struct { int id; char code[16]; } s_regions[64];
@@ -94,6 +97,7 @@ static void set_line(settings_t *s, const char *line)
         { "login-server=", s->server, sizeof s->server },
         { "hostname=",     s->name,   sizeof s->name },
         { "auth-key=",     s->key,    sizeof s->key },
+        { "advertise-routes=", s->routes, sizeof s->routes },
     };
     for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
         const size_t n = strlen(all[i].name);
@@ -102,6 +106,9 @@ static void set_line(settings_t *s, const char *line)
         }
     }
     s->up |= strcmp(line, "up") == 0;
+    if (strncmp(line, "advertise-exit-node=", 20) == 0) {
+        s->exit_node = strcmp(line + 20, "true") == 0;
+    }
 }
 
 static void set_lines(settings_t *s, char *text)
@@ -125,9 +132,10 @@ static ssize_t saved(const char *name, void *buf, size_t size)
 
 static void save_settings(void)
 {
-    char text[sizeof s_set + 64];
-    const int n = snprintf(text, sizeof text, "%slogin-server=%s\nhostname=%s\nauth-key=%s\n",
-                           s_set.up ? "up\n" : "", s_set.server, s_set.name, s_set.key);
+    char text[sizeof s_set + 128];
+    const int n = snprintf(text, sizeof text, "%slogin-server=%s\nhostname=%s\nauth-key=%s\nadvertise-routes=%s\n"
+                           "advertise-exit-node=%s\n", s_set.up ? "up\n" : "", s_set.server, s_set.name, s_set.key,
+                           s_set.routes, s_set.exit_node ? "true" : "false");
     if (tsnet_store_set("settings", text, (size_t)n) != 0) {
         syslog(LOG_ERR, "cannot save the settings in %s: %m", s_dir);
     }
@@ -177,6 +185,28 @@ static bool peer_of(peer_t *p, const tsnet_node_t *n)
     return false;
 }
 
+/* What is offered but not among the addresses the control server gives this node. */
+static void approved(const tsnet_node_t *n)
+{
+    s_waits[0] = '\0';
+    for (const char *r = s_offers; *r != '\0';) {
+        char one[64];
+        tsnet_prefix_t p;
+        const size_t len = strcspn(r, ",");
+        snprintf(one, sizeof one, "%.*s", (int)len, r);
+        r += len + (r[len] == ',');
+        bool is = tsnet_prefix_parse(&p, one) != 0;
+        for (size_t i = 0; i < n->n_allowed_ips; i++) {
+            const tsnet_prefix_t *const a = &n->allowed_ips[i];
+            is |= a->bits == p.bits && a->ip.is6 == p.ip.is6 && memcmp(a->ip.ip, p.ip.ip, a->ip.is6 ? 16 : 4) == 0;
+        }
+        if (!is) {
+            const size_t at = strlen(s_waits);
+            snprintf(s_waits + at, sizeof s_waits - at, "%s%s", at > 0 ? ", " : "", one);
+        }
+    }
+}
+
 static void on_netmap(void *ctx, const tsnet_netmap_t *nm, int changed)
 {
     (void)ctx;
@@ -191,6 +221,7 @@ static void on_netmap(void *ctx, const tsnet_netmap_t *nm, int changed)
     }
     if (nm->has_node) {
         peer_of(&s_self, &nm->node);
+        approved(&nm->node);
     }
     if ((changed & TSNET_NM_DERP) && nm->derp_map != NULL) {
         memset(s_regions, 0, sizeof s_regions);
@@ -324,6 +355,12 @@ static void ask_status(caller_t *c)
     for (size_t i = 0; i < s_n_peers; i++) {
         put_peer(f, &s_peers[i]);
     }
+    if (s_offers[0] != '\0') {
+        fprintf(f, "\n# This node offers a way to %s.\n", s_offers);
+    }
+    if (s_waits[0] != '\0') {
+        fprintf(f, "# Not yet approved, by the admin console's route settings of this machine: %s\n", s_waits);
+    }
     fclose(f);
     c->size = size;
 }
@@ -333,6 +370,11 @@ static void ask_up(caller_t *c)
     settings_t new = s_set;
     const char *why;
     set_lines(&new, c->ask);
+    if (tun_offer(new.routes, new.exit_node) != 0) {
+        (void)tun_offer(s_set.routes, s_set.exit_node);
+        say(c, "\"%s\" is not a list of IPv4 networks, such as 192.168.1.0/24\n", new.routes);
+        return;
+    }
     if (strcmp(state(&why), "Running") == 0 && memcmp(&new, &s_set, sizeof new) == 0) {
         say(c, "ok\n");
         return;
@@ -365,7 +407,7 @@ static void ask_ping(caller_t *c, const char *who)
 static void ask(caller_t *c)
 {
     char *const arg = c->ask + strcspn(c->ask, " \n");
-    const bool  up  = strncmp(c->ask, "up\n", 3) == 0;
+    const bool  up  = strncmp(c->ask, "up\n", 3) == 0 || strncmp(c->ask, "set\n", 4) == 0;
     const char *why, *const is = state(&why);
 
     if (up || strcmp(c->ask, "down\n") == 0) {
@@ -472,6 +514,7 @@ static void client_start(void)
             .os          = u.sysname,
             .os_version  = u.release,
             .machine     = u.machine,
+            .routes      = s_offers,
         },
         .use_derp_http = getenv("TS_DEBUG_USE_DERP_HTTP") != NULL,      /* Tailscale's own: relays without TLS */
         .on_state  = on_state,
@@ -482,6 +525,21 @@ static void client_start(void)
         syslog(LOG_ERR, "cannot start: is %s ours to write, and %s a URL?", s_dir, s_set.server);
         exit(1);
     }
+}
+
+/* What comes for the networks behind this node leaves under its own address, as Tailscale's iptables rules have it. */
+static void masquerade(void)
+{
+    char *const av[] = { "nat", "on", TUN_NAME, NULL };
+    posix_spawn_file_actions_t to;
+    pid_t pid;
+    int   st = -1;
+    posix_spawn_file_actions_init(&to);
+    posix_spawn_file_actions_addopen(&to, 1, "/dev/null", O_WRONLY, 0);
+    if (posix_spawn(&pid, "/bin/nat", &to, NULL, av, NULL) != 0 || waitpid(pid, &st, 0) != pid || st != 0) {
+        syslog(LOG_ERR, "no NAT on " TUN_NAME ": the routes this node offers lead nowhere");
+    }
+    posix_spawn_file_actions_destroy(&to);
 }
 
 /* What needs root, then root is gone: the state's owner is who this runs as. */
@@ -504,6 +562,9 @@ static void privileged(const char *socket_dir)
         tun_open(ip4) != 0) {
         syslog(LOG_ERR, "/dev/net/tun: %m");
         exit(1);
+    }
+    if (s_offers[0] != '\0') {
+        masquerade();
     }
     if (st.st_uid != 0 && (setgroups(0, NULL) != 0 || setgid(st.st_gid) != 0 || setuid(st.st_uid) != 0)) {
         syslog(LOG_ERR, "cannot become uid %u: %m", (unsigned)st.st_uid);
@@ -558,13 +619,17 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     setenv("TSNET_STATE_DIR", s_dir, 1);
 
-    char text[sizeof s_set + 64];
+    char text[sizeof s_set + 128];
     const ssize_t n = saved("settings", text, sizeof text - 1);
     text[n > 0 ? n : 0] = '\0';
     snprintf(s_set.server, sizeof s_set.server, "%s", SERVER);
     set_lines(&s_set, text);
     tsnet_wipe(text, sizeof text);
 
+    if (tun_offer(s_set.routes, s_set.exit_node) == 0) {
+        snprintf(s_offers, sizeof s_offers, "%s%s%s", s_set.routes, s_set.routes[0] != '\0' && s_set.exit_node ? "," : "",
+                 s_set.exit_node ? "0.0.0.0/0,::/0" : "");
+    }
     privileged(socket_dir);
     const int door = listen_at(path);
     for (int i = 0; i < CALLERS; i++) {

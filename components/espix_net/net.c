@@ -360,6 +360,9 @@ static void fill_raw_ifinfo(const char *name, struct netif *n, espix_ifinfo_t *o
         out->netmask  = ip4_addr_get_u32(netif_ip4_netmask(n));
         out->gw       = ip4_addr_get_u32(netif_ip4_gw(n));
     }
+#if CONFIG_LWIP_IPV4_NAPT
+    out->napt = n->napt;
+#endif
 
     fill_ip6(n, out, 64);
 }
@@ -516,6 +519,12 @@ esp_err_t espix_net_napt(const char *name, bool enable)
             }
         }
         break;
+    }
+    /* A program's, by /dev/net/tun. */
+    for (size_t i = 0; err == ESP_ERR_NOT_FOUND && i < s_raw_count; i++) {
+        if (strcmp(s_raw[i].name, name) == 0) {
+            err = espix_net_napt_netif(s_raw[i].netif, enable);
+        }
     }
     if_unlock();
     return err;

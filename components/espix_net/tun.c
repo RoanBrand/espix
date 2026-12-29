@@ -118,6 +118,7 @@ static esp_err_t do_add(void *ctx)
 
 static esp_err_t do_remove(void *ctx)
 {
+    (void)espix_net_napt_netif(&((tun_t *)ctx)->netif, false);
     netif_remove(&((tun_t *)ctx)->netif);
     return ESP_OK;
 }

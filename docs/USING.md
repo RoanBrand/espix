@@ -172,7 +172,8 @@ sudo tailscale up       # prints a link: open it in a browser and log in
 ```
 
 SSH, the desktop and shared files are then at the board's Tailscale address, which
-`tailscale ip` shows. [apps/tailscale](../apps/tailscale/README.md) has the rest.
+`tailscale ip` shows. It can also be your way to everything else at home, or to the
+internet: [apps/tailscale](../apps/tailscale/README.md) has the rest.
 
 ## When `/` does not mount
 

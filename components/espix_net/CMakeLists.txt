@@ -71,6 +71,10 @@ foreach(f chacha20poly1305_encrypt chacha20poly1305_decrypt xchacha20poly1305_en
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
 endforeach()
 
+# A UDP flow through NAT is kept as long as Linux keeps it, not two seconds: calls and QUIC pause for longer.
+idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+target_compile_definitions(${lwip_lib} PRIVATE IP_NAPT_TIMEOUT_MS_UDP=30000)
+
 # linux_if.c counts what lwIP and the drivers hand each other.
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_netif_receive" "-Wl,--wrap=esp_netif_transmit"
                     "-Wl,--wrap=esp_netif_transmit_wrap")
