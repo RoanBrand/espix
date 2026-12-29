@@ -350,6 +350,8 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 - **Until NTP answers, a cold boot's clock is behind** by however long the board
   was off: it starts from the time saved at the last day's sync or shutdown, or
   the build's date, whichever is later. A soft `reboot` keeps the time.
+- **Sending over a path that loses packets is slow**: lwIP waits for a timeout for
+  nearly each one lost, so 1% costs a quarter of the speed, and 3% leaves 1 Mbit/s.
 - **One SSID, no roaming.**
 
 ## Display and desktop

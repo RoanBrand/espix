@@ -22,6 +22,24 @@ else
     espix_fail "4KB scp round-trip is byte-identical" "the copy differs from the original"
 fi
 
+# A larger one keeps moving: lwIP takes a timeout for each packet that is lost, so a driver that drops some stops it for minutes.
+BIG="/dev/shm/big-$ESPIX_WORKER.bin"
+dd if=/dev/urandom of="$TMP/big.bin" bs=1048576 count=2 2>/dev/null
+dev_push "$TMP/big.bin" "$BIG" >/dev/null
+same=0 slowest=0
+for _ in 1 2 3 4 5 6; do
+    began=$SECONDS
+    dev_pull "$BIG" "$TMP/big.back" >/dev/null
+    cmp -s "$TMP/big.bin" "$TMP/big.back" && same=$((same + 1))
+    took=$((SECONDS - began))
+    [ "$took" -gt "$slowest" ] && slowest=$took
+    rm -f "$TMP/big.back"
+done
+assert_eq "2 MB come back the same, six times" "6" "$same"
+[ "$slowest" -le 12 ] && espix_pass "and none of them stops on the way (${slowest} s at most)" ||
+    espix_fail "and none of them stops on the way" "one took $slowest s"
+dev_run "rm $BIG" >/dev/null 2>&1
+
 # scp with no remote path lands in the home directory, which is the commonest
 # invocation and the one that breaks if /home/<user> does not exist.
 echo "no-path-marker" > "$TMP/$NOPATH"

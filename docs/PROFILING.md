@@ -69,40 +69,21 @@ what espix ships. The desktop's is one 642x468 window drawn anew.
 - The I-cache is two-way, so moving code about changes these numbers by several
   percent by itself.
 
-### Transfer throughput: `scp` and the filesystem
+### Network and copying speed
 
-A 1MB `scp` upload runs at about 78KB/s on a filesystem that has been used, and
-about 195KB/s when the storage partition has just been erased. Downloads never
-erase a block and stayed flat at ~355KB/s across the same runs, which is what
-made the cause clear: LittleFS frees a block when a file is deleted but does not
-erase it, so every later write to that block pays an erase first — and `df`
-reporting 0% used says nothing about how many blocks are dirty. Moving code into
-PSRAM (`CONFIG_SPIRAM_XIP_FROM_PSRAM`) raised upload to about 122KB/s by taking
-the system-wide stall out of the erase; the mechanism is in
-[ARCHITECTURE.md](ARCHITECTURE.md#flash).
-
-| storage partition | upload KB/s | download KB/s | when |
+| Mbit/s, to / from the board | S31, Ethernet | S31, WiFi | S3, WiFi |
 |---|---|---|---|
-| used | 78.3 | 356.0 | before XIP |
-| freshly erased (`make flash-fs`) | 195.5 | 354.0 | before XIP |
-| used again, after writing 12MB | 78.2 | 357.9 | before XIP |
-| used | 121, 124 | 173, 179 | after XIP, -54 dBm |
+| one TCP connection | 44 / 83 | 32 / 48 | 20 / 42 |
+| `scp`, a file in memory | 8 / 19 | | 7 / 12 |
+| the VPN server | 14 / 16 | | |
+| Tailscale | 9 / 9 | | 7 / 7 |
 
-There is **no defrag and no TRIM**: `lfs_fs_gc()` compacts metadata and populates
-the block allocator, but erasing free blocks is not one of the three things its
-header lists, and `esp_littlefs.h` does not expose it anyway. Nothing erases free
-blocks ahead of time: `make flash-fs` replaces the filesystem with a small image,
-and `mkfs storage` with an empty one.
-
-Two traps for anyone benchmarking this. **Signal strength moves downloads and not
-uploads**: going from -66dBm to -49dBm took downloads from 172 to 356KB/s and left
-uploads at 78KB/s either side, so upload is device-bound and download is
-link-bound, and a figure without the RSSI beside it is not a measurement. And
-**upload is a flash benchmark, not a crypto or protocol one**. What the XIP move
-did *not* explain is why downloads then halved, 356 → ~176KB/s; a 4MB partition
-read at the same -54 dBm measured 594KB/s, so the link is not the limit and the
-leading candidate is read-side dirt or fragmentation. The honest answer is that
-it is not understood.
+- **A copy onto `/` is a flash benchmark**: 0.9 Mbit/s (110 KB/s) on the S31, 0.7 on the S3.
+  Every write to a used block erases it first, and nothing erases free blocks ahead of time.
+- **WiFi is only as good as its signal**: at -66 dBm rather than -49 a download took twice
+  as long.
+- **Measure with nothing else going on**: a compile on the computer at the other end, or a
+  second board on the same WiFi, halves these numbers.
 
 ## Ports on this board
 
