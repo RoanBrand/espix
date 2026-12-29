@@ -68,7 +68,8 @@ posix=(-D_POSIX_BARRIERS=200112L -D_POSIX_SPIN_LOCKS=200112L -D_POSIX_THREAD_PRO
 if [[ $target == esp32s31 ]]; then
     # No PIE or hardware-loop extensions: only core 1 has them. No AMOs: each is a trap (docs/USER-MODE.md).
     # No cm.popret, as IDF builds the kernel: with it libespix's mutex deadlocked (docs/USER-MODE.md).
-    arch=(-march=rv32imfc_zicsr_zifencei_zalrsc_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
+    # With Zba, Zbb and Zbs (a rotate, a shift with an add), as IDF builds the kernel.
+    arch=(-march=rv32imfc_zicsr_zifencei_zalrsc_zba_zbb_zbs_zcb_zcmp_zcmt -mabi=ilp32f -mno-cm-popret)
     # The app's own picolibc (tools/build-libc.sh); off_t is 64 bits, as in the kernel (cmake/offt64.h).
     libc="$root/build-libc-$target"
     cflags=(-isystem "$libc/include" -ffunction-sections -fdata-sections -ftls-model=local-exec
