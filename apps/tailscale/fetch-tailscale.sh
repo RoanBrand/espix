@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Fetch what Tailscale is built from, pinned: tailscale-embedded, with patches/ applied, and cJSON.
+# Fetch what Tailscale is built from, pinned: tailscale-embedded, with patches/ applied, and the kernel's
+# to the Monocypher in it, and cJSON.
 # Mbed TLS is ESP-IDF's own copy, the kernel's. A checkout that already matches does nothing.
 set -euo pipefail
 
@@ -31,12 +32,15 @@ checkout()
     git -C "$work" -c advice.detachedHead=false checkout -q "$rev"
     local p
     for p in "$@"; do
-        git -C "$work" apply --whitespace=nowarn "$p"
+        case "$p" in
+            */components/monocypher/*) git -C "$work" apply --whitespace=nowarn --directory=third_party/monocypher "$p" ;;
+            *) git -C "$work" apply --whitespace=nowarn "$p" ;;
+        esac
     done
     echo "$want" > "$work/.espix-stamp"
     rm -rf "${tp:?}/$name"
     mv "$work" "$tp/$name"
 }
 
-checkout tailscale-embedded "$REPO" "$REV" "$here"/patches/*.patch
+checkout tailscale-embedded "$REPO" "$REV" "$here"/patches/*.patch "$here"/../../components/monocypher/patches/*.patch
 checkout cJSON "$CJSON_REPO" "$CJSON_REV"

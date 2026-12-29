@@ -1,7 +1,7 @@
 # Tailscale as a POSIX app: tailscaled, on tailscale-embedded's client and the kernel's own Mbed TLS, and
 # tailscale, which asks it. fetch-tailscale.sh pulls the client into third_party/ at configure.
 cmake_minimum_required(VERSION 3.22)
-project(tailscale C)
+project(tailscale C ASM)
 
 if(NOT ESPIX_UAPP)
     message(FATAL_ERROR "configure with -DCMAKE_TOOLCHAIN_FILE=<espix>/cmake/espix-uapp.cmake")
@@ -37,17 +37,23 @@ file(GLOB MBEDTLS "${TLS}/library/*.c" "${PSA}/core/*.c" "${PSA}/platform/*.c" "
                   "${PSA}/extras/*.c" "${PSA}/drivers/builtin/src/*.c")
 file(GLOB ZSTD "${TP}/zstd/lib/common/*.c" "${TP}/zstd/lib/decompress/*.c")
 
+# ChaCha20's rounds, as the kernel has them.
+set(ROUNDS "${ESPIX_ROOT}/components/monocypher/chacha20_riscv.S")
+if(ESPIX_TARGET STREQUAL "esp32s3")
+    set(ROUNDS "${ESPIX_ROOT}/components/monocypher/chacha20_xtensa.S")
+endif()
+
 add_executable(tailscaled
     src/tailscaled.c src/tun.c ${CLIENT} "${TS}/platform/net_posix.c" "${TS}/platform/host/platform_host.c"
     ${MBEDTLS} ${ZSTD} "${TP}/monocypher/src/monocypher.c" "${TP}/monocypher/src/optional/monocypher-ed25519.c"
-    "${TP}/tweetnacl/src/tweetnacl.c" "${APP}/third_party/cJSON/cJSON.c")
+    "${TP}/tweetnacl/src/tweetnacl.c" "${APP}/third_party/cJSON/cJSON.c" ${ROUNDS})
 target_include_directories(tailscaled PRIVATE
     src config "${CMAKE_BINARY_DIR}" "${TS}/src" "${APP}/third_party/cJSON" "${TP}/zstd/lib"
     "${TP}/monocypher/src" "${TP}/monocypher/src/optional" "${TP}/tweetnacl/src"
     "${TLS}/include" "${TLS}/library" "${PSA}/include" "${PSA}/core" "${PSA}/dispatch" "${PSA}/extras"
     "${PSA}/platform" "${PSA}/utilities" "${PSA}/drivers/builtin/include" "${PSA}/drivers/builtin/src")
 target_compile_definitions(tailscaled PRIVATE
-    ZSTD_DISABLE_ASM=1 TSNET_SYSLOG TSNET_ROOTS_PEM="roots.h"
+    ESPIX_CHACHA20_ROUNDS ZSTD_DISABLE_ASM=1 TSNET_SYSLOG TSNET_ROOTS_PEM="roots.h"
     MBEDTLS_CONFIG_FILE="ts_tls_config.h" TF_PSA_CRYPTO_CONFIG_FILE="ts_psa_config.h")
 target_compile_options(tailscaled PRIVATE -Os)
 # Without an MMU a stack does not grow, and checking a server's certificates goes 15 KB deep.

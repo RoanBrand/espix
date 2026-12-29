@@ -19,6 +19,7 @@ endif()
 get_filename_component(ESPIX_ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 set(CMAKE_C_COMPILER "${ESPIX_ROOT}/tools/espix-cc")
 set(CMAKE_C_FLAGS_INIT "--target=${ESPIX_TARGET}")
+set(CMAKE_ASM_FLAGS_INIT "--target=${ESPIX_TARGET}")
 # The toolchain's own archiver: the host's cannot index the target's objects.
 foreach(tool ar ranlib)
     string(TOUPPER "${tool}" var)

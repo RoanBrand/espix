@@ -34,7 +34,7 @@ and after each start.
 - **It costs** about 1 MB of PSRAM and 11 KB of internal RAM while it runs, and nothing while it
   does not.
 - **Its speed** through the tunnel is about 9 Mbit/s on the S31 and 7 on the S3. Most of the time
-  goes to the four system calls around each packet, a sixth to the ciphers. The [VPN server](../../docs/USING.md#a-vpn-server), inside the kernel, does 15 on the S31.
+  goes to the four system calls around each packet, a sixth to the ciphers. The [VPN server](../../docs/USING.md#a-vpn-server), inside the kernel, does 20 on the S31.
 
 What is ours is in `src/`: the tunnel, the settings and the command's socket. The client is
 fetched at a fixed commit and changed by `patches/`: Monocypher for the ciphers, the kernel's
