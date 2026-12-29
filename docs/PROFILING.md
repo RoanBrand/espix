@@ -75,7 +75,7 @@ what espix ships. The desktop's is one 642x468 window drawn anew.
 |---|---|---|---|
 | one TCP connection | 44 / 83 | 32 / 48 | 20 / 42 |
 | `scp`, a file in memory | 8 / 19 | | 7 / 12 |
-| the VPN server | 14 / 16 | | |
+| the VPN server | 19 / 23 | | 14 / 15 |
 | Tailscale | 9 / 9 | | 7 / 7 |
 
 - **A copy onto `/` is a flash benchmark**: 0.9 Mbit/s (110 KB/s) on the S31, 0.7 on the S3.

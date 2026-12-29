@@ -22,7 +22,7 @@ not legal advice: each part's own licence text decides.
 | [littlefs](https://github.com/littlefs-project/littlefs), by [esp_littlefs](https://github.com/joltwallet/esp_littlefs) | `/` | BSD-3-Clause, MIT |
 | [lwext4](https://github.com/gkostka/lwext4), by [esp_lwext4](https://github.com/huming2207/esp_lwext4) | ext2, 3 and 4 | BSD-3-Clause; its extents are the port's own, MIT |
 | [WireGuard for lwIP](https://github.com/smartalock/wireguard-lwip) | VPN | BSD-3-Clause |
-| [Monocypher](https://monocypher.org) | X25519 and Ed25519 for SSH | BSD-2-Clause or CC0 |
+| [Monocypher](https://monocypher.org) | SSH's keys, and the VPN's ciphers | BSD-2-Clause or CC0 |
 | [LVGL](https://lvgl.io) | desktop | MIT |
 | [libvterm](https://www.leonerd.org.uk/code/libvterm/) | the desktop's terminal | MIT |
 | Inter, DejaVu Sans Mono, Terminus, Font Awesome, Lucide | fonts and icons | [one by one](../components/espix_lvgl/fonts/LICENSES.md) |

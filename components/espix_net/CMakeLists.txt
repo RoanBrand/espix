@@ -11,7 +11,7 @@
 # usb_ncm.c is not built, nothing calls tinyusb_driver_install(), and
 # --gc-sections drops the stack from the image.
 set(espix_net_srcs "net.c" "wifi.c" "bridge.c" "fetch.c" "appdata.c"
-        "redact.c" "resolv.c" "abi.c" "linux_if.c" "rtnl.c" "tun.c")
+        "redact.c" "resolv.c" "wg_cipher.c" "abi.c" "linux_if.c" "rtnl.c" "tun.c")
 if(CONFIG_ESPIX_USB_NCM_ENABLED)
     list(APPEND espix_net_srcs "usb_ncm.c")
 endif()
@@ -57,6 +57,7 @@ idf_component_register(
         espressif__esp_tinyusb
         espressif__mdns
         fugo101__wireguard_lwip
+        monocypher
         # Thread: the whole stack lives in IDF's openthread component. Required
         # unconditionally, even when ESPIX_THREAD is off: IDF resolves
         # REQUIRES in an early pass where CONFIG_ values do not exist yet, so a
@@ -64,6 +65,11 @@ idf_component_register(
         openthread
         esp_coex
 )
+
+# wg_cipher.c has the VPN server's ciphers.
+foreach(f chacha20poly1305_encrypt chacha20poly1305_decrypt xchacha20poly1305_encrypt xchacha20poly1305_decrypt x25519)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=${f}")
+endforeach()
 
 # linux_if.c counts what lwIP and the drivers hand each other.
 target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_netif_receive" "-Wl,--wrap=esp_netif_transmit"

@@ -1,0 +1,42 @@
+ChaCha20's rounds in assembly (chacha20_riscv.S, chacha20_xtensa.S), and aligned text a word at a time.
+
+--- a/src/monocypher.c	2026-12-29 22:35:35
++++ b/src/monocypher.c	2026-12-29 22:35:35
+@@ -176,6 +176,10 @@
+ 	a += b;  d = rotl32(d ^ a,  8); \
+ 	c += d;  b = rotl32(b ^ c,  7)
+ 
++#ifdef ESPIX_CHACHA20_ROUNDS
++void espix_chacha20_rounds(u32 out[16], const u32 in[16]); // in assembly
++#define chacha20_rounds espix_chacha20_rounds
++#else
+ static void chacha20_rounds(u32 out[16], const u32 in[16])
+ {
+ 	// The temporary variables make Chacha20 10% faster.
+@@ -199,6 +203,7 @@
+ 	out[ 8] = t8;   out[ 9] = t9;   out[10] = t10;  out[11] = t11;
+ 	out[12] = t12;  out[13] = t13;  out[14] = t14;  out[15] = t15;
+ }
++#endif
+ 
+ static const u8 *chacha20_constant = (const u8*)"expand 32-byte k"; // 16 bytes
+ 
+@@ -233,8 +238,17 @@
+ 	size_t nb_blocks = text_size >> 6;
+ 	FOR (i, 0, nb_blocks) {
+ 		chacha20_rounds(pool, input);
+-		if (plain_text != NULL) {
++		if (plain_text != NULL && (((size_t)plain_text | (size_t)cipher_text) & 3) == 0) {
++			// A word at a time: every CPU this is built for is little-endian.
++			const u32 *from = (const u32 *)(const void *)plain_text;
++			u32       *to   = (u32 *)(void *)cipher_text;
+ 			FOR (j, 0, 16) {
++				to[j] = from[j] ^ (pool[j] + input[j]);
++			}
++			cipher_text += 64;
++			plain_text  += 64;
++		} else if (plain_text != NULL) {
++			FOR (j, 0, 16) {
+ 				u32 p = pool[j] + input[j];
+ 				store32_le(cipher_text, p ^ load32_le(plain_text));
+ 				cipher_text += 4;

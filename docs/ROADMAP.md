@@ -77,8 +77,10 @@ The rest is unordered.
 
 - **MicroPython, further**: an `espix` module for the screen, sound and GPIO
   ([apps/micropython](../apps/micropython/README.md)).
-- **curl, and TLS for apps**: mbedTLS as a library in `/lib`, from the source the kernel is built with.
-  The browser needs both, and Mosquitto and MicroPython gain by them.
+- **curl, and TLS for apps**: mbedTLS as a library in `/lib`, from the source the kernel is built with,
+  and curl, which has a backend for it; the library pays with its second program. The browser needs
+  both, and Mosquitto and MicroPython gain by them. An S31 app does AES in software: if that slows a
+  download, Linux's kernel TLS (`TCP_ULP`) gives it the hardware, after a handshake by the library.
 - **A web browser**: [NetSurf](https://www.netsurf-browser.org/) in a window, over its framebuffer
   front end. Its JavaScript is optional. The S31's 16 MB may be tight, and the P4 has 32.
 - **More games**, as SDL2 or `espix_gfx` ports:
@@ -332,10 +334,6 @@ picolibc stays the kernel's libc.
 
 - **[Tailscale](../apps/tailscale/README.md)**: subnet routes and an exit node over espix's NAT,
   MagicDNS names, and IPv6.
-- **A faster cipher for the VPN server.** Its ChaCha20-Poly1305 is the reference version, a byte at a
-  time: 98 cycles a byte on the S31 and more than half of the server's time. Monocypher, which SSH and
-  Tailscale have, takes 52, and 44 with its inner loop in assembly. No hardware here does this cipher,
-  and the S31's SIMD does not help: its 32-bit additions saturate and it has no rotate.
 - **Several packets to a system call** (`recvmmsg`, `sendmmsg`, and more than one to a read of
   `/dev/net/tun`), where Tailscale's time goes, as Linux does it.
 - **USB devices over the network**: USB/IP, Linux's own protocol, for a printer, a scanner or a stick
