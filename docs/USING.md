@@ -13,6 +13,7 @@ Networks, logins, files and shares, from a board that has just been flashed.
 - [Forwarding a port](#forwarding-a-port)
 - [Sharing files with SMB](#sharing-files-with-smb)
 - [A VPN server](#a-vpn-server)
+- [Tailscale](#tailscale)
 - [When `/` does not mount](#when--does-not-mount)
 
 ## WiFi
@@ -159,6 +160,19 @@ sudo vpn qr phone       # its settings, to scan with the WireGuard app
 `home` (the LAN), `clients` (one another) or `espix` (only the board). It is the
 client's own setting, not a firewall. `vpn dns router` gives clients the home's
 own names. `vpn status`, `list` and `remove <name>` do the rest.
+
+## Tailscale
+
+The board can join your [Tailscale](https://tailscale.com) network, and then needs no
+port open on the router:
+
+```bash
+sudo systemctl enable --now tailscaled
+sudo tailscale up       # prints a link: open it in a browser and log in
+```
+
+SSH, the desktop and shared files are then at the board's Tailscale address, which
+`tailscale ip` shows. [apps/tailscale](../apps/tailscale/README.md) has the rest.
 
 ## When `/` does not mount
 

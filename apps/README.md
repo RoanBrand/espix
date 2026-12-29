@@ -11,6 +11,7 @@ worked example for building an app that way.
 | [plasma](plasma/) | the graphics/input ABI: a full-screen app the desktop launches from an icon |
 | [doom](doom/) | a large C program from upstream, with sound, input and a video mode of its own |
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
+| [tailscale](tailscale/) | the board in your Tailscale network: a daemon and its command, a network interface of its own over `/dev/net/tun`, root given up at the start |
 | [lvgl-demo](lvgl-demo/) | LVGL in an app, linked in or from `/lib/liblvgl.so.9`: LVGL's widgets demo and benchmark; the template for an LVGL app |
 | [c3mini](c3mini/) | a third-party LVGL UI from source: fbiego's esp32-c3-mini watch (MIT, a SquareLine export), unchanged over espix's board layer; built only when named |
 | [musl](musl/) | another libc: official musl for static programs on the S31, and its tests for either libc; built only when named |

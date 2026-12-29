@@ -1,0 +1,58 @@
+diff --git a/platform/host/platform_host.c b/platform/host/platform_host.c
+index 9b11fbd..f939041 100644
+--- a/platform/host/platform_host.c
++++ b/platform/host/platform_host.c
+@@ -18,13 +18,12 @@
+ #include <unistd.h>
+ #include "mbedtls/ssl.h"
+ #include "platform.h"
+-
+-uint64_t tsnet_now_ms(void)
+-{
+-    struct timespec ts;
+-    clock_gettime(CLOCK_MONOTONIC, &ts);
+-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+-}
++#ifdef TSNET_ROOTS_PEM
++#include TSNET_ROOTS_PEM
++#endif
++#ifdef TSNET_SYSLOG
++#include <syslog.h>
++#endif
+ 
+ uint64_t tsnet_now_us(void)
+ {
+@@ -55,7 +54,7 @@ int tsnet_random(void *buf, size_t len)
+ int tsnet_tls_trust(struct mbedtls_ssl_config *conf)
+ {
+     // The system's roots, as Go's crypto/x509 loads them (root_darwin uses the keychain; this file is its export).
+-    // shortcut: no baked-in ISRG Root X1 fallback (net/tlsdial bakedroots); add it if a host without a CA file needs one.
++    // TSNET_ROOTS_PEM is a header with ROOTS_PEM, a string of certificates to trust besides those of the first file there is.
+     static const char *FILES[] = {"/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt"};
+     static mbedtls_x509_crt roots;
+     static int loaded;
+@@ -64,6 +63,9 @@ int tsnet_tls_trust(struct mbedtls_ssl_config *conf)
+         for (size_t i = 0; i < sizeof FILES / sizeof FILES[0] && !loaded; i++) {
+             loaded = mbedtls_x509_crt_parse_file(&roots, FILES[i]) >= 0 && roots.version != 0;
+         }
++#ifdef TSNET_ROOTS_PEM
++        loaded |= mbedtls_x509_crt_parse(&roots, (const unsigned char *)ROOTS_PEM, sizeof ROOTS_PEM) == 0;
++#endif
+         if (!loaded) {
+             return -1;
+         }
+@@ -161,6 +163,14 @@ int tsnet_store_set(const char *name, const void *data, size_t len)
+ 
+ void tsnet_log(tsnet_log_level_t level, const char *fmt, ...)
+ {
++#ifdef TSNET_SYSLOG
++    static const int PRIORITY[] = {LOG_ERR, LOG_ERR, LOG_WARNING, LOG_INFO, LOG_DEBUG};
++    va_list sl;
++    va_start(sl, fmt);
++    vsyslog(PRIORITY[level <= TSNET_LOG_DEBUG ? level : 0], fmt, sl);
++    va_end(sl);
++    return;
++#endif
+     static const char LETTER[] = "?EWID";
+     static int quiet = -1; // TSNET_LOG_QUIET=1: errors only (a test that makes thousands of warnings on purpose)
+     if (quiet < 0) {

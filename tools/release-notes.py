@@ -43,8 +43,8 @@ def main(argv):
             "On an espix already on the network:", "",
             "1. `sudo upgrade`, then `sudo reboot`.",
             "2. `sudo upgrade` once more, for the programs and libraries.", "",
-            "This updates the programs a board has. To add one, such as htop or mosquitto, "
-            "make an empty file for it before step 2: `sudo touch /bin/htop /bin/mosquitto`.", ""]
+            "This updates the programs a board has. To add one, such as tailscale or htop, "
+            "make an empty file for it before step 2: `sudo touch /bin/tailscale /bin/htop`.", ""]
     out += ["## Flashing", "",
             "For modules with 16 MB of flash (S3: with 8 MB of octal PSRAM, N16R8). "
             "It erases the board.", "",

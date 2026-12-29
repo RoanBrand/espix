@@ -1,0 +1,54 @@
+diff --git a/src/identity.c b/src/identity.c
+index 2b5d68c..cce5910 100644
+--- a/src/identity.c
++++ b/src/identity.c
+@@ -2,7 +2,7 @@
+ #include "identity.h"
+ #include <stdio.h>
+ #include <string.h>
+-#include "mbedtls/sha256.h"
++#include "psa/crypto.h"
+ #include "monocypher-ed25519.h"
+ #include "platform.h"
+ 
+@@ -92,7 +92,11 @@ int tsnet_identity_load(tsnet_identity_t *id)
+     tsnet_wipe(secret, sizeof secret);
+     // logid.PrivateID.Public: SHA-256 of the private ID; its text is lowercase hex.
+     uint8_t pub[32];
+-    mbedtls_sha256(id->log_private, TSNET_KEY_LEN, pub, 0);
++    size_t n = 0;
++    if (psa_crypto_init() != PSA_SUCCESS ||
++        psa_hash_compute(PSA_ALG_SHA_256, id->log_private, TSNET_KEY_LEN, pub, sizeof pub, &n) != PSA_SUCCESS) {
++        return -1;
++    }
+     for (int i = 0; i < 32; i++) {
+         snprintf(id->backend_log_id + 2 * i, 3, "%02x", pub[i]);
+     }
+diff --git a/src/tls.c b/src/tls.c
+index 5fa23ec..54fc4e2 100644
+--- a/src/tls.c
++++ b/src/tls.c
+@@ -8,11 +8,13 @@
+ #include "psa/crypto.h"
+ #endif
+ 
++#if MBEDTLS_VERSION_MAJOR < 4 // 4.x takes its random numbers from PSA
+ static int rng(void *ctx, unsigned char *out, size_t len)
+ {
+     (void)ctx;
+     return tsnet_random(out, len) == 0 ? 0 : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+ }
++#endif
+ 
+ static int bio_send(void *ctx, const unsigned char *buf, size_t len)
+ {
+@@ -54,7 +56,9 @@ int tsnet_tls_start(tsnet_tls_t *t, int fd, const char *host, tsnet_tls_trust_t
+         mbedtls_ssl_conf_max_tls_version(&t->conf, MBEDTLS_SSL_VERSION_TLS1_2);
+         // OPTIONAL completes the handshake whatever the certificate, and tsnet_tls_handshake then applies the policy.
+         mbedtls_ssl_conf_authmode(&t->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
++#if MBEDTLS_VERSION_MAJOR < 4
+         mbedtls_ssl_conf_rng(&t->conf, rng, NULL);
++#endif
+         if (tsnet_tls_trust(&t->conf) != 0) {
+             tsnet_log(TSNET_LOG_WARN, "TLS: no certificate authorities");
+             ret = -1;

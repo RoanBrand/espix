@@ -16,6 +16,9 @@
 # An app with a `manual` file is left out of "all": it is built only when named,
 # into apps/<name>/build-<target>/<name>.staged, and never staged into the rootfs.
 #
+# An app whose build makes more programs than the one of its own name (tailscale, with
+# its daemon) has them in a `programs` file, one per line; they are staged beside it.
+#
 # Skip it entirely with `idf.py -DESPIX_BUILD_APPS=OFF build`, which is worth
 # doing when iterating on the firmware alone: even an up-to-date app costs a few
 # seconds of idf.py startup, and the Arduino one pulls a large dependency the
@@ -63,16 +66,20 @@ manifest_dir="$(dirname "$stage_dir")/etc/apps"
 # An app's desktop entry (apps/<name>/<name>.desktop) goes to usr/share/applications beside
 # this stage root, where the start menu reads it, and to the user's Desktop as well when the app
 # has a `desktop-icon` file. Copied every time, as the manifest is. A daemon's unit
-# (apps/<name>/<name>.service) goes to etc/systemd/system, for `systemctl enable` to start.
+# (apps/<name>/*.service) goes to etc/systemd/system, for `systemctl enable` to start.
 entry_dir="$(dirname "$stage_dir")/usr/share/applications"
 icon_dir="$(dirname "$stage_dir")/home/esp/Desktop"
 unit_dir="$(dirname "$stage_dir")/etc/systemd/system"
 stage_entry() {
-    rm -f "$entry_dir/$name.desktop" "$icon_dir/$name.desktop" "$unit_dir/$name.service"
-    if [ -f "$app/$name.service" ] && [ ! -f "$app/manual" ]; then
+    rm -f "$entry_dir/$name.desktop" "$icon_dir/$name.desktop"
+    local unit
+    for unit in "$app"/*.service; do
+        [ -f "$unit" ] || continue
+        rm -f "$unit_dir/${unit##*/}"
+        [ -f "$app/manual" ] && continue
         mkdir -p "$unit_dir"
-        cp "$app/$name.service" "$unit_dir/"
-    fi
+        cp "$unit" "$unit_dir/"
+    done
     [ -f "$app/$name.desktop" ] || return 0
     mkdir -p "$entry_dir"
     cp "$app/$name.desktop" "$entry_dir/"
@@ -136,6 +143,17 @@ build_idf_app() {
     cp "$elf" "$staged"
 }
 
+# Every program of $app, its own first.
+programs_of() {
+    echo "$name"
+    [ ! -f "$app/programs" ] || cat "$app/programs"
+}
+
+# Where a program of $app goes: beside $staged, and named as it is.
+staged_as() {
+    echo "${staged%/*}/$1${staged##*/"$name"}"
+}
+
 # Staged ELFs are not target-neutral: an S31 image cannot load an S3 binary.
 # Each app's stamp names the target that staged *it*, checked per app below.
 
@@ -163,7 +181,9 @@ for name in "${names[@]}"; do
     # clearing a binary staged for another target, keeps an image from carrying
     # an app the board cannot load.
     if [ -f "$app/targets" ] && ! grep -qx "$target" "$app/targets"; then
-        rm -f "$stage_dir/$name" "$stage_dir/.espix-target-$name"
+        for p in $(programs_of); do
+            rm -f "$stage_dir/$p" "$stage_dir/.espix-target-$p"
+        done
         stage_manifest
         stage_entry
         echo "build-apps: $name: not for $target (apps/$name/targets)"
@@ -184,6 +204,9 @@ for name in "${names[@]}"; do
     # built for a new target mark every foreign binary current.
     force=1
     [ -f "$stamp" ] && [ "$(head -n1 "$stamp" 2>/dev/null || true)" = "$target" ] && force=0
+    for p in $(programs_of); do
+        [ -f "$(staged_as "$p")" ] || force=1
+    done
 
     # Skip when the staged binary is newer than every source that feeds it: the
     # app's own, and the runtime it links (libespix, its libc). -newer is portable
@@ -223,35 +246,45 @@ for name in "${names[@]}"; do
             || { echo "build-apps: $name: build failed; see $app/build.log" >&2; exit 1; }
         touch "$built"
     elif [ "$idf_app" = 0 ]; then
-        out="$bu/$name"
-        rm -f "$out"            # relinked: CMake cannot see libespix or libc change under espix-cc
+        for p in $(programs_of); do
+            rm -f "$bu/$p"      # relinked: CMake cannot see libespix or libc change under espix-cc
+        done
         { cmake -S "$app" -B "$bu" -DCMAKE_TOOLCHAIN_FILE="$root/cmake/espix-uapp.cmake" \
               -DESPIX_TARGET="$target" > "$app/build.log" 2>&1 \
           && cmake --build "$bu" -j "$jobs" >> "$app/build.log" 2>&1; } \
             || { echo "build-apps: $name: build failed; see $app/build.log" >&2; exit 1; }
-        [ -f "$out" ] || { echo "build-apps: $name: expected $out, which the build did not produce" >&2; exit 1; }
+        for p in $(programs_of); do
+            [ -f "$bu/$p" ] || { echo "build-apps: $name: expected $bu/$p, which the build did not produce" >&2; exit 1; }
+            # Staged without debug info; the build keeps it for addr2line.
+            "$root/tools/espix-cc" --target="$target" --strip "$bu/$p" "$(staged_as "$p")"
+        done
         touch "$built"
-        # Staged without debug info; the build keeps it for addr2line.
-        "$root/tools/espix-cc" --target="$target" --strip "$out" "$staged"
     else
         build_idf_app
     fi
     # Without an MMU an app resolves at load, so a name nothing answers is found here rather than on the board.
-    if [ "$target" = esp32s3 ] && ! python3 "$root/tools/check-abi.py" --app "$staged" --target "$target"; then
-        rm -f "$staged"
-        exit 1
-    fi
+    for p in $(programs_of); do
+        file="$(staged_as "$p")"
+        if [ "$target" = esp32s3 ] && ! python3 "$root/tools/check-abi.py" --app "$file" --target "$target"; then
+            rm -f "$file"
+            exit 1
+        fi
+        [ -f "$app/manual" ] || printf '%s\n' "$target" > "$stage_dir/.espix-target-$p"
+        echo "build-apps: staged $p ($(wc -c < "$file" | tr -d ' ') bytes)"
+    done
     printf '%s\n' "$target" > "$stamp"
     stage_manifest
     stage_entry
-    echo "build-apps: staged $name ($(wc -c < "$staged" | tr -d ' ') bytes)"
 done
 
 # An app that left apps/, or is `manual` now, leaves the rootfs too, or the test run installs it.
 for stamp in "$stage_dir"/.espix-target-*; do
     [ -f "$stamp" ] || continue
     gone=${stamp##*/.espix-target-}
-    if [ ! -d "$apps_dir/$gone" ] || [ -f "$apps_dir/$gone/manual" ]; then
+    owner=$(grep -lsx "$gone" "$apps_dir"/*/programs | head -n1 || true)
+    owner=${owner%/programs}
+    owner=${owner:-$apps_dir/$gone}
+    if [ ! -d "$owner" ] || [ -f "$owner/manual" ]; then
         rm -f "$stage_dir/$gone" "$stamp" "$entry_dir/$gone.desktop"
         echo "build-apps: $gone: not an app of the rootfs, unstaged"
     fi

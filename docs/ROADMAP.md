@@ -13,8 +13,6 @@ and use real ports to find what is missing.
 
 The open bugs in [KNOWN-ISSUES](KNOWN-ISSUES.md) come first. Then:
 
-- **Tailscale**, as an app over `/dev/net/tun`
-  ([below](#networking-and-time)).
 - **A web browser, more games and WebAssembly apps** ([Apps and ports](#apps-and-ports)).
 - **USB devices over the network, and Zigbee** ([Networking and time](#networking-and-time)).
 
@@ -332,13 +330,14 @@ picolibc stays the kernel's libc.
 
 ## Networking and time
 
-- **Tailscale**: [tailscale-embedded](https://github.com/mlevit/tailscale-embedded) (MIT) as `tailscaled`
-  and `tailscale`, over `/dev/net/tun`. After its first version: subnet routes and an exit node over
-  espix's NAT, MagicDNS names, and IPv6.
-- **One set of ciphers for WireGuard, SSH and Tailscale**, fast on both chips. No hardware here does
-  ChaCha20-Poly1305 or Curve25519, and the S31's SIMD does not help: its 32-bit additions saturate and it
-  has no rotate. Plain code does: the S31 rotates in one instruction, and the VPN server's is the
-  reference version, a byte at a time.
+- **[Tailscale](../apps/tailscale/README.md)**: subnet routes and an exit node over espix's NAT,
+  MagicDNS names, and IPv6.
+- **A faster cipher for the VPN server.** Its ChaCha20-Poly1305 is the reference version, a byte at a
+  time: 98 cycles a byte on the S31 and more than half of the server's time. Monocypher, which SSH and
+  Tailscale have, takes 52, and 44 with its inner loop in assembly. No hardware here does this cipher,
+  and the S31's SIMD does not help: its 32-bit additions saturate and it has no rotate.
+- **Several packets to a system call** (`recvmmsg`, `sendmmsg`, and more than one to a read of
+  `/dev/net/tun`), where Tailscale's time goes, as Linux does it.
 - **USB devices over the network**: USB/IP, Linux's own protocol, for a printer, a scanner or a stick
   plugged into espix.
 - **A Zigbee coordinator on the S31's radio**, for Zigbee2MQTT and Home Assistant over the network, as

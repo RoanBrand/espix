@@ -1,0 +1,15 @@
+[Unit]
+Description=Tailscale node agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=!/bin/tailscaled
+DynamicUser=yes
+StateDirectory=tailscale
+RuntimeDirectory=tailscale
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

@@ -41,6 +41,7 @@ Each is a file of its own on the board, under its own licence.
 | `htop`, with ncurses | GPL-2.0-or-later, MIT-X11 |
 | `doom`, from [doomgeneric](https://github.com/ozkl/doomgeneric) | GPL-2.0-or-later |
 | `mosquitto` | EPL-2.0 or BSD-3-Clause |
+| `tailscale` and `tailscaled`, from [tailscale-embedded](https://github.com/mlevit/tailscale-embedded), with Mbed TLS, Monocypher, TweetNaCl, zstd and cJSON | MIT and BSD-3-Clause ([its notices](https://github.com/mlevit/tailscale-embedded/blob/main/NOTICE)); Apache-2.0, BSD-2-Clause, public domain, BSD-3-Clause, MIT |
 | SDL2, SDL2_mixer, SDL2_net | zlib |
 | `sqlite`, built on demand | public domain |
 | `busybox`, built on demand | GPL-2.0-only |

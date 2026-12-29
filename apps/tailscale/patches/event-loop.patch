@@ -1,0 +1,102 @@
+diff --git a/platform/net_posix.c b/platform/net_posix.c
+index aa04630..346bd6b 100644
+--- a/platform/net_posix.c
++++ b/platform/net_posix.c
+@@ -17,6 +17,23 @@
+ #include <netinet/tcp.h>
+ #include "platform.h"
+ 
++// What the last tsnet_poll found. A socket it asked about and found nothing on is not read again before the next one:
++// the steps read every socket they have, and each of those calls costs as much as a packet's.
++static fd_set s_asked, s_readable;
++
++// The time the last tsnet_poll returned, for what follows it: a packet's way asks some ten times.
++static uint64_t s_now;
++
++uint64_t tsnet_now_ms(void)
++{
++    return s_now ? s_now : tsnet_now_us() / 1000;
++}
++
++static bool nothing_to_read(int fd)
++{
++    return FD_ISSET(fd, &s_asked) && !FD_ISSET(fd, &s_readable);
++}
++
+ int tsnet_tcp_connect(const char *host, uint16_t port)
+ {
+     struct addrinfo hints = {0}, *res = NULL;
+@@ -40,6 +57,7 @@ int tsnet_tcp_connect(const char *host, uint16_t port)
+         freeaddrinfo(res);
+         return -1;
+     }
++    FD_CLR(fd, &s_asked);
+     int flags = fcntl(fd, F_GETFL, 0);
+     fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+     int one = 1;
+@@ -84,8 +102,14 @@ int tsnet_tcp_connected(int fd)
+ 
+ int tsnet_sock_read(int fd, void *buf, size_t len)
+ {
++    if (nothing_to_read(fd)) {
++        return 0;
++    }
+     ssize_t n = recv(fd, buf, len, 0);
+     if (n > 0) {
++        if ((size_t)n < len) {
++            FD_CLR(fd, &s_readable); // that was all of it
++        }
+         return (int)n;
+     }
+     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+@@ -131,6 +155,7 @@ int tsnet_udp_open(uint16_t port)
+         close(fd);
+         return -1;
+     }
++    FD_CLR(fd, &s_asked);
+     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+     return fd;
+ }
+@@ -165,6 +190,9 @@ int tsnet_udp_send(int fd, const uint8_t ip[16], uint16_t port, const void *buf,
+ 
+ int tsnet_udp_recv(int fd, void *buf, size_t cap, uint8_t ip[16], uint16_t *port)
+ {
++    if (nothing_to_read(fd)) {
++        return 0;
++    }
+     struct sockaddr_in a = {0};
+     socklen_t alen = sizeof a;
+     ssize_t n = recvfrom(fd, buf, cap, 0, (struct sockaddr *)&a, &alen);
+@@ -218,10 +246,14 @@ int tsnet_poll(tsnet_poll_t *p, int n, int timeout_ms)
+         }
+     }
+     struct timeval tv = {timeout_ms / 1000, (timeout_ms % 1000) * 1000};
++    s_asked = r;
+     int ready = select(maxfd + 1, &r, &w, NULL, &tv);
++    s_now = tsnet_now_us() / 1000;
+     if (ready <= 0) {
++        FD_ZERO(ready == 0 ? &s_readable : &s_asked);
+         return ready < 0 && errno == EINTR ? 0 : ready;
+     }
++    s_readable = r;
+     for (int i = 0; i < n; i++) {
+         if (p[i].fd >= 0) {
+             p[i].readable = FD_ISSET(p[i].fd, &r) != 0;
+diff --git a/src/wgdev.c b/src/wgdev.c
+index de2c32f..bef6558 100644
+--- a/src/wgdev.c
++++ b/src/wgdev.c
+@@ -148,8 +148,11 @@ static int new_index(const tsnet_wgdev_t *d, uint32_t *out)
+ 
+ static uint32_t jitter(void)
+ {
+-    uint32_t r = 0;
+-    tsnet_random(&r, sizeof r);
++    static uint32_t r; // fastrandn: drawn per packet, and no secret, so a generator seeded once
++    if (r == 0) {
++        tsnet_random(&r, sizeof r);
++    }
++    r = r * 1664525u + 1013904223u;
+     return r % TSNET_WG_REKEY_JITTER_MS;
+ }
+ 

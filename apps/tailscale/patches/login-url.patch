@@ -1,0 +1,177 @@
+diff --git a/src/client.c b/src/client.c
+index 01bd45d..09564d7 100644
+--- a/src/client.c
++++ b/src/client.c
+@@ -61,9 +61,11 @@ struct tsnet_client {
+     tsnet_backoff_t auth_bo;
+     rq_t reg;
+     uint8_t try_key[TSNET_KEY_LEN], old_key[TSNET_KEY_LEN];
++    char login_url[512]; // the AuthURL a person is to visit: the next register waits on it with the same keys
++    bool same_key;       // a person may have logged in for try_key already: the next register is for it again
+     // the map poll (mapRoutine)
+     rq_t map;
+-    uint64_t map_next, watchdog;
++    uint64_t map_next, watchdog, map_since;
+     tsnet_backoff_t map_bo;
+     tsnet_mapmsg_t *mm;
+     tsnet_netmap_t nm;
+@@ -148,12 +150,21 @@ static void auth_fail(tsnet_client_t *c, const char *why)
+ {
+     uint32_t d = tsnet_backoff_fail(&c->auth_bo, rnd32());
+     c->auth_next = tsnet_now_ms() + d;
+-    c->regen = false; // the next doLoginOrRegen starts from the stored key again
++    if (!c->login_url[0]) {
++        c->regen = false; // the next doLoginOrRegen starts from the stored key again
++    }
+     tsnet_log(TSNET_LOG_WARN, "control: login: %s (retry in %u ms)", why, (unsigned)d);
+ }
+ 
++// Differs from UpdateFullNetmap, where a netmap resets the backoff: to a node it has removed the server may answer
++// with one and end the poll, each time.
++#define MAP_LASTED_MS 10000
++
+ static void map_fail(tsnet_client_t *c, const char *why)
+ {
++    if (tsnet_now_ms() - c->map_since > MAP_LASTED_MS) {
++        tsnet_backoff_reset(&c->map_bo);
++    }
+     uint32_t d = tsnet_backoff_fail(&c->map_bo, rnd32());
+     c->map_next = tsnet_now_ms() + d;
+     tsnet_log(TSNET_LOG_WARN, "control: map poll: %s (backoff %u ms)", why, (unsigned)d);
+@@ -237,7 +248,6 @@ static void on_message(void *ctx, const char *json, size_t len, bool keep_alive)
+     if (keep_alive_msg) {
+         return;
+     }
+-    tsnet_backoff_reset(&c->map_bo); // UpdateFullNetmap: "Reset the backoff timer if we got a netmap"
+     if (tsnet_self_expired(c->nm.has_node ? &c->nm.node : NULL, (int64_t)time(NULL))) {
+         set_state(c, TSNET_CLIENT_NEEDS_AUTH, "node key expired"); // ipnlocal: keyExpired is NeedsLogin; polls go on
+     } else {
+@@ -307,18 +317,22 @@ static void rq_start(rq_t *r, uint32_t id)
+     r->id = id;
+ }
+ 
+-// doLogin: the register with the stored node key (or a new one when regenerating).
++// doLogin: the register with the stored node key (or a new one when regenerating). WaitLoginURL's is the same register
++// again with the URL as its Followup: the server answers it once the person has logged in there. If it says the URL is
++// gone instead (http 410), it may have been used: a register for the same key, without it, tells.
+ static void start_register(tsnet_client_t *c)
+ {
+-    if (tsnet_identity_try_node_key(&c->id, c->regen, c->try_key, c->old_key) != 0) {
++    bool waiting = c->login_url[0] != '\0';
++    if (!waiting && !c->same_key && tsnet_identity_try_node_key(&c->id, c->regen, c->try_key, c->old_key) != 0) {
+         auth_fail(c, "no randomness for a node key");
+         return;
+     }
+     // The auth key goes with a first register, and with a new node key. A restart of a registered node logs in with its
+     // stored node key alone, so a key built into an image isn't sent on every boot.
+-    bool send_key = c->auth_key[0] && (zero(c->id.node) || c->regen);
++    bool send_key = c->auth_key[0] && !waiting && (zero(c->id.node) || c->regen);
+     tsnet_hostinfo_t hi = hostinfo(c);
+     tsnet_register_req_t req = {.version = TSNET_CAPVER, .nl_key = c->id.nl_pub, .hostinfo = &hi,
++                                .followup = waiting ? c->login_url : NULL,
+                                 .auth_key = send_key ? c->auth_key : NULL, .ephemeral = c->cfg.ephemeral};
+     public_of(req.node_key, c->try_key);
+     public_of(req.old_node_key, c->old_key);
+@@ -335,7 +349,8 @@ static void start_register(tsnet_client_t *c)
+         return;
+     }
+     rq_start(&c->reg, id);
+-    tsnet_log(TSNET_LOG_INFO, "control: doLogin(regen=%d, auth key %s)", c->regen, send_key ? "sent" : "not sent");
++    tsnet_log(TSNET_LOG_INFO, "control: doLogin(regen=%d, auth key %s%s)", c->regen, send_key ? "sent" : "not sent",
++              waiting ? ", waiting on the login URL" : "");
+ }
+ 
+ // sendMapRequest: a streaming poll with keep-alives, asking for zstd, in a new map session.
+@@ -354,6 +369,7 @@ static void start_map(tsnet_client_t *c)
+         return;
+     }
+     rq_start(&c->map, id);
++    c->map_since = tsnet_now_ms();
+     tsnet_mapmsg_free(c->mm);
+     c->mm = mm;
+     tsnet_netmap_free(&c->nm);
+@@ -426,25 +442,37 @@ static void register_done(tsnet_client_t *c)
+         return;
+     }
+     case TSNET_LOGIN_FAILED:
+-        if (r->status == 0) {
++        if (r->status == 0) { // the connection ended: a login URL is still good, and waited on again
+             snprintf(why, sizeof why, "register request failed (%d)", r->err);
+         } else {
+             snprintf(why, sizeof why, "register request: http %d: %.200s", r->status, (char *)r->body);
++            c->login_url[0] = '\0';
+         }
+         auth_fail(c, why);
+         return;
+     case TSNET_LOGIN_REFUSED:
++        c->login_url[0] = '\0';
++        c->same_key = false;
+         set_state(c, TSNET_CLIENT_NEEDS_AUTH, resp.error);
+         auth_fail(c, resp.error);
+         return;
+     case TSNET_LOGIN_REGEN:
+         tsnet_log(TSNET_LOG_INFO, "control: the server wants a new node key");
+         c->regen = true;
++        c->login_url[0] = '\0';
++        c->same_key = false;
+         c->auth_next = tsnet_now_ms();
+         return;
+     case TSNET_LOGIN_AUTH_URL:
++        c->same_key = true;
+         set_state(c, TSNET_CLIENT_NEEDS_AUTH, resp.auth_url);
+-        auth_fail(c, "the server wants a login URL visited");
++        if (strcmp(c->login_url, resp.auth_url) == 0) {
++            auth_fail(c, "login URL not changing"); // authRoutine backs off, so as not to spin
++        } else {
++            snprintf(c->login_url, sizeof c->login_url, "%s", resp.auth_url);
++            tsnet_backoff_reset(&c->auth_bo);
++            c->auth_next = tsnet_now_ms();
++        }
+         return;
+     case TSNET_LOGIN_OK:
+         break;
+@@ -455,6 +483,8 @@ static void register_done(tsnet_client_t *c)
+     }
+     c->logged_in = true;
+     c->regen = false;
++    c->login_url[0] = '\0';
++    c->same_key = false;
+     tsnet_backoff_reset(&c->auth_bo);
+     set_state(c, TSNET_CLIENT_LOGGED_IN, "registered");
+     c->map_next = tsnet_now_ms(); // restartMap
+diff --git a/src/client.h b/src/client.h
+index 7de9471..a474d8a 100644
+--- a/src/client.h
++++ b/src/client.h
+@@ -2,7 +2,8 @@
+ // tsnet's control client: control/controlclient's Auto and Direct as one event loop. It keeps the node
+ // registered and its netmap current over one ts2021 connection (controlhttp + h2):
+ //   - login (authRoutine, doLogin): the server's key, then a register that refreshes the stored node key, with the auth
+-//     key when there is one, a new node key when the server says the old one expired, Retry-After on 429/503.
++//     key when there is one, a new node key when the server says the old one expired, Retry-After on 429/503. With a
++//     login URL (WaitLoginURL): the same register again, which the server answers once a person has logged in there.
+ //   - the map poll (mapRoutine, sendMapRequest): a streaming MapRequest asking for zstd, each message decoded (mapmsg),
+ //     applied (netmap), and given to the app; the 120 s watchdog, reset per message; on any end a new poll after the map
+ //     backoff, on the same connection (measured on the official client); a 404 reports the node removed.
+@@ -11,7 +12,7 @@
+ //   - What magicsock reports (the disco key, the endpoints, NetInfo) goes in every MapRequest and register; a change
+ //     sends a lite map update (updateRoutine: OmitPeers, no stream) once logged in, with Retry-After on 429/503 and
+ //     the 30 s backoff on other errors.
+-// Not yet: the Tailnet Lock re-sign, waiting on an AuthURL, the
++// Not yet: the Tailnet Lock re-sign, the
+ // RST_STREAM+PING Go sends when it cancels a stream that has read no frame, and pausing while no network interface
+ // is up (ipnlocal's linkChange). Untested: how soon a path that dies without a reset is dialed again (docs/design.md).
+ #include <stdbool.h>
+diff --git a/src/policy.h b/src/policy.h
+index 178f188..a4ea0cf 100644
+--- a/src/policy.h
++++ b/src/policy.h
+@@ -36,7 +36,7 @@ typedef enum {
+     TSNET_LOGIN_FAILED,       // back off and try again
+     TSNET_LOGIN_REFUSED,      // the server's Error (an auth key it won't take): needs auth, back off
+     TSNET_LOGIN_REGEN,        // doLoginOrRegen's mustRegen: again at once with a new node key
+-    TSNET_LOGIN_AUTH_URL,     // a person must visit AuthURL: needs auth, back off (an embedded node can't wait on the URL)
++    TSNET_LOGIN_AUTH_URL,     // a person must visit AuthURL: needs auth, then wait on the URL
+ } tsnet_login_outcome_t;
+ // `status` is 0 when the request failed before a response. `resp` is the parsed 200 body, or NULL if it didn't parse.
+ tsnet_login_outcome_t tsnet_login_outcome(int status, bool has_retry_after, const tsnet_register_resp_t *resp,

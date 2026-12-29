@@ -6,7 +6,8 @@
 Writes <out-prefix>-files.tar and its index, <out-prefix>-files.txt. A line of the
 index is a file's SHA-256, its offset in the tar, size, mode, package and path. A
 board takes the files of the packages it has (/bin/<package> exists) and of `base`;
-a library is listed for every program that needs it.
+a library is listed for every program that needs it. A program an app has beside its
+own (apps/<name>/programs) belongs to the app's package.
 """
 import hashlib
 import os
@@ -14,6 +15,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from pathlib import Path
 
 
 def needed(readelf, path):
@@ -21,14 +23,20 @@ def needed(readelf, path):
     return re.findall(r"\(NEEDED\).*\[(.*)\]", out)
 
 
-def packages(rel, users):
+def owners():
+    apps = Path(__file__).resolve().parent.parent / "apps"
+    return {p: f.parent.name for f in apps.glob("*/programs") for p in f.read_text().split()}
+
+
+def packages(rel, users, owner):
     name = os.path.basename(rel)
     if rel.startswith("bin/"):
-        return [name]
+        return [owner.get(name, name)]
     if name in users:
         return sorted(users[name])
     if re.match(r"(usr/share/applications|etc/apps|etc/systemd/system)/", rel):
-        return [os.path.splitext(name)[0]]
+        stem = os.path.splitext(name)[0]
+        return [owner.get(stem, stem)]
     return ["base"]
 
 
@@ -47,12 +55,13 @@ def main():
             if not n.startswith(".") and not rel.startswith("home/"):
                 files.append(rel)
 
+    owner = owners()
     users = {}
     for rel in files:
         if rel.startswith("bin/"):
             for lib in needed(readelf, os.path.join(root, rel)):
                 if lib != "libc.so":
-                    users.setdefault(lib, set()).add(os.path.basename(rel))
+                    users.setdefault(lib, set()).update(packages(rel, {}, owner))
 
     # os-release says whose files these are, so it goes on last.
     last = "usr/lib/os-release"
@@ -74,7 +83,7 @@ def main():
         index.write("tar %s\n" % os.path.basename(tar_path))
         for m in tar.getmembers():
             digest = hashlib.sha256(tar.extractfile(m).read()).hexdigest()
-            for package in packages(m.name, users):
+            for package in packages(m.name, users, owner):
                 index.write("%s %u %u %o %s /%s\n" % (digest, m.offset_data, m.size, m.mode,
                                                       package, m.name))
     print("ota-files: %s (%d files, %d bytes)" % (tar_path, len(entries),

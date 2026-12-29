@@ -1,0 +1,150 @@
+diff --git a/src/crypto.c b/src/crypto.c
+index bc174d5..bf462d0 100644
+--- a/src/crypto.c
++++ b/src/crypto.c
+@@ -1,71 +1,26 @@
+-// tsnet's primitives: mbedTLS for X25519 and ChaCha20-Poly1305, RFC 7693 BLAKE2s, and the RFC 2104 / Noise
++// tsnet's primitives: Monocypher for X25519 and ChaCha20-Poly1305, RFC 7693 BLAKE2s, and the RFC 2104 / Noise
+ // constructions on top; TweetNaCl for NaCl box's HSalsa20 and XSalsa20-Poly1305. See crypto.h.
+ #include "crypto.h"
+ #include <stdlib.h>
+ #include <string.h>
+ #include "blake2s.h"
+-#include "mbedtls/chachapoly.h"
+-#include "mbedtls/ecp.h"
+-#include "mbedtls/platform_util.h"
++#include "monocypher.h"
+ #include "platform.h"
+ #include "tweetnacl.h"
+ 
+ void tsnet_wipe(void *p, size_t len)
+ {
+-    mbedtls_platform_zeroize(p, len);
+-}
+-
+-// mbedTLS's random callback (it randomises the ladder's coordinates against side channels).
+-static int rng(void *ctx, unsigned char *buf, size_t len)
+-{
+-    (void)ctx;
+-    return tsnet_random(buf, len) == 0 ? 0 : -1;
++    crypto_wipe(p, len);
+ }
+ 
+ int tsnet_x25519(uint8_t out[TSNET_KEY_LEN], const uint8_t scalar[TSNET_KEY_LEN], const uint8_t point[TSNET_KEY_LEN])
+ {
+-    uint8_t k[TSNET_KEY_LEN];
+-    memcpy(k, scalar, sizeof k);
+-    k[0] &= 248; // RFC 7748 section 5: clamp
+-    k[31] &= 127;
+-    k[31] |= 64;
+-
+-    mbedtls_ecp_group grp;
+-    mbedtls_ecp_point p, r;
+-    mbedtls_mpi d;
+-    mbedtls_ecp_group_init(&grp);
+-    mbedtls_ecp_point_init(&p);
+-    mbedtls_ecp_point_init(&r);
+-    mbedtls_mpi_init(&d);
+-    size_t olen = 0;
+-    int ret = mbedtls_ecp_group_load(&grp, MBEDTLS_ECP_DP_CURVE25519);
+-    if (ret == 0) {
+-        ret = mbedtls_mpi_read_binary_le(&d, k, sizeof k);
+-    }
+-    if (ret == 0) {
+-        ret = mbedtls_ecp_point_read_binary(&grp, &p, point, TSNET_KEY_LEN); // masks the top bit, as RFC 7748 says
+-    }
+-    if (ret == 0) {
+-        ret = mbedtls_ecp_mul(&grp, &r, &d, &p, rng, NULL);
+-    }
+-    if (ret == 0) {
+-        ret = mbedtls_ecp_point_write_binary(&grp, &r, MBEDTLS_ECP_PF_UNCOMPRESSED, &olen, out, TSNET_KEY_LEN);
+-    }
+-    mbedtls_mpi_free(&d);
+-    mbedtls_ecp_point_free(&r);
+-    mbedtls_ecp_point_free(&p);
+-    mbedtls_ecp_group_free(&grp);
+-    tsnet_wipe(k, sizeof k);
+-
++    crypto_x25519(out, scalar, point); // clamps the scalar and masks the point's top bit, as RFC 7748 says
+     uint8_t any = 0;
+-    for (size_t i = 0; ret == 0 && i < TSNET_KEY_LEN; i++) {
++    for (size_t i = 0; i < TSNET_KEY_LEN; i++) {
+         any |= out[i];
+     }
+-    if (ret != 0 || olen != TSNET_KEY_LEN || any == 0) {
+-        memset(out, 0, TSNET_KEY_LEN);
+-        return -1;
+-    }
+-    return 0;
++    return any != 0 ? 0 : -1;
+ }
+ 
+ int tsnet_x25519_public(uint8_t pub[TSNET_KEY_LEN], const uint8_t priv[TSNET_KEY_LEN])
+@@ -77,33 +32,24 @@ int tsnet_x25519_public(uint8_t pub[TSNET_KEY_LEN], const uint8_t priv[TSNET_KEY
+ int tsnet_aead_seal(uint8_t *out, const uint8_t key[TSNET_KEY_LEN], const uint8_t nonce[TSNET_AEAD_NONCE_LEN],
+                     const uint8_t *ad, size_t ad_len, const uint8_t *in, size_t len)
+ {
+-    mbedtls_chachapoly_context c;
+-    mbedtls_chachapoly_init(&c);
+-    int ret = mbedtls_chachapoly_setkey(&c, key);
+-    if (ret == 0) {
+-        ret = mbedtls_chachapoly_encrypt_and_tag(&c, len, nonce, ad, ad_len, in, out, out + len);
+-    }
+-    mbedtls_chachapoly_free(&c);
+-    return ret == 0 ? 0 : -1;
++    crypto_aead_ctx c;
++    crypto_aead_init_ietf(&c, key, nonce);
++    crypto_aead_write(&c, out, out + len, ad, ad_len, in, len);
++    tsnet_wipe(&c, sizeof c);
++    return 0;
+ }
+ 
+ int tsnet_aead_open(uint8_t *out, const uint8_t key[TSNET_KEY_LEN], const uint8_t nonce[TSNET_AEAD_NONCE_LEN],
+                     const uint8_t *ad, size_t ad_len, const uint8_t *in, size_t len)
+ {
+-    mbedtls_chachapoly_context c;
+-    mbedtls_chachapoly_init(&c);
+-    int ret = mbedtls_chachapoly_setkey(&c, key);
+-    if (ret == 0) {
+-        ret = mbedtls_chachapoly_auth_decrypt(&c, len, nonce, ad, ad_len, in + len, in, out);
+-    }
+-    mbedtls_chachapoly_free(&c);
+-    if (ret != 0) {
+-        if (len > 0) {
+-            memset(out, 0, len);
+-        }
+-        return -1;
++    crypto_aead_ctx c;
++    crypto_aead_init_ietf(&c, key, nonce);
++    int ret = crypto_aead_read(&c, out, in + len, ad, ad_len, in, len);
++    tsnet_wipe(&c, sizeof c);
++    if (ret != 0 && len > 0) {
++        memset(out, 0, len);
+     }
+-    return 0;
++    return ret;
+ }
+ 
+ void tsnet_hmac_blake2s(uint8_t out[TSNET_KEY_LEN], const uint8_t *key, size_t key_len, const uint8_t *data, size_t len)
+diff --git a/src/crypto.h b/src/crypto.h
+index b2e1a78..f58aa5f 100644
+--- a/src/crypto.h
++++ b/src/crypto.h
+@@ -2,7 +2,7 @@
+ // The cryptographic primitives tsnet's protocols need. Tailscale's control protocol (controlbase) and WireGuard are
+ // both Noise_IK_25519_ChaChaPoly_BLAKE2s: X25519, ChaCha20-Poly1305, BLAKE2s, and Noise's HMAC-based HKDF over BLAKE2s.
+ //
+-// None of it is hand-written: X25519 and ChaCha20-Poly1305 are mbedTLS's (the same library on the device and on the host),
++// None of it is hand-written: X25519 and ChaCha20-Poly1305 are Monocypher's (third_party/monocypher),
+ // BLAKE2s is the RFC 7693 reference algorithm (blake2s.c), and HMAC and HKDF are the RFC 2104 and Noise constructions
+ // on top of it. Each is checked against the RFCs' vectors and CPython's hashlib in test/crypto_test.c. DERP and disco
+ // add NaCl box, below.
+@@ -38,7 +38,7 @@ void tsnet_hkdf(const uint8_t ck[TSNET_KEY_LEN], const uint8_t *ikm, size_t ikm_
+                 uint8_t out2[TSNET_KEY_LEN], uint8_t out3[TSNET_KEY_LEN]);
+ 
+ // NaCl box, as golang.org/x/crypto/nacl/box: what DERP (key.NodePrivate.SealTo/OpenFrom) and disco
+-// (key.DiscoShared) seal with. The shared key is X25519 (mbedTLS, as above) then HSalsa20, and the box is
++// (key.DiscoShared) seal with. The shared key is X25519 (Monocypher, as above) then HSalsa20, and the box is
+ // XSalsa20-Poly1305 (TweetNaCl, third_party/tweetnacl). Checked against PyNaCl (libsodium) in test/crypto_test.c.
+ // Different from Go: an all-zero X25519 result (a low-order public key) is refused here, where box.Precompute goes on
+ // with it.
