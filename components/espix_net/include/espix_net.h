@@ -23,7 +23,7 @@
 extern "C" {
 #endif
 
-#define ESPIX_IF_NAME_MAX   8
+#define ESPIX_IF_NAME_MAX   16      /* Linux's */
 #define ESPIX_SSID_MAX      33      /* 32 + NUL */
 #define ESPIX_PSK_MAX       65      /* 64 + NUL */
 #define ESPIX_HOSTNAME_MAX  33
@@ -45,7 +45,7 @@ typedef enum {
     ESPIX_IF_ETH,
     ESPIX_IF_USB,
     ESPIX_IF_BRIDGE,
-    ESPIX_IF_TUN,        /* a raw lwIP netif: a VPN or PPP tunnel */
+    ESPIX_IF_TUN,        /* a raw lwIP netif: the VPN's, or a program's (/dev/net/tun) */
     ESPIX_IF_THREAD,     /* Thread 6LoWPAN: the interface OT's netif glue made */
 } espix_if_kind_t;
 

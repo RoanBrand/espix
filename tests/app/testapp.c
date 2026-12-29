@@ -3644,6 +3644,7 @@ static void usage(void)
            "  procfd <dir>        /proc/<pid>/fd, in an empty directory (procfd.c)\n"
            "  mounts <device> <dir> <type>  mount() and umount(), as root (mounts.c)\n"
            "  ifs                 the interfaces' ioctls, and /proc/net (ifs.c)\n"
+           "  tun                 a program as a network interface, as root (tun.c)\n"
            "  sigs [pid]          queued signals, sigwait(), and another user's pid (sigs.c)\n"
            "  unixsock <dir>      Unix sockets, in an empty directory (unixsock.c)\n"
            "  shm                 files in memory, by name and without one (shm.c)\n"
@@ -3684,6 +3685,7 @@ int cmd_fifo(const char *self, const char *dir);      /* fifo.c */
 int fifo_peer(const char *path);
 int cmd_procfd(const char *self, const char *dir);    /* procfd.c */
 int cmd_ifs(void);     /* ifs.c */
+int cmd_tun(void);     /* tun.c */
 int cmd_sigs(int stranger);     /* sigs.c */
 int cmd_mounts(const char *self, const char *verb, const char *dev, const char *dir, const char *type);    /* mounts.c */
 int cmd_links(const char *self, const char *dir);     /* links.c */
@@ -3783,6 +3785,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "procfd") == 0 && argc > 2) {
         return cmd_procfd(argv[0], argv[2]);
+    }
+    if (strcmp(cmd, "tun") == 0) {
+        return cmd_tun();
     }
     if (strcmp(cmd, "ifs") == 0) {
         return cmd_ifs();

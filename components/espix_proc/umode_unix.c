@@ -238,6 +238,115 @@ static int32_t netlink_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d
     return (r == 0) ? (int32_t)len : r;
 }
 
+/* ------------------------------------------------------------------ */
+/* /dev/net/tun                                                        */
+/* ------------------------------------------------------------------ */
+
+static const espix_proc_tun_t *s_tun;
+
+void espix_proc_set_tun(const espix_proc_tun_t *ops)
+{
+    s_tun = ops;
+}
+
+/* As a netlink socket is, a pair of datagram sockets: what the kernel puts in the other end, the app reads a packet at a time. */
+int32_t um_tun_open(um_call_t *c, uint32_t flags)
+{
+    espix_unix_t *un[2];
+    const int r = (s_tun == NULL) ? -ENODEV : espix_unix_pair(SOCK_DGRAM, un);
+    if (r != 0) {
+        return r;
+    }
+    espix_um_sock_t *const s = wrap(un[0], (flags & LX_O_NONBLOCK) != 0);
+    if (s == NULL) {
+        espix_unix_close(un[1]);
+        return -ENOMEM;
+    }
+    s->nl     = un[1];
+    s->is_tun = true;
+    return um_sock_install(c, s, (flags & LX_O_CLOEXEC) != 0);
+}
+
+void um_tun_close(espix_um_sock_t *s)
+{
+    if (s->tun != NULL) {
+        espix_proc_nokill_enter();
+        s_tun->remove(s->tun);
+        espix_proc_nokill_leave();
+    }
+}
+
+bool espix_proc_tun_give(espix_unix_t *app, size_t len, void (*fill)(void *data, void *ctx), void *ctx)
+{
+    static const struct espix_ucred kernel;
+    espix_unix_msg_t *const m = espix_unix_msg_new(len);
+    if (m == NULL) {
+        return false;
+    }
+    fill(espix_unix_msg_data(m), ctx);
+    espix_unix_msg_load(m, NULL, &kernel);
+    const bool sent = espix_unix_send(app, NULL, m, false, -1) == 0;
+    if (!sent) {
+        espix_unix_msg_free(m);
+    }
+    return sent;
+}
+
+static int32_t tun_write(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uint32_t len)
+{
+    void *data;
+    if (s->tun == NULL || len == 0) {
+        return (s->tun == NULL) ? -EBADFD : -EINVAL;
+    }
+    espix_proc_nokill_enter();
+    void *const p = s_tun->packet(len, &data);
+    int32_t     r = (p == NULL) ? -ENOMEM : um_data_copy(c, d, 0, data, len, true);
+    if (p != NULL && r != 0) {
+        s_tun->drop(p);
+    }
+    r = (r == 0) ? s_tun->send(s->tun, p) : r;
+    espix_proc_nokill_leave();
+    return (r == 0) ? (int32_t)len : r;
+}
+
+int32_t um_tun_ioctl(um_call_t *c, espix_um_sock_t *s, uint32_t req, uint32_t uva)
+{
+    const uint32_t     can = ESPIX_IFF_TUN | ESPIX_IFF_NO_PI;
+    const uint16_t     is  = can;
+    struct espix_ifreq q   = { 0 };
+    uint16_t           flags;
+    int32_t            r;
+    switch (req) {
+    case ESPIX_TUNGETFEATURES:
+        return espix_um_copyout(c->p->as, uva, &can, sizeof(can));
+    case ESPIX_TUNGETIFF:
+        if (s->tun == NULL) {
+            return -EBADFD;
+        }
+        s_tun->name(s->tun, q.name);
+        break;
+    case ESPIX_TUNSETIFF:
+        r = espix_um_copyin(c->p->as, &q, uva, sizeof(q));
+        memcpy(&flags, q.data, sizeof(flags));
+        q.name[sizeof(q.name) - 1] = '\0';
+        if (r != 0 || c->t->slot->info.uid != 0 || flags != is) {
+            return (r != 0) ? r : (c->t->slot->info.uid != 0) ? -EPERM : -EINVAL;
+        }
+        espix_proc_nokill_enter();
+        r = s_tun->add(q.name, s->nl, &s->tun);
+        espix_proc_nokill_leave();
+        if (r != 0) {
+            return r;
+        }
+        break;
+    default:
+        return -EINVAL;
+    }
+    memset(q.data, 0, sizeof(q.data));
+    memcpy(q.data, &is, sizeof(is));
+    return espix_um_copyout(c->p->as, uva, &q, sizeof(q));
+}
+
 int32_t um_sys_socketpair(um_call_t *c)
 {
     if (c->a[0] != LX_AF_UNIX) {
@@ -512,7 +621,7 @@ static int32_t send_with(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, u
     uint32_t done = 0;
     int32_t  r    = 0;
     if (s->nl != NULL) {
-        return netlink_send(c, s, d, len);
+        return s->is_tun ? tun_write(c, s, d, len) : netlink_send(c, s, d, len);
     }
     if (uto != 0 && s->type != LX_SOCK_SEQPACKET && (r = name_of(c, uto, tolen, &to)) != 0) {
         return r;
@@ -578,6 +687,10 @@ static int32_t receive(um_call_t *c, espix_um_sock_t *s, const um_data_t *d, uin
                        espix_unix_rx_t *rx)
 {
     place_t at = { c, d };
+    if (s->is_tun && s->tun == NULL) {
+        *rx = (espix_unix_rx_t){ 0 };
+        return -EBADFD;
+    }
     *rx = (espix_unix_rx_t){ .want = len, .peek = (flags & LX_MSG_PEEK) != 0, .all = (flags & LX_MSG_WAITALL) != 0,
                              .one = s->creds, .put = put, .ctx = &at };
     const int32_t n = espix_unix_recv(s->un, rx, !s->nonblock && !(flags & LX_MSG_DONTWAIT), until(s->rcv_us));

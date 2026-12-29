@@ -109,8 +109,14 @@ esp_err_t espix_net_napt_netif(struct netif *netif, bool enable);
  * the name anyone uses. Whoever creates one registers it here, under the name
  * it answers to.
  */
-void espix_net_register_netif(const char *name, struct netif *netif);
+/* count: where its traffic is counted, or NULL. False when there are too many. */
+bool espix_net_register_netif(const char *name, struct netif *netif, const espix_net_count_t *count);
 void espix_net_unregister_netif(struct netif *netif);
+
+/* What a program sets of an interface it is (tun.c): 0, or a negative errno, -EOPNOTSUPP for any other. */
+struct espix_ifreq;
+int  espix_net_tun_set(const char *name, uint32_t req, const struct espix_ifreq *r);
+void espix_net_tun_register(void);
 
 /*
  * Give an interface its IPv6 link-local, as Linux gives every interface one.

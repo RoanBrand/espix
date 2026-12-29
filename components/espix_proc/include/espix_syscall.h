@@ -273,6 +273,30 @@ struct espix_utsname {
 #define ESPIX_SIOCGIFINDEX   0x8933
 #define ESPIX_SIOCGIFTXQLEN  0x8942
 #define ESPIX_SIOCGIFMAP     0x8970
+/* And of root's, to set it: a program's own interface (/dev/net/tun) takes these. */
+#define ESPIX_SIOCSIFFLAGS   0x8914
+#define ESPIX_SIOCSIFADDR    0x8916
+#define ESPIX_SIOCSIFDSTADDR 0x8918
+#define ESPIX_SIOCSIFBRDADDR 0x891a
+#define ESPIX_SIOCSIFNETMASK 0x891c
+#define ESPIX_SIOCSIFMETRIC  0x891e
+#define ESPIX_SIOCSIFMTU     0x8922
+#define ESPIX_SIOCSIFHWADDR  0x8924
+#define ESPIX_SIOCSIFTXQLEN  0x8943
+
+static inline bool espix_ifreq_sets(uint32_t req)
+{
+    return req == ESPIX_SIOCSIFFLAGS || req == ESPIX_SIOCSIFADDR || req == ESPIX_SIOCSIFDSTADDR ||
+           req == ESPIX_SIOCSIFBRDADDR || req == ESPIX_SIOCSIFNETMASK || req == ESPIX_SIOCSIFMETRIC ||
+           req == ESPIX_SIOCSIFMTU || req == ESPIX_SIOCSIFHWADDR || req == ESPIX_SIOCSIFTXQLEN;
+}
+
+/* /dev/net/tun's: struct espix_ifreq with flags, or a number for the first. */
+#define ESPIX_TUNGETFEATURES 0x800454cf
+#define ESPIX_TUNSETIFF      0x400454ca
+#define ESPIX_TUNGETIFF      0x800454d2
+#define ESPIX_IFF_TUN        0x0001
+#define ESPIX_IFF_NO_PI      0x1000
 
 struct espix_ifreq {
     char    name[16];

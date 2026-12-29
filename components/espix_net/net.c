@@ -168,6 +168,16 @@ esp_err_t espix_net_register_if(const char *name, espix_if_kind_t kind,
     return ESP_OK;
 }
 
+#define ESPIX_RAW_MAX 4
+
+/* Tunnels: lwIP's own interfaces, which esp_netif has nothing of. */
+static struct {
+    char                     name[ESPIX_IF_NAME_MAX];
+    struct netif            *netif;
+    const espix_net_count_t *count;
+} s_raw[ESPIX_RAW_MAX];
+static size_t s_raw_count;
+
 /* On every packet, so without the lock: an entry, once there, stays where it is. */
 espix_net_count_t *espix_net_counters(const esp_netif_t *netif)
 {
@@ -186,6 +196,11 @@ void espix_net_count_of(const char *name, espix_net_count_t *out)
     for (size_t i = 0; i < s_if_count; i++) {
         if (strcmp(s_ifs[i].name, name) == 0) {
             *out = s_ifs[i].count;
+        }
+    }
+    for (size_t i = 0; i < s_raw_count; i++) {
+        if (s_raw[i].count != NULL && strcmp(s_raw[i].name, name) == 0) {
+            *out = *s_raw[i].count;
         }
     }
     if_unlock();
@@ -289,38 +304,34 @@ esp_err_t espix_net_ip6_linklocal(esp_netif_t *netif)
 #endif
 }
 
-#define ESPIX_RAW_MAX 4
-
-static struct {
-    char         name[ESPIX_IF_NAME_MAX];
-    struct netif *netif;
-} s_raw[ESPIX_RAW_MAX];
-static size_t s_raw_count;
-
-void espix_net_register_netif(const char *name, struct netif *netif)
+bool espix_net_register_netif(const char *name, struct netif *netif, const espix_net_count_t *count)
 {
-    for (size_t i = 0; i < s_raw_count; i++) {
-        if (s_raw[i].netif == netif || strcmp(s_raw[i].name, name) == 0) {
-            strlcpy(s_raw[i].name, name, sizeof(s_raw[i].name));
-            s_raw[i].netif = netif;
-            return;
-        }
+    if_lock();
+    size_t i = 0;
+    while (i < s_raw_count && s_raw[i].netif != netif && strcmp(s_raw[i].name, name) != 0) {
+        i++;
     }
-    if (s_raw_count < ESPIX_RAW_MAX) {
-        strlcpy(s_raw[s_raw_count].name, name, sizeof(s_raw[s_raw_count].name));
-        s_raw[s_raw_count].netif = netif;
-        s_raw_count++;
+    const bool room = i < ESPIX_RAW_MAX;
+    if (room) {
+        strlcpy(s_raw[i].name, name, sizeof(s_raw[i].name));
+        s_raw[i].netif = netif;
+        s_raw[i].count = count;
+        s_raw_count    = (i == s_raw_count) ? s_raw_count + 1 : s_raw_count;
     }
+    if_unlock();
+    return room;
 }
 
 void espix_net_unregister_netif(struct netif *netif)
 {
+    if_lock();
     for (size_t i = 0; i < s_raw_count; i++) {
         if (s_raw[i].netif == netif) {
             s_raw[i] = s_raw[--s_raw_count];
-            return;
+            break;
         }
     }
+    if_unlock();
 }
 
 /*
@@ -775,6 +786,7 @@ esp_err_t espix_net_init(void)
     espix_net_register_if("lo", ESPIX_IF_LO, NULL);
     espix_net_rtnl_register();
     espix_net_linux_if_register();
+    espix_net_tun_register();
 
     s_inited = true;
 

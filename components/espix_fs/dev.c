@@ -48,7 +48,22 @@ static const synth_node_t s_dev_nodes[] = {
     { "/dev/factory", SYNTH_APP,  S_IFREG | 0444, 0, ESP_PARTITION_SUBTYPE_APP_FACTORY, NULL, NULL, 0 },
     { "/dev/ota0",    SYNTH_APP,  S_IFREG | 0444, 0, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL, NULL, 0 },
     { "/dev/ota1",    SYNTH_APP,  S_IFREG | 0444, 0, ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL, NULL, 0 },
+    { "/dev/net",     SYNTH_DIR,  S_IFDIR | 0755, 0, 0, NULL, NULL, 0 },
 };
+
+/* A name, as /dev/tty is: a program's own open of it is umode_sys.c's. */
+static const synth_node_t s_tun = { "/dev/net/tun", SYNTH_TTY, S_IFCHR | 0666, 0, 0, NULL, NULL, 0 };
+
+static bool net_isdir(const char *abs_path)
+{
+    return strcmp(abs_path, "/dev/net") == 0;
+}
+
+static const synth_node_t *net_at(const char *abs_path, int nth)
+{
+    (void)abs_path;
+    return (nth == 0) ? &s_tun : NULL;
+}
 
 #define DEV_NODE_COUNT ((int)(sizeof(s_dev_nodes) / sizeof(s_dev_nodes[0])))
 
@@ -102,10 +117,13 @@ static const synth_node_t *block_at(int nth)
     return found;
 }
 
-static const synth_node_t *block_lookup(const char *abs_path)
+static const synth_node_t *dyn_lookup(const char *abs_path)
 {
     synth_node_t *found = NULL;
 
+    if (strcmp(abs_path, s_tun.path) == 0) {
+        return &s_tun;
+    }
     block_lock_init();
     xSemaphoreTake(s_block_lock, portMAX_DELAY);
     for (int i = 0; i < ESPIX_DEV_BLOCK_MAX; i++) {
@@ -200,7 +218,9 @@ static const synth_tree_t s_dev_tree = {
     .nodes      = s_dev_nodes,
     .count      = DEV_NODE_COUNT,
     .dyn_at     = block_at,
-    .dyn_lookup = block_lookup,
+    .dyn_lookup = dyn_lookup,
+    .dyn_isdir  = net_isdir,
+    .dyn_dir_at = net_at,
 };
 
 const synth_tree_t *espix_fs_dev_tree(void)

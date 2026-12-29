@@ -140,6 +140,7 @@ if dev_testapp_present; then
     dev_run "rm -r $U; mkdir $U" >/dev/null 2>&1
     assert_contains "Unix sockets are Linux's" "unixsock: 128 of 128" "$(dev_run "$DEV_TESTAPP unixsock $U")"
     assert_eq "the interfaces' ioctls and /proc/net are Linux's" "ifs: 32 of 32 as Linux" "$(dev_run "$DEV_TESTAPP ifs")"
+    assert_contains "a program is a network interface as on Linux" "tun: 38 of 38 as Linux" "$(dev_run "sudo $DEV_TESTAPP tun")"
     assert_contains "ls shows one for what it is" "srwxr-xr-x" "$(dev_run "ls -l $U/stale")"
     assert_eq "and test -S knows it" "0 1" "$(dev_run "test -S $U/stale; echo \$? > $U/a; test -S $U/file; echo \$? >> $U/a; cat $U/a" | tr '\n' ' ' | sed 's/ $//')"
     dev_run "rm -r $U" >/dev/null 2>&1

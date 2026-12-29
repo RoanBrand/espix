@@ -261,7 +261,7 @@ esp_err_t espix_net_vpn_up(void)
         espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot add wg0");
         return ESP_FAIL;
     }
-    espix_net_register_netif("wg0", &s_wg);
+    (void)espix_net_register_netif("wg0", &s_wg, NULL);
     netif_set_up(&s_wg);
 
     /* Masqueraded out the default route, like the AP's uplink: this is what

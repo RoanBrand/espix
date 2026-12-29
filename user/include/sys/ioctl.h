@@ -32,6 +32,16 @@ extern "C" {
 #define SIOCGIFINDEX   0x8933
 #define SIOCGIFTXQLEN  0x8942
 #define SIOCGIFMAP     0x8970
+/* Root's, of an interface a program is (linux/if_tun.h). */
+#define SIOCSIFFLAGS   0x8914
+#define SIOCSIFADDR    0x8916
+#define SIOCSIFDSTADDR 0x8918
+#define SIOCSIFBRDADDR 0x891A
+#define SIOCSIFNETMASK 0x891C
+#define SIOCSIFMETRIC  0x891E
+#define SIOCSIFMTU     0x8922
+#define SIOCSIFHWADDR  0x8924
+#define SIOCSIFTXQLEN  0x8943
 #define FIONREAD   0x541B
 #define FIONBIO    0x5421
 

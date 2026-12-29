@@ -902,6 +902,9 @@ static int32_t um_sys_openat(um_call_t *c)
         }
         return fd;
     }
+    if (strcmp(path, "/dev/net/tun") == 0) {
+        return um_tun_open(c, flags);
+    }
     int kfd = open(path, lx_open_in(flags), (mode_t)c->a[3]);
     const bool fifo = kfd < 0 && errno == ENXIO && (kfd = espix_fifo_open(path, lx_open_in(flags))) >= 0;
     r = (kfd < 0) ? -errno : um_fd_add(c->p, kfd, cloexec);
@@ -996,7 +999,7 @@ static int32_t fd_stat(um_call_t *c, uint32_t fd, struct stat *st)
         return 0;
     }
     st->st_mode = (e->kind == ESPIX_UM_FD_DIR)  ? (S_IFDIR | 0755) /* deleted since */
-                : (e->kind == ESPIX_UM_FD_SOCK) ? (S_IFSOCK | 0777) : (S_IFCHR | 0620);
+                : (e->kind != ESPIX_UM_FD_SOCK) ? (S_IFCHR | 0620) : e->sock->is_tun ? (S_IFCHR | 0666) : (S_IFSOCK | 0777);
     st->st_nlink = 1;
     if (e->kind == ESPIX_UM_FD_SOCK) {
         espix_fs_set_ino(st, e->sock->no);
@@ -1138,6 +1141,8 @@ size_t espix_proc_fd(espix_pid_t pid, int fd, char *buf, size_t cap)
         kfd = e->kfd;
     } else if (e != NULL && e->kind == ESPIX_UM_FD_DIR) {
         strlcpy(buf, e->dir_path, cap);
+    } else if (e != NULL && e->kind == ESPIX_UM_FD_SOCK && e->sock->is_tun) {
+        strlcpy(buf, "/dev/net/tun", cap);
     } else if (e != NULL && e->kind == ESPIX_UM_FD_SOCK) {
         snprintf(buf, cap, "socket:[%u]", (unsigned)e->sock->no);
     } else if (e != NULL) {

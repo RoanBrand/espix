@@ -585,6 +585,23 @@ struct espix_ifreq;
 typedef int (*espix_proc_ifreq_fn)(uint32_t req, struct espix_ifreq *r);
 void espix_proc_set_ifreq(espix_proc_ifreq_fn fn);
 
+/*
+ * The interfaces behind /dev/net/tun, espix_net's. Errors are negative errnos. add() makes one with that name, or with
+ * a number for its %d, and sets *tun unless it is set already. A packet is had, filled in, and sent or dropped.
+ */
+struct espix_unix;
+typedef struct {
+    int   (*add)(char name[16], struct espix_unix *app, void **tun);
+    void  (*remove)(void *tun);
+    void  (*name)(void *tun, char name[16]);
+    void *(*packet)(size_t len, void **data);
+    int   (*send)(void *tun, void *packet);
+    void  (*drop)(void *packet);
+} espix_proc_tun_t;
+void espix_proc_set_tun(const espix_proc_tun_t *ops);
+/* A packet of len bytes for the program at `app`, which fill() writes; false if its queue is full. */
+bool espix_proc_tun_give(struct espix_unix *app, size_t len, void (*fill)(void *data, void *ctx), void *ctx);
+
 /* The number fstat() and /proc/<pid>/fd have for the socket behind lwIP's descriptor, and its user; 0 when no program's. */
 uint32_t espix_proc_sock_no(int kfd, uint16_t *uid);
 

@@ -86,6 +86,7 @@ int um_sock_close(espix_um_sock_t *s)
     }
     int r = 0;
     if (s->un != NULL) {
+        um_tun_close(s);
         espix_unix_close(s->un);
         if (s->nl != NULL) {
             espix_unix_close(s->nl);
@@ -98,8 +99,8 @@ int um_sock_close(espix_um_sock_t *s)
     return r;
 }
 
-/* Descriptor fd's socket, held until um_sock_close(); NULL with *err. */
-static espix_um_sock_t *sock_get(um_call_t *c, uint32_t fd, int32_t *err)
+/* What is behind descriptor fd, a socket or /dev/net/tun, held until um_sock_close(); NULL with *err. */
+static espix_um_sock_t *chan_get(um_call_t *c, uint32_t fd, int32_t *err)
 {
     espix_um_sock_t *s = NULL;
     *err = -EBADF;
@@ -112,6 +113,18 @@ static espix_um_sock_t *sock_get(um_call_t *c, uint32_t fd, int32_t *err)
         *err = -ENOTSOCK;
     }
     xSemaphoreGive(c->p->lock);
+    return s;
+}
+
+/* The same for a socket's own calls. */
+static espix_um_sock_t *sock_get(um_call_t *c, uint32_t fd, int32_t *err)
+{
+    espix_um_sock_t *s = chan_get(c, fd, err);
+    if (s != NULL && s->is_tun) {
+        um_sock_close(s);
+        *err = -ENOTSOCK;
+        s = NULL;
+    }
     return s;
 }
 
@@ -394,7 +407,7 @@ static int32_t sock_recv(um_call_t *c, espix_um_sock_t *s, uint32_t uva, uint32_
 int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
 {
     int32_t r;
-    espix_um_sock_t *s = sock_get(c, fd, &r);
+    espix_um_sock_t *s = chan_get(c, fd, &r);
     if (s != NULL) {
         const struct espix_iovec v = { uva, len };
         r = (s->un != NULL) ? um_unix_recvfrom(c, s, &(um_data_t){ .v = &v, .n = 1 }, len, 0, 0, 0)
@@ -407,7 +420,7 @@ int32_t um_sock_read(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
 int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len)
 {
     int32_t r;
-    espix_um_sock_t *s = sock_get(c, fd, &r);
+    espix_um_sock_t *s = chan_get(c, fd, &r);
     if (s != NULL) {
         struct sockaddr_storage from;
         socklen_t fromlen;
@@ -422,7 +435,7 @@ int32_t um_sock_kread(um_call_t *c, uint32_t fd, void *buf, uint32_t len)
 int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len)
 {
     int32_t r;
-    espix_um_sock_t *s = sock_get(c, fd, &r);
+    espix_um_sock_t *s = chan_get(c, fd, &r);
     if (s != NULL) {
         r = (s->un != NULL) ? um_unix_send(c, s, &(um_data_t){ .k = (void *)(uintptr_t)buf }, len, 0, 0, 0)
                             : sock_ksend(c, s, buf, len, 0, NULL, 0);
@@ -434,7 +447,7 @@ int32_t um_sock_kwrite(um_call_t *c, uint32_t fd, const void *buf, uint32_t len)
 int32_t um_sock_write(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
 {
     int32_t r;
-    espix_um_sock_t *s = sock_get(c, fd, &r);
+    espix_um_sock_t *s = chan_get(c, fd, &r);
     if (s != NULL) {
         const struct espix_iovec v = { uva, len };
         r = (s->un != NULL) ? um_unix_send(c, s, &(um_data_t){ .v = &v, .n = 1 }, len, 0, 0, 0)
@@ -447,7 +460,7 @@ int32_t um_sock_write(um_call_t *c, uint32_t fd, uint32_t uva, uint32_t len)
 int32_t um_sock_fcntl(um_call_t *c, uint32_t fd, int cmd, uint32_t arg)
 {
     int32_t r;
-    espix_um_sock_t *s = sock_get(c, fd, &r);
+    espix_um_sock_t *s = chan_get(c, fd, &r);
     if (s == NULL) {
         return r;
     }
@@ -1023,16 +1036,18 @@ static int32_t if_conf(um_call_t *c, uint32_t uva)
     return (r == 0) ? espix_um_copyout(c->p->as, uva, &conf, sizeof(conf)) : r;
 }
 
-/* A request about an interface: those that ask are answered. */
+/* A request about an interface: those that ask are answered, and root's that set go to one that takes them. */
 static int32_t if_ioctl(um_call_t *c, uint32_t req, uint32_t uva)
 {
     struct espix_ifreq q;
     if (req == ESPIX_SIOCGIFCONF) {
         return if_conf(c, uva);
     }
+    if (espix_ifreq_sets(req) && c->t->slot->info.uid != 0) {
+        return -EPERM;
+    }
     int32_t r = espix_um_copyin(c->p->as, &q, uva, sizeof(q));
     r = (r == 0) ? espix_proc_ifreq(req, &q) : r;
-    r = (r == -EOPNOTSUPP && c->t->slot->info.uid != 0) ? -EPERM : r;
     return (r == 0) ? espix_um_copyout(c->p->as, uva, &q, sizeof(q)) : r;
 }
 
@@ -1054,7 +1069,7 @@ int32_t um_sys_ioctl(um_call_t *c)
         r = (req == ESPIX_FIONREAD) ? um_kret(ioctl(std->kfd, FIONREAD, &v)) : -ENOTTY;
         return (r == 0) ? espix_um_copyout(c->p->as, c->a[2], &v, sizeof(v)) : r;
     }
-    espix_um_sock_t *s = sock_get(c, c->a[0], &r);
+    espix_um_sock_t *s = chan_get(c, c->a[0], &r);
     if (s == NULL) {
         return (r == -ENOTSOCK) ? -ENOTTY : r;
     }
@@ -1063,6 +1078,8 @@ int32_t um_sys_ioctl(um_call_t *c)
         if (r == 0) {
             s->nonblock = v != 0;
         }
+    } else if (s->is_tun) {
+        r = um_tun_ioctl(c, s, req, c->a[2]);
     } else if (req == ESPIX_FIONREAD) {
         r = (s->un != NULL) ? (v = espix_unix_unread(s->un)) : um_kret(lwip_ioctl(s->kfd, FIONREAD, &v));
         r = MIN(r, 0);

@@ -35,7 +35,9 @@ typedef struct {
     int      kfd;           /* lwIP's, or -1 */
     struct espix_unix *un;  /* or a Unix one */
     struct espix_unix *nl;  /* whose other end is the kernel's: a NETLINK_ROUTE socket, */
-    uint32_t nl_port;       /* and its address */
+    uint32_t nl_port;       /* and its address, */
+    bool     is_tun;        /* or an open /dev/net/tun, */
+    void    *tun;           /* and the interface it has become */
     bool     creds;         /* SO_PASSCRED */
     int      refs;          /* atomic */
     int      type;          /* SOCK_STREAM, SOCK_DGRAM or SOCK_RAW */

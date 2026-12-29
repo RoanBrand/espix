@@ -76,7 +76,8 @@ esp_err_t __wrap_esp_netif_transmit_wrap(esp_netif_t *netif, void *data, size_t 
 uint32_t espix_net_if_flags(const espix_ifinfo_t *f)
 {
     return (f->up ? IFF_UP | IFF_RUNNING : 0) |
-           ((f->kind == ESPIX_IF_LO) ? IFF_LOOPBACK : IFF_BROADCAST | IFF_MULTICAST);
+           ((f->kind == ESPIX_IF_LO) ? IFF_LOOPBACK : (f->kind == ESPIX_IF_TUN) ? IFF_POINTOPOINT | IFF_NOARP
+                                                                                : IFF_BROADCAST | IFF_MULTICAST);
 }
 
 /* Every interface, to be freed. */
@@ -316,7 +317,9 @@ static int net_ifreq(uint32_t req, struct espix_ifreq *r)
         f = ((req == ESPIX_SIOCGIFNAME) ? ifs[i].index == v : strcmp(ifs[i].name, r->name) == 0) ? &ifs[i] : NULL;
     }
     int err = (ifs == NULL) ? -ENOMEM : (f == NULL) ? -ENODEV : 0;
-    if (err == 0) {
+    if (err == 0 && espix_ifreq_sets(req)) {
+        err = espix_net_tun_set(f->name, req, r);
+    } else if (err == 0) {
         memset(r->data, 0, sizeof(r->data));
         v = 0;
         switch (req) {
@@ -342,7 +345,7 @@ static int net_ifreq(uint32_t req, struct espix_ifreq *r)
                           : (f->kind == ESPIX_IF_LO) ? 0 : f->ip | ~f->netmask);
             break;
         default:
-            err = -EOPNOTSUPP;      /* `ip` sets things here */
+            err = -EOPNOTSUPP;
             break;
         }
         if (v != 0) {
