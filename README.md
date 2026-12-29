@@ -24,11 +24,14 @@ on a microcontroller the size of a postage stamp.
 
 Flash a board, join your WiFi and `ssh` in. Plug in a USB disk and share it with the house.
 Open a VNC viewer and there is a desktop with windows. Copy a program over with `scp` and
-run it.
+run it. Turn on [Tailscale](https://tailscale.com), and all of that is there from anywhere,
+with no port open on your router.
 
 **It runs Linux software.** Programs are ordinary C, with Linux's own system calls
 underneath. Recompile one from source for espix, and if it fits in a few megabytes it has a
-good chance. That is how htop, BusyBox, SQLite, the Mosquitto MQTT broker and Doom got here.
+good chance. That is how htop, BusyBox, SQLite, the Mosquitto MQTT broker, MicroPython and Doom
+got here. Write your own in C, [Python](apps/micropython/README.md) or, on the S31,
+[Go](apps/tinygo/README.md).
 
 ## What will you build?
 
@@ -45,8 +48,10 @@ Many jobs a Raspberry Pi does at home are small enough for a chip like this.
   </tr>
 </table>
 
-- **Router and VPN**: an access point, NAT, and a WireGuard VPN into your home from your phone
-  or laptop.
+- **The way home**: a node of your Tailscale network, always on, through which your phone or
+  laptop reaches everything at home, or the internet as if from there. Or a WireGuard server of
+  your own.
+- **Router**: an access point and NAT.
 - **Smart home hub**: an MQTT broker, and on the S31 a Thread border router.
 - **Jukebox**: your music on a Bluetooth speaker.
 - **A small computer**: a desktop with windows and apps. For now its screen is a VNC viewer on
@@ -59,12 +64,14 @@ Many jobs a Raspberry Pi does at home are small enough for a chip like this.
 | **Programs** | Processes, threads, signals, pipes and sockets, as on Linux. On the S31 each program has memory of its own, with `fork` and `mmap` |
 | **Desktop** | Windows, a taskbar and a start menu, with a terminal, files, photos, music, video and settings. [How drawing works](docs/GRAPHICS.md) |
 | **Your own apps** | From the shell, or graphical with LVGL or SDL2, in a window or full screen |
+| **Languages** | C, Python 3 with [MicroPython](apps/micropython/README.md), and Go with [TinyGo](apps/tinygo/README.md) on the S31, compiled on your computer |
 | **Screen** | Any VNC viewer, with its keyboard and mouse. Screens attached to the board are planned: HDMI, touchscreens, and small SPI and RGB panels |
 | **USB** | Keyboards, mice, sticks, hard disks and hubs |
 | **Disks** | FAT, exFAT and ext4, with files over 4 GB and partitions over 2 TB |
 | **Sharing** | SMB for Windows, macOS, Linux and Android; NFS; SFTP |
 | **Network** | WiFi as a client and an access point, Ethernet, IPv6, NAT, bridging. Thread on the S31, [off by default](docs/THREAD.md) |
-| **Remote access** | SSH with passwords or keys, the desktop over VNC, and a WireGuard server to reach home from outside |
+| **Remote access** | SSH with passwords or keys, and the desktop over VNC |
+| **From outside** | [Tailscale](apps/tailscale/README.md), also as the way into your home network and as an exit node, and a WireGuard server |
 | **Sound** | MP3 and WAV to a Bluetooth speaker or the board's own, a microphone, and a volume for each app (S31) |
 | **Services** | systemd's unit files, timers, and restarts when something fails |
 | **Updates** | `sudo upgrade` over the network, with a rollback when a new version does not start |
@@ -120,6 +127,9 @@ python -m esp_idf_monitor -p $PORT
 with it, now and at every boot. Point a VNC viewer at `<hostname>.local`;
 `sudo vnc password` shows the password it asks for.
 
+**5. Reach it from anywhere**, if you use Tailscale: `sudo systemctl enable --now tailscaled`, then
+`sudo tailscale up` prints a link to log in with.
+
 Try `htop` or `help` next. [docs/USING.md](docs/USING.md) has file sharing, keys and the VPN.
 
 ### Build it yourself
@@ -138,7 +148,9 @@ or port a program: compile it with `espix-cc`, `scp` it over, run it.
 
 - **The ESP32-P4**: a desktop on real monitors, TVs and touchscreens.
 - **Packages**: install a program by its name, and an app centre on the desktop.
-- **And**: MicroPython, Arduino sketches as apps, a firewall, cameras and game controllers.
+- **A web browser and more games** on the desktop, and WebAssembly apps.
+- **And**: Arduino sketches as apps, a firewall, cameras, game controllers, and USB devices over
+  the network.
 - **More chips**: in time, every ESP32 model.
 
 The [roadmap](docs/ROADMAP.md) has it all. Two boards would open the most doors:
@@ -164,7 +176,8 @@ ESP-IDF, so WiFi, Bluetooth, USB and the graphics hardware come with it, and it 
 chips without an MMU. [More on that](docs/ARCHITECTURE.md#beside-linux-on-the-same-chips).
 
 **Can I put it on the internet?** Not directly, yet: there is no firewall yet, and the SSH
-server has not been audited. For now, reach it from outside through its own WireGuard VPN, with
+server has not been audited. Reach it from outside through [Tailscale](docs/USING.md#tailscale),
+with no port open, or through its own WireGuard VPN, with
 [one port forwarded](docs/USING.md#a-vpn-server) on your router.
 
 **Is it finished?** No, it is young and moves fast: see the [known issues](docs/KNOWN-ISSUES.md).
