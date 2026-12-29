@@ -1093,6 +1093,7 @@ nl_langinfo_l
 nrand48
 on_exit
 open
+open_memstream
 openat
 opendir
 openlog

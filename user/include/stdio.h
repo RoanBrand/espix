@@ -11,6 +11,7 @@ FILE *popen(const char *command, const char *mode);
 int   pclose(FILE *stream);
 int   dprintf(int fd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 int   vdprintf(int fd, const char *fmt, __gnuc_va_list ap);
+FILE *open_memstream(char **ptr, size_t *size);
 
 int   renameat(int fromfd, const char *from, int tofd, const char *to);
 #define RENAME_NOREPLACE (1 << 0)

@@ -407,6 +407,7 @@ assert_contains "so do sendmsg and recvmsg, with the sender" "iov: sendmsg 6, re
 assert_contains "statvfs gives the root's size" "iov: statvfs 0, size 1" "$out"
 assert_contains "strsep's empty last field is a string" "last field empty" "$out"
 assert_contains "getline ends with -1, each line whole" "getline 16 1 3 -1 -1" "$(printf '%s' "$out" | tr -d '\r')"
+assert_contains "open_memstream grows, and can be written over" "memstream 0 5000 5000 0999 4 over" "$out"
 
 # mmap, munmap, mprotect, msync, madvise: by pages on the S31, by heap blocks without an MMU.
 assert_contains "the mapping calls keep their contract" "mmap ok" "$(dev_run "$APP mmap /tmp")"

@@ -228,8 +228,8 @@ picolibc stays the kernel's libc.
   keeps current. A syscall costs 2.9 µs.
 - **picolibc towards a whole Linux libc**, on every chip: what an app or musl's
   tests ([apps/musl](../apps/musl/README.md)) show is missing, wrong answers
-  before missing functions. First: numbers parsed and printed exactly, UTF-8,
-  `sigsetjmp` and `open_memstream`.
+  before missing functions. First: numbers parsed and printed exactly, UTF-8
+  and `sigsetjmp`.
 - **Dynamic programs on musl (S31).** Its `ld.so` needs the page cache below to
   share library text, and C++ a libstdc++ built for it.
 - **An app SDK**: `espix-cc`, its headers and libraries as one archive, so an app

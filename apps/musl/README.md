@@ -47,5 +47,5 @@ On the S31:
   priority-inheriting mutexes, resource limits, more than 32 processes at once, a
   removed file's exact times and a count of a filesystem's files.
   `mntent`, `strptime`, `strtold`, `wordexp` and two of the `regex` ones are musl's own.
-- **picolibc**: 126 build and 85 of them pass. It has no UTF-8 in this build, no
+- **picolibc**: 127 build and 85 of them pass. It has no UTF-8 in this build, no
   `pthread_cancel`, and rounds the smallest numbers to zero.

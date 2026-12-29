@@ -1362,6 +1362,23 @@ static int cmd_iov(void)
     printf("\n");
     fclose(f);
     free(line);
+
+    /* A stream into memory: empty, grown past any buffer, and written over from its start. */
+    char  *mem = NULL;
+    size_t size = 1;
+    FILE  *m = open_memstream(&mem, &size);
+    fflush(m);
+    printf("iov: memstream %d%s", (int)size, mem != NULL ? mem : "none");
+    for (int i = 0; i < 1000; i++) {
+        fprintf(m, "%04d ", i);
+    }
+    fflush(m);
+    printf(" %d %d %.4s", (int)size, (int)strlen(mem), mem + 4995);
+    fseek(m, 0, SEEK_SET);
+    fputs("over", m);
+    fclose(m);
+    printf(" %d %.9s\n", (int)size, mem);
+    free(mem);
     return 0;
 }
 
