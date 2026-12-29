@@ -335,10 +335,21 @@ static esp_err_t session_ready(unit_t *u)
     return (err == ESP_OK) ? dirs_ready(u, s, c->runtime, RUN, "RUNTIME_DIRECTORY") : err;
 }
 
+/* What may stand before a command: '-', its failure does not matter; '!', it starts as root, to become the unit's user itself. */
+#define PREFIXES "-!"
+
+static bool command_has(const char *line, char prefix)
+{
+    return memchr(line, prefix, strspn(line, PREFIXES)) != NULL;
+}
+
 static esp_err_t run(unit_t *u, const char *line, espix_pid_t *pid)
 {
     char *argv[ESPIX_ARGS_MAX + 1];
     int   argc = 0;
+
+    const bool as_root = command_has(line, '!');
+    line += strspn(line, PREFIXES);
 
     /* The argv's strings follow it, so one free() ends a command's. */
     const size_t     room = strcspn(line, "\n") + ESPIX_ARGS_MAX + sizeof("/bin/");
@@ -383,7 +394,18 @@ static esp_err_t run(unit_t *u, const char *line, espix_pid_t *pid)
             return ESP_OK;              /* the command frees c */
         }
     } else {
-        err = espix_proc_spawn_elf(argv[0], argc, argv, u->session, NULL, false, pid);
+        /* A program's credentials are the session's at its start. */
+        espix_session_t *const s = u->session;
+        const uint16_t uid = s->uid, gid = s->gid;
+        const uint8_t  n   = s->ngroups;
+        if (as_root) {
+            s->uid = s->gid = 0;
+            s->ngroups = 0;
+        }
+        err = espix_proc_spawn_elf(argv[0], argc, argv, s, NULL, false, pid);
+        s->uid     = uid;
+        s->gid     = gid;
+        s->ngroups = n;
     }
     if (err != ESP_OK) {
         *pid = ESPIX_PID_NONE;
@@ -428,9 +450,7 @@ static bool at_last(const unit_t *u)
 /* Run the command it is at. A service is up with its last one, or when that says so; a oneshot once that has ended. */
 static void run_line(unit_t *u)
 {
-    const char *line = command_at(&u->conf, u->line);
-    line += (*line == '-');
-    const esp_err_t err = run(u, line, &u->pid);
+    const esp_err_t err = run(u, command_at(&u->conf, u->line), &u->pid);
     if (err != ESP_OK) {
         /* Only what may pass is tried again. */
         u->tries = (err == ESP_ERR_NO_MEM) ? u->tries : UINT32_MAX;
@@ -543,11 +563,8 @@ static void stop(unit_t *u)
     u->killed = false;
     u->at_us  = u->since_us + u->conf.stop_us;
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s: stopping", u->name);
-    if (up && u->conf.exec_stop != NULL) {
-        const char *const line = u->conf.exec_stop + (u->conf.exec_stop[0] == '-');
-        if (run(u, line, &u->control) == ESP_OK) {
-            return;                     /* the process is asked once this has ended */
-        }
+    if (up && u->conf.exec_stop != NULL && run(u, u->conf.exec_stop, &u->control) == ESP_OK) {
+        return;                         /* the process is asked once this has ended */
     }
     if (u->pid == ESPIX_PID_NONE) {
         ended(u, "success");
@@ -595,7 +612,7 @@ static void child_ended(unit_t *u, espix_pid_t pid, int st)
         /* A service ended by one of these was asked to end, as systemd has it. */
         const bool asked = !u->conf.oneshot && (sig == SIGTERM || sig == SIGINT || sig == SIGHUP || sig == SIGPIPE);
         const bool ok    = asked || (u->conf.success[(code & 255) / 32] & (1u << (code % 32))) != 0 ||
-                           (line != NULL && line[0] == '-');
+                           (line != NULL && command_has(line, '-'));
         u->pid    = ESPIX_PID_NONE;
         u->ran    = true;
         u->status = st;

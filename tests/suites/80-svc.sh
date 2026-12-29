@@ -81,6 +81,8 @@ service t-who   "Type=oneshot" "User=$ESPIX_USER" "WorkingDirectory=/etc" 'Envir
 service t-nouser "Type=oneshot" "User=nobodyhere" "ExecStart=/bin/true"
 service t-dyn   "Type=oneshot" "DynamicUser=yes" "StateDirectory=t-dyn" "RuntimeDirectory=t-dyn" "ExecStart=$APP id" "ExecStart=/bin/env" \
     "ExecStart=/bin/touch /var/lib/t-dyn/mine" "ExecStart=/bin/ls -l /var/lib/t-dyn" "ExecStart=$APP may /etc/passwd"
+service t-bang  "Type=oneshot" "DynamicUser=yes" "StateDirectory=t-bang" "ExecStart=-!$APP id" "ExecStart=$APP id" \
+    "ExecStart=/bin/ls -l /var/lib"
 service t-both  "Type=oneshot" "ExecStart=$APP both"
 service t-family "Type=oneshot" "ExecStart=$APP orphan 60 keep"
 service t-odd   "Type=oneshot" "ExecStart=/bin/true" "ProtectSystem=strict"
@@ -234,6 +236,15 @@ assert_contains "and nobody's rights to others' files" "f=0 r=0 w=13 x=13 now=13
 assert_contains "StateDirectory= is named to it" "STATE_DIRECTORY=/var/lib/t-dyn" "$dyn"
 assert_contains "and is its own to write" " $uid $uid 0 " "$(printf '%s\n' "$dyn" | grep mine | tr -s ' ')"
 dev_run "sudo rm -r /var/lib/t-dyn" >/dev/null 2>&1
+dev_run "sudo systemctl start t-bang" >/dev/null 2>&1
+bang=$(dev_run dmesg | tr -d '\r' | sed -n 's/^.* t-bang: //p')
+uid=$(printf '%s\n' "$bang" | sed -n 's/^uid=\([0-9]*\) .*/\1/p' | tr '\n' ' ')
+case "$uid" in
+    "0 6"????" ") espix_pass "ExecStart=! starts as root, the next line as the unit's user" ;;
+    *) espix_fail "ExecStart=! starts as root, the next line as the unit's user" "$uid" ;;
+esac
+assert_contains "and its StateDirectory= is that user's" " ${uid#0 }" "$(printf '%s\n' "$bang" | grep 't-bang/' | tr -s ' ')"
+dev_run "sudo rm -r /var/lib/t-bang" >/dev/null 2>&1
 assert_contains "RuntimeDirectory= is one in /run" "RUNTIME_DIRECTORY=/run/t-dyn" "$dyn"
 assert_not_contains "which goes with the service" "t-dyn" "$(dev_run 'ls /run')"
 

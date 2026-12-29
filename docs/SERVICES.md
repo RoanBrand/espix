@@ -81,8 +81,10 @@ service has stopped: the place for its Unix socket. That is the way to run anyth
 that needs neither root nor a login.
 
 A command is a program, or one of the kernel's by its path in `/bin`. It is not
-run by a shell: no pipes, `$VARIABLES` or `;`, though quotes and a leading `-` (its
-failure does not matter) work.
+run by a shell: no pipes, `$VARIABLES` or `;`, though quotes work, and so do two of
+systemd's prefixes: `-`, its failure does not matter, and `!`, the program starts as
+root though the unit has a user, for one that gives root up itself once it has what
+only root may open.
 
 ## Where it differs from systemd
 
