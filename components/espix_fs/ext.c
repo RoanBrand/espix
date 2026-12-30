@@ -1874,9 +1874,10 @@ esp_err_t espix_fs_unmount_ext(const char *path)
  * rather than arithmetic, unlike the FAT side, which has to do esp_vfs_fat_info's
  * job by hand because that function looks its mount up by base path.
  *
- * A volume whose device has been pulled answers with an error rather than
- * numbers: its mount is marked dead (see vfs.c), and asking lwext4 to count free
- * blocks would read through a block device espix_usb has released.
+ * Held while it counts, so an unmount waits. A volume whose device has been
+ * pulled answers with an error rather than numbers: its mount is marked dead
+ * (see vfs.c), and asking lwext4 to count free blocks would read through a block
+ * device espix_usb has released.
  */
 esp_err_t espix_fs_stat_ext(const char *path, uint64_t *total,
                             uint64_t *free_bytes)
@@ -1885,12 +1886,14 @@ esp_err_t espix_fs_stat_ext(const char *path, uint64_t *total,
         return ESP_ERR_INVALID_ARG;
     }
 
-    ext_mount_t *m = mount_find(path);
+    bool dead;
+    const struct lower *const held = espix_vfs_hold(path, &dead);
+    const ext_mount_t *const  m    = (held != NULL) ? mount_find(path) : NULL;
     if (m == NULL) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    if (espix_vfs_mount_dead(path)) {
-        return ESP_ERR_INVALID_STATE;
+        if (held != NULL) {
+            espix_vfs_release(held);
+        }
+        return dead ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
     }
 
     struct ext4_mount_stats st;
@@ -1898,6 +1901,7 @@ esp_err_t espix_fs_stat_ext(const char *path, uint64_t *total,
     ext_lock();
     const int rc = ext4_mount_point_stats(m->mp, &st);
     ext_unlock();
+    espix_vfs_release(held);
 
     if (rc != EOK) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: free space: %d", path, rc);

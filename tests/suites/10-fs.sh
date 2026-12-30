@@ -279,6 +279,14 @@ else
             dev_run "sudo umount $vol_mnt; sudo mount -o umask=0 $vol_part $vol_mnt" >/dev/null 2>&1
             assert_status "unless its umask says so" 0 dev_status "touch $vol_file && rm $vol_file" ;;
         esac
+        # Counting its free space holds it: a volume that went away under that took the board with it.
+        dfs="df; df; df; df; df; df; df; df; df; df; df; df"
+        again="sudo umount $vol_mnt; sudo mount $vol_part $vol_mnt"
+        dev_once "$dfs" >/dev/null 2>&1 & df_a=$!
+        dev_once "$dfs" >/dev/null 2>&1 & df_b=$!
+        dev_run "$again; $again; $again; $again" >/dev/null 2>&1
+        wait "$df_a" "$df_b"
+        assert_contains "df in two sessions, and the volume unmounted and mounted meanwhile" "$vol_mnt" "$(dev_run df)"
         dev_run "sudo umount $vol_mnt" >/dev/null 2>&1
     fi
     dev_part_return "$vol_part"

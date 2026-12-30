@@ -298,6 +298,29 @@ bool espix_vfs_mount_dead(const char *path)
     return dead;
 }
 
+const lower_t *espix_vfs_hold(const char *path, bool *dead)
+{
+    *dead = false;
+    for (size_t i = 1; i < MOUNTS; i++) {
+        const lower_t *const l = &s_mounts[i];
+        if (!l->used || strcmp(l->prefix, path) != 0) {
+            continue;
+        }
+        espix_mount_lock(l);
+        if (l->used && !l->dead && strcmp(l->prefix, path) == 0) {
+            return l;
+        }
+        *dead = l->dead;
+        espix_mount_leave(l);
+    }
+    return NULL;
+}
+
+void espix_vfs_release(const lower_t *l)
+{
+    espix_mount_leave(l);
+}
+
 esp_err_t espix_fs_mount_info(size_t index, espix_fs_mount_t *out)
 {
     esp_err_t found = ESP_ERR_NOT_FOUND;

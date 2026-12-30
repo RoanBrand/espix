@@ -23,7 +23,7 @@
 #define ESPIX_FS_FD_MAX 96
 
 /* The layer below: one filesystem, mounted. */
-typedef struct {
+typedef struct lower {
     const esp_vfs_fs_ops_t  *ops;
     const esp_vfs_dir_ops_t *dir;
     void                    *ctx;

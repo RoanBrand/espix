@@ -231,6 +231,12 @@ bool espix_vfs_read_only(const char *abs_path);
  * through a released block device. */
 bool espix_vfs_mount_dead(const char *path);
 
+/* Keeps the volume mounted at path from being unmounted until espix_vfs_release(): NULL when there is none, or with *dead when
+ * its device has gone. */
+struct lower;
+const struct lower *espix_vfs_hold(const char *path, bool *dead);
+void espix_vfs_release(const struct lower *l);
+
 
 /* ------------------------------------------------------------------ */
 /* Device nodes -- see dev.c                                           */

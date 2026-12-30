@@ -531,9 +531,10 @@ fail_slot:
  * the reason the file header gives. f_getfree() answers in clusters and the
  * sector size lives in the FATFS it hands back.
  *
- * A volume whose device has been pulled answers with an error rather than
- * numbers: its mount is marked dead (see vfs.c), and f_getfree on it would be a
- * call into a file system holding a freed block device.
+ * Held while it counts, so an unmount waits. A volume whose device has been
+ * pulled answers with an error rather than numbers: its mount is marked dead
+ * (see vfs.c), and f_getfree on it would be a call into a file system holding a
+ * freed block device.
  */
 esp_err_t espix_fs_stat_fat(const char *path, uint64_t *total,
                             uint64_t *free_bytes)
@@ -542,20 +543,14 @@ esp_err_t espix_fs_stat_fat(const char *path, uint64_t *total,
         return ESP_ERR_INVALID_ARG;
     }
 
-    fat_mount_t *m = slot_find(path);
+    bool dead;
+    const struct lower *const held = espix_vfs_hold(path, &dead);
+    const fat_mount_t *const  m    = (held != NULL) ? slot_find(path) : NULL;
     if (m == NULL) {
-        return ESP_ERR_NOT_FOUND;
-    }
-
-    /*
-     * A volume whose device has gone is not asked, even though its slot is still
-     * here: after a pull while a file was open, the unmount is refused, the mount
-     * stays -- marked dead, refusing everything -- and f_getfree() on it would
-     * read through a block device espix_usb has already released. The comment
-     * above promises an error for a pulled volume; this is what makes it true.
-     */
-    if (espix_vfs_mount_dead(path)) {
-        return ESP_ERR_INVALID_STATE;
+        if (held != NULL) {
+            espix_vfs_release(held);
+        }
+        return dead ? ESP_ERR_INVALID_STATE : ESP_ERR_NOT_FOUND;
     }
 
     DWORD  free_clusters = 0;
@@ -563,6 +558,7 @@ esp_err_t espix_fs_stat_fat(const char *path, uint64_t *total,
 
     const FRESULT fr = f_getfree(m->drive, &free_clusters, &fs);
     if (fr != FR_OK) {
+        espix_vfs_release(held);
         espix_klog(ESPIX_KLOG_WARN, TAG, "%s: free space: %s", path,
                    fresult_name(fr));
         return (fr == FR_NOT_READY) ? ESP_ERR_INVALID_STATE : ESP_FAIL;
@@ -577,7 +573,7 @@ esp_err_t espix_fs_stat_fat(const char *path, uint64_t *total,
 
     *total      = ((uint64_t)(fs->n_fatent - 2)) * cluster_bytes;
     *free_bytes = ((uint64_t)free_clusters) * cluster_bytes;
-
+    espix_vfs_release(held);
     return ESP_OK;
 }
 
