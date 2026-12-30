@@ -535,6 +535,21 @@ esp_err_t espix_net_napt(const char *name, bool enable)
 #endif
 }
 
+#if CONFIG_LWIP_IPV4_NAPT
+typedef struct {
+    struct netif *netif;
+    bool          enable;
+} napt_t;
+
+static esp_err_t do_napt(void *ctx)
+{
+    const napt_t *const n = ctx;
+    ip_napt_enable_netif(n->netif, n->enable ? 1 : 0);
+    return ESP_OK;
+}
+#endif
+
+/* On lwIP's task: a packet may be looking in the tables that this makes or frees. */
 esp_err_t espix_net_napt_netif(struct netif *netif, bool enable)
 {
 #if CONFIG_LWIP_IPV4_NAPT
@@ -542,8 +557,7 @@ esp_err_t espix_net_napt_netif(struct netif *netif, bool enable)
         return ESP_ERR_INVALID_ARG;
     }
 
-    ip_napt_enable_netif(netif, enable ? 1 : 0);
-    return ESP_OK;
+    return esp_netif_tcpip_exec(do_napt, &(napt_t){ .netif = netif, .enable = enable });
 #else
     (void)netif;
     (void)enable;

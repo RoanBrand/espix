@@ -15,6 +15,7 @@
 
 #include "lwip/ip.h"            /* ip_input */
 #include "lwip/ip_addr.h"
+#include "esp_netif.h"
 #include "lwip/mem.h"
 #include "lwip/netif.h"
 #include "lwip/udp.h"
@@ -226,6 +227,68 @@ static esp_err_t server_key(void)
 
 static void peers_load(void);        /* defined below, with the peer table */
 
+/* What touches the interface runs on lwIP's task, as its packets and its timer do. */
+typedef struct {
+    ip4_addr_t               ip, mask;
+    struct wireguardif_peer *peer;
+    u8_t                     idx;
+    ip_addr_t                at;
+    u16_t                    port;
+} wg_t;
+
+static esp_err_t do_up(void *ctx)
+{
+    const wg_t *const w = ctx;
+
+    /* The tunnel's own address is its gateway. */
+    if (netif_add(&s_wg, &w->ip, &w->mask, &w->ip, &s_init, wireguardif_init, ip_input) == NULL) {
+        return ESP_FAIL;
+    }
+    netif_set_up(&s_wg);
+    return ESP_OK;
+}
+
+static esp_err_t do_down(void *ctx)
+{
+    (void)ctx;
+    wireguardif_shutdown(&s_wg);        /* cancels its timer, and only that */
+
+    /*
+     * The component stops its timer and leaves everything else behind: the UDP
+     * socket still holds the port, and the device it allocated is still ours.
+     * Without this the next vpn up cannot bind 51820, netif_add fails with no
+     * clue why, and a down/up pair needs a reboot.
+     */
+    struct wireguard_device *dev = (struct wireguard_device *)s_wg.state;
+    if (dev != NULL) {
+        if (dev->udp_pcb != NULL) {
+            udp_remove(dev->udp_pcb);
+        }
+        mem_free(dev);
+        s_wg.state = NULL;
+    }
+
+    netif_remove(&s_wg);
+    return ESP_OK;
+}
+
+static esp_err_t do_peer_add(void *ctx)
+{
+    wg_t *const w = ctx;
+    return wireguardif_add_peer(&s_wg, w->peer, &w->idx);
+}
+
+static esp_err_t do_peer_remove(void *ctx)
+{
+    return wireguardif_remove_peer(&s_wg, ((wg_t *)ctx)->idx);
+}
+
+static esp_err_t do_peer_is_up(void *ctx)
+{
+    wg_t *const w = ctx;
+    return wireguardif_peer_is_up(&s_wg, w->idx, &w->at, &w->port);
+}
+
 esp_err_t espix_net_vpn_up(void)
 {
     if (s_up) {
@@ -242,10 +305,9 @@ esp_err_t espix_net_vpn_up(void)
     espix_net_vpn_mask(maskstr, sizeof(maskstr));
     (void)espix_net_vpn_conf_get("port", portstr, sizeof(portstr));
 
-    ip4_addr_t ip, mask, gw;
-    ip4addr_aton(addr, &ip);
-    ip4addr_aton(maskstr, &mask);
-    gw = ip;                            /* the tunnel's own address is its gateway */
+    wg_t w = { 0 };
+    ip4addr_aton(addr, &w.ip);
+    ip4addr_aton(maskstr, &w.mask);
 
     s_init.private_key = s_priv;
     s_init.listen_port = (u16_t)atoi(portstr);
@@ -257,13 +319,11 @@ esp_err_t espix_net_vpn_up(void)
     s_wg.name[1] = 'g';
     s_wg.mtu     = WIREGUARDIF_MTU;
 
-    if (netif_add(&s_wg, &ip, &mask, &gw, &s_init, wireguardif_init,
-                  ip_input) == NULL) {
+    if (esp_netif_tcpip_exec(do_up, &w) != ESP_OK) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "cannot add wg0");
         return ESP_FAIL;
     }
     (void)espix_net_register_netif("wg0", &s_wg, NULL);
-    netif_set_up(&s_wg);
 
     /* Masqueraded out the default route, like the AP's uplink: this is what
      * lets a client reach the internet and the house. */
@@ -288,25 +348,7 @@ esp_err_t espix_net_vpn_down(void)
 
     (void)espix_net_napt_netif(&s_wg, false);
     espix_net_unregister_netif(&s_wg);
-    wireguardif_shutdown(&s_wg);        /* cancels its timer, and only that */
-
-    /*
-     * The component stops its timer and leaves everything else behind: the UDP
-     * socket still holds the port, and the device it allocated is still ours.
-     * Without this the next vpn up cannot bind 51820, netif_add fails with no
-     * clue why, and a down/up pair needs a reboot -- which is exactly what it
-     * used to do.
-     */
-    struct wireguard_device *dev = (struct wireguard_device *)s_wg.state;
-    if (dev != NULL) {
-        if (dev->udp_pcb != NULL) {
-            udp_remove(dev->udp_pcb);
-        }
-        mem_free(dev);
-        s_wg.state = NULL;
-    }
-
-    netif_remove(&s_wg);
+    (void)esp_netif_tcpip_exec(do_down, NULL);
     s_up = false;
     espix_klog(ESPIX_KLOG_INFO, TAG, "wg0 down");
     return ESP_OK;
@@ -420,12 +462,11 @@ static bool peer_admit(const char *pub, const char *psk_b64, const char *addr,
     ipaddr_aton(addr, &p.allowed_ip);
     ipaddr_aton("255.255.255.255", &p.allowed_mask);
 
-    u8_t idx = WIREGUARDIF_INVALID_INDEX;
-    if (wireguardif_add_peer(&s_wg, &p, &idx) != ERR_OK ||
-        idx == WIREGUARDIF_INVALID_INDEX) {
+    wg_t w = { .peer = &p, .idx = WIREGUARDIF_INVALID_INDEX };
+    if (esp_netif_tcpip_exec(do_peer_add, &w) != ERR_OK || w.idx == WIREGUARDIF_INVALID_INDEX) {
         return false;
     }
-    *idx_out = idx;
+    *idx_out = w.idx;
     return true;
 }
 
@@ -682,14 +723,13 @@ bool espix_net_vpn_peer_session(int i, char *endpoint, size_t len)
         return false;
     }
 
-    ip_addr_t ip;
-    u16_t     port = 0;
-    if (wireguardif_peer_is_up(&s_wg, s_peers[i].idx, &ip, &port) != ERR_OK) {
+    wg_t w = { .idx = s_peers[i].idx };
+    if (esp_netif_tcpip_exec(do_peer_is_up, &w) != ERR_OK) {
         return false;
     }
 
     if (endpoint != NULL && len > 0) {
-        snprintf(endpoint, len, "%s:%u", ipaddr_ntoa(&ip), (unsigned)port);
+        snprintf(endpoint, len, "%s:%u", ipaddr_ntoa(&w.at), (unsigned)w.port);
     }
     return true;
 }
@@ -702,7 +742,7 @@ esp_err_t espix_net_vpn_peer_del(const char *name)
         }
 
         if (s_up) {
-            (void)wireguardif_remove_peer(&s_wg, s_peers[i].idx);
+            (void)esp_netif_tcpip_exec(do_peer_remove, &(wg_t){ .idx = s_peers[i].idx });
         }
         s_peers[i] = s_peers[--s_peer_count];
         peers_save();
