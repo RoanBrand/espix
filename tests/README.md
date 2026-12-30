@@ -1,7 +1,7 @@
 # espix tests
 
 ```bash
-make test                            # everything, four suites at a time
+make test                            # everything, four suites at a time (two on the S3)
 make test J=8                        # more workers
 make test SERIAL=1                   # one at a time, printing as it goes
 make test SEED=48213                 # replay a particular random order

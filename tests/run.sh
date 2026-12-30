@@ -2,7 +2,7 @@
 #
 # espix test runner.
 #
-#   tests/run.sh                     everything, four suites at a time
+#   tests/run.sh                     everything, four suites at a time (two on the S3)
 #   tests/run.sh -j 8                more workers (the device allows 8 sessions)
 #   tests/run.sh --serial            one at a time, printing as it goes
 #   tests/run.sh --seed 48213        replay a particular random order
@@ -52,6 +52,11 @@ SUITE_FILTER=""
 # rebooted the board -- a double free in shared command history, fixed. If a
 # parallel run starts panicking again, `--serial` is the way to get a trustworthy
 # answer while tools/soak.sh finds out why.
+#
+# The S3 has the memory for two: some of the tests want most of what is free.
+if [ "${ESPIX_TARGET:-}" = esp32s3 ]; then
+    : "${ESPIX_JOBS:=2}"
+fi
 : "${ESPIX_JOBS:=4}"
 : "${ESPIX_SEED:=}"
 : "${ESPIX_APPS:=0}"

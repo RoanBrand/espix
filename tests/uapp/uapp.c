@@ -640,7 +640,12 @@ static int net_nb(void)
     const int con = connect(c, (struct sockaddr *)&a, sizeof(a));
     const int con_err = errno;
     struct pollfd p[2] = { { .fd = c, .events = POLLOUT }, { .fd = lfd, .events = POLLIN } };
-    const int ready = poll(p, 2, 2000);
+    /* Each end is ready in its own time. */
+    int ready = poll(p, 2, 2000);
+    for (int i = 0; i < 200 && ready == 1; i++) {
+        usleep(10000);
+        ready = poll(p, 2, 0);
+    }
     int soerr = -1;
     socklen_t len = sizeof(soerr);
     getsockopt(c, SOL_SOCKET, SO_ERROR, &soerr, &len);
@@ -1340,14 +1345,22 @@ static int vfork_kill(const char *marker)
     return 1;
 }
 
-/* Children until the table is full: the rest refused with EAGAIN, and every one reaped. */
+/*
+ * Children until the table is full: the rest refused with EAGAIN, and every one reaped. They leave when the last fork is
+ * done, as nothing else on the board can start meanwhile.
+ */
 static int fork_many(int n)
 {
-    int made = 0, refused = 0, reaped = 0;
+    int  made = 0, refused = 0, reaped = 0, done[2];
+    char none;
+    if (pipe(done) != 0) {
+        return 1;
+    }
     for (int i = 0; i < n; i++) {
         const pid_t c = fork();
         if (c == 0) {
-            usleep(1500000);
+            close(done[1]);
+            read(done[0], &none, 1);
             _exit(0);
         }
         if (c > 0) {
@@ -1356,9 +1369,11 @@ static int fork_many(int n)
             refused++;
         }
     }
+    close(done[1]);
     while (wait(NULL) > 0) {
         reaped++;
     }
+    close(done[0]);
     printf("uapp: forked %d, refused %d, reaped %d\n", made, refused, reaped);
     return (made > 0 && reaped == made) ? 0 : 1;
 }
