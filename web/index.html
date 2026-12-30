@@ -29,6 +29,8 @@
            cursor: pointer; }
   button.quiet { background: none; color: var(--go); }
   button:disabled { opacity: .45; cursor: default; }
+  select { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+           background: var(--bg); color: var(--ink); }
   progress { width: 100%; height: 14px; margin-top: 12px; accent-color: var(--go); }
   code { font: .92em ui-monospace, Menlo, Consolas, monospace; background: var(--bg);
          border-radius: 5px; padding: 2px 6px; }
@@ -51,14 +53,18 @@
 
   <section>
     <h2>1. Put it on the board</h2>
-    <p>You need an ESP32-S3 with 16 MB of flash and 8 MB of PSRAM (N16R8), or an ESP32-S31.
-      If the
-      board has two USB sockets, use the one marked UART or COM.</p>
-    <p class="warn">This erases everything on the board. If it runs espix already, use
-      <code>sudo upgrade</code> on it instead.</p>
+    <p>You need an ESP32-S3 with 4 MB of flash or more, or an ESP32-S31 with 16 MB. With 16 MB of
+      flash and 8 MB of PSRAM (N16R8), an S3 has everything; with less it has less, and this page
+      says what. If the board has two USB sockets, use the one marked UART or COM.</p>
     <button id="connect">Connect</button>
-    <button id="install" hidden>Erase and install</button>
     <p id="status" role="status"></p>
+    <div id="choice" hidden>
+      <p><label for="image">Install</label> <select id="image"></select></p>
+      <p id="note" class="dim"></p>
+      <button id="update" hidden>Update, keep my files</button>
+      <button id="install">Erase and install</button>
+      <p class="warn">Installing erases everything on the board.</p>
+    </div>
     <progress id="progress" max="1" value="0" hidden></progress>
   </section>
 
@@ -75,7 +81,7 @@
   <section>
     <h2>3. Log in</h2>
     <p>From your computer: <code>ssh esp@&lt;hostname&gt;.local</code>.</p>
-    <p>For the desktop, <code>sudo systemctl enable --now desktop</code> starts it and its VNC
+    <p>With PSRAM, for the desktop: <code>sudo systemctl enable --now desktop</code> starts it and its VNC
       server. Point a VNC viewer at the same name; <code>sudo vnc password</code> shows the
       password it asks for.</p>
   </section>

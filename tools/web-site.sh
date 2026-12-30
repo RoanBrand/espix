@@ -36,6 +36,6 @@ lib @xterm/xterm/-/xterm-5.5.0.tgz \
 
 cp "$root/web/index.html" "$root/web/install.js" "$out/"
 tag=$(gh release view --repo "$repo" --json tagName -q .tagName)
-gh release download "$tag" --repo "$repo" --pattern 'espix-*-full.bin' --dir "$out" --clobber
+gh release download "$tag" --repo "$repo" --pattern 'espix-*-full.bin' --pattern 'espix-*-ota.bin*' --dir "$out" --clobber
 printf '%s\n' "${tag#v}" > "$out/version.txt"
 printf 'web-site: %s in %s\n' "$tag" "$out"
