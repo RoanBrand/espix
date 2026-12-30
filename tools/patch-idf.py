@@ -22,6 +22,8 @@ diff and its line below then.
       The storage of a socket's queue is in PSRAM; only its lock has to be internal.
   lwip-protect-spinlock.patch  ours; docs/UPSTREAM.md.
       lwIP's shortest sections, some ten a packet, are guarded by a spinlock and no mutex.
+  freertos-idle-core.patch  ours; docs/UPSTREAM.md.
+      A task that wakes gets an idle core before a busy one is interrupted for it.
 """
 
 import os
@@ -32,7 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PATCHES = ("esp_system-restart-dma.patch", "s31-flash-120m.patch", "s31-flash-restart.patch",
            "s31-flash-mode.patch", "esp_eth-psram.patch", "eth-psram-tx.patch",
-           "lwip-mbox-psram.patch", "lwip-protect-spinlock.patch")
+           "lwip-mbox-psram.patch", "lwip-protect-spinlock.patch", "freertos-idle-core.patch")
 # A patch that changes what another added: with it there, so is the other.
 ON_TOP = {"esp_eth-psram.patch": "eth-psram-tx.patch"}
 

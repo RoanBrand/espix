@@ -13,6 +13,7 @@ Checked against ESP-IDF v6.1.1 and the esp-15.2.0_20251204 toolchains.
 - [ESP-IDF: networking](#esp-idf-networking): the Thread library's
   `struct netif`, lwIP's client-data slots, buffers in internal RAM, the lock
   around lwIP's shortest steps, the bridge's IPv6, and the DHCP server's DNS option.
+- [ESP-IDF: FreeRTOS](#esp-idf-freertos): an idle core beside a busy one.
 - [ESP-IDF: crypto](#esp-idf-crypto): the core-dump SHA lock, PSA's PBKDF2 and
   `psa_hash_clone()`.
 - [ESP-IDF: libc, VFS and POSIX](#esp-idf-libc-vfs-and-posix): `chmod`, signals,
@@ -133,6 +134,21 @@ the damage small.
 **espix:** no workaround is possible. `components/espix_net/usb_ncm.c` marks
 where the suppression would go.
 **Upstream:** a value that means "offer nothing".
+
+## ESP-IDF: FreeRTOS
+
+### A task that wakes interrupts a busy core, though the other is idle
+
+`prvIsYieldRequiredSMP()` (`FreeRTOS-Kernel/tasks.c`) looks at the core it runs on
+first. If the woken task is more important than that core's, it runs there, and the
+other core is considered only if not. So a program that hands lwIP a packet is put
+aside by lwIP's own task and waits for it, while the other core has nothing to do: a
+program that did only this got 68% of a core, with a quarter of both idle.
+**espix:** a task that may run on either core gets the idle one
+(`freertos-idle-core.patch`, applied by `tools/patch-idf.py`), and a second one that
+wakes before that core has switched is judged as before. With it Tailscale on the S31
+went from 10.8 to 12.6 Mbit/s.
+**Upstream:** not filed. Their comment there has it as a "Todo" (IDF-5772).
 
 ## ESP-IDF: crypto
 

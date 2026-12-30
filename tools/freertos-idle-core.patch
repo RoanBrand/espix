@@ -1,0 +1,52 @@
+diff --git a/components/freertos/FreeRTOS-Kernel/tasks.c b/components/freertos/FreeRTOS-Kernel/tasks.c
+--- a/components/freertos/FreeRTOS-Kernel/tasks.c
++++ b/components/freertos/FreeRTOS-Kernel/tasks.c
+@@ -812,6 +812,9 @@ static void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
+ 
+ #if ( configNUMBER_OF_CORES > 1 )
+ 
++    /* An idle core that was told to yield for a task, and has not yet. */
++    PRIVILEGED_DATA static volatile BaseType_t xIdleCoreTaken[ configNUMBER_OF_CORES ] = { pdFALSE };
++
+     static BaseType_t prvIsYieldRequiredSMP( TCB_t * pxTCB,
+                                              UBaseType_t uxTaskPriority,
+                                              BaseType_t xYieldEqualPriority )
+@@ -834,11 +837,26 @@ static void prvAddNewTaskToReadyList( TCB_t * pxNewTCB ) PRIVILEGED_FUNCTION;
+         /* Indicate whether the current core needs to yield */
+         BaseType_t xYieldRequiredCurrentCore;
+ 
++        /* An idle core takes the task before a busy one is interrupted for it.
++         * It takes one: until it has switched, the next one is judged as if it
++         * were busy. */
++        if( ( taskIS_AFFINITY_COMPATIBLE( !xCurCoreID, pxTCB ) == pdTRUE ) &&
++            ( pxCurrentTCBs[ !xCurCoreID ]->uxPriority == tskIDLE_PRIORITY ) &&
++            ( pxCurrentTCBs[ xCurCoreID ]->uxPriority > tskIDLE_PRIORITY ) &&
++            ( uxTaskPriority > tskIDLE_PRIORITY ) &&
++            ( xIdleCoreTaken[ !xCurCoreID ] == pdFALSE ) &&
++            ( uxSchedulerSuspended[ !xCurCoreID ] == ( UBaseType_t ) 0U ) )
++        {
++            xIdleCoreTaken[ !xCurCoreID ] = pdTRUE;
++            taskYIELD_CORE( !xCurCoreID );
++            xYieldRequiredCurrentCore = pdFALSE;
++        }
++
+         /* If the target task can run on the current core, and has a higher
+          * priority than the current core, and the core has not suspended
+          * scheduling, then yield the current core.
+          * Todo: Make fair scheduling a configurable option (IDF-5772). */
+-        if( ( taskIS_AFFINITY_COMPATIBLE( xCurCoreID, pxTCB ) == pdTRUE ) &&
++        else if( ( taskIS_AFFINITY_COMPATIBLE( xCurCoreID, pxTCB ) == pdTRUE ) &&
+             ( uxTaskPriority > pxCurrentTCBs[ xCurCoreID ]->uxPriority ) &&
+             ( uxSchedulerSuspended[ xCurCoreID ] == ( UBaseType_t ) 0U ) )
+         {
+@@ -3655,6 +3673,10 @@ void vTaskSwitchContext( void )
+         /* Get current core ID as we can no longer be preempted. */
+         const BaseType_t xCurCoreID = portGET_CORE_ID();
+ 
++        #if ( configNUMBER_OF_CORES > 1 )
++            xIdleCoreTaken[ xCurCoreID ] = pdFALSE;
++        #endif
++
+         if( uxSchedulerSuspended[ xCurCoreID ] != ( UBaseType_t ) pdFALSE )
+         {
+             /* The scheduler is currently suspended - do not allow a context
