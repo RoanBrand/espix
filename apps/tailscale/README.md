@@ -34,7 +34,7 @@ and after each start.
   other machines reach a printer or a router by its usual address then; Linux ones only with
   `tailscale set --accept-routes`. To those devices it all comes from the board.
 - **An exit node** lets nobody into your home network, unless you offer that as well. It also answers
-  the names those machines ask for, by the DNS server the board uses itself. About 7 Mbit/s on the
+  the names those machines ask for, by the DNS server the board uses itself. About 9 Mbit/s on the
   S31 and 5 on the S3.
 - **Not yet**: using another machine's routes or exit node, names of peers (MagicDNS), IPv6,
   Tailscale SSH.
@@ -44,8 +44,8 @@ and after each start.
   those. `systemctl status tailscaled` shows it.
 - **It costs** about 1 MB of PSRAM and 11 KB of internal RAM while it runs, and nothing while it
   does not.
-- **Its speed** through the tunnel is about 9 Mbit/s on the S31 and 7 on the S3. Most of the time
-  goes to the four system calls around each packet, a sixth to the ciphers. The [VPN server](../../docs/USING.md#a-vpn-server), inside the kernel, does 20 on the S31.
+- **Its speed** through the tunnel is about 12 Mbit/s on the S31 and 9 on the S3. Most of the time
+  goes to the four system calls around each packet, a sixth to the ciphers. The [VPN server](../../docs/USING.md#a-vpn-server), inside the kernel, does 22 on the S31.
 
 What is ours is in `src/`: the tunnel, the settings and the command's socket. The client is
 fetched at a fixed commit and changed by `patches/`: Monocypher for the ciphers, the kernel's

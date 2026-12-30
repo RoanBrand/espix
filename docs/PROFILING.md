@@ -73,10 +73,10 @@ what espix ships. The desktop's is one 642x468 window drawn anew.
 
 | Mbit/s, to / from the board | S31, Ethernet | S31, WiFi | S3, WiFi |
 |---|---|---|---|
-| one TCP connection | 44 / 83 | 32 / 48 | 20 / 42 |
-| `scp`, a file in memory | 8 / 19 | | 7 / 12 |
-| the VPN server | 19 / 23 | | 14 / 15 |
-| Tailscale | 9 / 9 | | 7 / 7 |
+| one TCP connection | 52 / 101 | 32 / 48 | 21 / 42 |
+| `scp`, a file in memory | 9 / 21 | | 7 / 15 |
+| the VPN server | 22 / 25 | | 14 / 15 |
+| Tailscale | 12 / 12 | | 10 / 9 |
 
 - **A copy onto `/` is a flash benchmark**: 0.9 Mbit/s (110 KB/s) on the S31, 0.7 on the S3.
   Every write to a used block erases it first, and nothing erases free blocks ahead of time.

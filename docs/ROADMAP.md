@@ -334,8 +334,9 @@ picolibc stays the kernel's libc.
 
 - **[Tailscale](../apps/tailscale/README.md)**: MagicDNS names, other machines' routes and exit nodes,
   and IPv6.
-- **Several packets to a system call** (`recvmmsg`, `sendmmsg`, and more than one to a read of
-  `/dev/net/tun`), where Tailscale's time goes, as Linux does it.
+- **Several packets to a system call** (`recvmmsg`, `sendmmsg`, and TCP segments joined in one write
+  to `/dev/net/tun`), as Linux does it. Joined by four, a segment costs 91 us instead of 118 on the
+  S31: perhaps a tenth more for Tailscale.
 - **USB devices over the network**: USB/IP, Linux's own protocol, for a printer, a scanner or a stick
   plugged into espix.
 - **A Zigbee coordinator on the S31's radio**, for Zigbee2MQTT and Home Assistant over the network, as
