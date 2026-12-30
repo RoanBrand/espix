@@ -90,29 +90,32 @@ What works, row by row, is in [docs/POSIX.md](docs/POSIX.md).
 | USB | 1.1 | **2.0** | **2.0**, and 1.1 |
 | Screen | VNC; small SPI and RGB panels planned | VNC, with graphics hardware; RGB panels planned | **HDMI and MIPI touchscreens**, planned |
 
-**What works today:** an S3 board with an **N16R8** module (16 MB flash, 8 MB PSRAM), and
-Espressif's **ESP32-S31-Function-CoreBoard-1**, which has every feature. Smaller S3 modules
-[need a build of their own](docs/DEVELOPING.md#s3-modules).
+**What works today:**
+
+- an S3 with 8 MB of PSRAM and 16 MB of flash, an **N16R8** module, which has every S3 feature;
+- **any other S3 with 4 MB of flash or more**, without PSRAM too: SSH, files, WiFi, services
+  and small programs, [without the desktop and USB disks](docs/DEVELOPING.md#without-psram);
+- Espressif's **ESP32-S31-Function-CoreBoard-1**, which has it all.
 
 **The aim is every ESP32 model**, one after the other. The P4 is next.
 
 ## Get started
 
 **1. Flash it.** Connect the board by USB and open
-**[roanbrand.github.io/espix](https://roanbrand.github.io/espix/)** in Chrome or Edge. This
-erases the board.
+**[roanbrand.github.io/espix](https://roanbrand.github.io/espix/)** in Chrome or Edge. The page
+finds out what the board has, and installs the espix that fits it. This erases the board.
 
 <details>
 <summary>Or from the command line</summary>
 
-Download `espix-s3-full.bin` or `espix-s31-full.bin` from the
-[latest release](https://github.com/RoanBrand/espix/releases/latest). For the S31, use
-`--chip esp32s31` and its file.
+Download from the [latest release](https://github.com/RoanBrand/espix/releases/latest)
+`espix-s3-full.bin`, or `espix-s3-nopsram-full.bin` for an S3 with less than 8 MB of PSRAM, or
+`espix-s31-full.bin`. For the S31, use `--chip esp32s31` without `--flash-size`.
 
 ```bash
 pip install -U esptool esp-idf-monitor
 PORT=/dev/ttyUSB0        # on macOS /dev/cu.usbserial-*, on Windows COM3
-python -m esptool --chip esp32s3 -p $PORT -b 460800 --after no-reset write-flash 0x0 espix-s3-full.bin
+python -m esptool --chip esp32s3 -p $PORT -b 460800 --after no-reset write-flash --flash-size detect 0x0 espix-s3-full.bin
 python -m esp_idf_monitor -p $PORT
 ```
 
@@ -123,7 +126,7 @@ python -m esp_idf_monitor -p $PORT
 
 **3. Log in from your computer**: `ssh esp@<hostname>.local`, with that password.
 
-**4. Open the desktop**: `sudo systemctl enable --now desktop` starts it, and its VNC server
+**4. Open the desktop**, on a board with PSRAM: `sudo systemctl enable --now desktop` starts it, and its VNC server
 with it, now and at every boot. Point a VNC viewer at `<hostname>.local`;
 `sudo vnc password` shows the password it asks for.
 

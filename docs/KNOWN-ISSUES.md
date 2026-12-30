@@ -370,11 +370,9 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 - **`/dev/factory` does not exist on the 16 MB table**: `/dev/ota0` and
   `/dev/ota1` take its place, and `upgrade --slots` says which is running.
-- **There is not always room for two kernels.** With a full rootfs, `upgrade` asks
-  before it deletes the running kernel's copy in `/boot`, and `flash-ota` deletes
-  it and says so; a new kernel that does not start then needs a serial flash.
-  Compressed kernels would fit
-  ([ROADMAP](ROADMAP.md#packages-and-storage)).
+- **There is not always room for two kernels**: with a full rootfs, or on the smallest flash.
+  `upgrade` asks before it deletes the running kernel's copy in `/boot` (with `-y` it only says
+  so), and `flash-ota` deletes it; a new kernel that does not start then needs a flash over USB.
 - **The update cache is root's to write**: `upgrade --check` as a user reports
   without recording; `sudo upgrade --check` records it.
 - **A same-version rebuild counts as an update**: a newer semver, or the same
@@ -384,8 +382,11 @@ Beyond `fork`, isolation and `MAP_FIXED`:
 
 ## Untested
 
-- **Flash other than 16 MB**: releases need 16 MB, and the builds for 8 and 32 MB
-  ([DEVELOPING](DEVELOPING.md#s3-modules)) have never run on a board.
+- **Flash other than 16 MB**, and an S3 that really has no PSRAM: first boots at 4 and 8 MB ran in
+  QEMU, and the build without PSRAM on an N16R8, which it does not notice. The builds for other
+  modules ([DEVELOPING](DEVELOPING.md#s3-modules)) have never run on a board. Of 32 MB of flash the
+  installer uses 16; the rest should work too, as only the kernel is mapped, but nobody has tried.
+- **The console on the S3's own USB port**, in the build without PSRAM.
 - **Power loss on the rootfs** since espix took the root VFS. Crash safety is
   `lfs.c`'s and unchanged, but no power-pull test has run.
 - **An NTP server from DHCP option 42**: only the `pool.ntp.org` fallback has run.

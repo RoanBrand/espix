@@ -17,8 +17,9 @@ tools/espix target s31
 tools/espix status
 ```
 
-Each target has its own `sdkconfig.<target>` and `build-<target>/`, so switching
-does not rebuild the other. S3 and S31 are listed; the P4 is listed as planned.
+Each target, and each [board](../docs/DEVELOPING.md#s3-modules) chosen with `tools/espix board`, has
+its own `sdkconfig.<name>` and `build-<name>/`, so switching does not rebuild another. S3 and S31
+are listed; the P4 is listed as planned.
 
 ## .espix/hosts (LAN addresses)
 
@@ -68,7 +69,7 @@ tools/backup-flash.sh                 # detect the port, or pass /dev/...
 Merges the per-board `espix-ota.json` files `tools/ota-manifest.sh` writes into
 the one manifest a release publishes, rewriting each entry's `url` to the tag
 being released. `release.sh` runs it over `build-*/espix-ota.json`, so `make release-all` (or
-`make release` once per target) produces one release whose manifest serves all
+`make release` once per target and board) produces one release whose manifest serves all
 of them.
 
 ## web-site.sh

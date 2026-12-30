@@ -52,9 +52,9 @@ there to be had.
 | Command | Does |
 |---|---|
 | `upgrade` | Check the manifest and prompt y/N. A newer kernel: download it into `/boot` and queue it. The running one's files: fetch those that differ |
-| `upgrade -y` / `--yes` | The same without asking |
+| `upgrade -y` / `--yes` | The same without asking: what it would ask about, it says |
 | `upgrade --check` | Report only. Exits 0 when current, 100 when an update exists (as `dnf check-update`), 1 on error |
-| `upgrade <url>` | Download that image into `/boot` and queue it |
+| `upgrade <url>` | Download that image, plain or gzipped, into `/boot` and queue it |
 | `upgrade --file <path>` | Queue an image already on the rootfs, without copying it into `/boot` |
 | `upgrade --rollback` | Queue the previous kernel kept in `/boot` |
 | `upgrade --slots` | Each slot's role, otadata state, offset and size, and the images in `/boot` with their good / previous / pending roles |
@@ -139,21 +139,18 @@ otadata,    data, ota,      0xd000,    0x2000
 phy_init,   data, phy,      0xf000,    0x1000
 coredump,   data, coredump, 0x10000,   0x10000
 ota_0,      app,  ota_0,    0x20000,   0x40000      # loader, 256 KiB
-ota_1,      app,  ota_1,    0x60000,   0x3A0000     # kernel; 0x480000 on the S31
-storage,    data, littlefs, 0x400000,  rest of flash  # 0x4E0000 on the S31
+ota_1,      app,  ota_1,    0x60000,   0x3A0000     # the kernel
+storage,    data, littlefs, 0x400000,  rest of flash
 ```
 
-| | Kernel slot | Kernel today | `storage` on 8 / 16 / 32 MB |
+| | Kernel slot | Kernel today | `storage` on 4 / 8 / 16 MB |
 |---|---|---|---|
-| S3 | 3.625 MiB | 2.5 MiB | 4 / 12 / 28 MiB |
-| S31 | 4.5 MiB | 3.4 MiB | 3.125 / 11.125 / 27.125 MiB |
+| S3 | 3.625 MiB | 2.5 MiB | - / 4 / 12 MiB |
+| S3 without PSRAM | 2 MiB | 1.6 MiB | 1.6 / 5.6 / 13.6 MiB |
+| S31 | 4.5 MiB | 3.4 MiB | - / 3.125 / 11.125 MiB |
 
-- **On the S3 everything but `storage` ends at 4 MB**, so a chip with 4 MB of
-  flash can hold the system and keep its rootfs elsewhere
-  ([ROADMAP](ROADMAP.md#platform)). The S31's Thread and Bluetooth need the larger
-  slot, and its modules have 8 MB or more.
-- The tables are `partitions/<target>-<size>.csv`: no gaps, and the app slots and
-  `coredump` on 64 KiB boundaries. The loader takes 202 KB (S3) and 219 KB (S31)
+- The tables are `partitions/<board>.csv`: no gaps, and the app slots and
+  `coredump` on 64 KiB boundaries. The loader takes 200 KB (S3) and 214 KB (S31)
   of its 256; the margin is deliberate, as it is the recovery path.
 - **The loader is `ota_0`, not `factory`.** `factory` is not an OTA subtype, so
   `esp_ota_set_boot_partition()` cannot select it and `esp_ota_begin()` on it is
@@ -222,7 +219,8 @@ already there.
 - **Kernel, on boot:** if `/boot` has no file for its own build id, copy its own
   partition to `/boot/espix-<version>-<build>.bin`. A freshly flashed board so
   gains a rollback target. Reading its own slot is safe; nothing writes `ota_1`
-  while the kernel runs.
+  while the kernel runs. Where `/` could not hold two kernels, it keeps none: the next one
+  would have to replace it.
 - **Kernel, on `upgrade`:** put the image in `/boot` (or name a file already on
   the rootfs), set NVS `pending` to it, select `ota_0`. A name means a file in
   `/boot`; an absolute path means install it from where it is and keep no copy.
@@ -329,39 +327,46 @@ its loader comes with the rest.
 Images live on the rootfs, so space is checked rather than assumed. Steady state
 is two files, `good` and `previous`.
 
+- **Kernels are gzip files.** The kernel packs what it archives and what it downloads, with the
+  compressor in the chip's ROM, and the loader unpacks it with the one beside that: 1.7 MB in place
+  of 2.6 on the S3, and 2.2 in place of 3.6 on the S31 ([gz.c](../components/espix_fs/gz.c)). A plain
+  image does as well, and `gzip` on a computer makes the same files. Packing takes 170 KB of
+  memory: a board without PSRAM downloads a kernel that is packed already, and keeps its first
+  as it is.
 - `upgrade` deletes the previous image when a new one needs its room. When even
-  that is not enough it asks before deleting the good one too, since a kernel
-  that then does not start needs a serial flash; with `-y` it refuses instead.
+  that is not enough it says so, asks, and deletes the good one too. A kernel
+  that then does not start needs a flash over USB.
 - Confirming deletes everything but `good` and `previous`; the archive after it
   deletes `previous` too when it needs the room. 5% of `/` stays free either way,
   and without that the archive is skipped with a warning.
 - `tools/flash-ota.sh` deletes every kernel but the running one before it pushes.
 
 This is where the loader design is weaker than A/B: two fixed slots always have
-room for an image, and a full rootfs does not. With 8 MB of flash there is no room
-for two kernels and the programs on either chip.
+room for an image, and a full rootfs does not. With 8 MB of flash an S3's `/` holds the programs and
+one kernel. With 4 MB, without PSRAM, it holds a packed kernel while that waits to be installed.
 
 ### The partition table and the flash size
 
-An image is built for 16 MB of flash. IDF refuses to start one on a smaller chip
-("Detected size smaller than the size in the binary image header"), so 8 MB
-needs a build of its own (`boards/`), and releases are for 16 MB only.
+One image serves every size of flash. IDF goes by the size in the bootloader's header, and
+refuses to start on a smaller chip ("Detected size smaller than the size in the binary image
+header"). So whoever flashes an image writes the size it finds there: the installer's page, or
+`esptool write-flash --flash-size detect`. The built image says 16 MB.
 
-The table is written by the loader, which carries one per size. An image is
-flashed with the smallest (8 MB). On first boot the loader takes the largest table that
-fits `esp_flash_get_size()`, which is the size the bootloader was built for: the kernel
-refuses a partition beyond that, however large the chip is. It writes the table at
-0x8000, checks it with `esp_partition_table_verify()`, reads it back and restarts. The tables differ only in `storage`'s size, and they are carried
-as byte arrays generated from the CSVs, so the loader needs no table format
-knowledge.
+An image carries the table for the smallest flash it is for. On the first boot the loader
+extends `storage`, the last partition, to the size in that header: the kernel refuses a partition
+beyond it, however large the chip is. It checks the table with `esp_partition_table_verify()`,
+writes it at 0x8000, reads it back and restarts. It carries no table of its own, so one loader
+serves every layout.
 
 Writing the table takes `CONFIG_SPI_FLASH_DANGEROUS_WRITE_ALLOWED=y` in the
 loader. Under the default `..._ABORTS`, IDF turns a write to the table region
 into `abort()`, and the board reset in a loop with no message.
 
-The board identity is the target and PSRAM, with flash size deliberately absent:
-`s3-r8` (octal) and `s3-r2` (quad) on the S3, plain `s31` on the S31, whose one
-PSRAM mode is sized at run time.
+The board identity is the target and its PSRAM, with flash size deliberately absent:
+`s3-r8` (octal), `s3-r2` (quad) and `s3-nopsram` on the S3, plain `s31` on the S31, whose one
+PSRAM mode is sized at run time. The two S3 releases cannot be one: with PSRAM the kernel runs from
+a copy in it, and without it from flash. A kernel for PSRAM on a chip that has none does not
+start; the loader then says which file such a chip takes, from its fuses.
 
 ### The loader
 
@@ -426,19 +431,24 @@ set `ota.url` in `/etc/espix.conf` to that release's own `espix-ota.json`, and r
 
 The [browser installer](https://roanbrand.github.io/espix/) is refreshed at the end of
 both. `web/` is its page, and `.github/workflows/pages.yml` puts it on GitHub Pages with
-copies of the latest release's images. To try a change to it:
+copies of the latest release's images. It reads the size of the flash from its chip and of the
+PSRAM from the S3's fuses, and offers the image that fits; the choice stays with the user, as a
+PSRAM chip outside the package shows nowhere. "Update, keep my files" writes only the kernel, where
+the board's own table has its slot. To try a change to it:
 
     tools/web-site.sh /tmp/site && python3 -m http.server -d /tmp/site
 
 What changed is written in `CHANGELOG.md`, under the version; the release's text
 starts with it. Assets are named for the model:
 
-    espix-s3-ota.bin       the kernel, for remote updating        (likewise s31)
-    espix-s3-minimal.bin   first flash, no rootfs (the kernel formats one)
-    espix-s3-full.bin      first flash, with the stock apps
-    espix-s3-files.tar     programs, libraries and loader, for `upgrade`
-    espix-s3-files.txt     its index
+    espix-s3-ota.bin       the kernel, for updating              (likewise s31; s3-nopsram's is .bin.gz)
+    espix-s3-full.bin      first flash, with the stock apps      (likewise)
+    espix-s3-files.txt     what `upgrade` may fetch from the tar (likewise)
+    espix-s3-files.tar     programs, libraries and loader        (likewise s31)
     espix-ota.json         one manifest for every board
+
+`s3-nopsram` has its files in the S3's tar: the same loader, and the programs that
+`boards/esp32s3-nopsram.programs` lists. So `release-all` packs it after the S3.
 
 `tools/ota-files.py` packs the files; `tools/ota-manifest.sh` writes one board's
 entry from the build;
@@ -469,7 +479,8 @@ gains a board gains its notes.
 ```
 
 The device reads its own board's entry, so an asset name never encodes the flash
-size and a new target adds an entry. `build` is read from the image's descriptor
+size and a new target adds an entry. `size` is the kernel's in its slot; `packed`, where the file is
+a gzip one, is that of the download, and the `sha256` is always the download's. `build` is read from the image's descriptor
 by the script, so it cannot disagree with what the device will report. An
 optional `min_version` is honoured, and `via` with it
 ([Boards with an older layout](#boards-with-an-older-layout)). 0.4.1 reads only the

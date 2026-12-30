@@ -130,8 +130,8 @@ the whole reason to prefer them.
    process is identified by a single `info.task` handle. An app thread is not
    that task, so the lookup needs a per-task → process path that does not exist
    yet. This is the one structural surprise in the design.
-5. **No PSRAM.** No arena; the global heap; the leak stays. Documented rather
-   than pretended.
+5. **No PSRAM.** The arena is internal RAM, in regions of 4 KB and up, and leaves the
+   kernel 32 KB.
 6. **Sizing.** A budget per process, and a defined answer for exhaustion: fall
    through to the global heap (reclaimable only by reboot) or fail the
    allocation. Failing is honest and makes the budget real, but a game that

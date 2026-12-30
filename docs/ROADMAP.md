@@ -67,11 +67,6 @@ The rest is unordered.
   failures, crashes and pulls replay with nothing lost, and a USB stick reads
   at 11 MB/s and writes at 1.6 MB/s. FAT has no owners or modes to give a
   rootfs.
-- **Compressed kernels in `/boot`**, inflated by the loader with the ROM's
-  `tinfl`: 1.7 MB in place of 2.6 on the S3 and 2.2 in place of 3.6 on the S31.
-  That is room for two kernels and the programs on 8 MB of flash. On the S31's 16 MB
-  there is none for two kernels over 3.5 MB: `upgrade` then asks before it gives up
-  the running one's copy.
 
 ## Apps and ports
 
@@ -521,17 +516,19 @@ and permission chapters are still unpublished.
   serial flash confirms 921600.
 - **Real IRAM for a loaded app**: a section slot for `.iram1.*` in the loader, a
   link that keeps it, and a budget, since internal RAM is the heap.
-- **An S3 with 4 MB of flash.** The kernel's slot ends at 4 MB, so it needs no other
-  layout, only one without `storage`: `/` in memory, made by the kernel at each start,
-  with `/etc`'s settings in NVS. Missing: that root and a boot that does not expect
-  `/lib/libc.so` or accounts on it, a table without `storage`, an image built for 4 MB,
-  and a loader with nothing to mount. An SD card or a USB disk could be `/` later
-  ([above](#packages-and-storage)).
+- **Programs that run from flash**, for boards without PSRAM: copied once into an area of their own,
+  with their addresses filled in, so that only their data is in memory. That is what htop,
+  Mosquitto and Tailscale need there: 240 to 370 KB of code each. A smaller step first: load a
+  program's parts straight from its file, which is in memory beside them until it has started.
+- **The 2 MB of PSRAM of small S3 boards**, which the build without PSRAM leaves alone. IDF can start
+  with or without it; the program loader picks its memory when it is built, and would have to when it
+  runs.
+- **The chip's own USB as a console on boards with PSRAM.** There the USB host takes the port. It could
+  leave it alone while a computer is on it.
 - **Updating Espressif's bootloader**, the one that starts our loader; the loader
   is updated already. IDF's `esp_ota` writes one, and the S31's ROM can
   fall back to a second copy, whose place an eFuse names, while the first is
   replaced. The S3's cannot, so
   there a power cut in that moment needs a cable.
-- **A board without PSRAM**: the kernel does not link with `CONFIG_SPIRAM=n`.
 - **`wall`, and a power-off that stays off.** `poweroff` always arms the wake
   timer, deliberately, so a headless board is never gone for good.

@@ -219,7 +219,10 @@ Settled; revisit only with a measurement.
   back however it ends, before anything is built that depends on it.
 - **PSRAM is the default; internal RAM is the exception**, and each exception
   carries its reason: realtime, DMA, or code that must run while the cache is
-  off.
+  off. `espix_malloc()` gives PSRAM and NULL when it is full, so what fills it takes
+  nothing from WiFi. `espix_any_malloc()` goes on to internal RAM, for what must work
+  even then: a login, a command, a program's start. On a board without PSRAM both give the
+  memory there is (`espix_kernel/include/espix_mem.h`).
 - **A signal's default action terminates for real**, by deleting the task
   rather than setting a flag the app must poll, so `kill` works on a busy loop
   that installed no handler.
