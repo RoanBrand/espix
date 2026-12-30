@@ -5,16 +5,18 @@
 #   make release-all
 #   tools/release-all.sh [--dry-run] [--prerelease]
 #
-# release.sh builds and publishes one target per run; running it for each means
+# release.sh builds and publishes one board per run; running it for each means
 # the last run's merged manifest and notes cover all of them. This loops the
-# targets in RELEASE_TARGETS (default: esp32s3 esp32s31).
+# targets, and the boards of them that have a release of their own, in
+# RELEASE_TARGETS.
 set -eu
 
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
 
-# Every buildable target. The P4 is planned, so it is not here.
-targets="${RELEASE_TARGETS:-esp32s3 esp32s31}"
+# Every buildable target. The P4 is planned, so it is not here. A board's files
+# go into its target's tar, so it comes after it.
+targets="${RELEASE_TARGETS:-esp32s3 esp32s3-nopsram esp32s31}"
 
 # A target's manifest from an earlier build would be published with the first one.
 for t in $targets; do
@@ -23,7 +25,9 @@ done
 
 for t in $targets; do
     printf 'release-all: %s\n' "$t"
-    ESPIX_TARGET="$t" "$root/tools/release.sh" "$@"
+    board=default
+    [ -f "$root/boards/$t.conf" ] && board="$t"
+    ESPIX_TARGET="${t%%-*}" ESPIX_BOARD="$board" "$root/tools/release.sh" "$@"
 done
 
 # The browser installer serves copies of the newest full release.

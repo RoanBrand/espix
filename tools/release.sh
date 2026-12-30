@@ -89,9 +89,9 @@ if [ "$pre" = 1 ] && [ "$published" = false ]; then
     die "$tag is released already; bump version.txt for a pre-release"
 fi
 
-# A release is cut for whichever target tools/espix has selected: each target
+# A release is cut for whichever target and board tools/espix has selected: each
 # has its own build directory and sdkconfig, so nothing is shared but the tag.
-# Run it once per target to publish several boards under one version.
+# Run it once for each to publish several boards under one version.
 eval "$(tools/idf.sh --env)"
 build="$ESPIX_BUILD"
 sdkconfig="$ESPIX_SDKCONFIG"
@@ -131,7 +131,8 @@ printf 'release: building the kernel and loader\n'
 header="$build/esp-idf/espix_kernel/espix_version.h"
 board=$(sed -n 's/^#define ESPIX_BOARD "\(.*\)"$/\1/p' "$header" | head -1)
 [ -n "$board" ] || die "no ESPIX_BOARD in $header; did the build fail?"
-model=$(printf '%s' "$board" | cut -d- -f1)
+# What its files are called: the target, and what sets the board apart but for the PSRAM's size.
+model=$(printf '%s' "$board" | sed 's/-r[0-9]*$//')
 kmodel=$(sed -n 's/^#define CONFIG_IDF_TARGET "\(.*\)"$/\1/p' "$build/config/sdkconfig.h" | head -1)
 
 # The S31 reserves its first two flash sectors, so its bootloader lands at
@@ -142,9 +143,15 @@ printf 'release: board %s\n' "$board"
 
 # Assets are filed by board and target, so a release can hold several without
 # the names colliding. The loader is per target, not per board: it is built
-# without PSRAM and finds partitions by label, so one serves every S3 module.
+# without PSRAM and goes by the table it finds, so one serves every S3 module.
 img="$build/espix-$model-ota.bin"
-cp "$build/espix.bin" "$img"
+if grep -q '^#define CONFIG_SPIRAM 1' "$build/config/sdkconfig.h"; then
+    cp "$build/espix.bin" "$img"
+else
+    # Such a board has no memory to pack its kernel, and 4 MB of flash no room for it otherwise.
+    img="$img.gz"
+    gzip -9nc "$build/espix.bin" > "$img"
+fi
 
 loader="$build/espix-loader-$model.bin"
 cp "$loader_build/espix_loader.bin" "$loader"
@@ -155,7 +162,19 @@ cp "$loader_build/espix_loader.bin" "$loader"
 factory_root="$build/factory-fsroot"
 rm -rf "$factory_root"
 mkdir -p "$factory_root/bin"
-( cd "$root" && ESPIX_APPS_STAGE="$factory_root/bin" tools/build-apps.sh >/dev/null )
+# A board without PSRAM has the programs its list names, and their libc in the kernel. What it
+# fetches is in the same tar as the target's other board's, which is packed first.
+programs=""
+into=""
+if [ -n "${ESPIX_BOARD:-}" ] && [ -f "$root/boards/$ESPIX_BOARD.programs" ]; then
+    programs=$(cat "$root/boards/$ESPIX_BOARD.programs")
+    into="$root/build-$kmodel/espix-${model%%-*}-files.tar"
+    [ -f "$into" ] || die "no $into; release $kmodel first"
+fi
+( cd "$root" && ESPIX_APPS_STAGE="$factory_root/bin" tools/build-apps.sh $programs >/dev/null )
+if [ -n "$programs" ]; then
+    rm -rf "$factory_root/lib"
+fi
 
 # Whose files these are. `upgrade` compares BUILD_ID with the running kernel's.
 buildid=$(dd if="$build/espix.bin" bs=1 skip=176 count=32 2>/dev/null |
@@ -172,7 +191,7 @@ EOF
 
 printf 'release: packing the programs and libraries\n'
 "$ESPIX_PYTHON" "$root/tools/ota-files.py" "$factory_root" "$loader" "$build/espix-$model" \
-    "$("$root/tools/espix-cc" --target="$kmodel" --tool=readelf)"
+    "$("$root/tools/espix-cc" --target="$kmodel" --tool=readelf)" ${into:+"$into"}
 
 printf 'release: writing the manifest\n'
 ( cd "$root" && tools/ota-manifest.sh \
@@ -194,11 +213,9 @@ manifest="$build/release/espix-ota.json"
 factory_fs="$build/factory-storage.bin"
 ( cd "$root" && tools/make-fs-image.sh "$factory_root" "$factory_fs" >/dev/null )
 
-# One-file flash images, offsets from the same partition table sdkconfig selects.
-# The minimal one omits the rootfs: the kernel formats the partition and grows it
-# itself on first boot, but /bin stays empty. The full one carries a small seed
-# filesystem (grown on first mount) with the stock apps, and rewrites storage --
-# it is the factory image, not the one to flash over a live device.
+# The one-file flash image, offsets from the same partition table sdkconfig selects.
+# It has a small filesystem (grown on first mount) with the stock apps, and rewrites
+# storage: the factory image, not the one to flash over a live device.
 csv=$(sed -n 's/^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="\([^"]*\)"/\1/p' "$sdkconfig")
 off_of() {
     awk -F, -v n="$1" '$1 == n { gsub(/ /, "", $4); print $4 }' "$root/$csv"
@@ -208,7 +225,6 @@ fm=$(printf '%s' "$flashargs" | sed -n 's/.*--flash-mode \([a-z]*\).*/\1/p')
 ff=$(printf '%s' "$flashargs" | sed -n 's/.*--flash-freq \([0-9a-z]*\).*/\1/p')
 fs=$(printf '%s' "$flashargs" | sed -n 's/.*--flash-size \([0-9A-Za-z]*\).*/\1/p')
 
-minimal="$build/espix-$model-minimal.bin"
 full="$build/espix-$model-full.bin"
 merge() {
     out="$1"
@@ -217,13 +233,7 @@ merge() {
     "$ESPIX_PYTHON" -m esptool --chip "$kmodel" merge-bin -o "$out" \
         --flash-mode "$fm" --flash-freq "$ff" --flash-size "$fs" "$@" >/dev/null
 }
-printf 'release: merging flash images\n'
-merge "$minimal" \
-    "$boot_off" "$build/bootloader/bootloader.bin" \
-    "0x8000" "$build/partition_table/partition-table.bin" \
-    "$(off_of otadata)" "$build/ota_data_initial.bin" \
-    "$(off_of ota_0)" "$loader" \
-    "$(off_of ota_1)" "$build/espix.bin"
+printf 'release: merging the flash image\n'
 merge "$full" \
     "$boot_off" "$build/bootloader/bootloader.bin" \
     "0x8000" "$build/partition_table/partition-table.bin" \
@@ -241,7 +251,7 @@ notes="$build/release-notes.md"
 
 trap - ERR
 
-assets="$img $manifest $minimal $full $build/espix-$model-files.tar $build/espix-$model-files.txt"
+assets="$img $manifest $full ${into:-$build/espix-$model-files.tar} $build/espix-$model-files.txt"
 
 if [ "$dry" = 1 ]; then
     printf 'release: dry run; would push %s and publish:\n' "$tag"

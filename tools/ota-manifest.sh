@@ -8,7 +8,7 @@
 # e.g.
 #   tools/ota-manifest.sh https://github.com/RoanBrand/espix/releases/download/v0.3.1
 #
-# The board ("s3-r8", "s31") is read from the image's own generated header, so it
+# The board ("s3-r8", "s3-nopsram", "s31") is read from the image's own generated header, so it
 # is the board the binary was actually built for -- target and PSRAM mode -- and
 # the manifest, the asset name and the URL the device asks for all agree without
 # anyone keeping a list. release.sh merges the per-board files into the one
@@ -64,15 +64,26 @@ ver=$(tr -d ' \t\r\n' < "$root/version.txt")
 sha=$(dd if="$bin" bs=1 skip=176 count=32 2>/dev/null |
       od -An -tx1 -v | tr -d ' \n' | cut -c1-9)
 
-img_sha="$(espix_sha256 "$bin")"
-
 if [ -z "$ver" ] || [ -z "$sha" ]; then
     printf 'ota-manifest: could not read version.txt or the app descriptor\n' >&2
     exit 1
 fi
 
-model=$(printf '%s' "$board" | cut -d- -f1)
+model=$(printf '%s' "$board" | sed 's/-r[0-9]*$//')
 size=$(wc -c < "$bin" | tr -d ' ')
+
+# What a board downloads: the image, or without PSRAM the gzip file release.sh made of it.
+file="$bin"
+name="espix-$model-ota.bin"
+packed=""
+if ! grep -q '^#define CONFIG_SPIRAM 1' "$sdkconfig_h"; then
+    name="$name.gz"
+    file="$build/$name"
+    [ -f "$file" ] || { printf 'ota-manifest: no %s; gzip -9n %s into it\n' "$file" "$bin" >&2; exit 1; }
+    packed='
+      "packed": "'"$(wc -c < "$file" | tr -d ' ')"'",'
+fi
+img_sha="$(espix_sha256 "$file")"
 
 # The kernel slot of this build's own layout, which a board with a smaller one is given.
 csv=$(sed -n 's/^#define CONFIG_PARTITION_TABLE_CUSTOM_FILENAME "\(.*\)"$/\1/p' "$sdkconfig_h")
@@ -105,9 +116,9 @@ cat > "$out" <<EOF
       "build": "$sha",
       "sha256": "$img_sha",
       "chip": "$chip",$min
-      "size": "$size",
+      "size": "$size",$packed
       "slot": "$slot",
-      "url": "$1/espix-$model-ota.bin"$files
+      "url": "$1/$name"$files
     }
   }
 }

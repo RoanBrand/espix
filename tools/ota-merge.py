@@ -12,6 +12,7 @@ One manifest can then serve every target: the device reads its own board's
 sub-object out of it.
 """
 import json
+import re
 import sys
 
 
@@ -31,9 +32,9 @@ def main():
         except (OSError, ValueError):
             continue
         for board, entry in (data.get("boards") or {}).items():
-            model = board.split("-", 1)[0]
+            model = re.sub(r"-r\d+$", "", board)
             entry = dict(entry)
-            entry["url"] = "%s/espix-%s-ota.bin" % (base, model)
+            entry["url"] = "%s/%s" % (base, entry["url"].rsplit("/", 1)[1])
             if "files" in entry:
                 entry["files"] = "%s/espix-%s-files.txt" % (base, model)
             boards[board] = entry
@@ -42,6 +43,8 @@ def main():
         sys.stderr.write("ota-merge: no boards found in the given manifests\n")
         return 1
 
+    # 0.4.1 reads 2 KB of it, so what it does not know comes last.
+    boards = dict(sorted(boards.items(), key=lambda b: b[0].endswith("-nopsram")))
     with open(out, "w") as f:
         json.dump({"format": 1, "boards": boards}, f, indent=2)
         f.write("\n")

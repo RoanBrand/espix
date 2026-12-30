@@ -46,11 +46,15 @@ def main(argv):
             "This updates the programs a board has. To add one, such as tailscale or htop, "
             "make an empty file for it before step 2: `sudo touch /bin/tailscale /bin/htop`.", ""]
     out += ["## Flashing", "",
-            "For modules with 16 MB of flash (S3: with 8 MB of octal PSRAM, N16R8). "
-            "It erases the board.", "",
-            "In Chrome or Edge, with the board on USB: "
-            "[roanbrand.github.io/espix](https://roanbrand.github.io/espix/).", "",
-            "Or by hand. Then, in the console that opens, `passwd esp` sets the password "
+            "In Chrome or Edge, with the board on USB, this page finds out what the board has and "
+            "installs what fits it: "
+            "[roanbrand.github.io/espix](https://roanbrand.github.io/espix/). "
+            "It can also update a board and keep its files.", "",
+            "| Board | File |", "|---|---|",
+            "| ESP32-S3 with 8 MB of PSRAM or more, and 8 MB of flash or more | `espix-s3-full.bin` |",
+            "| any other ESP32-S3 with 4 MB of flash or more | `espix-s3-nopsram-full.bin` |",
+            "| ESP32-S31 with 16 MB of flash | `espix-s31-full.bin` |", "",
+            "Or by hand, which erases the board. Then, in the console that opens, `passwd esp` sets the password "
             "to log in with, and `wifi connect <ssid> <passphrase>` joins your WiFi.", ""]
     out.append("Set the port once -- macOS /dev/cu.usbserial-*, Linux")
     out.append("/dev/ttyUSB* or /dev/ttyACM*, Windows COM3:")
@@ -61,15 +65,15 @@ def main(argv):
     out.append("")
 
     for board, entry in sorted(boards.items()):
-        model = board.split("-")[0]
+        model = re.sub(r"-r\d+$", "", board)
         chip = entry.get("chip", "?")
-        out.append("**%s**:" % model.upper())
+        out.append("**%s**:" % model.upper().replace("-NOPSRAM", " without PSRAM"))
         out.append("")
         out.append(FENCE + "sh")
         out.append("python -m esptool --chip %s -p \"$PORT\" -b 460800 "
-                   "--after no-reset write-flash 0x0 espix-%s-full.bin && "
+                   "--after no-reset write-flash%s 0x0 espix-%s-full.bin && "
                    "python -m esp_idf_monitor -p \"$PORT\""
-                   % (chip, model))
+                   % (chip, " --flash-size detect" if chip == "esp32s3" else "", model))
         out.append(FENCE)
         out.append("")
 
@@ -77,9 +81,8 @@ def main(argv):
     out.append("")
     out.append(FENCE)
     for name, what in (
-        ("espix-*-minimal.bin", "bootloader, partition table, kernel, loader"),
-        ("espix-*-full.bin", "the same plus the stock apps; reflashes everything"),
-        ("espix-*-ota.bin", "the kernel, for remote updating"),
+        ("espix-*-full.bin", "everything, for a new board: it erases what is there"),
+        ("espix-*-ota.bin[.gz]", "the kernel, for remote updating"),
         ("espix-*-files.tar", "the programs, libraries and loader, likewise (.txt: its index)"),
         ("espix-ota.json", "the manifest every board reads"),
     ):
