@@ -24,6 +24,7 @@
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_vfs_priv.h"
 
@@ -126,7 +127,7 @@ static ssize_t target_of(const char *p, char *buf, size_t len)
 /* `path` from the directory `from`, by component; a link that ends it only with `last` or a slash after it. */
 static bool walk(const char *from, const char *path, char *out, size_t len, bool last)
 {
-    walk_t *const w = heap_caps_malloc_prefer(sizeof(*w), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+    walk_t *const w = espix_any_malloc(sizeof(*w));
     if (w == NULL) {
         errno = ENOMEM;
         return false;

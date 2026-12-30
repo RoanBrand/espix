@@ -17,6 +17,7 @@
 #include "espix_cmds_priv.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_shell.h"
 #include "espix_usb.h"
@@ -30,7 +31,7 @@
  * costs once per 512 bytes. It is on the heap because 32 kB does not belong on
  * a task stack; the COPY_CHUNK users below keep their small stack arrays.
  */
-#define CP_CHUNK (32 * 1024)
+#define CP_CHUNK ESPIX_SIZE(32 * 1024, 4096)
 
 static int cmd_pwd(espix_session_t *s, int argc, char **argv)
 {

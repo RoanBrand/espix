@@ -26,6 +26,7 @@
 
 #include "espix_fonts.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_shell.h"
 #include "espix_task.h"
 #include "espix_term.h"
@@ -990,11 +991,10 @@ static term_win_t *term_new(void)
     tw->drawn_cur    = (VTermPos){ -1, 0 };
     tw->cursor_shape = VTERM_PROP_CURSORSHAPE_BLOCK;
     tw->sb_cols      = COLS;
-    tw->ring         = heap_caps_malloc(RING, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    tw->ring         = espix_malloc(RING);
     /* A thousand lines where PSRAM is plentiful, a few hundred where it is not. */
-    tw->sb_max       = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) >= (8u << 20) ? 1000 : 300;
-    tw->sb           = heap_caps_calloc((size_t)tw->sb_max * COLS, sizeof(sb_cell_t),
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    tw->sb_max       = heap_caps_get_total_size(ESPIX_RAM) >= (8u << 20) ? 1000 : 300;
+    tw->sb           = espix_calloc((size_t)tw->sb_max * COLS, sizeof(sb_cell_t));
     tw->ring_lock    = xSemaphoreCreateMutex();
     tw->ring_space   = xSemaphoreCreateBinary();
     if (tw->ring == NULL || tw->ring_lock == NULL || tw->ring_space == NULL) {

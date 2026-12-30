@@ -104,45 +104,6 @@ menu "espix SSH"
             times the increase more than the figures there were measured with.
             tests/suites/55-sessions.sh re-measures it on the device.
 
-    config ESPIX_SSH_SFTP_IN_PSRAM
-        bool "Allocate SFTP transfer buffers from PSRAM when available"
-        depends on ESPIX_SSH_ENABLED
-        default y
-        help
-            The SFTP session buffers are the largest allocation the SSH server
-            makes and exist only while a file is being transferred. Nothing in
-            them is a DMA target -- recv() copies out of lwIP's own buffers --
-            so external RAM is safe here.
-
-            Falls back to internal RAM, so a board without PSRAM behaves
-            identically, only with less of it to spare.
-
-    config ESPIX_SSH_CONN_IN_PSRAM
-        bool "Allocate the per-connection state from PSRAM when available"
-        depends on ESPIX_SSH_ENABLED
-        default y
-        help
-            Moves the 14760 bytes of packet buffers, cipher state and stored
-            key-exchange material per connection out of internal RAM, which is
-            what limits how many sessions fit. A connection then costs the
-            channel receive buffer in internal RAM; its task stack is allocated
-            from PSRAM too (ssh_server.c), with an internal fallback when PSRAM
-            is full.
-
-            This holds the cipher state and both packet buffers, and the AES
-            driver bounces external memory through an internal buffer before
-            using it (mbedtls/port/aes/dma/esp_aes_dma_core.c), so it was off
-            until the cost was measured. On an N16R8 over 2.4GHz WiFi the cost
-            is not measurable: download medians 175.6 KB/s against 172.3 with
-            the state in internal RAM (n=10 each), and login-to-prompt, which
-            is dominated by ECDH and ECDSA, is 4.08s against 4.07s. Internal
-            use per connection fell 13KB and the largest free internal block
-            rose from 84KB to 104KB.
-
-            The caveat is that at ~175KB/s the CPU is not saturated by bulk
-            AES, so a small per-block penalty would not show. A much faster
-            link could expose one.
-
     choice ESPIX_SSH_TCPIP_FORWARD
         prompt "TCP forwarding (direct-tcpip, the server half of ssh -L)"
         depends on ESPIX_SSH_ENABLED

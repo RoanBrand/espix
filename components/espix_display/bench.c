@@ -8,6 +8,7 @@
 #include "esp_timer.h"
 
 #include "espix_draw.h"
+#include "espix_mem.h"
 
 #define W    640
 #define H    480
@@ -106,9 +107,9 @@ static int frame(char *out, size_t len, uint32_t *src, uint32_t *a, uint32_t *b,
 size_t espix_display_bench(char *out, size_t len)
 {
     static const int cell[] = { 16, 48, 0 };        /* 0: one job, the whole picture */
-    uint32_t     *src = heap_caps_aligned_alloc(SIDE, W * H * 4, MALLOC_CAP_SPIRAM);
-    uint32_t     *a = heap_caps_aligned_alloc(SIDE, W * H * 4, MALLOC_CAP_SPIRAM), *b = heap_caps_aligned_alloc(SIDE, W * H * 4, MALLOC_CAP_SPIRAM);
-    espix_draw_t *j = heap_caps_malloc(sizeof(*j) * JOBS, MALLOC_CAP_SPIRAM);
+    uint32_t     *src = heap_caps_aligned_alloc(SIDE, W * H * 4, ESPIX_RAM);
+    uint32_t     *a = heap_caps_aligned_alloc(SIDE, W * H * 4, ESPIX_RAM), *b = heap_caps_aligned_alloc(SIDE, W * H * 4, ESPIX_RAM);
+    espix_draw_t *j = espix_malloc(sizeof(*j) * JOBS);
     size_t        at = 0;
 
     if (src == NULL || a == NULL || b == NULL || j == NULL) {

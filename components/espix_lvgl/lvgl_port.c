@@ -13,6 +13,7 @@
 #include "soc/soc_caps.h"
 
 #include "espix_lvgl.h"
+#include "espix_mem.h"
 #include "lvgl_port_priv.h"
 
 /* Rows of a scrollbar's track a press counts as on it, for a mouse rather than a finger. */
@@ -34,9 +35,7 @@ void lv_mem_deinit(void)
 
 void *lv_malloc_core(size_t size)
 {
-    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-
-    return (p != NULL) ? p : heap_caps_malloc(size, MALLOC_CAP_8BIT);
+    return espix_any_malloc(size);
 }
 
 void lv_free_core(void *p)
@@ -50,16 +49,14 @@ void *lv_realloc_core(void *p, size_t size)
         heap_caps_free(p);
         return NULL;
     }
-    void *q = heap_caps_realloc(p, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-
-    return (q != NULL) ? q : heap_caps_realloc(p, size, MALLOC_CAP_8BIT);
+    return espix_any_realloc(p, size);
 }
 
 void lv_mem_monitor_core(lv_mem_monitor_t *mon)
 {
     multi_heap_info_t info;
 
-    heap_caps_get_info(&info, MALLOC_CAP_SPIRAM);
+    heap_caps_get_info(&info, ESPIX_RAM);
     mon->total_size  = info.total_free_bytes + info.total_allocated_bytes;
     mon->free_size   = info.total_free_bytes;
     mon->free_biggest_size = info.largest_free_block;

@@ -15,6 +15,7 @@
 
 #include "esp_heap_caps.h"
 
+#include "espix_mem.h"
 #include "espix_tty.h"
 #include "linux_abi.h"
 #include "umode_sys.h"
@@ -378,7 +379,7 @@ int espix_proc_trace(const char *file, bool follow, bool timed)
 {
     espix_proc_slot_t *const slot = espix_proc_self();
     espix_um_thread_t *const t = espix_posix_thread_of(slot);
-    espix_trace_t *const tr = (t != NULL) ? heap_caps_calloc(1, sizeof(*tr), MALLOC_CAP_SPIRAM) : NULL;
+    espix_trace_t *const tr = (t != NULL) ? espix_calloc(1, sizeof(*tr)) : NULL;
     if (tr == NULL) {
         return (t == NULL) ? -EINVAL : -ENOMEM;
     }

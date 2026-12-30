@@ -16,6 +16,7 @@
 #include "esp_timer.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 
 #include "desk.h"
 
@@ -79,7 +80,7 @@ static bool load(const char *path)
 
     uint8_t *buf = NULL;
     if (n > 4 && n < (4 << 20)) {
-        buf = heap_caps_malloc((size_t)n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        buf = espix_malloc((size_t)n);
         if (buf != NULL && fread(buf, 1, (size_t)n, f) != (size_t)n) {
             heap_caps_free(buf);
             buf = NULL;

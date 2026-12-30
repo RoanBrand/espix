@@ -17,6 +17,7 @@
 #include "freertos/semphr.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_mount.h"
 #include "espix_mount_priv.h"
 #include "espix_usb.h"
@@ -66,7 +67,7 @@ static int volume_find(const char *path, volume_t *v)
     }
     const char *const name = strrchr(real, '/') + 1;
 
-    espix_usb_dev_t *const devs = heap_caps_malloc(sizeof(*devs) * ESPIX_USB_MAX_DEVS, MALLOC_CAP_SPIRAM);
+    espix_usb_dev_t *const devs = espix_malloc(sizeof(*devs) * ESPIX_USB_MAX_DEVS);
     if (devs == NULL) {
         return -ENOMEM;
     }

@@ -24,6 +24,7 @@
 #include "freertos/semphr.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"   /* espix_proc_stopping(), so a writing app can be signalled */
 #include "ssh_priv.h"
 
@@ -391,11 +392,7 @@ esp_err_t ssh_rx_start(ssh_conn_t *c)
         return ESP_OK;
     }
 
-    c->rx_buf = heap_caps_malloc(SSH_RX_RING, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (c->rx_buf == NULL) {
-        c->rx_buf = heap_caps_malloc(SSH_RX_RING,
-                                     MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    c->rx_buf = espix_any_malloc(SSH_RX_RING);
     if (c->rx_buf == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -1058,8 +1055,7 @@ esp_err_t ssh_packet_read(ssh_conn_t *c)
     c->in_big = NULL;
     uint8_t *in = c->in_buf;
     if (packet_len > SSH_MAX_PACKET - 4) {
-        in = c->in_big = heap_caps_aligned_alloc(SSH_DMA_ALIGN, (packet_len + SSH_DMA_ALIGN - 1) & ~(SSH_DMA_ALIGN - 1),
-                                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        in = c->in_big = espix_memalign(SSH_DMA_ALIGN, packet_len);
         if (in == NULL) {
             return ESP_ERR_NO_MEM;
         }

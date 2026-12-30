@@ -12,6 +12,7 @@
 #include "esp_heap_caps.h"
 
 #include "espix_icons.h"
+#include "espix_mem.h"
 
 #include "desk.h"
 
@@ -243,7 +244,7 @@ static void menu_refresh(void)
 bool menu_start(void)
 {
     if (s_apps == NULL) {
-        s_apps = heap_caps_calloc(APPS_MAX, sizeof(*s_apps), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_apps = espix_calloc(APPS_MAX, sizeof(*s_apps));
     }
     s_apps_stamp = entries_apps_stamp();
     s_napps      = (s_apps != NULL) ? entries_apps(s_apps, APPS_MAX) : 0;

@@ -24,6 +24,7 @@
 
 #include "espix_display.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_dma2d.h"
 
 #if SOC_JPEG_CODEC_SUPPORTED
@@ -765,7 +766,7 @@ size_t espix_image_bench(char *out, size_t max, const uint8_t *jpg, size_t len)
     const int        ew  = espix_surface_width(src);
     const int        eh  = espix_surface_height(src);
     const size_t     cap = (size_t)ew * (size_t)eh * sizeof(espix_px_t) + 1024;
-    void            *jbuf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void            *jbuf = espix_malloc(cap);
 
     if (jbuf != NULL) {
         const int64_t t3 = esp_timer_get_time();

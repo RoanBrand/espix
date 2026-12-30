@@ -33,12 +33,13 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc_priv.h"
 
 #define TAG "pipe"
 
-#define OPENS       96
-#define PIPE_SIZE   4096
+#define OPENS       ESPIX_SIZE(96, 32)
+#define PIPE_SIZE   ESPIX_SIZE(4096, 2048)
 #define PIPE_ATOMIC 512     /* PIPE_BUF */
 #define WAITERS     8
 
@@ -225,7 +226,7 @@ esp_err_t espix_pipe_init(void)
 static pipe_t *pipe_new(void)
 {
     static uint32_t s_no;
-    pipe_t *const p = heap_caps_malloc(sizeof(*p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    pipe_t *const p = espix_malloc(sizeof(*p));
     if (p != NULL) {
         memset(p, 0, offsetof(pipe_t, buf));
         p->refs = 1;

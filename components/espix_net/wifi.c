@@ -17,6 +17,7 @@
 
 #include "esp_event.h"
 #include "esp_log.h"
+#include "esp_check.h"
 #include "esp_netif.h"
 #include "esp_netif_defaults.h"
 #include "esp_timer.h"
@@ -26,6 +27,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_pm.h"
 
 /* Installed as the applier at init, defined with the policy further down. */
@@ -428,45 +430,64 @@ static void quiet_driver_logs(void)
 #endif
 }
 
-static esp_err_t driver_start_locked(void)
+/* What is made once and kept, whether the driver then starts or not. */
+static esp_err_t station_make(void)
 {
     if (s_sta != NULL) {
         return ESP_OK;
     }
-
-    quiet_driver_logs();
-
-    s_events = xEventGroupCreate();
-    if (s_events == NULL) {
-        return ESP_ERR_NO_MEM;
-    }
-
     const esp_timer_create_args_t retry_args = {
         .callback = retry_connect,
         .name     = "wifi_retry",
     };
-    ESP_ERROR_CHECK(esp_timer_create(&retry_args, &s_retry_timer));
-
+    if ((s_events == NULL && (s_events = xEventGroupCreate()) == NULL) ||
+        (s_retry_timer == NULL && esp_timer_create(&retry_args, &s_retry_timer) != ESP_OK)) {
+        return ESP_ERR_NO_MEM;
+    }
     s_sta = esp_netif_create_default_wifi_sta();
     if (s_sta == NULL) {
-        return ESP_FAIL;
+        return ESP_ERR_NO_MEM;
     }
 
     /* Named here, not by esp_netif's own key ("WIFI_STA_DEF"). */
     espix_net_register_if("wlan0", ESPIX_IF_WIFI_STA, s_sta);
 
+    ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(
+                            WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL, NULL), TAG, "events");
+    return esp_event_handler_instance_register(IP_EVENT, ESP_EVENT_ANY_ID, on_ip_event, NULL, NULL);
+}
+
+static esp_err_t driver_start_locked(void)
+{
+    static bool started;
+    if (started) {
+        return ESP_OK;
+    }
+
+    quiet_driver_logs();
+
     const wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
-    /* esp_wifi_init() gives the driver CONFIG_LOG_MAXIMUM_LEVEL; it gets the runtime default. */
-    (void)esp_wifi_internal_set_log_level((wifi_log_level_t)CONFIG_LOG_DEFAULT_LEVEL);
-
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, on_wifi_event, NULL, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, ESP_EVENT_ANY_ID, on_ip_event, NULL, NULL));
-
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_err_t err = station_make();
+    if (err == ESP_OK) {
+        err = esp_wifi_init(&cfg);
+    }
+    if (err == ESP_OK) {
+        /* esp_wifi_init() gives the driver CONFIG_LOG_MAXIMUM_LEVEL; it gets the runtime default. */
+        (void)esp_wifi_internal_set_log_level((wifi_log_level_t)CONFIG_LOG_DEFAULT_LEVEL);
+        err = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (err == ESP_OK) {
+            err = esp_wifi_start();
+        }
+        if (err != ESP_OK) {
+            (void)esp_wifi_deinit();
+        }
+    }
+    if (err != ESP_OK) {
+        espix_klog(ESPIX_KLOG_ERROR, TAG, "WiFi does not start: %s, with %u KB of internal RAM free",
+                   esp_err_to_name(err), (unsigned)(heap_caps_get_free_size(ESPIX_RAM_INTERNAL) / 1024));
+        return err;
+    }
+    started = true;
 
     /* The station owns the radio, so it owns what a request for it means. */
     espix_pm_set_applier(pm_apply);

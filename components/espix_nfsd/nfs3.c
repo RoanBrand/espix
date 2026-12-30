@@ -28,6 +28,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 
 #include "nfs3.h"
@@ -156,10 +157,7 @@ static bool slots_ensure(void)
 {
     if (s_slots == NULL) {
         s_table = esp_random();
-        s_slots = heap_caps_calloc(PATH_SLOTS, sizeof(*s_slots), MALLOC_CAP_SPIRAM);
-        if (s_slots == NULL) {
-            s_slots = heap_caps_calloc(PATH_SLOTS, sizeof(*s_slots), MALLOC_CAP_8BIT);
-        }
+        s_slots = espix_calloc(PATH_SLOTS, sizeof(*s_slots));
     }
     return s_slots != NULL;
 }

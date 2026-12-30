@@ -24,6 +24,7 @@
 
 #include "espix_icons.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 
 #include "desk.h"
 
@@ -399,7 +400,7 @@ void entry_open_file(const char *path)
     }
     const char *slash = strrchr(path, '/');
     char        id[sizeof(((desk_entry_t *)0)->id)];
-    desk_entry_t *e = heap_caps_malloc(sizeof(*e), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    desk_entry_t *e = espix_malloc(sizeof(*e));
 
     if (e == NULL) {
         return;

@@ -19,6 +19,7 @@
 #include "esp_heap_caps.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 
 #include "espix_vfs_priv.h"
@@ -98,7 +99,7 @@ static bool path_within(const lower_t *l, const char *path, const char *top, siz
 
 static char *path_alloc(size_t len)
 {
-    char *p = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+    char *p = espix_malloc(len);
     if (p == NULL) {
         errno = ENOMEM;
     }
@@ -271,7 +272,7 @@ static ssize_t node_put_at(const lower_t *l, node_t *n, const void *src, size_t 
 static bool node_extend(const lower_t *l, node_t *n, off_t to)
 {
     const size_t chunk = 4096;
-    void *const zeros = heap_caps_calloc(1, chunk, MALLOC_CAP_SPIRAM);
+    void *const zeros = espix_calloc(1, chunk);
     if (zeros == NULL) {
         errno = ENOMEM;
         return false;

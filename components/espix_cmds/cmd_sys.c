@@ -27,6 +27,7 @@
 #include "mbedtls/platform_util.h"
 
 #include "espix_auth.h"
+#include "espix_mem.h"
 #include "espix_tty.h"
 #if CONFIG_HEAP_TASK_TRACKING
 #include "esp_heap_task_info.h"
@@ -2348,7 +2349,7 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
     for (int i = first; i < argc; i++) {
         size += strlen(argv[i]) + 1;
     }
-    char *line = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *line = espix_any_malloc(size);
     if (line == NULL) {
         espix_eprintf(s, "sudo: out of memory\n");
         return 1;
@@ -2540,6 +2541,7 @@ static espix_cmd_t s_sys_cmds[] = {
       .help = "list a user's groups",
       .usage = "groups [user]" },
     { .name = "sudo",   .fn = cmd_sudo,
+      .stack = 12288,       /* the command runs on it too */
       .help = "run a command as root, or as another user",
       .usage = "sudo [-u <user>] <command> [args...]" },
     { .name = "echo",   .fn = cmd_echo, .shell = true, .bin = true,

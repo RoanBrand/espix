@@ -17,6 +17,7 @@
 #include "esp_netif.h"
 #include "lwip/etharp.h"
 
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_net_priv.h"
 #include "espix_proc.h"
@@ -260,7 +261,7 @@ static int answer(reply_t *r, bool root)
 static size_t rtnl(const void *req, size_t len, uint32_t port, bool root, void *out, size_t cap)
 {
     reply_t r = { .out = out, .cap = cap, .port = port };
-    espix_ifinfo_t *const ifs = heap_caps_calloc(ESPIX_NET_IF_LIMIT, sizeof(*ifs), MALLOC_CAP_SPIRAM);
+    espix_ifinfo_t *const ifs = espix_calloc(ESPIX_NET_IF_LIMIT, sizeof(*ifs));
     r.n_ifs = (ifs != NULL) ? espix_net_iflist(ifs, ESPIX_NET_IF_LIMIT) : 0;
     r.ifs   = ifs;
     int left = (int)len;

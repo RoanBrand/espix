@@ -20,6 +20,7 @@
 #include "riscv/encoding.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_syscall.h"
 #include "espix_umode.h"
 
@@ -178,7 +179,7 @@ void espix_um_dl_init(void)
 /* The linker's records are PSRAM's: malloc puts anything small in internal RAM first. */
 static void *ps_calloc(size_t n, size_t size)
 {
-    return heap_caps_calloc(n, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return espix_calloc(n, size);
 }
 
 /* ------------------------------------------------------------------ */
@@ -299,7 +300,7 @@ static const char *tables_read(const uint8_t *file, size_t size, const um_phdr_t
     uint8_t *blk = NULL;
     if (copy != NULL) {
         total += (dp->p_filesz + 3) & ~3u;
-        blk = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        blk = espix_malloc(total);
         if (blk == NULL) {
             return "out of memory for its tables";
         }
@@ -626,7 +627,7 @@ static espix_um_lib_t *lib_get(const char *path, const char **why)
 
     espix_um_lib_t *lib = ps_calloc(1, sizeof(*lib));
     uint8_t *file = (lib != NULL && st.st_size > 0)
-                  ? heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+                  ? espix_malloc((size_t)st.st_size) : NULL;
     FILE *f = (file != NULL) ? fopen(path, "rb") : NULL;
     const bool read = f != NULL && fread(file, 1, (size_t)st.st_size, f) == (size_t)st.st_size;
     if (f != NULL) {
@@ -903,7 +904,7 @@ __attribute__((noinline)) static const char *keep_why(espix_um_proc_t *p, const 
         return why;
     }
     if (p->why == NULL) {
-        p->why = heap_caps_malloc(ESPIX_UM_WHY_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        p->why = espix_malloc(ESPIX_UM_WHY_LEN);
     }
     if (p->why == NULL) {
         return "its libraries do not link";
@@ -967,8 +968,7 @@ const char *espix_um_dl_link(espix_um_proc_t *p, const char *path, const uint8_t
                 why = msg;
                 break;
             }
-            espix_um_lib_t **const libs = heap_caps_realloc(p->libs, (p->nlibs + 1) * sizeof(*libs),
-                                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            espix_um_lib_t **const libs = espix_realloc(p->libs, (p->nlibs + 1) * sizeof(*libs));
             if (libs == NULL) {
                 lib_put(lib);
                 why = "out of memory";

@@ -19,6 +19,7 @@
 
 #include "espix_auth.h"
 #include "espix_fs.h"
+#include "espix_mem.h"
 #include "espix_posix.h"
 #include "espix_proc_priv.h"
 #include "espix_shell.h"
@@ -185,7 +186,7 @@ int espix_kcmd_run(espix_proc_slot_t *slot)
     if (t == NULL) {
         t = espix_posix_self();
     }
-    kcmd_t *const k = (t != NULL) ? heap_caps_calloc(1, sizeof(*k), MALLOC_CAP_SPIRAM) : NULL;
+    kcmd_t *const k = (t != NULL) ? espix_any_calloc(1, sizeof(*k)) : NULL;
     if (k == NULL) {
         espix_eprintf(slot->info.session, "espix: %s: out of memory\n", slot->app->path);
         return 126;

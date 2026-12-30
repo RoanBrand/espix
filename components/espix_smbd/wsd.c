@@ -27,6 +27,7 @@
 #include "lwip/sockets.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "smbd_priv.h"
 
@@ -172,8 +173,8 @@ static size_t answer(struct wsd *w, const char *in, const char *address, bool ht
 /* Hello or Bye, to every network there is an address on. */
 static void tell_all(struct wsd *w, bool hello)
 {
-    char *const           out = heap_caps_malloc(OUT_MAX, MALLOC_CAP_SPIRAM);
-    espix_ifinfo_t *const ifs = heap_caps_malloc(ESPIX_NET_IF_LIMIT * sizeof(*ifs), MALLOC_CAP_SPIRAM);
+    char *const           out = espix_malloc(OUT_MAX);
+    espix_ifinfo_t *const ifs = espix_malloc(ESPIX_NET_IF_LIMIT * sizeof(*ifs));
     const size_t          n   = (out != NULL && ifs != NULL) ? espix_net_iflist(ifs, ESPIX_NET_IF_LIMIT) : 0;
     for (size_t i = 0; i < n; i++) {
         if (!ifs[i].up || !ifs[i].has_addr || !ifs[i].has_mac) {
@@ -237,7 +238,7 @@ static int listen_on(int type, uint16_t port)
 
 void smbd_wsd_start(const char *host)
 {
-    struct wsd *const w = heap_caps_calloc(1, sizeof(*w), MALLOC_CAP_SPIRAM);
+    struct wsd *const w = espix_calloc(1, sizeof(*w));
     if (w == NULL) {
         return;
     }
@@ -310,7 +311,7 @@ bool smbd_wsd_fds(fd_set *rfds, int *maxfd)
 /* The address to give a peer, the default route's if several would do; false for one on none of our networks. */
 static bool address_for(uint32_t peer, char address[INET_ADDRSTRLEN])
 {
-    espix_ifinfo_t *const ifs = heap_caps_malloc(ESPIX_NET_IF_LIMIT * sizeof(*ifs), MALLOC_CAP_SPIRAM);
+    espix_ifinfo_t *const ifs = espix_malloc(ESPIX_NET_IF_LIMIT * sizeof(*ifs));
     const size_t          n   = (ifs != NULL) ? espix_net_iflist(ifs, ESPIX_NET_IF_LIMIT) : 0;
     char route[ESPIX_IF_NAME_MAX] = "";
     bool found = false;

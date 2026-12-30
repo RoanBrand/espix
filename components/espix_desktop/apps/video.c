@@ -28,6 +28,7 @@
 #include "espix_audio_sink.h"
 #include "espix_display.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 #include "espix_fonts.h"
 #include "espix_icons.h"
@@ -180,7 +181,7 @@ static bool buf_room(vctx_t *v, size_t n)
         espix_klog(ESPIX_KLOG_WARN, TAG, "a frame of %u bytes is too large", (unsigned)n);
         return false;
     }
-    uint8_t *nb = heap_caps_realloc(v->buf, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *nb = espix_realloc(v->buf, n);
     if (nb == NULL) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "no memory for a %u byte frame", (unsigned)n);
         return false;
@@ -384,8 +385,8 @@ static bool avi_parse(vctx_t *v)
     }
 
     const size_t n   = idx_len / 16;
-    uint8_t     *raw = heap_caps_malloc(idx_len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    v->idx = heap_caps_malloc(n * sizeof(avi_ent_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t     *raw = espix_malloc(idx_len);
+    v->idx = espix_malloc(n * sizeof(avi_ent_t));
     if (raw == NULL || v->idx == NULL || !read_at(v->f, idx_off, raw, idx_len)) {
         heap_caps_free(raw);
         return false;
@@ -495,7 +496,7 @@ static void keep_jpeg(vctx_t *v)
         return;
     }
     if (v->next_cap < v->len) {
-        uint8_t *nb = heap_caps_realloc(v->next_jpg, v->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint8_t *nb = espix_realloc(v->next_jpg, v->len);
         if (nb == NULL) {
             return;
         }
@@ -667,7 +668,7 @@ static void audio_task(void *arg)
 {
     vctx_t  *const v   = arg;
     FILE          *f   = fopen(v->path, "rb");
-    uint8_t       *buf = heap_caps_malloc(16 * 1024, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t       *buf = espix_malloc(16 * 1024);
     size_t         ai  = 0;
     uint32_t       gen = v->a_gen;
 

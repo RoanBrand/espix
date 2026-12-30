@@ -17,6 +17,7 @@
 
 #include "espix_auth.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "ssh_priv.h"
 
 #define TAG "sshauth"
@@ -106,7 +107,7 @@ bool ssh_pubkey_authorized(const char *user, const uint8_t *blob, size_t blob_le
     const uint8_t *const type = ssh_get_string(&b, &type_len);
     char           type_str[32];
     const size_t   room = blob_len * 4 / 3 + 8;
-    char *const    text = heap_caps_calloc(1, (size_t)st.st_size + 1 + room, MALLOC_CAP_SPIRAM);
+    char *const    text = espix_any_calloc(1, (size_t)st.st_size + 1 + room);
     if (text == NULL || type == NULL || type_len >= sizeof(type_str)) {
         free(text);
         return false;
@@ -213,7 +214,7 @@ static bool rsa_verify(ssh_buf_t *key, ssh_buf_t *sig, psa_algorithm_t hash, con
         return false;
     }
     const size_t mod_len = n_len - (n[0] == 0);
-    uint8_t     *const der = heap_caps_calloc(1, 16 + n_len + e_len + mod_len, MALLOC_CAP_SPIRAM);
+    uint8_t     *const der = espix_any_calloc(1, 16 + n_len + e_len + mod_len);
     if (der == NULL || s_len > mod_len) {
         free(der);
         return false;

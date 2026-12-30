@@ -20,6 +20,7 @@
 #include "espix_fonts.h"
 #include "espix_icons.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_places.h"
 #include "espix_task.h"
 
@@ -370,7 +371,7 @@ static void sizer_task(void *arg)
 /* The sizes of what go() listed, from a task: the rows show at once and fill in. */
 static void sizer_start(void)
 {
-    sizer_job_t *job = heap_caps_calloc(1, sizeof(*job), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    sizer_job_t *job = espix_calloc(1, sizeof(*job));
 
     if (job == NULL) {
         return;
@@ -568,7 +569,7 @@ void files_open(const char *path)
         desk_win_present(s_win);
         return;
     }
-    s_ents = heap_caps_calloc(ENTRIES_MAX, sizeof(entry_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_ents = espix_calloc(ENTRIES_MAX, sizeof(entry_t));
     if (s_ents == NULL) {
         return;
     }

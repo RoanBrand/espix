@@ -63,6 +63,7 @@
 #include "espix_kernel.h"
 
 #include "espix_fs_priv.h"
+#include "espix_mem.h"
 
 #define TAG "ext4"
 
@@ -232,10 +233,7 @@ static ext_handle_t *handle_alloc(bool is_dir)
         portEXIT_CRITICAL(&s_slot_lock);
         /* Every kept handle busy: one more, outside the spinlock, for the second pass to place. */
         if (h == NULL && pass == 0) {
-            fresh = heap_caps_calloc(1, sizeof(*fresh), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (fresh == NULL) {
-                fresh = calloc(1, sizeof(*fresh));
-            }
+            fresh = espix_any_calloc(1, sizeof(*fresh));
             if (fresh == NULL) {
                 break;
             }
@@ -1555,7 +1553,7 @@ static bool adapter_cfg(esp_blockdev_handle_t dev, bool read_only, const char *p
     *cfg = (lwext4_port_bdl_config_t){
         .physical_block_size = bs,
         /* PSRAM: USB MSC copies through a DMA buffer of its own. */
-        .buffer_caps      = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+        .buffer_caps      = ESPIX_RAM,
         .buffer_alignment = bs,
         /* 64 KB a command: a USB stick's cost is per command, not per byte. */
         .transfer_buffer_blocks = (64 * 1024) / bs,

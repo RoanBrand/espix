@@ -29,6 +29,7 @@
 
 #include "espix_display.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 #include "espix_shell.h"
 #include "espix_shell_priv.h"
@@ -477,7 +478,7 @@ esp_err_t espix_console_canvas_start(void)
         return ESP_ERR_NO_MEM;
     }
 
-    con_t *c = heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    con_t *c = espix_calloc(1, sizeof(*c));
     if (c == NULL) {
         return ESP_ERR_NO_MEM;
     }

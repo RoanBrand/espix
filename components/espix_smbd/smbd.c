@@ -45,6 +45,7 @@
 #include "espix_auth.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_proc.h"
 #include "espix_smbd.h"
@@ -281,10 +282,8 @@ static smbd_conn_t *conn_of(struct smb2_context *smb2)
 /* Most of what serving needs, so that a server nobody uses costs little. */
 static bool scratch_ready(void)
 {
-    if (s_dents == NULL) {
-        s_dents  = heap_caps_malloc(s_max_io, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        s_dnames = heap_caps_malloc(s_max_io, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
+    s_dents  = (s_dents != NULL) ? s_dents : espix_malloc(s_max_io);
+    s_dnames = (s_dnames != NULL) ? s_dnames : espix_malloc(s_max_io);
     return s_dents != NULL && s_dnames != NULL;
 }
 
@@ -303,7 +302,7 @@ static smbd_conn_t *conn_new(struct smb2_context *smb2)
         at++;
     }
     smbd_conn_t *const c = (at < SMBD_MAX_CONNS && scratch_ready())
-                         ? heap_caps_calloc(1, sizeof(*c), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+                         ? espix_calloc(1, sizeof(*c)) : NULL;
     if (c == NULL) {
         return NULL;
     }

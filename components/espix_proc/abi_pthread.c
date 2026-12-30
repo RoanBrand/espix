@@ -378,7 +378,7 @@ static int espix_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
                                                 ? CONFIG_ESPIX_PROC_STACK_SIZE
                                                 : asked + POSIX_KSTACK);
         attr = &a;
-        cfg.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+        cfg.stack_alloc_caps = ESPIX_STACK_CAPS;
         cfg.inherit_cfg      = false;
     }
     (void)esp_pthread_set_cfg(&cfg);
@@ -492,19 +492,8 @@ esp_err_t espix_proc_thread_start(espix_proc_slot_t *slot,
     if (named != NULL) {
         named(k->arg, new_tid);
     }
-    BaseType_t        ok  = pdFAIL;
-    if (!k->internal_stack) {
-        ok = xTaskCreatePinnedToCoreWithCaps(kthread_trampoline, k->name,
-                                             k->stack, st, k->priority, out,
-                                             k->core, ESPIX_STACK_CAPS);
-    }
-    if (ok != pdPASS) {
-        ok = xTaskCreatePinnedToCoreWithCaps(kthread_trampoline, k->name,
-                                             k->stack, st, k->priority, out,
-                                             k->core,
-                                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    if (ok != pdPASS) {
+    if (espix_task_create(kthread_trampoline, k->name, k->stack, st, k->priority, out, k->core,
+                          k->internal_stack) != pdPASS) {
         free(st);
         xSemaphoreTake(g_espix_proc_lock, portMAX_DELAY);
         (void)espix_threads_remove(&s_threads, new_tid, NULL);

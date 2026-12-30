@@ -36,6 +36,7 @@
 
 #include "espix_auth.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_proc.h"
 #include "espix_shell.h"
@@ -66,8 +67,8 @@
  * reading then waited on both for ever. 64 KB, in PSRAM, is a window round
  * trip well past what the transport moves.
  */
-#define TTY_INPUT_PTY  4096     /* Linux's: what is pasted waits here for the editor */
-#define TTY_INPUT_PIPE 65536
+#define TTY_INPUT_PTY  ESPIX_SIZE(4096, 1024)     /* Linux's: what is pasted waits here for the editor */
+#define TTY_INPUT_PIPE ESPIX_SIZE(65536, 8192)
 
 /* What a channel advertises when it opens, before it knows which it is: the pipe's, honest for both. */
 #define OPEN_WINDOW TTY_INPUT_PIPE
@@ -1305,7 +1306,7 @@ static bool tcp_send_all(int fd, const uint8_t *p, size_t n)
  * reader task; the socket's go out as CHANNEL_DATA. One select waits on both,
  * and the pipe reads as ended when the client sends EOF or the channel closes.
  */
-static esp_err_t forward_pump(ssh_chan_t *ch, int tcp_fd)
+static __attribute__((noinline)) esp_err_t forward_pump(ssh_chan_t *ch, int tcp_fd)
 {
     bool    tcp_eof  = false;
     bool    peer_eof = false;
@@ -1498,16 +1499,8 @@ esp_err_t ssh_channel_run(ssh_conn_t *c)
 {
     esp_err_t err = ESP_OK;
 
-    /*
-     * On the heap, not this task's stack, which runs every shell command; and
-     * PSRAM first, with the internal fallback the rest of espix uses. It holds
-     * two channel packets (hold, raw) and control data -- not DMA, and not on a
-     * path that freezes the flash cache.
-     */
-    ssh_chan_t *ch = heap_caps_calloc(1, sizeof(*ch), MALLOC_CAP_SPIRAM);
-    if (ch == NULL) {
-        ch = calloc(1, sizeof(*ch));
-    }
+    /* On the heap, not this task's stack, which runs every shell command. */
+    ssh_chan_t *ch = espix_any_calloc(1, sizeof(*ch));
     if (ch == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "out of memory for a channel");
         return ESP_ERR_NO_MEM;

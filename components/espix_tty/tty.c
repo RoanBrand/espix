@@ -27,6 +27,7 @@
 #include "esp_vfs.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 #include "espix_tty.h"
 
@@ -220,10 +221,7 @@ espix_tty_t *espix_tty_create(const espix_tty_ops_t *ops, size_t inbuf, bool pip
         return NULL;
     }
     t->cap  = MAX(inbuf, (size_t)LINE_CAP + 1);
-    t->in   = heap_caps_malloc(t->cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (t->in == NULL) {
-        t->in = malloc(t->cap);
-    }
+    t->in   = espix_any_malloc(t->cap);
     t->lock = xSemaphoreCreateMutex();
     t->ops  = *ops;
     t->pipe = pipe;

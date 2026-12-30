@@ -8,6 +8,7 @@
 #include "esp_vfs_ops.h"
 
 #include "espix_fs.h"
+#include "espix_mem.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -300,7 +301,7 @@ typedef struct synth_tree {
 
 /* The top of a local descriptor's byte, above every file's key (vfs.c). */
 #define ESPIX_SYNTH_FD_BASE   224
-#define ESPIX_SYNTH_FD_COUNT  32
+#define ESPIX_SYNTH_FD_COUNT  ESPIX_SIZE(32, 12)
 #define ESPIX_SYNTH_DIR_MAX    8
 #define ESPIX_SYNTH_TREES_MAX  4
 

@@ -3,6 +3,7 @@
 
 #include "esp_heap_caps.h"
 
+#include "espix_mem.h"
 #include "espix_pixels.h"
 
 static espix_surface_t *surface_new(int w, int h, espix_fmt_t fmt, size_t align)
@@ -19,7 +20,7 @@ static espix_surface_t *surface_new(int w, int h, espix_fmt_t fmt, size_t align)
     const size_t bytes = espix_fmt_size(fmt, w, h);
     s->px = (align == 0) ? espix_px_alloc(bytes)
                          : heap_caps_aligned_calloc(align, 1, (bytes + align - 1) & ~(align - 1),
-                                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                                    ESPIX_RAM);
     if (s->px == NULL) {
         free(s);
         return NULL;

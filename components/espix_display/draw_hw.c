@@ -33,6 +33,7 @@
 #include "soc/dma2d_channel.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 
 #define TAG "draw"
 
@@ -284,7 +285,7 @@ static bool ready(void)
         return s_plan != NULL;
     }
     s_done = xSemaphoreCreateBinary();
-    plan_t *p = heap_caps_aligned_calloc(LINE, 1, (sizeof(*p) + LINE - 1) & ~(LINE - 1), MALLOC_CAP_SPIRAM);
+    plan_t *p = heap_caps_aligned_calloc(LINE, 1, (sizeof(*p) + LINE - 1) & ~(LINE - 1), ESPIX_RAM);
     if (s_done == NULL || p == NULL || SIZEOF_DMA2D_TRANS_T > sizeof(s_trans)
         || dma2d_acquire_pool(&(dma2d_pool_config_t){ .pool_id = 0 }, &s_pool) != ESP_OK) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "no 2D-DMA; drawing in software");

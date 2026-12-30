@@ -34,6 +34,7 @@
 #include "espix_auth.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "ssh_priv.h"
 
 #define TAG "sftp"
@@ -91,7 +92,7 @@ enum {
  * the framing, so this is a straight memory-for-round-trips trade. 8KB rather
  * than the original 2KB because the buffer can now live in PSRAM.
  */
-#define SFTP_READ_MAX 8192
+#define SFTP_READ_MAX ESPIX_SIZE(8192, 4096)
 
 /* Reply buffer: a DATA reply is the largest thing we build, at SFTP_READ_MAX
  * plus its type, request id and length. The rest have paths in them and are
@@ -127,7 +128,7 @@ enum {
 #define SFTP_WRITE_MAX (256 * 1024 + 1024)
 
 /* A WRITE's payload is gathered up to this much per write(), as OpenSSH's server writes a request whole. */
-#define SFTP_WRITE_CHUNK (64 * 1024)
+#define SFTP_WRITE_CHUNK ESPIX_SIZE(64 * 1024, 4096)
 
 typedef struct {
     bool  used;
@@ -830,7 +831,7 @@ static size_t write_begin(sftp_t *s, uint8_t *pkt, size_t avail, size_t plen)
         s->w_fd  = fileno(h->file);
         s->w_off = (off_t)(((uint64_t)off_hi << 32) | offset);
         if (s->w_buf == NULL) {
-            s->w_buf = heap_caps_malloc(SFTP_WRITE_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            s->w_buf = espix_malloc(SFTP_WRITE_CHUNK);
         }
     }
 
@@ -1161,28 +1162,10 @@ static esp_err_t pump(sftp_t *s)
     }
 }
 
-/*
- * PSRAM when the board has it: this is the largest allocation the SSH server
- * makes, it lives only for the duration of a transfer, and nothing in it is a
- * DMA target — recv() memcpy's out of lwIP's own buffers. Falls back to
- * internal RAM, so a board without PSRAM behaves the same, only tighter.
- */
-static sftp_t *sftp_alloc(void)
-{
-#if CONFIG_ESPIX_SSH_SFTP_IN_PSRAM
-    sftp_t *s = heap_caps_calloc(1, sizeof(sftp_t),
-                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (s != NULL) {
-        return s;
-    }
-#endif
-    return calloc(1, sizeof(sftp_t));
-}
-
 esp_err_t espix_sftp_run(ssh_conn_t *c, espix_session_t *session)
 {
     /* On the heap, so a device that never transfers a file does not carry it. */
-    sftp_t *s = sftp_alloc();
+    sftp_t *s = espix_any_calloc(1, sizeof(*s));
     if (s == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "out of memory for an sftp session");
         return ESP_ERR_NO_MEM;

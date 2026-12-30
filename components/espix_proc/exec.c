@@ -39,6 +39,7 @@
 #include "espix_posix.h"
 #include "espix_task.h"
 #include "espix_proc.h"
+#include "espix_mem.h"
 #include "espix_proc_priv.h"
 #include "espix_umode.h"
 #include "espix_shell.h"
@@ -59,24 +60,13 @@ static BaseType_t   app_task_start(espix_proc_slot_t *slot, const task_shape_t *
 /* Largest app file read into RAM: a bound for a file that is not an app; past it, the allocation decides. */
 #define EXEC_IMAGE_MAX (8 * 1024 * 1024)
 
-static void *image_alloc(size_t size)
-{
-#if CONFIG_ESPIX_PROC_IMAGE_IN_PSRAM
-    void *p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p != NULL) {
-        return p;
-    }
-#endif
-    return malloc(size);
-}
-
 char **espix_proc_pack_vec(int n, char *const *v)
 {
     size_t bytes = sizeof(char *) * (size_t)(n + 1);
     for (int i = 0; i < n; i++) {
         bytes += strlen(v[i]) + 1;
     }
-    char **vec = image_alloc(bytes);
+    char **vec = espix_any_malloc(bytes);
     if (vec == NULL) {
         return NULL;
     }
@@ -110,7 +100,7 @@ static esp_err_t load_image(const char *path, uint8_t **out_buf, size_t *out_siz
     }
 
     const size_t size = (size_t)st.st_size;
-    uint8_t *buf = image_alloc(size);
+    uint8_t *buf = espix_any_malloc(size);
     if (buf == NULL) {
         fclose(f);
         return ESP_ERR_NO_MEM;
@@ -198,7 +188,7 @@ static esp_err_t copy_env(espix_session_t *session, espix_proc_slot_t *slot)
         return ESP_OK;
     }
 
-    char **vec = image_alloc(sizeof(char *) * (count + 1) + bytes);
+    char **vec = espix_any_malloc(sizeof(char *) * (count + 1) + bytes);
     if (vec == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -904,6 +894,8 @@ umode:
         if (sym[0] != '\0') {
             espix_eprintf(slot->info.session, "espix: %s: undefined symbol: %s\n",
                          slot->app->path, sym);
+        } else if (rctx.rc == -ENOMEM) {
+            espix_eprintf(slot->info.session, "espix: %s: not enough memory\n", slot->app->path);
         } else {
             /* The fallback is the exact wording from before the lookup existed,
              * so a reworded upstream message costs nothing but the detail. */
@@ -1235,8 +1227,7 @@ static esp_err_t spawn_prog(espix_prog_t *g, espix_session_t *session, const cha
         return ESP_ERR_NO_MEM;      /* process table full of live processes */
     }
 
-    slot->app = heap_caps_calloc(1, sizeof(*slot->app),
-                                 MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    slot->app = espix_any_calloc(1, sizeof(*slot->app));
     if (slot->app == NULL) {
         memset(slot, 0, sizeof(*slot));
         xSemaphoreGive(g_espix_proc_lock);
@@ -1472,9 +1463,8 @@ static BaseType_t app_task_start(espix_proc_slot_t *slot, const task_shape_t *sh
     snprintf(task_name, sizeof(task_name), "app:%.*s", (int)(sizeof(task_name) - sizeof("app:")), slot->info.name);
 
     TaskHandle_t task = NULL;
-    const BaseType_t ok = xTaskCreatePinnedToCoreWithCaps(
-        proc_task, task_name, shape->stack, slot, CONFIG_ESPIX_PROC_PRIORITY, &task, shape->core,
-        shape->internal ? (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) : ESPIX_STACK_CAPS);
+    const BaseType_t ok = espix_task_create(proc_task, task_name, shape->stack, slot, CONFIG_ESPIX_PROC_PRIORITY,
+                                            &task, shape->core, shape->internal);
     if (ok == pdPASS) {
         slot->info.task         = task;
         slot->app->task_stack    = shape->stack;
@@ -1496,7 +1486,7 @@ static int vec_count(char *const *v)
 /* A child's copy of its parent's program: argv, environment and paths. */
 static espix_proc_app_t *child_app(const espix_proc_app_t *pa)
 {
-    espix_proc_app_t *const app = heap_caps_calloc(1, sizeof(*app), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    espix_proc_app_t *const app = espix_any_calloc(1, sizeof(*app));
     if (app == NULL) {
         return NULL;
     }
@@ -1560,7 +1550,7 @@ static espix_proc_slot_t *child_slot_locked(espix_proc_slot_t *parent, espix_pro
 static bool child_acts(const espix_proc_slot_t *parent, espix_sigact_t **acts)
 {
     *acts = (parent->sig_actions != NULL)
-                ? heap_caps_malloc(NSIG * sizeof(**acts), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
+                ? espix_any_malloc(NSIG * sizeof(**acts)) : NULL;
     return parent->sig_actions == NULL || *acts != NULL;
 }
 

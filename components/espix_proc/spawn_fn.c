@@ -85,27 +85,11 @@ esp_err_t espix_proc_spawn_fn(const espix_proc_fn_opts_t *o, espix_pid_t *out_pi
     slot->fn              = o->fn;
     slot->fn_arg          = o->arg;
 
-    /*
-     * WithCaps either way, because every path that deletes a process task
-     * uses vTaskDeleteWithCaps(). PSRAM unless the body touches flash, and
-     * internal RAM when PSRAM will not have it.
-     */
     const uint32_t stack = (o->stack != 0) ? o->stack : SPAWN_FN_STACK;
     TaskHandle_t   task  = NULL;
-    BaseType_t     ok    = pdFAIL;
 
-    if (!o->internal_stack) {
-        ok = xTaskCreatePinnedToCoreWithCaps(fn_task, o->name, stack, slot,
-                                             o->priority, &task, o->core,
-                                             ESPIX_STACK_CAPS);
-    }
-    if (ok != pdPASS) {
-        ok = xTaskCreatePinnedToCoreWithCaps(fn_task, o->name, stack, slot,
-                                             o->priority, &task, o->core,
-                                             MALLOC_CAP_INTERNAL |
-                                             MALLOC_CAP_8BIT);
-    }
-    if (ok != pdPASS) {
+    if (espix_task_create(fn_task, o->name, stack, slot, o->priority, &task, o->core,
+                          o->internal_stack) != pdPASS) {
         memset(slot, 0, sizeof(*slot));
         xSemaphoreGive(g_espix_proc_lock);
         return ESP_ERR_NO_MEM;

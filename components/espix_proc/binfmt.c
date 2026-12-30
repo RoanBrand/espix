@@ -13,6 +13,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 
 #include "espix_proc_priv.h"
@@ -58,7 +59,7 @@ static bool script_line(char *line, char **interp, char **arg)
 /* argv for the interpreter: its name, its argument, the script, then what the script was given. */
 static bool script_argv(espix_prog_t *g, char *interp, char *arg)
 {
-    char **const with = heap_caps_malloc(sizeof(char *) * (size_t)(g->argc + 2), MALLOC_CAP_SPIRAM);
+    char **const with = espix_any_malloc(sizeof(char *) * (size_t)(g->argc + 2));
     if (with == NULL) {
         return false;
     }
@@ -138,7 +139,7 @@ int espix_prog_find(const char *path, int argc, char *const argv[], espix_prog_t
     if (strlen(path) >= sizeof((*out)->given)) {
         return -ENAMETOOLONG;
     }
-    espix_prog_t *const g = heap_caps_calloc(1, sizeof(*g), MALLOC_CAP_SPIRAM);
+    espix_prog_t *const g = espix_any_calloc(1, sizeof(*g));
     if (g == NULL) {
         return -ENOMEM;
     }

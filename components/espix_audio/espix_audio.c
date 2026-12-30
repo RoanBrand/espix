@@ -32,6 +32,7 @@
 #include "freertos/stream_buffer.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 #include "espix_audio.h"
 #include "espix_audio_sink.h"
@@ -371,7 +372,7 @@ static char          s_uri[200];
  * and stay in PSRAM either way.
  */
 #define MEDIA_CAPS_INTERNAL (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#define IO_CAPS             (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#define IO_CAPS             ESPIX_RAM
 
 #if CONFIG_ESPIX_AUDIO_CODEC_PSRAM
 #define MEDIA_CAPS     IO_CAPS
@@ -984,8 +985,8 @@ espix_audio_stream_t *espix_audio_stream_open(const espix_audio_format_t *fmt)
      * task to whoever needs it -- see espix_pm_task_gone for the same shape.
      */
     st->owner  = (void *)xTaskGetCurrentTaskHandle();
-    st->pend   = heap_caps_malloc(MIX_BYTES, MALLOC_CAP_SPIRAM);
-    st->sb     = xStreamBufferCreateWithCaps(STREAM_RING, STREAM_CHUNK, MALLOC_CAP_SPIRAM);
+    st->pend   = espix_malloc(MIX_BYTES);
+    st->sb     = xStreamBufferCreateWithCaps(STREAM_RING, STREAM_CHUNK, ESPIX_RAM);
     if (st->pend == NULL || st->sb == NULL) {
         if (st->sb != NULL) {
             vStreamBufferDeleteWithCaps(st->sb);

@@ -18,9 +18,10 @@
 
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
+#include "espix_mem.h"
 
 /* Opens at once in the whole system, and so files in use. */
-#define ESPIX_FS_FD_MAX 96
+#define ESPIX_FS_FD_MAX ESPIX_SIZE(96, 40)
 
 /* The layer below: one filesystem, mounted. */
 typedef struct lower {
@@ -170,6 +171,6 @@ bool     espix_pages_flush(const lower_t *l, node_t *n, uint64_t off, uint64_t l
 uint8_t *espix_pages_at(const node_t *n, off_t at, size_t *run);
 /* A write to a file in memory: what was taken, or -1. */
 ssize_t  espix_pages_put_at(node_t *n, const void *src, size_t size, off_t at);
-size_t   espix_pages_room(void);                            /* what files in memory may still take: an eighth is left to programs */
+size_t   espix_pages_room(void);                            /* what files in memory may still take */
 void     espix_pages_wrote(node_t *n, const void *src, size_t size, off_t at);
 void     espix_pages_cut(node_t *n, off_t len, bool let_go);     /* zero past the file's new end, or free what no mapping holds */

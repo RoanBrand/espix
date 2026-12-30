@@ -18,6 +18,7 @@
 #include "esp_heap_caps.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 
 #include "espix_vfs_priv.h"
@@ -130,12 +131,14 @@ static void part_compare(const lower_t *l, node_t *n, part_t *p, uint64_t from, 
 
 size_t espix_pages_room(void)
 {
-    static size_t s_keep;
-    if (s_keep == 0) {
-        s_keep = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) / 8;
+    static size_t s_eighth;
+    if (s_eighth == 0) {
+        s_eighth = heap_caps_get_total_size(ESPIX_RAM) / 8;
     }
-    const size_t left = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
-    return (left > s_keep) ? left - s_keep : 0;
+    /* Without PSRAM an eighth is all that files get, or two logins would leave them nothing. */
+    const size_t keep = ESPIX_SIZE(s_eighth, 24 * 1024), most = ESPIX_SIZE(SIZE_MAX, s_eighth);
+    const size_t left = heap_caps_get_free_size(ESPIX_RAM), used = espix_proc_pages_bytes();
+    return MIN((left > keep) ? left - keep : 0, (most > used) ? most - used : 0);
 }
 
 /* Every page is compared before any is written: LittleFS copies the rest of the file at each turn from one to the other. */
@@ -152,7 +155,7 @@ static bool parts_flush(const lower_t *l, node_t *n, uint64_t from, uint64_t to,
         p->lo = p->hi = 0;
         p->flushed = p->dirty && (!idle_only || part_idle(p));
         if (p->flushed) {
-            was = (was != NULL) ? was : heap_caps_malloc(PG, MALLOC_CAP_SPIRAM);
+            was = (was != NULL) ? was : espix_malloc(PG);
             part_compare(l, n, p, from, to, was);
         }
     }
@@ -225,7 +228,7 @@ static bool part_room(node_t *n)
         return true;
     }
     const int cap = n->capparts ? n->capparts * 2 : 8;
-    part_t *const p = heap_caps_realloc(n->parts, (size_t)cap * sizeof(*p), MALLOC_CAP_SPIRAM);
+    part_t *const p = espix_realloc(n->parts, (size_t)cap * sizeof(*p));
     if (p != NULL) {
         n->parts    = p;
         n->capparts = cap;

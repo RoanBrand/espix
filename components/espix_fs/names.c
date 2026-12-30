@@ -14,8 +14,9 @@
 
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
+#include "espix_mem.h"
 
-#define NAMES    256        /* one entry a slot; two paths that share one take turns */
+#define NAMES    ESPIX_SIZE(256, 8)        /* one entry a slot; two paths that share one take turns */
 #define NAME_LEN 80         /* a longer path is not kept */
 #define LINK_LEN 48         /* nor a longer target */
 
@@ -42,7 +43,7 @@ static name_t *slot_of(const char *path, size_t len)
 
 void espix_names_init(void)
 {
-    s_names = heap_caps_calloc(NAMES, sizeof(*s_names), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    s_names = espix_calloc(NAMES, sizeof(*s_names));
 }
 
 bool espix_names_get(const char *path, struct stat *st, int *err, uint32_t *gen)

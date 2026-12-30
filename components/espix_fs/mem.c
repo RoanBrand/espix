@@ -23,6 +23,7 @@
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_vfs_priv.h"
 
@@ -141,14 +142,14 @@ static void touch(mfile_t *f)
 static char *copy(const char *s)
 {
     const size_t n = strlen(s) + 1;
-    char *const p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    char *const p = espix_malloc(n);
     return (p != NULL) ? memcpy(p, s, n) : NULL;
 }
 
 /* A name for f, last in the list; false when out of memory. */
 static bool add(mname_t *dir, const char *name, mfile_t *f)
 {
-    mname_t *const n = heap_caps_calloc(1, sizeof(*n), MALLOC_CAP_SPIRAM);
+    mname_t *const n = espix_calloc(1, sizeof(*n));
     char *const    s = copy(name);
     if (n == NULL || s == NULL) {
         free(n);
@@ -172,7 +173,7 @@ static bool add(mname_t *dir, const char *name, mfile_t *f)
 /* A new file; NULL when out of memory. */
 static mfile_t *make(mname_t *dir, const char *name, mode_t mode)
 {
-    mfile_t *const f = heap_caps_calloc(1, sizeof(*f), MALLOC_CAP_SPIRAM);
+    mfile_t *const f = espix_calloc(1, sizeof(*f));
     if (f == NULL) {
         return NULL;
     }
@@ -391,7 +392,7 @@ static int mem_utime(void *ctx, const char *path, const struct utimbuf *t)
 static DIR *mem_opendir(void *ctx, const char *path)
 {
     (void)ctx;
-    mdir_t *const d = heap_caps_calloc(1, sizeof(*d), MALLOC_CAP_SPIRAM);
+    mdir_t *const d = espix_calloc(1, sizeof(*d));
     if (d == NULL) {
         errno = ENOMEM;
         return NULL;

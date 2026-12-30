@@ -27,6 +27,7 @@
 #include "esp_timer.h"
 
 #include "espix_cmds_priv.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 #include "espix_shell.h"
 #include "espix_audio_source.h"
@@ -171,7 +172,7 @@ static int cmd_record(espix_session_t *s, int argc, char **argv)
     s_rec.total = 0;
     s_rec.wr_max = 0;
     s_rec.sb    = xStreamBufferCreateWithCaps(REC_RING, REC_CHUNK,
-                                              MALLOC_CAP_SPIRAM);
+                                              ESPIX_RAM);
     if (s_rec.sb == NULL) {
         espix_eprintf(s, "record: no memory for the capture ring\n");
         close(fd);

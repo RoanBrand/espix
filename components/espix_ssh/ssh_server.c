@@ -28,6 +28,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_task.h"
 #include "espix_net.h"
@@ -103,63 +104,14 @@ static esp_err_t send_ext_info(ssh_conn_t *c)
 /* ------------------------------------------------------------------ */
 
 /*
- * PSRAM only when asked for: this holds the cipher state and both packet
- * buffers. See CONFIG_ESPIX_SSH_CONN_IN_PSRAM.
- *
- * A note here used to reason that external memory was safe because "the AES
- * driver bounces external memory through an internal buffer before using it".
- * That is true of AES and not of SHA: esp_sha_dma_process() takes the pointer
- * it is given and calls esp_cache_msync() on it, which ESP-IDF documents as
- * able to "silently corrupt the memory" when the region is unaligned -- and a
- * buffer at an arbitrary offset inside a calloc'd struct always is. Rounding a
- * write-back out to whole cache lines can then carry neighbouring heap memory
- * with it.
- *
- * So the allocation is cache-line aligned and DMA-capable, and the buffers are
- * aligned within the struct (ssh_priv.h). Both halves are needed: aligning the
- * members means nothing if the base is off a line, and aligning the base means
- * nothing if the members sit at odd offsets from it.
+ * The crypto accelerators work on the buffers inside it by DMA, and IDF syncs the cache over
+ * whole lines there. So the base is aligned to a line here, and the buffers in it by ssh_priv.h.
  */
-/* Whether the one-time report of which pool connection state landed in has
- * been made. See conn_alloc(). */
-static bool s_reported_pool;
-
 static ssh_conn_t *conn_alloc(void)
 {
-    ssh_conn_t *c = NULL;
-
-#if CONFIG_ESPIX_SSH_CONN_IN_PSRAM
-    c = heap_caps_aligned_alloc(SSH_DMA_ALIGN, sizeof(ssh_conn_t),
-                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT |
-                                MALLOC_CAP_DMA);
-#endif
-    if (c == NULL) {
-        /* Internal RAM is DMA-capable and cache-coherent, so it needs only the
-         * alignment. */
-        c = heap_caps_aligned_alloc(SSH_DMA_ALIGN, sizeof(ssh_conn_t),
-                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    ssh_conn_t *const c = espix_any_memalign(SSH_DMA_ALIGN, sizeof(ssh_conn_t));
     if (c != NULL) {
-        /* No aligned calloc, so zero it here: the code below relies on a clean
-         * struct, and a stale one would look like a half-open connection. */
         memset(c, 0, sizeof(*c));
-
-        /*
-         * Which pool it landed in, said once.
-         *
-         * It is the same 13.4 KB a connection either way, and the difference is
-         * whether it comes out of PSRAM or out of the internal pool that decides
-         * how many sessions fit at all -- so it is worth one line at the first
-         * connection rather than an inference from `free` before and after,
-         * which 13 KB moves too little to be read.
-         */
-        if (!s_reported_pool) {
-            s_reported_pool = true;
-            espix_klog(ESPIX_KLOG_INFO, TAG, "connection state in %s",
-                       esp_ptr_external_ram(c)
-                           ? "PSRAM (DMA-capable, aligned)"
-                           : "internal RAM -- no PSRAM+DMA block was available");
-        }
     }
     return c;
 }

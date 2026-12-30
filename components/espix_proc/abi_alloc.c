@@ -43,19 +43,21 @@
 #include "freertos/semphr.h"
 
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "multi_heap.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc_priv.h"
 
 #define TAG "abi"
 
-/* Free PSRAM an app's arena may not take: the kernel's headroom. The display reserves none; it rebuilds once the app's memory is back. */
-#define PSRAM_FLOOR_BYTES (256u * 1024u)
+/* Free memory an app's arena may not take: the kernel's headroom. The display reserves none; it rebuilds once the app's memory is back. */
+#define FLOOR_BYTES ESPIX_SIZE(256u * 1024u, 32u * 1024u)
 
 /* No region smaller than this, so a first small malloc does not carve a
  * straw-sized heap; and a granule to round the request to. */
-#define REGION_MIN_BYTES  (32u * 1024u)
+#define REGION_MIN_BYTES  ESPIX_SIZE(32u * 1024u, 4u * 1024u)
 
 /*
  * What registering a region costs before it can serve anything: the pool's own
@@ -65,12 +67,8 @@
  * the request. This is the term that makes a request servable, so it is
  * generous; the tuning below is the term that is merely nice to have.
  */
-#define REGION_METADATA_BYTES (8u * 1024u)
-#define REGION_GRANULE    (4u * 1024u)
-
-/* Reported once, because an app pushed into internal RAM is worth knowing about
- * and is not worth a line per allocation. */
-static bool s_reported_fallback;
+#define REGION_METADATA_BYTES ESPIX_SIZE(8u * 1024u, 1024u)
+#define REGION_GRANULE    ESPIX_SIZE(4u * 1024u, 512u)
 
 /*
  * Serialises every region operation, including multi_heap_* on a region: a
@@ -102,35 +100,23 @@ void espix_proc_alloc_fault(void)
     }
 }
 
-static void *alloc_psram(size_t n)
+static void *alloc_global(size_t n)
 {
-    void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p != NULL) {
-        return p;
-    }
-
-    /* PSRAM is 13 MB and internal is the pool that decides how many sessions
-     * fit, so this is the direction we would rather not go -- but an app that
-     * cannot allocate is worse than an app that has borrowed the wrong pool. */
-    p = malloc(n);
-    if (p != NULL && !s_reported_fallback) {
-        s_reported_fallback = true;
+    void *const p = espix_any_malloc(n);
+#if CONFIG_SPIRAM
+    static bool reported;
+    if (p != NULL && !esp_ptr_external_ram(p) && !reported) {
+        reported = true;
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "app allocation served from internal RAM: PSRAM is full");
     }
+#endif
     return p;
 }
 
 /* ------------------------------------------------------------------ */
 /* The arena                                                           */
 /* ------------------------------------------------------------------ */
-
-/* Whether this build has PSRAM to make regions from at all. A board without it
- * keeps the global heap and the leak that comes with it; see APP-MEMORY. */
-static bool regions_available(void)
-{
-    return heap_caps_get_total_size(MALLOC_CAP_SPIRAM) != 0;
-}
 
 /*
  * How much PSRAM to ask for a request of n bytes.
@@ -237,9 +223,8 @@ static espix_app_region_t *region_locate(const void *p, espix_proc_slot_t **out_
  * when it is full. The index is espix's bookkeeping rather than the app's, so
  * espix_proc_regions_release() frees it separately from the regions.
  *
- * PSRAM first, because a process with many regions should not be spending
- * scarce internal RAM on their index; internal is the fallback, so the index
- * cannot fail merely because the pool it prefers is full.
+ * PSRAM first, and internal RAM after it, so the index cannot fail merely because
+ * the pool it prefers is full.
  */
 static bool region_list_reserve(espix_proc_slot_t *slot)
 {
@@ -254,11 +239,7 @@ static bool region_list_reserve(espix_proc_slot_t *slot)
     }
 
     const size_t bytes = (size_t)want * sizeof(espix_app_region_t);
-    espix_app_region_t *grown = heap_caps_realloc(slot->regions, bytes,
-                                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (grown == NULL) {
-        grown = realloc(slot->regions, bytes);
-    }
+    espix_app_region_t *const grown = espix_any_realloc(slot->regions, bytes);
     if (grown == NULL) {
         return false;
     }
@@ -270,8 +251,8 @@ static bool region_list_reserve(espix_proc_slot_t *slot)
 
 /*
  * Carve one more region for 'slot', sized for the request that did not fit, and
- * append it. NULL when the board has no PSRAM, when the index cannot be grown,
- * or when taking the memory would drop free PSRAM below the floor -- the last of
+ * append it. NULL when the index cannot be grown, or when taking the memory
+ * would drop what is free below the floor -- the last of
  * which is the deliberate budget a caller sees as "out of memory".
  *
  * There is no cap on the number of regions. There was one, and it was the bug
@@ -281,17 +262,13 @@ static bool region_list_reserve(espix_proc_slot_t *slot)
  */
 static espix_app_region_t *region_grow(espix_proc_slot_t *slot, size_t n)
 {
-    if (!regions_available()) {
-        return NULL;
-    }
-
-    const size_t floor = PSRAM_FLOOR_BYTES;
+    const size_t floor = FLOOR_BYTES;
     size_t       want  = region_need_for(n);
 
     /* The tuning is optional: prefer it, drop it before the request itself. The
      * tuning is room for later allocations, and one that will not fit gets a
      * region of its own. */
-    if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) >=
+    if (heap_caps_get_free_size(ESPIX_RAM) >=
         want + region_tuning_for(n) + floor) {
         want += region_tuning_for(n);
     }
@@ -317,14 +294,14 @@ static espix_app_region_t *region_grow(espix_proc_slot_t *slot, size_t n)
     multi_heap_handle_t  heap = NULL;
 
     for (int attempt = 0; attempt < 4; attempt++) {
-        const size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        const size_t free_now = heap_caps_get_free_size(ESPIX_RAM);
 
-        if (free_psram < want + floor) {
+        if (free_now < want + floor) {
             espix_klog(ESPIX_KLOG_WARN, TAG,
-                       "pid %d: refusing a %u KB arena region -- PSRAM free is "
+                       "pid %d: refusing a %u KB arena region -- free memory is "
                        "%u KB and the floor is %u KB",
                        (int)slot->info.pid, (unsigned)(want / 1024),
-                       (unsigned)(free_psram / 1024),
+                       (unsigned)(free_now / 1024),
                        (unsigned)(floor / 1024));
             return NULL;
         }
@@ -332,7 +309,7 @@ static espix_app_region_t *region_grow(espix_proc_slot_t *slot, size_t n)
         /* multi_heap_register() aligns the pool it makes from the address it is
          * given, but tlsf wants it aligned to a pointer -- ask for 8 and let the
          * caps allocator refuse only if it cannot. */
-        base = heap_caps_aligned_alloc(8, want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        base = heap_caps_aligned_alloc(8, want, ESPIX_RAM);
         if (base == NULL) {
             /*
              * The floor above is a policy; this is the pool saying no, and it
@@ -341,11 +318,11 @@ static espix_app_region_t *region_grow(espix_proc_slot_t *slot, size_t n)
              * Failure path only.
              */
             espix_klog(ESPIX_KLOG_WARN, TAG,
-                       "pid %d: no %u KB contiguous PSRAM for a region "
+                       "pid %d: no %u KB in one piece for a region "
                        "(free %u KB, largest %u KB)",
                        (int)slot->info.pid, (unsigned)(want / 1024),
-                       (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
-                       (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)
+                       (unsigned)(heap_caps_get_free_size(ESPIX_RAM) / 1024),
+                       (unsigned)(heap_caps_get_largest_free_block(ESPIX_RAM)
                                   / 1024));
             return NULL;
         }
@@ -465,8 +442,8 @@ void *espix_abi_alloc(size_t n)
     espix_proc_slot_t *const slot = espix_proc_mm_self();
 
     /* Not a process (the loader, a command task), or a lock that never came up: the global heap. */
-    if (slot == NULL || s_region_lock == NULL || !regions_available()) {
-        return alloc_psram(n);
+    if (slot == NULL || s_region_lock == NULL) {
+        return alloc_global(n);
     }
 
     region_lock();
@@ -481,11 +458,12 @@ void *espix_abi_alloc(size_t n)
      * memory could outlive the app.
      *
      * Four per process; a fifth is refused with the reason rather than leaked.
-     * Cold path by construction: a region was tried and failed first.
+     * Cold path by construction: a region was tried and failed first. None
+     * without PSRAM, where the kernel needs what the floor keeps.
      */
-    if (p == NULL && n > 0) {
+    if (p == NULL && n > 0 && ESPIX_SIZE(true, false)) {
         if (slot->nescaped < ESPIX_PROC_MAX_ESCAPED) {
-            void *const e = alloc_psram(n);
+            void *const e = alloc_global(n);
 
             if (e != NULL) {
                 slot->escaped[slot->nescaped]      = e;
@@ -563,10 +541,7 @@ void *espix_abi_realloc(void *p, size_t n)
 
         for (int i = 0; owner != NULL && i < owner->nescaped; i++) {
             if (owner->escaped[i] == p) {
-                void *q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-                if (q == NULL) {
-                    q = realloc(p, n);
-                }
+                void *const q = espix_any_realloc(p, n);
                 if (q != NULL) {
                     owner->escaped[i]      = q;
                     owner->escaped_size[i] = n;
@@ -581,8 +556,7 @@ void *espix_abi_realloc(void *p, size_t n)
     /* A pointer from before the arena -- the loader's, or one a library made
      * during relocation. Growing it would strand the original in a pool with no
      * owner, so it stays global. */
-    void *const q = heap_caps_realloc(p, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    return (q != NULL) ? q : realloc(p, n);
+    return espix_any_realloc(p, n);
 }
 
 void espix_abi_free(void *p)

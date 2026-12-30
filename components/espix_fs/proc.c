@@ -32,6 +32,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_syscall.h"
 
@@ -39,7 +40,7 @@
 
 /* The two pools espix reports, and the same masks free uses. */
 #define PROC_INTERNAL_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#define PROC_PSRAM_CAPS    (MALLOC_CAP_SPIRAM)
+#define PROC_PSRAM_CAPS    MALLOC_CAP_SPIRAM
 
 /* ------------------------------------------------------------ cache */
 /*
@@ -67,12 +68,6 @@ static size_t            s_info_n;
 static int64_t           s_info_at;
 static uint32_t          s_info_generation;
 
-static void *proc_cache_alloc(size_t n)
-{
-    void *p = heap_caps_calloc(1, n, PROC_PSRAM_CAPS | MALLOC_CAP_8BIT);
-    return (p != NULL) ? p : calloc(1, n);
-}
-
 static bool proc_cache_tasks_locked(int64_t now)
 {
     const uint32_t generation = espix_proc_generation();
@@ -83,14 +78,13 @@ static bool proc_cache_tasks_locked(int64_t now)
 
     const UBaseType_t cap = uxTaskGetNumberOfTasks() + 8;
     if (cap > s_task_cap) {
-        TaskStatus_t *p = heap_caps_realloc(s_task_cache, cap * sizeof(*p),
-                                            PROC_PSRAM_CAPS | MALLOC_CAP_8BIT);
+        TaskStatus_t *p = espix_realloc(s_task_cache, cap * sizeof(*p));
         if (p == NULL) {
             return false;
         }
         s_task_cache = p;
         char (*names)[configMAX_TASK_NAME_LEN] =
-            heap_caps_realloc(s_task_names, cap * sizeof(*names), PROC_PSRAM_CAPS | MALLOC_CAP_8BIT);
+            espix_realloc(s_task_names, cap * sizeof(*names));
         if (names == NULL) {
             return false;
         }
@@ -455,7 +449,7 @@ void espix_fs_proc_init(void)
         s_cache_lock = xSemaphoreCreateMutex();
     }
     if (s_info_cache == NULL) {
-        s_info_cache = proc_cache_alloc(CONFIG_ESPIX_PROC_MAX * sizeof(*s_info_cache));
+        s_info_cache = espix_any_calloc(1, CONFIG_ESPIX_PROC_MAX * sizeof(*s_info_cache));
     }
 
     if (s_load_timer != NULL) {
@@ -516,16 +510,18 @@ static const char *const s_disk_types[] = {
 #if CONFIG_ESPIX_FS_EXT4
     "ext4", "ext3", "ext2",
 #endif
+#if CONFIG_ESPIX_FS_FAT
     "vfat",
+#endif
 #if CONFIG_ESPIX_FS_EXFAT
     "exfat",
 #endif
+    NULL,
 };
-#define DISK_TYPES (sizeof(s_disk_types) / sizeof(s_disk_types[0]))
 
 bool espix_fs_has_type(const char *type)
 {
-    for (size_t i = 0; i < DISK_TYPES; i++) {
+    for (size_t i = 0; s_disk_types[i] != NULL; i++) {
         if (strcmp(type, s_disk_types[i]) == 0) {
             return true;
         }
@@ -543,7 +539,7 @@ const char *espix_fs_flag_names(uint32_t flags, char buf[24])
 static size_t proc_filesystems(char *buf, size_t cap)
 {
     size_t n = (size_t)snprintf(buf, cap, "nodev\tsysfs\nnodev\ttmpfs\nnodev\tproc\nnodev\tdevtmpfs\nnodev\tlittlefs\n");
-    for (size_t i = 0; n < cap && i < DISK_TYPES; i++) {
+    for (size_t i = 0; n < cap && s_disk_types[i] != NULL; i++) {
         n += snprintf(buf + n, cap - n, "\t%s\n", s_disk_types[i]);
     }
     return MIN(n, cap - 1);

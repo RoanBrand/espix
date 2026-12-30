@@ -13,6 +13,7 @@
 
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
+#include "espix_mem.h"
 
 static const espix_fs_text_t *s_files;
 
@@ -26,8 +27,8 @@ esp_err_t espix_fs_texts_add(const char *dir, const espix_fs_text_t *files, int 
     if (s_files != NULL) {
         return ESP_ERR_INVALID_STATE;           /* one directory, so far */
     }
-    synth_tree_t *const tree  = heap_caps_calloc(1, sizeof(*tree), MALLOC_CAP_SPIRAM);
-    synth_node_t *const nodes = heap_caps_calloc((size_t)n, sizeof(*nodes), MALLOC_CAP_SPIRAM);
+    synth_tree_t *const tree  = espix_calloc(1, sizeof(*tree));
+    synth_node_t *const nodes = espix_calloc((size_t)n, sizeof(*nodes));
     if (tree == NULL || nodes == NULL) {
         heap_caps_free(tree);
         heap_caps_free(nodes);
@@ -35,7 +36,7 @@ esp_err_t espix_fs_texts_add(const char *dir, const espix_fs_text_t *files, int 
     }
     for (int i = 0; i < n; i++) {
         const size_t len  = strlen(dir) + 1 + strlen(files[i].name) + 1;
-        char *const  path = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+        char *const  path = espix_malloc(len);
         if (path == NULL) {
             n = i;
             break;

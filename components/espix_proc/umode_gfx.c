@@ -20,6 +20,7 @@
 #include "espix_draw.h"
 #include "espix_gfx.h"
 #include "espix_gfx_wm.h"
+#include "espix_mem.h"
 #include "espix_posix.h"
 #include "espix_proc_priv.h"
 #include "espix_umode.h"
@@ -71,7 +72,7 @@ static int32_t obj_add(espix_um_proc_t *p, uint8_t kind, void *obj, uint32_t va)
     xSemaphoreTake(p->lock, portMAX_DELAY);
     for (int i = 0; i < ESPIX_UM_OBJ_BLOCKS * ESPIX_UM_OBJ_BLOCK; i++) {
         espix_um_obj_t **const block = &p->objs[i / ESPIX_UM_OBJ_BLOCK];
-        if (*block == NULL && (*block = heap_caps_calloc(ESPIX_UM_OBJ_BLOCK, sizeof(**block), MALLOC_CAP_SPIRAM)) == NULL) {
+        if (*block == NULL && (*block = espix_calloc(ESPIX_UM_OBJ_BLOCK, sizeof(**block))) == NULL) {
             h = -ENOMEM;
             break;
         }
@@ -307,7 +308,7 @@ int32_t um_sys_gfx_draw(um_call_t *c)
     int32_t             handle[ESPIX_GFX_SOURCES + 1];
     int                 nheld = 0;
     int32_t             r = 0;
-    espix_draw_t *const jobs = heap_caps_malloc((size_t)n * sizeof(*jobs), MALLOC_CAP_SPIRAM);
+    espix_draw_t *const jobs = espix_malloc((size_t)n * sizeof(*jobs));
 
     if (jobs == NULL) {
         return -ENOMEM;

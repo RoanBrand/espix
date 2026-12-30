@@ -16,6 +16,7 @@
 #include "esp_timer.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_proc_priv.h"
 #include "espix_tty.h"
@@ -111,7 +112,7 @@ static void done_keep(const espix_proc_record_t *r)
             free(m);
         }
     }
-    if (r != NULL && (*at = heap_caps_malloc(sizeof(**at), MALLOC_CAP_SPIRAM)) != NULL) {
+    if (r != NULL && (*at = espix_malloc(sizeof(**at))) != NULL) {
         **at = (done_more_t){ .r = *r };
     }
 }

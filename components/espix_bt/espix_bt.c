@@ -49,6 +49,7 @@
 #if CONFIG_ESP_COEX_ENABLED
 #include "esp_coexist.h"
 #endif
+#include "espix_mem.h"
 #include "espix_pm.h"
 #include "esp_bt_main.h"
 #include "esp_gap_bt_api.h"
@@ -943,10 +944,7 @@ esp_err_t espix_bt_init(void)
      * Bluetooth, WiFi and Ethernet have taken theirs, and PSRAM is where
      * audio belongs on this chip anyway.
      */
-    s_pcm_storage = heap_caps_malloc(PCM_BUF, MALLOC_CAP_SPIRAM);
-    if (s_pcm_storage == NULL) {
-        s_pcm_storage = malloc(PCM_BUF);
-    }
+    s_pcm_storage = espix_any_malloc(PCM_BUF);
     if (s_pcm_storage == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no PCM buffer");
         err = ESP_ERR_NO_MEM;

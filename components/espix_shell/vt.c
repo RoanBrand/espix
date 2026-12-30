@@ -7,6 +7,7 @@
 
 #include "esp_heap_caps.h"
 
+#include "espix_mem.h"
 #include "espix_vt.h"
 
 /* xterm's sixteen, as GNOME Terminal's Tango. */
@@ -18,11 +19,8 @@ static const uint32_t s_palette[16] = {
 static void *vt_alloc(size_t size, void *data)
 {
     (void)data;
-    void *p = heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void *p = espix_any_calloc(1, size);
 
-    if (p == NULL) {
-        p = heap_caps_calloc(1, size, MALLOC_CAP_8BIT);
-    }
     if (p == NULL) {
         abort();                /* libvterm never checks */
     }

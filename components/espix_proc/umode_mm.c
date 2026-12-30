@@ -30,6 +30,7 @@
 #include "espix_kernel.h"
 
 #define TAG "umode"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_umode.h"
 
@@ -128,10 +129,10 @@ static chunk_t *chunk_new(void)
     for (int n = CHUNK_FRAMES; n >= 1; n /= 4) {
         const size_t need = (size_t)n * PG;
         const size_t keep = (size_t)CONFIG_ESPIX_UM_FRAME_RESERVE_KB * 1024u;
-        if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) < need + keep) {
+        if (heap_caps_get_free_size(ESPIX_RAM) < need + keep) {
             continue;
         }
-        uint8_t *const base = heap_caps_aligned_alloc(PG, need, MALLOC_CAP_SPIRAM);
+        uint8_t *const base = heap_caps_aligned_alloc(PG, need, ESPIX_RAM);
         if (base == NULL) {
             continue;
         }
@@ -202,8 +203,8 @@ static void *frame_alloc(const char *why)
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "frame_alloc(%s): no frame: chunks %d, free frames %d, psram %u/%u KiB, internal %u KiB",
                    why, s_nchunks, frames_free_count(),
-                   (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
-                   (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024),
+                   (unsigned)(heap_caps_get_free_size(ESPIX_RAM) / 1024),
+                   (unsigned)(heap_caps_get_largest_free_block(ESPIX_RAM) / 1024),
                    (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
     }
     return f;
@@ -533,7 +534,7 @@ static bool map_insert(espix_um_as_t *as, const region_t *r)
 {
     if (as->nmaps == as->capmaps) {
         const int cap = as->capmaps ? as->capmaps * 2 : 8;
-        region_t *m = heap_caps_realloc(as->maps, (size_t)cap * sizeof(*m), MALLOC_CAP_SPIRAM);
+        region_t *m = espix_realloc(as->maps, (size_t)cap * sizeof(*m));
         if (m == NULL) {
             return false;
         }

@@ -16,6 +16,7 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 
+#include "espix_mem.h"
 #include "espix_task.h"
 #include "espix_vfs_priv.h"
 
@@ -49,7 +50,7 @@ int espix_locks_count(void)
 
 static flk_t *lock_new(const flk_t *from)
 {
-    flk_t *const k = (espix_locks_count() < LOCKS_MAX) ? heap_caps_malloc(sizeof(*k), MALLOC_CAP_SPIRAM) : NULL;
+    flk_t *const k = (espix_locks_count() < LOCKS_MAX) ? espix_malloc(sizeof(*k)) : NULL;
     if (k != NULL) {
         *k = *from;
         __atomic_add_fetch(&s_count, 1, __ATOMIC_RELAXED);

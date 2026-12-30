@@ -21,6 +21,7 @@
 #include "sdkconfig.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 
 #define KLOG_LINES CONFIG_ESPIX_KLOG_LINES
@@ -52,11 +53,7 @@ void espix_klog_init(void)
         return;
     }
 
-    s_ring = heap_caps_malloc((size_t)KLOG_LINES * sizeof(*s_ring), MALLOC_CAP_SPIRAM);
-    if (s_ring == NULL) {
-        s_ring = heap_caps_malloc((size_t)KLOG_LINES * sizeof(*s_ring),
-                                  MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
+    s_ring = espix_any_malloc((size_t)KLOG_LINES * sizeof(*s_ring));
     if (s_ring == NULL) {
         return;     /* console logging still works; dmesg has no ring */
     }
@@ -415,7 +412,7 @@ void espix_klog_start_flusher(void)
     /* PSRAM first, internal as a fallback: this task is not realtime, and
      * internal is the pool that has to stay spare for Bluetooth. */
     const espix_kthread_t k = {
-        .name = "espix:klog", .fn = klog_flusher_task, .stack = 4096,
+        .name = "espix:klog", .fn = klog_flusher_task, .stack = ESPIX_SIZE(4096, 2560),
         .priority = 2, .core = tskNO_AFFINITY,
     };
     (void)espix_kthread_start(&k, &s_flusher);

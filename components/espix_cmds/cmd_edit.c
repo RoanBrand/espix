@@ -34,12 +34,13 @@
 #include <string.h>
 
 #include "espix_cmds_priv.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_tty.h"
 
 #define MAX_LINES   4096
 #define MAX_LINE    1024
-#define MAX_TOTAL   (256 * 1024)
+#define MAX_TOTAL   ESPIX_SIZE(256 * 1024, 48 * 1024)
 #define MAX_COLS    200
 #define MAX_ROWS    60
 #define EDIT_PATH_MAX 256

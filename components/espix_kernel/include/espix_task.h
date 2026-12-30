@@ -15,11 +15,12 @@
 #include <stdint.h>
 
 #include "esp_err.h"
-#include "esp_heap_caps.h"
 #include "sdkconfig.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+
+#include "espix_mem.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -97,10 +98,17 @@ typedef struct {
 
 /* The heap a task stack comes from first; see CONFIG_ESPIX_INTERNAL_STACKS. */
 #if CONFIG_ESPIX_INTERNAL_STACKS
-#define ESPIX_STACK_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define ESPIX_STACK_CAPS ESPIX_RAM_INTERNAL
 #else
-#define ESPIX_STACK_CAPS MALLOC_CAP_SPIRAM
+#define ESPIX_STACK_CAPS ESPIX_RAM
 #endif
+
+/*
+ * A task whose stack is in PSRAM, or in internal RAM when that is full or `internal` asks for it.
+ * It is deleted with vTaskDeleteWithCaps() or espix_task_end().
+ */
+BaseType_t espix_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                             UBaseType_t priority, TaskHandle_t *out, BaseType_t core, bool internal);
 
 /* *out is the task, written before it runs. */
 esp_err_t espix_kthread_start(const espix_kthread_t *k, TaskHandle_t *out);

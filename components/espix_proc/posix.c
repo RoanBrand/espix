@@ -21,6 +21,7 @@
 #include "esp_heap_caps.h"
 
 #include "espix_fs.h"
+#include "espix_mem.h"
 #include "espix_posix.h"
 #include "espix_proc_priv.h"
 #include "espix_shell.h"
@@ -203,6 +204,8 @@ typedef struct {
     uint32_t pages[] __attribute__((aligned(16)));
 } block_t;
 
+static size_t s_blocks;             /* the bytes in all of them */
+
 static block_t *block_of(void *page)
 {
     return (block_t *)((uint8_t *)page - offsetof(block_t, pages));
@@ -224,11 +227,12 @@ void *espix_proc_page_new(size_t size)
     if (IS_FRAME(size)) {
         return espix_um_frame_new();
     }
-    block_t *const b = heap_caps_calloc(1, sizeof(*b) + size, MALLOC_CAP_SPIRAM);
+    block_t *const b = espix_calloc(1, sizeof(*b) + size);
     if (b == NULL) {
         return NULL;
     }
     b->refs = 1;
+    __atomic_add_fetch(&s_blocks, size, __ATOMIC_RELAXED);
     return b->pages;
 }
 
@@ -247,7 +251,13 @@ void espix_proc_page_put(void *page, size_t size)
         espix_um_frame_put(page);
     } else if (__atomic_sub_fetch(&block_of(page)->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         heap_caps_free(block_of(page));
+        __atomic_sub_fetch(&s_blocks, size, __ATOMIC_RELAXED);
     }
+}
+
+size_t espix_proc_pages_bytes(void)
+{
+    return __atomic_load_n(&s_blocks, __ATOMIC_RELAXED);
 }
 
 unsigned espix_proc_page_refs(void *page, size_t size)

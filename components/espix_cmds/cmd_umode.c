@@ -22,6 +22,7 @@
 #include "soc/soc.h"
 
 #include "espix_cmds_priv.h"
+#include "espix_mem.h"
 #include "espix_task.h"
 
 #define PG        4096u
@@ -561,8 +562,8 @@ static void probe_megapage(umode_t *u, uint32_t satp)
 static void probe_psram_tables(umode_t *u)
 {
     say(u, "page tables in PSRAM\n");
-    uint32_t *root = heap_caps_aligned_calloc(PG, 1, PG, MALLOC_CAP_SPIRAM);
-    uint32_t *l2   = heap_caps_aligned_calloc(PG, 1, PG, MALLOC_CAP_SPIRAM);
+    uint32_t *root = heap_caps_aligned_calloc(PG, 1, PG, ESPIX_RAM);
+    uint32_t *l2   = heap_caps_aligned_calloc(PG, 1, PG, ESPIX_RAM);
     if (root == NULL || l2 == NULL) {
         say(u, "  skipped: no PSRAM\n");
         goto out;
@@ -809,7 +810,7 @@ static DRAM_ATTR uint32_t s_cost_word[2];
 
 static int probe_cost(espix_session_t *s)
 {
-    uint32_t *const ps = heap_caps_calloc(2, sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    uint32_t *const ps = espix_calloc(2, sizeof(uint32_t));
     if (ps == NULL) {
         espix_eprintf(s, "umode: out of memory\n");
         return 1;
@@ -873,12 +874,12 @@ static int cmd_umode(espix_session_t *s, int argc, char **argv)
     }
     u->stages = stages;
     u->out_cap = 8192;
-    u->out     = heap_caps_calloc(1, u->out_cap, MALLOC_CAP_SPIRAM);
+    u->out     = espix_calloc(1, u->out_cap);
     u->root    = heap_caps_aligned_calloc(PG, 1, PG, MALLOC_CAP_INTERNAL);
     u->l2      = heap_caps_aligned_calloc(PG, 1, PG, MALLOC_CAP_INTERNAL);
     u->page    = heap_caps_aligned_calloc(PG, 1, PG, MALLOC_CAP_INTERNAL);
     /* DATA_OFF into its own page, so space B maps it at the same offset as A. */
-    uint8_t *b = heap_caps_aligned_calloc(PG, 1, PG, MALLOC_CAP_SPIRAM);
+    uint8_t *b = heap_caps_aligned_calloc(PG, 1, PG, ESPIX_RAM);
     u->page_b  = b != NULL ? b + DATA_OFF : NULL;
 
     int rc = 1;

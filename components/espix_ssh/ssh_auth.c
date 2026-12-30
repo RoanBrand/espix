@@ -21,6 +21,7 @@
 
 #include "espix_auth.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "ssh_priv.h"
 
 #define TAG "sshauth"
@@ -137,7 +138,7 @@ static bool try_pubkey(ssh_conn_t *c, ssh_buf_t *in, const char *user, bool *ans
 
     const uint8_t *const sig = ssh_get_string(in, &sig_len);
     const size_t         room = 4 + SSH_HASH_LEN + signed_len;
-    uint8_t       *const msg = heap_caps_malloc(room, MALLOC_CAP_SPIRAM);
+    uint8_t       *const msg = espix_any_malloc(room);
     if (sig == NULL || msg == NULL) {
         free(msg);
         return false;

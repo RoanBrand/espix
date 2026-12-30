@@ -1,6 +1,7 @@
 /* Buffers of pixels, and the basic drawing on them that canvases and surfaces share. */
 #include "esp_heap_caps.h"
 
+#include "espix_mem.h"
 #include "espix_pixels.h"
 
 /* The font table in font8x8.c. Bit 0 of a row byte is the leftmost pixel. */
@@ -8,15 +9,7 @@ extern const unsigned char espix_font8x8[128][8];
 
 void *espix_px_alloc(size_t bytes)
 {
-    bytes = (bytes + ESPIX_PX_ALIGN - 1) & ~(size_t)(ESPIX_PX_ALIGN - 1);
-
-    void *p = heap_caps_aligned_alloc(ESPIX_PX_ALIGN, bytes,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p == NULL) {
-        p = heap_caps_aligned_alloc(ESPIX_PX_ALIGN, bytes,
-                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    return p;
+    return espix_memalign(ESPIX_PX_ALIGN, bytes);
 }
 
 espix_rect_t espix_rect_clip(espix_rect_t r, int w, int h)

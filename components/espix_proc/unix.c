@@ -26,6 +26,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc_priv.h"
 #include "espix_unix.h"
 #include "linux_abi.h"
@@ -112,11 +113,6 @@ static void unlock(void)
     }
     xSemaphoreGive(s_lock);
     espix_proc_nokill_leave();
-}
-
-static void *mem(size_t n)
-{
-    return heap_caps_malloc_prefer(n, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
 }
 
 /* ------------------------------------------------------------------ */
@@ -279,7 +275,7 @@ static struct espix_ucred caller(void)
 
 espix_unix_t *espix_unix_new(int type)
 {
-    espix_unix_t *const u = mem(sizeof(*u));
+    espix_unix_t *const u = espix_any_malloc(sizeof(*u));
     if (u != NULL) {
         *u = (espix_unix_t){ .refs = 1, .type = (uint8_t)type, .state = FRESH, .own = caller(),
                              .peers = { .uid = UINT32_MAX, .gid = UINT32_MAX } };
@@ -449,7 +445,7 @@ int espix_unix_bind_begin(espix_unix_t *u)
 
 int espix_unix_bind_end(espix_unix_t *u, const espix_unix_name_t *name)
 {
-    name_t *const n = (name != NULL) ? mem(sizeof(*n)) : NULL;
+    name_t *const n = (name != NULL) ? espix_any_malloc(sizeof(*n)) : NULL;
     int r = 0;
     lock();
     u->binding = false;
@@ -618,7 +614,7 @@ int espix_unix_accept(espix_unix_t *u, espix_unix_t **out, bool block, int64_t d
 
 espix_unix_msg_t *espix_unix_msg_new(uint32_t len)
 {
-    espix_unix_msg_t *const m = mem(sizeof(*m) + len + 1);
+    espix_unix_msg_t *const m = espix_any_malloc(sizeof(*m) + len + 1);
     if (m != NULL) {
         *m = (espix_unix_msg_t){ .refs = 1, .len = len, .who = caller() };
         m->data[len] = '\0';

@@ -27,6 +27,7 @@
 #include "espix_cmds_priv.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_shell.h"
 
@@ -662,7 +663,7 @@ static int cmd_crash(espix_session_t *s, int argc, char **argv)
         espix_printf(s, "overrunning a 24-byte block by two bytes — expect a heap report\n");
         espix_klog(ESPIX_KLOG_WARN, "crash", "deliberate heap overrun");
         /* Into its tail canary and no further: past it is the next block's header, which the allocator itself trips on. */
-        volatile uint8_t *const b = heap_caps_malloc(24, MALLOC_CAP_SPIRAM);
+        volatile uint8_t *const b = espix_malloc(24);
         for (int i = 0; b != NULL && i < 26; i++) {
             b[i] = (uint8_t)('A' + i);
         }

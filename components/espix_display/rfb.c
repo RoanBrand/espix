@@ -45,6 +45,7 @@
 #include "espix_display.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_pm.h"
 #include "espix_task.h"
 #include "espix_net.h"
@@ -1198,7 +1199,7 @@ static bool tight_room(size_t want)
     if (s_tight_out == NULL || s_tight_cap < want) {
         want += want / 2;               /* headroom: frame sizes wander */
 
-        uint8_t *n = heap_caps_malloc(want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        uint8_t *n = espix_malloc(want);
 
         if (n == NULL) {
             return false;
@@ -1698,22 +1699,9 @@ static void keep_drop(void)
     memset(&s_keep, 0, sizeof(s_keep));
 }
 
-static void *conn_alloc(size_t bytes)
-{
-    bytes = (bytes + RFB_ALIGN - 1) & ~(size_t)(RFB_ALIGN - 1);
-
-    void *p = heap_caps_aligned_alloc(RFB_ALIGN, bytes,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (p == NULL) {
-        p = heap_caps_aligned_alloc(RFB_ALIGN, bytes,
-                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    return p;
-}
-
 static bool connection_resize(rfb_conn_t *c, int w, int h)
 {
-    uint8_t *row = conn_alloc((size_t)w * 4);
+    uint8_t *row = espix_memalign(RFB_ALIGN, (size_t)w * 4);
 
     if (row == NULL) {
         return false;
@@ -2836,18 +2824,15 @@ static void rfb_serve(int fd)
         keep_drop();
         c.tile = heap_caps_malloc((size_t)RFB_TILE * RFB_TILE * sizeof(espix_px_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
         if (c.tile == NULL) {
-            c.tile = conn_alloc((size_t)RFB_TILE * RFB_TILE * sizeof(espix_px_t));
+            c.tile = espix_memalign(RFB_ALIGN, (size_t)RFB_TILE * RFB_TILE * sizeof(espix_px_t));
         }
-        c.row  = conn_alloc((size_t)cw * 4);
+        c.row  = espix_memalign(RFB_ALIGN, (size_t)cw * 4);
     }
     if (c.out == NULL) {
-        c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    }
-    if (c.out == NULL) {
-        c.out = heap_caps_malloc(OUT_CAP, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        c.out = espix_malloc(OUT_CAP);
     }
 
-    c.cur = heap_caps_calloc(1, sizeof(*c.cur), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    c.cur = espix_calloc(1, sizeof(*c.cur));
     if (c.tile == NULL || c.out == NULL || c.row == NULL || c.cur == NULL) {
         espix_klog(ESPIX_KLOG_ERROR, TAG, "no memory for a connection");
         heap_caps_free(c.cur);

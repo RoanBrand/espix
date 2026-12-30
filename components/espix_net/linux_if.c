@@ -23,6 +23,7 @@
 #include "lwip/udp.h"
 
 #include "espix_fs.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_net_priv.h"
 #include "espix_proc.h"
@@ -83,7 +84,7 @@ uint32_t espix_net_if_flags(const espix_ifinfo_t *f)
 /* Every interface, to be freed. */
 static espix_ifinfo_t *interfaces(size_t *n)
 {
-    espix_ifinfo_t *const f = heap_caps_calloc(ESPIX_NET_IF_LIMIT, sizeof(*f), MALLOC_CAP_SPIRAM);
+    espix_ifinfo_t *const f = espix_calloc(ESPIX_NET_IF_LIMIT, sizeof(*f));
     *n = (f != NULL) ? espix_net_iflist(f, ESPIX_NET_IF_LIMIT) : 0;
     return f;
 }

@@ -557,6 +557,7 @@ void    *espix_proc_page_new(size_t size);      /* counted once */
 bool     espix_proc_page_get(void *page, size_t size);
 void     espix_proc_page_put(void *page, size_t size);
 unsigned espix_proc_page_refs(void *page, size_t size);
+size_t   espix_proc_pages_bytes(void);          /* in all of them, frames aside */
 
 /*
  * A process about to block in select(): arms the wake path and returns the

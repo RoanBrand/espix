@@ -18,6 +18,7 @@
 #include "psa/crypto.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "ssh_priv.h"
 
 #define TAG "sshkex"
@@ -47,35 +48,10 @@ static const char *const CIPHER_ALGS   = "aes256-ctr";
 static const char *const MAC_ALGS      = "hmac-sha2-256-etm@openssh.com";
 static const char *const COMP_ALGS     = "none";
 
-/* The heap the connection itself comes from, see conn_alloc() in ssh_server.c. */
-static void *conn_mem(size_t n)
-{
-#if CONFIG_ESPIX_SSH_CONN_IN_PSRAM
-    /*
-     * Aligned and DMA-capable, because mbedtls drives SHA and AES by DMA over
-     * buffers inside this allocation. ESP-IDF requires MALLOC_CAP_DMA for a DMA
-     * buffer in external RAM, and warns that synchronising the cache for an
-     * unaligned region can silently corrupt memory around it. The struct's
-     * crypto buffers are cache-line aligned within it (see ssh_priv.h); this is
-     * the other half, aligning the base so those offsets land where they claim.
-     */
-    void *p = heap_caps_aligned_alloc(SSH_DMA_ALIGN, n,
-                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT |
-                                      MALLOC_CAP_DMA);
-    if (p != NULL) {
-        return p;
-    }
-#endif
-    /* Internal RAM is DMA-capable and cache-coherent, so the fallback needs
-     * only the alignment. */
-    return heap_caps_aligned_alloc(SSH_DMA_ALIGN, n,
-                                   MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-}
-
 /* This exchange's state, made by whichever KEXINIT is first. */
 static ssh_kex_t *kex_state(ssh_conn_t *c)
 {
-    if (c->kex == NULL && (c->kex = conn_mem(sizeof(*c->kex))) != NULL) {
+    if (c->kex == NULL && (c->kex = espix_any_memalign(SSH_DMA_ALIGN, sizeof(*c->kex))) != NULL) {
         memset(c->kex, 0, sizeof(*c->kex));
     }
     return c->kex;
@@ -159,7 +135,7 @@ esp_err_t ssh_kex_take_init(ssh_conn_t *c)
 
     /* Kept verbatim for the exchange hash. */
     ssh_kex_t *const x = kex_state(c);
-    if (x == NULL || x->theirs != NULL || (x->theirs = conn_mem(c->in_len)) == NULL) {
+    if (x == NULL || x->theirs != NULL || (x->theirs = espix_any_memalign(SSH_DMA_ALIGN, c->in_len)) == NULL) {
         espix_klog(ESPIX_KLOG_WARN, TAG, "no memory for client KEXINIT (%u bytes)", (unsigned)c->in_len);
         return ESP_ERR_NO_MEM;
     }

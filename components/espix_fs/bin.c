@@ -16,6 +16,7 @@
 
 #include "espix_fs.h"
 #include "espix_fs_priv.h"
+#include "espix_mem.h"
 
 #define BIN_DIR     "/bin"
 #define BIN_DIR_LEN (sizeof(BIN_DIR) - 1)
@@ -30,10 +31,10 @@ esp_err_t espix_fs_bin_add(const char *name, espix_fs_bin_text_t text, int32_t k
         return ESP_ERR_INVALID_ARG;
     }
     if (s_nodes == NULL) {
-        s_nodes = heap_caps_calloc(ESPIX_FS_BIN_MAX, sizeof(*s_nodes), MALLOC_CAP_SPIRAM);
+        s_nodes = espix_calloc(ESPIX_FS_BIN_MAX, sizeof(*s_nodes));
     }
     const size_t len  = BIN_DIR_LEN + 1 + strlen(name) + 1;
-    char *const  path = (s_nodes != NULL && s_count < ESPIX_FS_BIN_MAX) ? heap_caps_malloc(len, MALLOC_CAP_SPIRAM)
+    char *const  path = (s_nodes != NULL && s_count < ESPIX_FS_BIN_MAX) ? espix_malloc(len)
                                                                         : NULL;
     if (path == NULL) {
         return ESP_ERR_NO_MEM;
@@ -92,7 +93,7 @@ struct espix_bin_dir {
 espix_bin_dir_t *espix_bin_dir_open(const char *abs_path)
 {
     return (s_count > 0 && strcmp(abs_path, BIN_DIR) == 0)
-               ? heap_caps_calloc(1, sizeof(espix_bin_dir_t), MALLOC_CAP_SPIRAM) : NULL;
+               ? espix_calloc(1, sizeof(espix_bin_dir_t)) : NULL;
 }
 
 void espix_bin_dir_seen(espix_bin_dir_t *d, const char *name)

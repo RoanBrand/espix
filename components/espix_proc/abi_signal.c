@@ -27,6 +27,7 @@
 #include "esp_timer.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_posix.h"
 #include "linux_abi.h"
 #if CONFIG_ESPIX_UMODE
@@ -61,7 +62,7 @@ int espix_sig_act_set(espix_proc_slot_t *slot, int sig, const espix_sigact_t *ac
 {
     espix_sigact_t *fresh = NULL;
     if (slot->sig_actions == NULL) {
-        fresh = heap_caps_calloc(NSIG, sizeof(*fresh), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        fresh = espix_calloc(NSIG, sizeof(*fresh));
         if (fresh == NULL) {
             return -ENOMEM;
         }
@@ -140,7 +141,7 @@ bool espix_sig_post_locked(espix_proc_slot_t *slot, espix_um_thread_t *to, int s
         for (; *at != NULL; at = &(*at)->next) {
             n++;
         }
-        struct espix_sig_note *const note = (n < ESPIX_SIG_QUEUE_MAX) ? heap_caps_malloc(sizeof(*note), MALLOC_CAP_SPIRAM) : NULL;
+        struct espix_sig_note *const note = (n < ESPIX_SIG_QUEUE_MAX) ? espix_malloc(sizeof(*note)) : NULL;
         if (note != NULL) {
             *note = (struct espix_sig_note){ .to = to, .sig = sig, .from = *from };
             *at = note;

@@ -30,6 +30,18 @@ typedef struct {
     void              *arg;
 } plain_t;
 
+BaseType_t espix_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
+                             UBaseType_t priority, TaskHandle_t *out, BaseType_t core, bool internal)
+{
+    BaseType_t ok = internal ? pdFAIL
+                             : xTaskCreatePinnedToCoreWithCaps(fn, name, stack, arg, priority, out, core,
+                                                               ESPIX_STACK_CAPS);
+    if (ok != pdPASS) {
+        ok = xTaskCreatePinnedToCoreWithCaps(fn, name, stack, arg, priority, out, core, ESPIX_RAM_INTERNAL);
+    }
+    return ok;
+}
+
 static void plain_task(void *arg)
 {
     plain_t *const p  = arg;
@@ -69,18 +81,8 @@ esp_err_t espix_kthread_start(const espix_kthread_t *k, TaskHandle_t *out)
     *p = (plain_t){ .fn = k->fn, .arg = k->arg };
 
     TaskHandle_t task = NULL;
-    BaseType_t   ok   = pdFAIL;
-    if (!k->internal_stack) {
-        ok = xTaskCreatePinnedToCoreWithCaps(plain_task, k->name, k->stack, p,
-                                             k->priority, &task, k->core,
-                                             ESPIX_STACK_CAPS);
-    }
-    if (ok != pdPASS) {
-        ok = xTaskCreatePinnedToCoreWithCaps(plain_task, k->name, k->stack, p,
-                                             k->priority, &task, k->core,
-                                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    }
-    if (ok != pdPASS) {
+    if (espix_task_create(plain_task, k->name, k->stack, p, k->priority, &task, k->core,
+                          k->internal_stack) != pdPASS) {
         free(p);
         return ESP_ERR_NO_MEM;
     }

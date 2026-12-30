@@ -27,6 +27,7 @@
 #include "esp_timer.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_syscall.h"
 #include "espix_tty.h"
 #include "espix_posix.h"
@@ -769,7 +770,7 @@ static int32_t msg_in(um_call_t *c, const struct espix_msghdr *m, struct espix_i
     if (r != 0) {
         return r;
     }
-    *buf = heap_caps_malloc(MAX(total, 1u), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    *buf = espix_malloc(MAX(total, 1u));
     return (*buf != NULL) ? (int32_t)total : -ENOMEM;
 }
 
@@ -1270,7 +1271,7 @@ static int32_t poll_set(um_call_t *c, struct pollfd *u, uint32_t nfds, int ms)
 
     int32_t r = 0;
     if (un.n > 0) {
-        un.p = heap_caps_calloc((size_t)un.n, sizeof(*un.p), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        un.p = espix_calloc((size_t)un.n, sizeof(*un.p));
         for (uint32_t i = 0, at = 0; un.p != NULL && i < nfds; i++) {
             if (held[i] != NULL && held[i]->un != NULL) {
                 un.p[at++] = (espix_unix_poll_t){ .u = held[i]->un, .events = asked[i] };

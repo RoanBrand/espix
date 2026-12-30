@@ -15,6 +15,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_unix.h"
 #include "linux_abi.h"
@@ -214,7 +215,7 @@ static int32_t netlink_send(um_call_t *c, espix_um_sock_t *s, const um_data_t *d
     if (len > NL_REQUEST_MAX) {
         return -EMSGSIZE;
     }
-    uint8_t *const buf = heap_caps_malloc(NL_REQUEST_MAX + NL_ANSWER_MAX, MALLOC_CAP_SPIRAM);
+    uint8_t *const buf = espix_malloc(NL_REQUEST_MAX + NL_ANSWER_MAX);
     if (buf == NULL) {
         return -ENOBUFS;
     }
@@ -496,7 +497,7 @@ static int32_t rights_in(um_call_t *c, control_t *ctl, const int32_t *fds, uint3
     if (had + n > PASSED_MAX) {
         return -EINVAL;
     }
-    load_t *const load = heap_caps_realloc(ctl->load, sizeof(*load) + (had + n) * sizeof(load->fds[0]), MALLOC_CAP_SPIRAM);
+    load_t *const load = espix_realloc(ctl->load, sizeof(*load) + (had + n) * sizeof(load->fds[0]));
     if (load == NULL) {
         return -ENOMEM;
     }

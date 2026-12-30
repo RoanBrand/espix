@@ -46,6 +46,7 @@
 #include "espix_kernel.h"
 
 #include "espix_fs_priv.h"
+#include "espix_mem.h"
 
 static const char *TAG = "synth";
 
@@ -400,7 +401,7 @@ static ssize_t read_at(const synth_node_t *n, void *dst, size_t size, off_t off)
     if (n->kind == SYNTH_TEXT) {
         char         small[SYNTH_TEXT_MAX];
         const size_t cap = MAX((size_t)n->size, sizeof(small));
-        char *const  buf = (cap > sizeof(small)) ? heap_caps_malloc(cap, MALLOC_CAP_SPIRAM) : small;
+        char *const  buf = (cap > sizeof(small)) ? espix_malloc(cap) : small;
         if (buf == NULL) {
             errno = ENOMEM;
             return -1;

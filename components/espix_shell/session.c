@@ -19,6 +19,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_shell.h"
 #include "espix_tty.h"
 #include "espix_task.h"
@@ -148,7 +149,7 @@ static int session_vprintf(espix_session_t *s, bool is_err,
     int   n    = vsnprintf(buf, ESPIX_PRINT_MAX, fmt, ap);
     char *more = NULL;
     if (n >= ESPIX_PRINT_MAX) {
-        more = heap_caps_malloc((size_t)n + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        more = espix_any_malloc((size_t)n + 1);
         if (more != NULL) {
             buf = more;
             (void)vsnprintf(buf, (size_t)n + 1, fmt, again);
@@ -1060,7 +1061,7 @@ static int exec_one(espix_session_t *s, const char *line)
         return ESPIX_SHELL_EMPTY;
     }
     const size_t twice = 2 * (strlen(line) + 1);
-    char *const  room  = heap_caps_malloc(twice + ESPIX_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *const  room  = espix_any_malloc(twice + ESPIX_LINE_MAX);
     if (room == NULL) {
         espix_eprintf(s, "espix: out of memory\n");
         return 1;
@@ -1507,7 +1508,7 @@ int espix_shell_exec(espix_session_t *s, const char *line)
         return ESPIX_SHELL_EMPTY;
     }
     const size_t size = strlen(line) + 1;
-    char *const  buf  = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *const  buf  = espix_any_malloc(size);
     if (buf == NULL) {
         espix_eprintf(s, "espix: out of memory\n");
         return 1;
@@ -1636,7 +1637,7 @@ void espix_shell_session_run(espix_session_t *s)
         return;
     }
 
-    char *const line = heap_caps_malloc(ESPIX_LINE_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *const line = espix_any_malloc(ESPIX_LINE_MAX);
     if (line == NULL) {
         espix_eprintf(s, "espix: out of memory\n");
         return;

@@ -13,6 +13,7 @@
 #include "espix_fonts.h"
 #include "espix_fs.h"
 #include "espix_icons.h"
+#include "espix_mem.h"
 #include "espix_places.h"
 
 #include "desk.h"
@@ -207,7 +208,7 @@ bool background_start(void)
     lv_obj_set_clickable(s_column, false);
 
     if (s_ent == NULL) {
-        s_ent = heap_caps_calloc(ICON_MAX, sizeof(*s_ent), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        s_ent = espix_calloc(ICON_MAX, sizeof(*s_ent));
     }
     s_fs_changes = espix_fs_changes();
     s_ent_stamp  = entries_desktop_stamp();

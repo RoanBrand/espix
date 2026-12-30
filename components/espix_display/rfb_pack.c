@@ -7,6 +7,7 @@
 #include <sys/param.h>
 
 #include "esp_heap_caps.h"
+#include "espix_mem.h"
 
 #include "rfb_pack.h"
 
@@ -30,9 +31,9 @@ rfb_packer_t *rfb_packer_new(void)
     rfb_packer_t *k = heap_caps_calloc(1, sizeof(*k), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 
     if (k == NULL) {
-        k = heap_caps_calloc(1, sizeof(*k), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        k = espix_calloc(1, sizeof(*k));
     }
-    if (k != NULL && (k->raw = heap_caps_malloc(RFB_PACK_RAW, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) == NULL) {
+    if (k != NULL && (k->raw = espix_malloc(RFB_PACK_RAW)) == NULL) {
         heap_caps_free(k);
         k = NULL;
     }

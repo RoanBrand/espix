@@ -8,6 +8,7 @@
 #include "esp_err.h"
 #include "psa/crypto.h"
 
+#include "espix_mem.h"
 #include "espix_shell.h"
 #include "espix_task.h"
 
@@ -21,18 +22,16 @@ extern "C" {
  * two of these buffers against DIRAM already 40% used. Anything larger is
  * treated as abuse and drops the connection.
  */
-#define SSH_MAX_PACKET   4096
+#define SSH_MAX_PACKET   ESPIX_SIZE(4096, 2432)
 #define SSH_MAX_REQUEST  35000      /* RFC 4253's own limit: a logged-in user's request, such as a long command */
 
 /*
  * Cache-line alignment for the buffers the crypto accelerators touch.
  *
  * These live inside a connection struct that comes from PSRAM, and mbedtls
- * drives SHA and AES by DMA over whatever pointer it is handed. ESP-IDF is
- * explicit about both halves of what that requires: a DMA buffer in external
- * RAM wants MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA, and "cache memory
- * synchronization to an unaligned address region may silently corrupt the
- * memory" -- which is precisely what esp_sha_dma_process() does, calling
+ * drives SHA and AES by DMA over whatever pointer it is handed. ESP-IDF warns
+ * that "cache memory synchronization to an unaligned address region may
+ * silently corrupt the memory" -- which is precisely what esp_sha_dma_process() does, calling
  * esp_cache_msync(..., ESP_CACHE_MSYNC_FLAG_UNALIGNED) on the input it is
  * given.
  *
@@ -285,8 +284,9 @@ typedef struct {
 
 /* The reader's ring and stack. The stack decrypts, dispatches, sends what the
  * line discipline echoes, and does a rekey's public-key arithmetic. */
-#define SSH_RX_RING   4096
-#define SSH_RX_STACK  6144
+#define SSH_RX_RING   ESPIX_SIZE(8192, 4096)    /* a power of two */
+_Static_assert(SSH_RX_RING >= SSH_MAX_PACKET + SSH_MAC_LEN, "a whole packet waits in the ring");
+#define SSH_RX_STACK  ESPIX_SIZE(6144, 5120)
 
 /* What a dispatcher returns, and the payload-less calls it can get. */
 #define SSH_RX_OK      0

@@ -28,6 +28,7 @@
 #include "esp_timer.h"
 
 #include "espix_fs.h"
+#include "espix_mem.h"
 #include "espix_time.h"
 #include "espix_kernel.h"
 #include "espix_mount.h"
@@ -468,7 +469,7 @@ static int32_t file_rw(um_call_t *c, int kfd, uint32_t uva, uint32_t len, bool o
 {
     espix_um_as_t *const as = c->p->as;
     const uint32_t first = PG - (uva & (PG - 1));
-    uint8_t *const b = (len > first) ? heap_caps_malloc(MIN(len, UM_FILE_CHUNK), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+    uint8_t *const b = (len > first) ? espix_malloc(MIN(len, UM_FILE_CHUNK))
                                      : NULL;
     uint32_t done = 0;
     int32_t err = 0;
@@ -637,7 +638,7 @@ static int32_t um_sys_readv(um_call_t *c)
     if (total == 0) {
         return 0;
     }
-    char *const buf = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *const buf = espix_malloc(total);
     if (buf == NULL) {
         return -ENOMEM;
     }
@@ -2102,7 +2103,6 @@ static int32_t um_sys_vfork(um_call_t *c)
     return (c->a[0] == 0) ? espix_posix_vfork_prepare(c->t) : espix_posix_vfork_enter(c->t, c->a[0]);
 }
 
-#define VEC_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 /* A NULL-terminated array of strings from the app, packed as copy_argv packs one: the pointers, then the strings. */
 static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size_t *room)
@@ -2115,7 +2115,7 @@ static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size
             free(v);
             return -EFAULT;
         }
-        char **const nv = heap_caps_realloc(v, (size_t)(n + 1) * sizeof(char *), VEC_CAPS);
+        char **const nv = espix_realloc(v, (size_t)(n + 1) * sizeof(char *));
         if (nv == NULL) {
             free(v);
             return -ENOMEM;
@@ -2132,7 +2132,7 @@ static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size
             /* Longer than a path: measured, then copied whole. */
             size_t cap = 2 * sizeof(tmp);
             for (;;) {
-                s = heap_caps_malloc(cap, VEC_CAPS);
+                s = espix_malloc(cap);
                 len = (s != NULL) ? espix_um_strin(c->p->as, s, ustr, cap) : -ENOMEM;
                 if (len != -ENAMETOOLONG || cap >= *room) {
                     break;
@@ -2142,7 +2142,7 @@ static int32_t vec_in(um_call_t *c, uint32_t uvec, char ***out, int *count, size
                 cap *= 2;
             }
         } else if (len >= 0) {
-            s = heap_caps_malloc((size_t)len + 1, VEC_CAPS);
+            s = espix_malloc((size_t)len + 1);
             if (s != NULL) {
                 memcpy(s, tmp, (size_t)len + 1);
             } else {
@@ -2576,8 +2576,8 @@ static int32_t um_sys_sysinfo(um_call_t *c)
 #endif
     const struct espix_sysinfo si = {
         .uptime   = (int32_t)(espix_uptime_us() / 1000000),
-        .totalram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM),
-        .freeram  = heap_caps_get_free_size(MALLOC_CAP_SPIRAM) + spare * PG,
+        .totalram = heap_caps_get_total_size(ESPIX_RAM),
+        .freeram  = heap_caps_get_free_size(ESPIX_RAM) + spare * PG,
         .mem_unit = 1,
     };
     return espix_um_copyout(c->p->as, c->a[0], &si, sizeof(si));

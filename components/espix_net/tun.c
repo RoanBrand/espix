@@ -19,6 +19,7 @@
 #include "lwip/pbuf.h"
 #include "lwip/tcpip.h"
 
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_net_priv.h"
 #include "espix_proc.h"
@@ -134,7 +135,7 @@ static tun_t *find(const char *name)
 
 static bool taken(const char *name)
 {
-    espix_ifinfo_t *const f = heap_caps_malloc(sizeof(*f), MALLOC_CAP_SPIRAM);
+    espix_ifinfo_t *const f = espix_malloc(sizeof(*f));
     const bool there = f == NULL || espix_net_ifinfo(name, f) == ESP_OK;
     free(f);
     return there;
@@ -166,7 +167,7 @@ static int tun_add(char name[ESPIX_IF_NAME_MAX], struct espix_unix *app, void **
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     int r = (*tun != NULL) ? -EEXIST : choose(name);
-    tun_t *const t = (r == 0) ? heap_caps_calloc(1, sizeof(*t), MALLOC_CAP_SPIRAM) : NULL;
+    tun_t *const t = (r == 0) ? espix_calloc(1, sizeof(*t)) : NULL;
     if (r == 0) {
         r = (t != NULL && esp_netif_tcpip_exec(do_add, t) == ESP_OK) ? 0 : -ENOMEM;
         if (r == 0) {

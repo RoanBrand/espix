@@ -31,6 +31,7 @@
 #include "esp_linenoise.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 
 /* Background jobs one session remembers, for `jobs`, `fg` and `bg`. An app and
  * a builtin are both processes, so a job is a pid either way. */
@@ -61,7 +62,7 @@ extern "C" {
 
 typedef struct espix_env espix_env_t;
 
-#define ESPIX_LINE_MAX  4096    /* a command line, as Linux's terminals have it; only ever borrowed, from PSRAM */
+#define ESPIX_LINE_MAX  ESPIX_SIZE(4096, 1024)  /* a command line; the first is a Linux terminal's */
 #define ESPIX_PRINT_MAX 256     /* one espix_printf() */
 #define ESPIX_ARGS_MAX 32
 #define ESPIX_SESSION_USER_MAX 17   /* 16 + NUL; matches espix_auth's limit */
@@ -659,7 +660,7 @@ int espix_session_write(espix_session_t *s, const char *data, size_t len,
  * loop on the calling task. Normally never returns.
  */
 /* The default process stack for a command that declares none. PSRAM. */
-#define ESPIX_CMD_STACK 12288
+#define ESPIX_CMD_STACK ESPIX_SIZE(12288, 8192)
 
 /* A command to run as a process: espix_proc_fn_opts_t, as far as the shell
  * needs it. */

@@ -18,6 +18,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_nfsd.h"
 
 #include "nfs3.h"
@@ -333,12 +334,7 @@ static int load_exports(void)
     }
 
     if (s_exports == NULL) {
-        s_exports = heap_caps_malloc(MAX_EXPORTS * sizeof(*s_exports),
-                                     MALLOC_CAP_SPIRAM);
-        if (s_exports == NULL) {
-            s_exports = heap_caps_malloc(MAX_EXPORTS * sizeof(*s_exports),
-                                         MALLOC_CAP_8BIT);
-        }
+        s_exports = espix_any_malloc(MAX_EXPORTS * sizeof(*s_exports));
         if (s_exports == NULL) {
             fclose(f);
             return 0;
@@ -906,25 +902,27 @@ static int bind_tcp(uint16_t port)
     return fd;
 }
 
+static void buffers_free(void)
+{
+    free(s_req);     s_req = NULL;
+    free(s_rep);     s_rep = NULL;
+    free(s_frame);   s_frame = NULL;
+    free(s_out);     s_out = NULL;
+    free(s_io);      s_io = NULL;
+}
+
 esp_err_t espix_nfsd_run(bool (*keep_going)(void))
 {
     if (s_req == NULL) {
-        s_req   = heap_caps_malloc(BUFCAP, MALLOC_CAP_SPIRAM);
-        s_rep   = heap_caps_malloc(BUFCAP, MALLOC_CAP_SPIRAM);
-        s_frame = heap_caps_malloc(BUFCAP, MALLOC_CAP_SPIRAM);
-        s_out   = heap_caps_malloc(BUFCAP + 4, MALLOC_CAP_SPIRAM);
-        s_io    = heap_caps_malloc(IOCAP, MALLOC_CAP_SPIRAM);
-        if (s_req == NULL || s_rep == NULL || s_frame == NULL ||
-            s_out == NULL || s_io == NULL) {
-            s_req   = heap_caps_malloc(BUFCAP, MALLOC_CAP_8BIT);
-            s_rep   = heap_caps_malloc(BUFCAP, MALLOC_CAP_8BIT);
-            s_frame = heap_caps_malloc(BUFCAP, MALLOC_CAP_8BIT);
-            s_out   = heap_caps_malloc(BUFCAP + 4, MALLOC_CAP_8BIT);
-            s_io    = heap_caps_malloc(IOCAP, MALLOC_CAP_8BIT);
-        }
+        s_req   = espix_malloc(BUFCAP);
+        s_rep   = espix_malloc(BUFCAP);
+        s_frame = espix_malloc(BUFCAP);
+        s_out   = espix_malloc(BUFCAP + 4);
+        s_io    = espix_malloc(IOCAP);
         if (s_req == NULL || s_rep == NULL || s_frame == NULL ||
             s_out == NULL || s_io == NULL) {
             espix_klog(ESPIX_KLOG_ERROR, TAG, "no buffers");
+            buffers_free();
             return ESP_ERR_NO_MEM;
         }
     }
@@ -1055,11 +1053,7 @@ esp_err_t espix_nfsd_run(bool (*keep_going)(void))
      * anything, so its handles have to go on resolving and the mounts it is
      * holding have to go on being counted -- clearing the count here would let
      * a later UMNT free handles another client is still holding. */
-    free(s_req);     s_req = NULL;
-    free(s_rep);     s_rep = NULL;
-    free(s_frame);   s_frame = NULL;
-    free(s_out);     s_out = NULL;
-    free(s_io);      s_io = NULL;
+    buffers_free();
     free(s_exports); s_exports = NULL;
     s_nexports = 0;
     return ESP_OK;
