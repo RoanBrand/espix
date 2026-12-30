@@ -644,6 +644,7 @@ void espix_proc_abi_cxx_register(void);
  * symbol there is also what keeps its driver linked into the firmware. */
 void espix_proc_abi_drivers_register(void);
 
+#if CONFIG_ESPIX_DISPLAY
 /* Publish the screen and the input queue to an app. See abi_gfx.c. */
 void espix_proc_abi_gfx_register(void);
 
@@ -653,6 +654,11 @@ void espix_proc_abi_gfx_register(void);
 void espix_gfx_recover(espix_pid_t pid);
 /* An ended process that still owned the screen: it is released, and the process's terminal let go. */
 void espix_gfx_gone(espix_pid_t pid);
+#else
+static inline void espix_proc_abi_gfx_register(void) { }
+static inline void espix_gfx_recover(espix_pid_t pid) { (void)pid; }
+static inline void espix_gfx_gone(espix_pid_t pid)    { (void)pid; }
+#endif
 
 /* A U-mode app's present: w 0 scales s to fill g's screen or window, else that rectangle is
  * copied to the same place in it. False when g holds neither. */

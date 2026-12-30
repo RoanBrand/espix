@@ -1188,17 +1188,6 @@ static const char *block_fstype(usb_dev_t *d, uint64_t base, uint8_t *block,
 }
 
 /*
- * The ext names this file mints, as one question. Declared in espix_usb.h because
- * the callers are in espix_cmds, and a comparison written there that drifted from
- * what is named here would send an ext volume to the FAT driver.
- */
-bool espix_usb_fstype_is_ext(const char *fstype)
-{
-    return strcmp(fstype, "ext2") == 0 || strcmp(fstype, "ext3") == 0 ||
-           strcmp(fstype, "ext4") == 0 || strcmp(fstype, "ext2/3/4") == 0;
-}
-
-/*
  * A partition's name: the disk's, then the entry's number. Numbered by the
  * *entry* rather than by the row, so a table with a gap keeps its numbering and
  * espix agrees with `lsblk`, `fdisk` and `blkid` on the other side of the cable

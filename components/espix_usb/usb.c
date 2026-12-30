@@ -178,3 +178,10 @@ bool espix_usb_iface_is_msc_bot(uint8_t class, uint8_t subclass, uint8_t protoco
     /* The same three values msc_host.c's find_msc_interface() demands. */
     return class == USB_CLASS_MASS_STORAGE && subclass == 0x06 && protocol == 0x50;
 }
+
+/* The ext names host.c gives a partition, as one question for the callers in espix_cmds and espix_mount. */
+bool espix_usb_fstype_is_ext(const char *fstype)
+{
+    return strcmp(fstype, "ext2") == 0 || strcmp(fstype, "ext3") == 0 ||
+           strcmp(fstype, "ext4") == 0 || strcmp(fstype, "ext2/3/4") == 0;
+}

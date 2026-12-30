@@ -4,6 +4,11 @@ else()
     set(ESPIX_RISCV_DEP)
 endif()
 
+set(espix_proc_gfx "")
+if(CONFIG_ESPIX_DISPLAY)
+    set(espix_proc_gfx "abi_gfx.c")
+endif()
+
 idf_component_register(
     SRCS
         "proc.c"
@@ -32,7 +37,7 @@ idf_component_register(
         "abi_posix.c"
         "abi_signal.c"
         "linux_abi.c"
-        "abi_gfx.c"
+        ${espix_proc_gfx}
         "abi_audio.c"
         "umode.c"
         "umode_dl.c"
@@ -96,4 +101,15 @@ idf_component_register(
 # A fault in an M-mode app: the RISC-V vectors' panic entry, wrapped (app_fault.c).
 if(CONFIG_IDF_TARGET_ARCH_RISCV)
     target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xt_unhandled_exception")
+endif()
+
+# The apps' libc for this kernel's own image, when it cannot be loaded (CONFIG_ESPIX_LIBC_BUILTIN).
+if(CONFIG_ESPIX_LIBC_BUILTIN)
+    set(espix_libc_builtin "${CMAKE_CURRENT_LIST_DIR}/../../build-libc-${CONFIG_IDF_TARGET}/split/libc-builtin.a")
+    add_custom_target(espix_libc_builtin
+        COMMAND "${CMAKE_CURRENT_LIST_DIR}/../../tools/build-libc.sh" "${CONFIG_IDF_TARGET}"
+        BYPRODUCTS "${espix_libc_builtin}"
+        VERBATIM)
+    add_dependencies(${COMPONENT_LIB} espix_libc_builtin)
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "${espix_libc_builtin}")
 endif()

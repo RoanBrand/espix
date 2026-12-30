@@ -27,9 +27,12 @@ set(espix_fs_srcs
     "proc.c"
     "sys.c"
     "wake.c"
-    "fat.c"
     "part.c"
+    "nofs.c"
 )
+if(CONFIG_ESPIX_FS_FAT)
+    list(APPEND espix_fs_srcs "fat.c")
+endif()
 if(CONFIG_ESPIX_FS_EXT4)
     list(APPEND espix_fs_srcs "ext.c")
 endif()

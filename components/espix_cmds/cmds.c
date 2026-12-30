@@ -186,9 +186,13 @@ esp_err_t espix_cmds_register_all(void)
     espix_cmds_register_svc();
     espix_cmds_register_net();
     espix_cmds_register_vpn();
+#if CONFIG_ESPIX_NFSD
     espix_cmds_register_nfsd();
+#endif
     espix_cmds_register_sshd();
+#if CONFIG_ESPIX_SMBD
     espix_cmds_register_smbd();
+#endif
     espix_cmds_register_motd();
     espix_cmds_register_time();
     espix_cmds_register_blk();
@@ -202,7 +206,9 @@ esp_err_t espix_cmds_register_all(void)
     espix_cmds_register_bt();
     espix_cmds_register_play();
     espix_cmds_register_record();
+#if CONFIG_ESPIX_DISPLAY
     espix_cmds_register_display();
+#endif
     espix_cmds_register_thread();
 #if CONFIG_IDF_TARGET_ESP32S31
     espix_cmds_register_umode();

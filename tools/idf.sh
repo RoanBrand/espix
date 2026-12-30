@@ -34,6 +34,26 @@ espix_active_target() {
     printf '%s' "${t:-esp32s3}"
 }
 
+# The board a target is built for, boards/<board>.conf, or nothing for the
+# target's own defaults. tools/espix writes it to .espix/board-<target>;
+# ESPIX_BOARD overrides it, and ESPIX_BOARD=default asks for the defaults.
+espix_board() {
+    local b="${ESPIX_BOARD:-}"
+    if [ -z "$b" ] && [ -f "$espix_root_dir/.espix/board-$1" ]; then
+        b=$(head -n1 "$espix_root_dir/.espix/board-$1")
+    fi
+    [ -n "$b" ] && [ "$b" != default ] && [ -f "$espix_root_dir/boards/$b.conf" ] && printf '%s' "$b"
+    return 0
+}
+
+# What build-<name>/ and sdkconfig.<name> are called: the board, or the target,
+# and the profile. So no build reconfigures another.
+espix_build_name() {
+    local b
+    b=$(espix_board "$1")
+    printf '%s%s' "${b:-$1}" "$(espix_profile_suffix)"
+}
+
 # A profile is a tracked defaults overlay, profiles/<name>.conf, that gets its
 # own sdkconfig and build directory so a profiling build coexists with the
 # normal one instead of reconfiguring it. ESPIX_PROFILE names it; unset is the
@@ -211,17 +231,18 @@ espix_python=$(espix_find_python "$espix_idf_path")
 
 if [ "${1:-}" = "--env" ]; then
     espix_env_target=$(espix_active_target)
-    espix_env_suffix=$(espix_profile_suffix)
+    espix_env_name=$(espix_build_name "$espix_env_target")
     printf 'IDF_PATH=%s\n' "$espix_idf_path"
     printf 'ESPIX_PYTHON=%s\n' "$espix_python"
     printf 'IDF_VERSION=%s\n' "$(idf_version "$espix_idf_path")"
     printf 'ESPIX_TARGET=%s\n' "$espix_env_target"
+    printf 'ESPIX_BOARD=%s\n' "$(espix_board "$espix_env_target")"
     printf 'ESPIX_PROFILE=%s\n' "${ESPIX_PROFILE:-}"
     # Exported, so a caller's child processes (build-apps.sh during a release,
     # for one) build for the same target rather than falling back to active.
     printf 'export IDF_TARGET=%s\n' "$espix_env_target"
-    printf 'ESPIX_BUILD=%s\n' "$espix_root_dir/build-$espix_env_target$espix_env_suffix"
-    printf 'ESPIX_SDKCONFIG=%s\n' "$espix_root_dir/sdkconfig.$espix_env_target$espix_env_suffix"
+    printf 'ESPIX_BUILD=%s\n' "$espix_root_dir/build-$espix_env_name"
+    printf 'ESPIX_SDKCONFIG=%s\n' "$espix_root_dir/sdkconfig.$espix_env_name"
     printf 'ESPIX_LOADER_BUILD=%s\n' "$espix_root_dir/loader/build-$espix_env_target"
     exit 0
 fi
@@ -333,6 +354,40 @@ for espix_a in "$@"; do
     esac
 done
 
+# A generated sdkconfig is authoritative over the defaults: a value already
+# written there wins, so editing sdkconfig.defaults -- or a board, or a
+# profile -- changes nothing until the sdkconfig is regenerated. Remember
+# what the defaults said when this one was made and delete it when they
+# change, so a build is always the config the files describe.
+#
+# Both bugs this exists for looked like something else. A stale
+# CONFIG_FREERTOS_THREAD_LOCAL_STORAGE_POINTERS in the S3's sdkconfig was a
+# fault in espix_proc_paths(), on the hottest path in the system; a stale
+# CONFIG_ESPIX_PROC_STACK_SIZE was every S3 app started with an 8 KB stack.
+# In neither case is the file that must change the file that is wrong.
+#
+#   espix_refresh_sdkconfig <sdkconfig> <project dir> <name> <defaults, by ;>
+espix_refresh_sdkconfig() {
+    local stamp="$espix_root_dir/.espix/defaults-$3" hash="" old_ifs="$IFS" entry dep
+    IFS=';'
+    for entry in $4; do
+        for dep in "$2/$entry" "$2/$entry.$espix_target"; do
+            [ -f "$dep" ] && hash="$hash$(cksum < "$dep")"
+        done
+    done
+    IFS="$old_ifs"
+
+    if [ -f "$1" ] && [ "$hash" != "$(cat "$stamp" 2>/dev/null || true)" ]; then
+        # Kept, not just deleted: a value nobody wrote down is a value nobody
+        # can put back, and the copy is what to diff when a build that worked
+        # stops compiling after a defaults change.
+        mv -f "$1" "$1.prev"
+        printf 'espix: the defaults changed; regenerating %s\n' "$3" >&2
+    fi
+    mkdir -p "$espix_root_dir/.espix"
+    printf '%s' "$hash" > "$stamp"
+}
+
 espix_project_real=$(cd "$espix_project_dir" 2>/dev/null && pwd) \
     || espix_project_real="$espix_project_dir"
 case "$espix_project_real" in
@@ -342,8 +397,8 @@ case "$espix_project_real" in
 esac
 
 if [ "$espix_project" = main ]; then
-    espix_build_dir="$espix_root_dir/build-$espix_target$(espix_profile_suffix)"
-    espix_sdkconfig="$espix_root_dir/sdkconfig.$espix_target$(espix_profile_suffix)"
+    espix_build_dir="$espix_root_dir/build-$(espix_build_name "$espix_target")"
+    espix_sdkconfig="$espix_root_dir/sdkconfig.$(espix_build_name "$espix_target")"
 
     # A link here outlives its target and breaks every recipe that reads it.
     for espix_p in "$espix_build_dir" "$espix_sdkconfig"; do
@@ -365,12 +420,9 @@ if [ "$espix_project" = main ]; then
     # sdkconfig is authoritative.
     espix_defaults="sdkconfig.defaults"
 
-    espix_board_file="$espix_root_dir/.espix/board-$espix_target"
-    if [ -f "$espix_board_file" ]; then
-        espix_board=$(head -n1 "$espix_board_file")
-        if [ -n "$espix_board" ] && [ -f "$espix_root_dir/boards/$espix_board.conf" ]; then
-            espix_defaults="$espix_defaults;boards/$espix_board.conf"
-        fi
+    espix_board_name=$(espix_board "$espix_target")
+    if [ -n "$espix_board_name" ]; then
+        espix_defaults="$espix_defaults;boards/$espix_board_name.conf"
     fi
 
     if [ -n "${ESPIX_PROFILE:-}" ]; then
@@ -379,44 +431,7 @@ if [ "$espix_project" = main ]; then
         espix_defaults="$espix_defaults;profiles/$ESPIX_PROFILE.conf"
     fi
 
-    # A generated sdkconfig is authoritative over the defaults: a value already
-    # written there wins, so editing sdkconfig.defaults -- or a board, or a
-    # profile -- changes nothing until the sdkconfig is regenerated. Remember
-    # what the defaults said when this one was made and delete it when they
-    # change, so a build is always the config the files describe.
-    #
-    # Both bugs this exists for looked like something else. A stale
-    # CONFIG_FREERTOS_THREAD_LOCAL_STORAGE_POINTERS in the S3's sdkconfig was a
-    # fault in espix_proc_paths(), on the hottest path in the system; a stale
-    # CONFIG_ESPIX_PROC_STACK_SIZE was every S3 app started with an 8 KB stack.
-    # In neither case is the file that must change the file that is wrong.
-    espix_stamp="$espix_root_dir/.espix/defaults-$(basename "$espix_sdkconfig")"
-    espix_hash=""
-    espix_old_ifs="$IFS"
-    IFS=';'
-    for espix_entry in $espix_defaults; do
-        for espix_dep in "$espix_root_dir/$espix_entry" \
-                         "$espix_root_dir/$espix_entry.$espix_target"; do
-            [ -f "$espix_dep" ] && espix_hash="$espix_hash$(cksum < "$espix_dep")"
-        done
-    done
-    IFS="$espix_old_ifs"
-
-    if [ -f "$espix_sdkconfig" ] \
-       && [ "$espix_hash" != "$(cat "$espix_stamp" 2>/dev/null || true)" ]; then
-        # Kept, not just deleted. A generated sdkconfig is authoritative for
-        # every value written into it, and some of those may not be expressed in
-        # the defaults at all -- so regenerating can lose a setting that the
-        # build needs, and a value nobody wrote down is a value nobody can put
-        # back. The copy is what makes that recoverable, and what to diff when a
-        # build that worked stops compiling after a defaults change.
-        cp -f "$espix_sdkconfig" "$espix_sdkconfig.prev"
-        rm -f "$espix_sdkconfig"
-        printf 'espix: the defaults changed; regenerating %s\n' \
-               "$(basename "$espix_sdkconfig")" >&2
-    fi
-    mkdir -p "$(dirname "$espix_stamp")"
-    printf '%s' "$espix_hash" > "$espix_stamp"
+    espix_refresh_sdkconfig "$espix_sdkconfig" "$espix_root_dir" "$(basename "$espix_sdkconfig")" "$espix_defaults"
 
     # Left unset when it names only sdkconfig.defaults, so a plain build keeps
     # exactly the defaults resolution it had before profiles existed.
@@ -426,6 +441,7 @@ if [ "$espix_project" = main ]; then
 elif [ "$espix_project" = loader ]; then
     espix_build_dir="$espix_root_dir/loader/build-$espix_target"
     espix_sdkconfig="$espix_root_dir/loader/sdkconfig.$espix_target"
+    espix_refresh_sdkconfig "$espix_sdkconfig" "$espix_root_dir/loader" "loader-sdkconfig.$espix_target" sdkconfig.defaults
 else
     # An app or the test app: it has its own defaults. Do not leak the
     # firmware's board selection into a different project's defaults search;

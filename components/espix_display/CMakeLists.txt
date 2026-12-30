@@ -6,8 +6,8 @@ if(CONFIG_ESP_TRACE_ENABLE)
     list(APPEND espix_display_priv_trace esp_sysview)
 endif()
 
-idf_component_register(
-    SRCS
+if(CONFIG_ESPIX_DISPLAY)
+    set(srcs
         "display.c"
         "canvas.c"
         "surface.c"
@@ -23,7 +23,14 @@ idf_component_register(
         "flate.c"
         "vnc_des.c"
         "font8x8.c"
-        "image.c"
+        "image.c")
+else()
+    set(srcs "none.c")
+endif()
+
+idf_component_register(
+    SRCS
+        ${srcs}
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

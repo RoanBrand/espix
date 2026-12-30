@@ -93,6 +93,16 @@ menu "espix processes"
             waits on the process lock at entry because of that; see the comment
             there before changing this.
 
+    config ESPIX_LIBC_BUILTIN
+        bool "The apps' libc in the kernel's image"
+        depends on IDF_TARGET_ESP32S3
+        default y if !SPIRAM
+        help
+            An app needs /lib/libc.so, which is loaded into PSRAM: 174 KB. This has
+            the same library in the kernel's image instead, where it runs from flash,
+            for a board that has no PSRAM. It takes 160 KB of the image. An app is
+            the same file either way.
+
     config ESPIX_PROC_ABI_WATCHPOINT
         bool "Watch the ABI resolver state for stray writes"
         default y
@@ -113,13 +123,5 @@ menu "espix processes"
 
             Costs one of the ESP32-S3's two watchpoints. Turn it off only if
             something else needs both.
-
-    config ESPIX_PROC_IMAGE_IN_PSRAM
-        bool "Read app images into PSRAM when available"
-        default y
-        help
-            Allocate the buffer holding the ELF file from PSRAM, falling back to
-            internal RAM. Independent of ELF_LOADER_LOAD_PSRAM, which controls
-            where the *relocated* image lives.
 
 endmenu

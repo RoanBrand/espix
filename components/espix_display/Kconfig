@@ -1,0 +1,10 @@
+menu "espix display"
+
+    config ESPIX_DISPLAY
+        bool "A screen"
+        default y
+        help
+            The screen in memory, its VNC server, the on-screen console, and the calls
+            apps draw with. An 800x600 screen takes a megabyte.
+
+endmenu

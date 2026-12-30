@@ -35,6 +35,7 @@
 #include "espix_fault.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc.h"
 #include "espix_shell.h"
 #include "espix_svc.h"
@@ -45,8 +46,8 @@
 #define TAG "init"
 
 #define SVC_PRIORITY  2
-#define SVC_STACK     8192      /* it copies an image's argv and environment */
-#define COMMAND_STACK 8192      /* a kernel command's that does not say */
+#define SVC_STACK     ESPIX_SIZE(8192, 5120)      /* it copies an image's argv and environment */
+#define COMMAND_STACK 8192                        /* a kernel command's that does not say */
 #define SVC_WAITERS   8
 #define NOTES_MAX     64
 #define KILLED_US     1000000LL /* what SIGKILL is given to work */

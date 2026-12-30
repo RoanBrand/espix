@@ -23,6 +23,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/param.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -37,16 +38,21 @@
 #include "esp_vfs_eventfd.h"
 #include "sdkconfig.h"
 
+/* The chip's own USB serial port beside the UART, when no USB stack takes its pins: many small boards have only that. */
+#define CONSOLE_USB_TOO (CONFIG_ESP_CONSOLE_UART && CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG && CONFIG_ESPIX_USB_ROLE_NONE)
+
 #if CONFIG_ESP_CONSOLE_UART
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
-#elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+#endif
+#if CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG || CONSOLE_USB_TOO
 #include "driver/usb_serial_jtag.h"
 #include "driver/usb_serial_jtag_vfs.h"
 #endif
 
 #include "espix_display.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_shell.h"
 #include "espix_shell_priv.h"
 #include "espix_task.h"
@@ -101,6 +107,12 @@ static esp_err_t console_hw_init(void)
 
     /* Blocking, interrupt-driven reads instead of the default polling stub. */
     uart_vfs_dev_use_driver(uart_num);
+#if CONSOLE_USB_TOO
+    usb_serial_jtag_driver_config_t usb = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+    if (usb_serial_jtag_driver_install(&usb) == ESP_OK) {
+        usb_serial_jtag_vfs_use_driver();
+    }
+#endif
     return ESP_OK;
 
 #elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -140,6 +152,20 @@ static ssize_t console_tty_out(void *ctx, const void *buf, size_t len)
 {
     (void)ctx;
 #if CONFIG_ESP_CONSOLE_UART
+#if CONSOLE_USB_TOO
+    /* As far as somebody reads it: a port nobody has open is waited for once. */
+    static bool unread;
+    const uint8_t *p = buf;
+    for (size_t left = usb_serial_jtag_is_connected() ? len : 0; left > 0;) {
+        const int n = usb_serial_jtag_write_bytes(p, MIN(left, (size_t)64), unread ? 0 : pdMS_TO_TICKS(50));
+        unread = n <= 0;
+        if (unread) {
+            break;
+        }
+        p    += n;
+        left -= (size_t)n;
+    }
+#endif
     const int n = uart_write_bytes(CONFIG_ESP_CONSOLE_UART_NUM, buf, len);
     return (n < 0) ? -EIO : (ssize_t)n;
 #elif CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
@@ -159,13 +185,36 @@ static ssize_t console_tty_out(void *ctx, const void *buf, size_t len)
 #endif
 }
 
+#if CONSOLE_USB_TOO
+/* What arrives at either port. The USB one is looked at 50 times a second while a computer is on it. */
+static int console_read(uint8_t *buf, size_t len)
+{
+    for (;;) {
+        const bool usb = usb_serial_jtag_is_connected();
+        int n = usb ? usb_serial_jtag_read_bytes(buf, len, 0) : 0;
+        if (n <= 0) {
+            n = uart_read_bytes(CONFIG_ESP_CONSOLE_UART_NUM, buf, 1, pdMS_TO_TICKS(usb ? 20 : 1000));
+            if (n == 1) {
+                const int more = uart_read_bytes(CONFIG_ESP_CONSOLE_UART_NUM, buf + 1, len - 1, 0);
+                n += (more > 0) ? more : 0;
+            }
+        }
+        if (n != 0) {
+            return n;
+        }
+    }
+}
+#endif
+
 /* The wire's one reader: everything that arrives, into the tty. */
 static void console_rx_task(void *arg)
 {
     (void)arg;
     uint8_t buf[64];
     for (;;) {
-#if CONFIG_ESP_CONSOLE_UART
+#if CONSOLE_USB_TOO
+        const int n = console_read(buf, sizeof(buf));
+#elif CONFIG_ESP_CONSOLE_UART
         int n = uart_read_bytes(CONFIG_ESP_CONSOLE_UART_NUM, buf, 1, portMAX_DELAY);
         if (n == 1) {
             const int more = uart_read_bytes(CONFIG_ESP_CONSOLE_UART_NUM, buf + 1, sizeof(buf) - 1, 0);
@@ -912,7 +961,7 @@ static esp_err_t console_open(void)
     }
     espix_tty_set_winsize(s_tty, REPORT_COLS, REPORT_ROWS);
     ESP_RETURN_ON_ERROR(espix_kthread_start(&(const espix_kthread_t){
-                            .name = "console:rx", .fn = console_rx_task, .stack = 3072,
+                            .name = "console:rx", .fn = console_rx_task, .stack = ESPIX_SIZE(3072, 2048),
                             .priority = 5, .core = tskNO_AFFINITY }, NULL),
                         TAG, "no console reader task");
 
@@ -1119,14 +1168,16 @@ static void console_task(void *arg)
 
 esp_err_t espix_console_init(void)
 {
+#if CONFIG_ESPIX_DISPLAY
     static const espix_display_default_t on_screen = {
         .start = espix_console_canvas_start,
         .stop  = espix_console_canvas_stop,
     };
     espix_display_set_default(&on_screen);
+#endif
 
     /* It runs commands inline, as an SSH connection's task does. */
     return espix_kthread_start(&(const espix_kthread_t){
-        .name = "console", .fn = console_task, .stack = 10240,
+        .name = "console", .fn = console_task, .stack = ESPIX_SIZE(10240, 9216),
         .priority = 1, .core = tskNO_AFFINITY }, NULL);
 }

@@ -1,3 +1,14 @@
+set(optional "")
+if(CONFIG_ESPIX_NFSD)
+    list(APPEND optional "cmd_nfsd.c")
+endif()
+if(CONFIG_ESPIX_SMBD)
+    list(APPEND optional "cmd_smbd.c")
+endif()
+if(CONFIG_ESPIX_DISPLAY)
+    list(APPEND optional "cmd_display.c")
+endif()
+
 idf_component_register(
     SRCS
         "cmds.c"
@@ -8,9 +19,7 @@ idf_component_register(
         "cmd_fetch.c"
         "cmd_net.c"
         "cmd_vpn.c"
-        "cmd_nfsd.c"
         "cmd_sshd.c"
-        "cmd_smbd.c"
         "cmd_motd.c"
         "cmd_time.c"
         "cmd_blk.c"
@@ -22,9 +31,9 @@ idf_component_register(
         "cmd_bt.c"
         "cmd_play.c"
         "cmd_record.c"
-        "cmd_display.c"
         "cmd_svc.c"
         "cmd_thread.c"
+        ${optional}
         "cmd_umode.c"
         "umode_probe.S"
     INCLUDE_DIRS

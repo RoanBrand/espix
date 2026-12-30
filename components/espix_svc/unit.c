@@ -22,6 +22,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_shell.h"
 #include "espix_svc_priv.h"
 
@@ -69,6 +70,7 @@ static const espix_fs_text_t s_builtin[] = {
       "\n"
       "[Install]\n"
       "WantedBy=timers.target\n" },
+#if CONFIG_ESPIX_NFSD
     { "nfsd.service",
       "[Unit]\n"
       "Description=NFSv3 server for what /etc/exports lists\n"
@@ -79,6 +81,8 @@ static const espix_fs_text_t s_builtin[] = {
       "\n"
       "[Install]\n"
       "WantedBy=multi-user.target\n" },
+#endif
+#if CONFIG_ESPIX_SMBD
     { "smbd.service",
       "[Unit]\n"
       "Description=SMB server for the share in /etc/smb.conf\n"
@@ -92,6 +96,7 @@ static const espix_fs_text_t s_builtin[] = {
       "\n"
       "[Install]\n"
       "WantedBy=multi-user.target\n" },
+#endif
     { "vpn.service",
       "[Unit]\n"
       "Description=WireGuard, with the peers in /etc/vpn\n"
@@ -106,6 +111,7 @@ static const espix_fs_text_t s_builtin[] = {
       "\n"
       "[Install]\n"
       "WantedBy=multi-user.target\n" },
+#if CONFIG_ESPIX_DISPLAY
     { "vnc.service",
       "[Unit]\n"
       "Description=The display and its VNC server\n"
@@ -118,6 +124,8 @@ static const espix_fs_text_t s_builtin[] = {
       "\n"
       "[Install]\n"
       "WantedBy=multi-user.target\n" },
+#endif
+#if CONFIG_ESPIX_DESKTOP
     { "desktop.service",
       "[Unit]\n"
       "Description=The desktop\n"
@@ -132,11 +140,17 @@ static const espix_fs_text_t s_builtin[] = {
       "\n"
       "[Install]\n"
       "WantedBy=multi-user.target\n" },
+#endif
 };
 #define BUILTINS (sizeof(s_builtin) / sizeof(s_builtin[0]))
 
 /* What a new system runs. */
-static const char *const s_default[] = { "sshd.service", "smbd.service", "autoupdate.timer" };
+static const char *const s_default[] = {
+    "sshd.service", "autoupdate.timer",
+#if CONFIG_ESPIX_SMBD
+    "smbd.service",
+#endif
+};
 
 static const char *builtin_text(const char *name)
 {
@@ -152,7 +166,7 @@ static const char *builtin_text(const char *name)
 
 void *svc_calloc(size_t n)
 {
-    return heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return espix_any_calloc(1, n);
 }
 
 /* `add` after `*s`, with `sep` between them. */

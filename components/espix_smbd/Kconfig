@@ -1,0 +1,11 @@
+menu "espix SMB server"
+
+    config ESPIX_SMBD
+        bool "The SMB server"
+        default y
+        help
+            smbd and smbpasswd: /etc/smb.conf's share for Windows, macOS, Linux and
+            Android. About 90 KB of the image, and 160 KB of memory while a client is
+            connected.
+
+endmenu

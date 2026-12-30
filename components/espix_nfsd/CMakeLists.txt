@@ -1,8 +1,11 @@
+set(srcs "")
+if(CONFIG_ESPIX_NFSD)
+    set(srcs "nfsd.c" "nfs3.c" "rpc.c")
+endif()
+
 idf_component_register(
     SRCS
-        "nfsd.c"
-        "nfs3.c"
-        "rpc.c"
+        ${srcs}
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

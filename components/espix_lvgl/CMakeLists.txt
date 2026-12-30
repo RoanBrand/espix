@@ -17,6 +17,7 @@ idf_component_register(
         espix_display
         lvgl
     PRIV_REQUIRES
+        espix_kernel
         esp_timer
         heap
 )

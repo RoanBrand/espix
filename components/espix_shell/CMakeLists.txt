@@ -1,3 +1,8 @@
+set(canvas "")
+if(CONFIG_ESPIX_DISPLAY)
+    set(canvas "canvas_console.c")
+endif()
+
 idf_component_register(
     SRCS
         "env.c"
@@ -7,7 +12,7 @@ idf_component_register(
         "tty_console.c"
         "term.c"
         "vt.c"
-        "canvas_console.c"
+        ${canvas}
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

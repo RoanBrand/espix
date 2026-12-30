@@ -59,7 +59,7 @@ else()
 endif()
 
 #
-# The board identity, derived rather than named: target and PSRAM size. Flash
+# The board identity, derived rather than named: target and PSRAM size, or none. Flash
 # size is deliberately absent -- one build covers every flash size of that PSRAM
 # config, because the loader writes the partition table for the size it finds.
 # The identity has to agree between the image, the release asset it is published
@@ -70,6 +70,8 @@ if(DEFINED CONFIG_IDF_TARGET AND NOT CONFIG_IDF_TARGET STREQUAL "")
     string(REGEX REPLACE "^esp32" "" ESPIX_MODEL "${CONFIG_IDF_TARGET}")
     if(CONFIG_SPIRAM AND CONFIG_ESPIX_PSRAM_MB GREATER 0)
         set(ESPIX_BOARD "${ESPIX_MODEL}-r${CONFIG_ESPIX_PSRAM_MB}")
+    elseif(CONFIG_IDF_TARGET STREQUAL "esp32s3")
+        set(ESPIX_BOARD "s3-nopsram")
     else()
         set(ESPIX_BOARD "${ESPIX_MODEL}")
     endif()
@@ -78,6 +80,16 @@ endif()
 
 configure_file("${CMAKE_CURRENT_LIST_DIR}/espix_version.h.in"
                "${CMAKE_CURRENT_BINARY_DIR}/espix_version.h" @ONLY)
+
+# Memory is asked for through espix_mem.h, which knows boards without PSRAM; these three only report on it.
+file(GLOB_RECURSE espix_sources "${CMAKE_CURRENT_LIST_DIR}/../espix_*/*.[ch]")
+list(FILTER espix_sources EXCLUDE REGEX "/(espix_mem\\.h|espix_fs/proc\\.c|espix_cmds/cmd_(sys|motd)\\.c)$")
+foreach(espix_source ${espix_sources})
+    file(STRINGS "${espix_source}" espix_bare REGEX "MALLOC_CAP_SPIRAM")
+    if(espix_bare)
+        message(FATAL_ERROR "espix: ${espix_source} names MALLOC_CAP_SPIRAM: use espix_mem.h")
+    endif()
+endforeach()
 
 idf_component_register(
     SRCS

@@ -1,0 +1,10 @@
+menu "espix NFS server"
+
+    config ESPIX_NFSD
+        bool "The NFS server"
+        default y
+        help
+            nfsd: NFSv3 for what /etc/exports lists. About 20 KB of the image, and
+            370 KB of memory while it runs.
+
+endmenu

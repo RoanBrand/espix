@@ -37,6 +37,13 @@ menu "espix networking"
             `espix networking` below for the mode and address options; they are
             unchanged, they simply only apply to this role.
 
+    config ESPIX_USB_ROLE_NONE
+        bool "none -- the port stays the chip's own serial port"
+        help
+            No USB stack at all, which saves 75 KB of the image and about 30 KB of
+            internal RAM. On the S3 the port then goes on being the USB serial port
+            the chip starts with, for the console.
+
     endchoice
 
     config ESPIX_USB_NCM_ENABLED

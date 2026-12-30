@@ -1,9 +1,11 @@
+set(srcs "")
+if(CONFIG_ESPIX_SMBD)
+    set(srcs "smbd.c" "smbpasswd.c" "wsd.c" "srvsvc.c")
+endif()
+
 idf_component_register(
     SRCS
-        "smbd.c"
-        "smbpasswd.c"
-        "wsd.c"
-        "srvsvc.c"
+        ${srcs}
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS

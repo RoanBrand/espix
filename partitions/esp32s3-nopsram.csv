@@ -1,0 +1,14 @@
+# espix partition table: ESP32-S3 without PSRAM, 4 MB of flash or more.
+#
+# A loader (ota_0) and one kernel slot (ota_1): see docs/OTA.md. The kernel is smaller
+# than with PSRAM, and so is its slot. storage is the rest of the flash: the loader
+# extends it to the end of a larger one.
+#
+# Name,     Type, SubType,  Offset,   Size,      Flags
+nvs,        data, nvs,      0x9000,   0x4000,
+otadata,    data, ota,      0xd000,   0x2000,
+phy_init,   data, phy,      0xf000,   0x1000,
+coredump,   data, coredump, 0x10000,  0x10000,
+ota_0,      app,  ota_0,    0x20000,  0x40000,
+ota_1,      app,  ota_1,    0x60000,  0x200000,
+storage,    data, littlefs, 0x260000, 0x1A0000,

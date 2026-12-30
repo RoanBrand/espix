@@ -18,6 +18,8 @@
 #    build-libc-<target>/split/libc-app.a        what each app links: state and allocation
 #    build-libc-<target>/split/libc.so           what every app shares, a shared object
 #    build-libc-<target>/split/libc.syms         the shared part's names
+#    build-libc-<target>/split/libc-builtin.a    the shared part for the image of a kernel
+#                                                without PSRAM to load it into
 #
 # errno is a call (__errno) and picolibc itself keeps nothing thread-local.
 #
@@ -161,7 +163,7 @@ deps=("$out/lib/libc.a" "$espix_lib" "$root/tools/libc-split.py" "$root/user/lib
       "$root/user/libgcc/divdi3.c" "$0")
 [[ -f "$os_names" ]] && deps+=("$os_names")
 [[ -f "$espix_pic" ]] && deps+=("$espix_pic")
-if [[ $update_exports == no && -f "$split/libc.so" &&
+if [[ $update_exports == no && -f "$split/libc.so" && ( $target != esp32s3 || -f "$split/libc-builtin.a" ) &&
       -z "$(find "${deps[@]}" -newer "$split/libc.so" 2>/dev/null | head -1)" ]]; then
     echo "build-libc: $target is up to date ($tag)"
     exit 0
@@ -286,4 +288,26 @@ else
     note "$(printf '%040d' 0)" abi-note      # bound by name: any libc.so with the names it needs
 fi
 note "$(printf '%040d' 0)" abi-note-static
+
+if [[ $target == esp32s3 ]]; then
+    # Every name of its own prefixed, so none meets the kernel's libc; what it needs of an app's
+    # process likewise, for libc_so.c to define; libgcc's helpers stay the kernel's. Then its
+    # names and addresses, sorted, and which build it is.
+    b="$split/libc-builtin"
+    "$gcc" "${arch[@]}" -r -nostdlib -Wl,--whole-archive "$split/libc-shared.a" -Wl,--no-whole-archive -o "$b.o"
+    "$bin/${tool}nm" "$b.o" | awk '$2 ~ /^[A-Z]$/ && $2 != "U" { print $3, "applibc_" $3 }
+                                   $1 == "U" && $2 ~ /^(__errno|__retarget_lock_|__lock___)/ { print $2, "applibc_" $2 }
+                                  ' | LC_ALL=C sort -u > "$b.names"
+    "$bin/${tool}objcopy" --redefine-syms="$b.names" "$b.o"
+    { printf '.section .rodata.espix_libc_builtin,"a"\n.balign 4\n.global espix_libc_builtin\nespix_libc_builtin:\n'
+      "$bin/${tool}nm" -D --defined-only "$split/libc.so" | awk '$NF !~ /^(__bss_start|_edata|_end)$/ { print $NF }' | LC_ALL=C sort -u |
+          awk '{ printf ".4byte .Ln%d, applibc_%s\n", NR, $1; n[NR] = $1 }
+               END { print "espix_libc_builtin_end:\n.global espix_libc_builtin_end\n.global espix_libc_builtin_id\nespix_libc_builtin_id:"
+                     for (i = 1; i <= NR; i++) names = names sprintf(".Ln%d: .asciz \"%s\"\n", i, n[i]); printf "@ID@\n%s", names }' |
+          sed "s/^@ID@$/.byte $(echo "$id" | sed 's/../0x&,/g; s/,$//')/"; } > "$b.table.S"
+    "$gcc" "${arch[@]}" -c "$b.table.S" -o "$b.table.o"
+    rm -f "$b.a"
+    "$bin/${tool}ar" rcs "$b.a" "$b.o" "$b.table.o"
+    rm -f "$b.o" "$b.table.o"
+fi
 echo "build-libc: $target -> $split/libc.so ($("$bin/${tool}size" "$split/libc.so" | awk 'NR==2 {print $1}') bytes of code, build $id)"

@@ -42,7 +42,7 @@
 # flash build-<TARGET>/ while idf.sh rebuilt the active target's tree. Recursive
 # on purpose, so it sees a TARGET given later on the command line.
 SHELL := /bin/bash
-IDF   = ESPIX_TARGET=$(TARGET) ESPIX_PROFILE=$(PROFILE) ./tools/idf.sh
+IDF   = ESPIX_TARGET=$(TARGET) ESPIX_BOARD=$(BOARD) ESPIX_PROFILE=$(PROFILE) ./tools/idf.sh
 
 # The target this tree is configured for, and the build directory and sdkconfig
 # it implies. tools/espix writes .espix/active and tools/idf.sh reads the same
@@ -54,8 +54,11 @@ TARGET       ?= $(shell cat .espix/active 2>/dev/null || echo esp32s3)
 # one instead of reconfiguring it. PROFILE=sysview is the SystemView build; a
 # release is always the normal (empty PROFILE) build. See docs/PROFILING.md.
 PROFILE      ?=
-BUILD        := build-$(TARGET)$(if $(PROFILE),-$(PROFILE),)
-SDKCONF      := sdkconfig.$(TARGET)$(if $(PROFILE),-$(PROFILE),)
+# A board, boards/<name>.conf, has its own too: tools/espix board chooses it, BOARD= for one run.
+BOARD        ?= $(shell cat .espix/board-$(TARGET) 2>/dev/null || echo default)
+VARIANT      := $(if $(filter-out default,$(BOARD)),$(BOARD),$(TARGET))$(if $(PROFILE),-$(PROFILE),)
+BUILD        := build-$(VARIANT)
+SDKCONF      := sdkconfig.$(VARIANT)
 LOADER_BUILD := loader/build-$(TARGET)
 
 # Two esptool facts come from the target, not the partition CSV. The S31
@@ -263,7 +266,7 @@ flash-all: flash flash-fs
 # over SSH. The address comes from .espix/hosts (tools/espix host); the board
 # must be on the network with SSH reachable. See tools/flash-ota.sh.
 flash-ota: build
-	ESPIX_TARGET=$(TARGET) ESPIX_PROFILE=$(PROFILE) ./tools/flash-ota.sh
+	ESPIX_TARGET=$(TARGET) ESPIX_BOARD=$(BOARD) ESPIX_PROFILE=$(PROFILE) ./tools/flash-ota.sh
 
 # Tag v<version.txt>, build it as a release, and publish the image and manifest
 # to GitHub. The tree must be clean; commit first. See tools/release.sh.

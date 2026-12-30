@@ -18,6 +18,7 @@
 #include "esp_heap_caps.h"
 
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_proc_priv.h"
 
 #define TAG        "libc"
@@ -126,43 +127,9 @@ uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *n
 
 #else
 
+#if !CONFIG_ESPIX_LIBC_BUILTIN
 static SemaphoreHandle_t s_lock;
-static bool              s_loaded;
-static uint8_t           s_id[ESPIX_LIBC_ID_LEN];
-static bool              s_lingering;
-static esp_elf_t         s_elf;
-static esp_symtab_t     *s_more;        /* what the loader's table leaves out: data, and weak functions */
-static unsigned          s_more_num;
-static unsigned          s_refs;
-
-/* libc.so's build ID, read from the file's note sections alone. */
-static bool file_build_id(FILE *f, uint8_t id[ESPIX_LIBC_ID_LEN])
-{
-    uint8_t eh[52], sh[40], notes[64];
-    if (fread(eh, 1, sizeof(eh), f) != sizeof(eh) || memcmp(eh, "\177ELF", 4) != 0) {
-        return false;
-    }
-    const uint32_t shoff = rd32(eh + 0x20);
-    const uint16_t shentsize = rd16(eh + 0x2E), shnum = rd16(eh + 0x30);
-    for (uint16_t i = 0; i < shnum && shentsize >= sizeof(sh); i++) {
-        if (fseek(f, (long)(shoff + (uint32_t)i * shentsize), SEEK_SET) != 0 ||
-            fread(sh, 1, sizeof(sh), f) != sizeof(sh) || rd32(sh + 4) != SHT_NOTE_) {
-            continue;
-        }
-        const uint32_t size = rd32(sh + 20);
-        if (size > sizeof(notes) || fseek(f, (long)rd32(sh + 16), SEEK_SET) != 0 ||
-            fread(notes, 1, size, f) != size) {
-            continue;
-        }
-        uint32_t dlen = 0;
-        const uint8_t *const d = note_find(notes, size, "GNU", NOTE_GNU_ID, &dlen);
-        if (d != NULL && dlen == ESPIX_LIBC_ID_LEN) {
-            memcpy(id, d, ESPIX_LIBC_ID_LEN);
-            return true;
-        }
-    }
-    return false;
-}
+#endif
 
 /* What an app's libc calls in the kernel beyond the rest of the app ABI: errno and its locks (below), and libgcc. */
 extern void __ashldi3(void), __ashrdi3(void), __lshrdi3(void), __umoddi3(void), __ffsdi2(void),
@@ -173,155 +140,24 @@ extern _Complex float  __mulsc3(float, float, float, float);
 #if CONFIG_IDF_TARGET_ARCH_XTENSA
 extern void __ieee754_sqrtf(void), __xtensa_libgcc_window_spill(void);
 /* By another name: the compiler lets its own only be called. */
+extern void swap_8(void) __asm__("__atomic_compare_exchange_8");
+#if CONFIG_STDATOMIC_S32C1I_SPIRAM_WORKAROUND
 extern void swap_1(void) __asm__("__atomic_compare_exchange_1"), swap_2(void) __asm__("__atomic_compare_exchange_2"),
-            swap_4(void) __asm__("__atomic_compare_exchange_4"), swap_8(void) __asm__("__atomic_compare_exchange_8");
+            swap_4(void) __asm__("__atomic_compare_exchange_4");
+#else
+/* IDF's are for PSRAM, where the chip's own instruction does not hold; in internal RAM it does. */
+#define SWAP(n, type)                                                                                   \
+    static bool swap_##n(volatile void *p, void *expected, type desired, bool weak, int ok, int failed) \
+    {                                                                                                   \
+        (void)weak, (void)ok, (void)failed;                                                             \
+        return __atomic_compare_exchange_n((volatile type *)p, (type *)expected, desired, false,        \
+                                           __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);                         \
+    }
+SWAP(1, uint8_t)
+SWAP(2, uint16_t)
+SWAP(4, uint32_t)
 #endif
-
-/* The loader's table holds global functions only; add a library's data and weak functions from its .dynsym. */
-static bool more_symbols(const esp_elf_t *elf, const uint8_t *img, size_t len, esp_symtab_t **out, unsigned *num)
-{
-    const uint32_t shoff = rd32(img + 0x20);
-    const uint16_t shentsize = rd16(img + 0x2E), shnum = rd16(img + 0x30);
-    if (shentsize < 40 || shoff > len || (size_t)shnum * shentsize > len - shoff) {
-        return false;
-    }
-    for (uint16_t i = 0; i < shnum; i++) {
-        const uint8_t *const sh = img + shoff + (size_t)i * shentsize;
-        if (rd32(sh + 4) != 11 /* SHT_DYNSYM */) {
-            continue;
-        }
-        const uint32_t off = rd32(sh + 16), size = rd32(sh + 20), link = rd32(sh + 24);
-        const uint8_t *const strsh = img + shoff + (size_t)link * shentsize;
-        const uint32_t stroff = rd32(strsh + 16), strsize = rd32(strsh + 20);
-        if (link >= shnum || off > len || size > len - off || stroff > len || strsize > len - stroff) {
-            return false;
-        }
-        /* A weak function's executable address is a global one's, moved by their distance in .text. */
-        uintptr_t ref_addr = 0;
-        uint32_t  ref_value = 0;
-        esp_symtab_t *const more = calloc(size / 16, sizeof(*more));
-        if (more == NULL) {
-            return false;
-        }
-        *out = more;
-        *num = 0;
-        for (uint32_t k = 0; k < 2; k++) {
-            for (uint32_t at = off; at + 16 <= off + size; at += 16) {
-                const uint8_t *const sym = img + at;
-                const uint32_t name = rd32(sym), value = rd32(sym + 4);
-                const uint8_t bind = sym[12] >> 4, type = sym[12] & 0xf;
-                const uint16_t shndx = rd16(sym + 14);
-                if (shndx == 0 || name >= strsize || (bind != 1 && bind != 2)) {
-                    continue;
-                }
-                const char *const nm = (const char *)img + stroff + name;
-                if (k == 0) {
-                    /* Pass one: a global function the loader knows, as the reference. */
-                    if (ref_addr == 0 && bind == 1 && type == 2) {
-                        for (uint16_t j = 0; j < elf->num; j++) {
-                            if (strcmp(elf->symtab[j].name, nm) == 0) {
-                                ref_addr  = (uintptr_t)elf->symtab[j].addr;
-                                ref_value = value;
-                                break;
-                            }
-                        }
-                    }
-                    continue;
-                }
-                if (bind == 1 && type == 2) {
-                    continue;                       /* the loader's own */
-                }
-                const uintptr_t addr = (type == 2) ? ref_addr + (value - ref_value)
-                                                   : esp_elf_map_sym((esp_elf_t *)elf, value);
-                char *const copy = strdup(nm);
-                if (addr == 0 || (type == 2 && ref_addr == 0) || copy == NULL) {
-                    free(copy);
-                    continue;
-                }
-                more[*num].name = copy;
-                more[*num].addr = (void *)addr;
-                (*num)++;
-            }
-        }
-        return true;
-    }
-    return false;
-}
-
-static void more_free(esp_symtab_t **more, unsigned *num)
-{
-    for (unsigned i = 0; i < *num; i++) {
-        free((*more)[i].name);
-    }
-    free(*more);
-    *more = NULL;
-    *num  = 0;
-}
-
-/* name in a loaded library's table or the names more_symbols() added, or 0. */
-static uintptr_t lib_lookup(const esp_elf_t *elf, const esp_symtab_t *more, unsigned more_num, const char *name)
-{
-    for (uint16_t i = 0; i < elf->num; i++) {
-        if (strcmp(elf->symtab[i].name, name) == 0) {
-            return (uintptr_t)elf->symtab[i].addr;
-        }
-    }
-    for (unsigned i = 0; i < more_num; i++) {
-        if (strcmp(more[i].name, name) == 0) {
-            return (uintptr_t)more[i].addr;
-        }
-    }
-    return 0;
-}
-
-/* Read, check and load the file, with s_lock held. NULL, or why it could not be had. */
-static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
-{
-    FILE *const f = fopen(LIBC_PATH, "rb");
-    if (f == NULL) {
-        return LIBC_PATH ": cannot open it";
-    }
-    const bool have = file_build_id(f, s_id);
-    long size = -1;
-    if (have && fseek(f, 0, SEEK_END) == 0) {
-        size = ftell(f);
-    }
-    uint8_t *const buf = (size > 0) ? heap_caps_malloc((size_t)size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
-    const bool read = buf != NULL && fseek(f, 0, SEEK_SET) == 0 && fread(buf, 1, (size_t)size, f) == (size_t)size;
-    fclose(f);
-
-    const char *why = NULL;
-    if (!have) {
-        why = LIBC_PATH ": it has no build ID";
-    } else if (memcmp(s_id, id, ESPIX_LIBC_ID_LEN) != 0) {
-        why = LIBC_PATH ": a different build from the one this app was linked against";
-    } else if (!read) {
-        why = LIBC_PATH ": cannot read it";
-    } else {
-        if (esp_elf_init(&s_elf) != 0 || esp_elf_relocate(&s_elf, buf, (size_t)size) != 0) {
-            esp_elf_deinit(&s_elf);
-            why = LIBC_PATH ": it does not load";
-        } else if (!more_symbols(&s_elf, buf, (size_t)size, &s_more, &s_more_num)) {
-            more_free(&s_more, &s_more_num);
-            esp_elf_deinit(&s_elf);
-            why = LIBC_PATH ": its symbol table does not read";
-        } else {
-            s_loaded = true;
-            espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %u names", LIBC_PATH,
-                       (unsigned)(s_elf.num + s_more_num));
-        }
-    }
-    free(buf);      /* the loaded image is its own copy */
-    return why;
-}
-
-static void unload(void)
-{
-    more_free(&s_more, &s_more_num);
-    esp_elf_deinit(&s_elf);
-    s_loaded = false;
-    espix_klog(ESPIX_KLOG_INFO, TAG, "%s unloaded", LIBC_PATH);
-}
+#endif
 
 /* The calling thread's errno: the kernel's picolibc keeps it thread-local, and an app reaches it through this call. */
 static int *app_errno(void)
@@ -498,7 +334,7 @@ static const struct esp_elfsym s_libc_hooks[] = {
 #if CONFIG_IDF_TARGET_ARCH_XTENSA
     ESP_ELFSYM_EXPORT(__ieee754_sqrtf),
     ESP_ELFSYM_EXPORT(__xtensa_libgcc_window_spill),
-    /* IDF's, which hold in PSRAM too, where the chip's own do not. */
+    /* An app has no atomic instructions of its own: they do not hold in PSRAM. */
     ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_1", swap_1),
     ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_2", swap_2),
     ESP_ELFSYM_EXPORT_NAMED("__atomic_compare_exchange_4", swap_4),
@@ -506,6 +342,296 @@ static const struct esp_elfsym s_libc_hooks[] = {
 #endif
     ESP_ELFSYM_END
 };
+
+/*
+ * A library's data for the calling process, without an MMU: one block per library, keyed by an
+ * address in it, zeroed and allocated in the process's arena, so it goes with the process.
+ */
+struct espix_libdata {
+    struct espix_libdata *next;
+    const void           *key;
+};
+
+static portMUX_TYPE s_libdata_mux = portMUX_INITIALIZER_UNLOCKED;
+
+void *espix_proc_libdata(const void *key, size_t size)
+{
+    espix_proc_app_t *const app = self_app();
+    if (app == NULL) {
+        return NULL;
+    }
+    for (struct espix_libdata *d = app->libdata; d != NULL; d = d->next) {
+        if (d->key == key) {
+            return d + 1;
+        }
+    }
+    struct espix_libdata *const d = espix_abi_calloc(1, sizeof(*d) + size);
+    if (d == NULL) {
+        return NULL;
+    }
+    d->key = key;
+    portENTER_CRITICAL(&s_libdata_mux);
+    struct espix_libdata *have = app->libdata;
+    while (have != NULL && have->key != key) {
+        have = have->next;
+    }
+    if (have == NULL) {
+        d->next = app->libdata;
+        app->libdata = d;
+    }
+    portEXIT_CRITICAL(&s_libdata_mux);
+    if (have != NULL) {
+        espix_abi_free(d);      /* another thread of the process made it first */
+        return have + 1;
+    }
+    return d + 1;
+}
+
+void espix_libc_init(void)
+{
+#if !CONFIG_ESPIX_LIBC_BUILTIN
+    s_lock = xSemaphoreCreateMutex();
+#endif
+    s_stray = xSemaphoreCreateRecursiveMutex();
+    if (esp_elf_register_symbol(s_libc_hooks) != 0) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "libc.so's kernel names not published");
+    }
+}
+
+void espix_libc_app_init(espix_proc_slot_t *slot)
+{
+    slot->app->libc_mutex = lock_new(slot->app, true);
+}
+
+#if CONFIG_ESPIX_LIBC_BUILTIN
+/*
+ * The library is in the kernel's image (tools/build-libc.sh): its names, sorted, and which build
+ * it is. The names it asks an app's process for are given their own, beside the kernel's libc.
+ */
+typedef struct {
+    const char *name;
+    uintptr_t   addr;
+} builtin_t;
+extern const builtin_t espix_libc_builtin[], espix_libc_builtin_end[];
+extern const uint8_t   espix_libc_builtin_id[ESPIX_LIBC_ID_LEN];
+
+int *applibc___errno(void) __attribute__((alias("app_errno")));
+void applibc___retarget_lock_init_recursive(_LOCK_T *lock) __attribute__((alias("app_lock_init_recursive")));
+void applibc___retarget_lock_acquire_recursive(_LOCK_T lock) __attribute__((alias("app_lock_acquire_recursive")));
+void applibc___retarget_lock_release_recursive(_LOCK_T lock) __attribute__((alias("app_lock_release_recursive")));
+extern struct __lock applibc___lock___libc_recursive_mutex __attribute__((alias("s_app_libc_lock")));
+
+const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
+{
+    (void)slot;
+    return (memcmp(espix_libc_builtin_id, id, ESPIX_LIBC_ID_LEN) != 0)
+        ? "the libc in this kernel is a different build from the one this app was linked against" : NULL;
+}
+
+void espix_libc_release(espix_proc_slot_t *slot)
+{
+    if (slot->app != NULL) {
+        locks_free(slot->app);
+        slot->app->libdata = NULL;      /* in its arena, which goes with the image */
+    }
+}
+
+static int by_name(const void *key, const void *entry)
+{
+    return strcmp(key, ((const builtin_t *)entry)->name);
+}
+
+uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *name))
+{
+    const builtin_t *const b = bsearch(name, espix_libc_builtin, (size_t)(espix_libc_builtin_end - espix_libc_builtin),
+                                       sizeof(*b), by_name);
+    return (b != NULL) ? b->addr : kernel(name);
+}
+
+#else
+
+static bool              s_loaded;
+static uint8_t           s_id[ESPIX_LIBC_ID_LEN];
+static bool              s_lingering;
+static esp_elf_t         s_elf;
+static esp_symtab_t     *s_more;        /* what the loader's table leaves out: data, and weak functions */
+static unsigned          s_more_num;
+static unsigned          s_refs;
+
+/* libc.so's build ID, read from the file's note sections alone. */
+static bool file_build_id(FILE *f, uint8_t id[ESPIX_LIBC_ID_LEN])
+{
+    uint8_t eh[52], sh[40], notes[64];
+    if (fread(eh, 1, sizeof(eh), f) != sizeof(eh) || memcmp(eh, "\177ELF", 4) != 0) {
+        return false;
+    }
+    const uint32_t shoff = rd32(eh + 0x20);
+    const uint16_t shentsize = rd16(eh + 0x2E), shnum = rd16(eh + 0x30);
+    for (uint16_t i = 0; i < shnum && shentsize >= sizeof(sh); i++) {
+        if (fseek(f, (long)(shoff + (uint32_t)i * shentsize), SEEK_SET) != 0 ||
+            fread(sh, 1, sizeof(sh), f) != sizeof(sh) || rd32(sh + 4) != SHT_NOTE_) {
+            continue;
+        }
+        const uint32_t size = rd32(sh + 20);
+        if (size > sizeof(notes) || fseek(f, (long)rd32(sh + 16), SEEK_SET) != 0 ||
+            fread(notes, 1, size, f) != size) {
+            continue;
+        }
+        uint32_t dlen = 0;
+        const uint8_t *const d = note_find(notes, size, "GNU", NOTE_GNU_ID, &dlen);
+        if (d != NULL && dlen == ESPIX_LIBC_ID_LEN) {
+            memcpy(id, d, ESPIX_LIBC_ID_LEN);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The loader's table holds global functions only; add a library's data and weak functions from its .dynsym. */
+static bool more_symbols(const esp_elf_t *elf, const uint8_t *img, size_t len, esp_symtab_t **out, unsigned *num)
+{
+    const uint32_t shoff = rd32(img + 0x20);
+    const uint16_t shentsize = rd16(img + 0x2E), shnum = rd16(img + 0x30);
+    if (shentsize < 40 || shoff > len || (size_t)shnum * shentsize > len - shoff) {
+        return false;
+    }
+    for (uint16_t i = 0; i < shnum; i++) {
+        const uint8_t *const sh = img + shoff + (size_t)i * shentsize;
+        if (rd32(sh + 4) != 11 /* SHT_DYNSYM */) {
+            continue;
+        }
+        const uint32_t off = rd32(sh + 16), size = rd32(sh + 20), link = rd32(sh + 24);
+        const uint8_t *const strsh = img + shoff + (size_t)link * shentsize;
+        const uint32_t stroff = rd32(strsh + 16), strsize = rd32(strsh + 20);
+        if (link >= shnum || off > len || size > len - off || stroff > len || strsize > len - stroff) {
+            return false;
+        }
+        /* A weak function's executable address is a global one's, moved by their distance in .text. */
+        uintptr_t ref_addr = 0;
+        uint32_t  ref_value = 0;
+        esp_symtab_t *const more = calloc(size / 16, sizeof(*more));
+        if (more == NULL) {
+            return false;
+        }
+        *out = more;
+        *num = 0;
+        for (uint32_t k = 0; k < 2; k++) {
+            for (uint32_t at = off; at + 16 <= off + size; at += 16) {
+                const uint8_t *const sym = img + at;
+                const uint32_t name = rd32(sym), value = rd32(sym + 4);
+                const uint8_t bind = sym[12] >> 4, type = sym[12] & 0xf;
+                const uint16_t shndx = rd16(sym + 14);
+                if (shndx == 0 || name >= strsize || (bind != 1 && bind != 2)) {
+                    continue;
+                }
+                const char *const nm = (const char *)img + stroff + name;
+                if (k == 0) {
+                    /* Pass one: a global function the loader knows, as the reference. */
+                    if (ref_addr == 0 && bind == 1 && type == 2) {
+                        for (uint16_t j = 0; j < elf->num; j++) {
+                            if (strcmp(elf->symtab[j].name, nm) == 0) {
+                                ref_addr  = (uintptr_t)elf->symtab[j].addr;
+                                ref_value = value;
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (bind == 1 && type == 2) {
+                    continue;                       /* the loader's own */
+                }
+                const uintptr_t addr = (type == 2) ? ref_addr + (value - ref_value)
+                                                   : esp_elf_map_sym((esp_elf_t *)elf, value);
+                char *const copy = strdup(nm);
+                if (addr == 0 || (type == 2 && ref_addr == 0) || copy == NULL) {
+                    free(copy);
+                    continue;
+                }
+                more[*num].name = copy;
+                more[*num].addr = (void *)addr;
+                (*num)++;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static void more_free(esp_symtab_t **more, unsigned *num)
+{
+    for (unsigned i = 0; i < *num; i++) {
+        free((*more)[i].name);
+    }
+    free(*more);
+    *more = NULL;
+    *num  = 0;
+}
+
+/* name in a loaded library's table or the names more_symbols() added, or 0. */
+static uintptr_t lib_lookup(const esp_elf_t *elf, const esp_symtab_t *more, unsigned more_num, const char *name)
+{
+    for (uint16_t i = 0; i < elf->num; i++) {
+        if (strcmp(elf->symtab[i].name, name) == 0) {
+            return (uintptr_t)elf->symtab[i].addr;
+        }
+    }
+    for (unsigned i = 0; i < more_num; i++) {
+        if (strcmp(more[i].name, name) == 0) {
+            return (uintptr_t)more[i].addr;
+        }
+    }
+    return 0;
+}
+
+/* Read, check and load the file, with s_lock held. NULL, or why it could not be had. */
+static const char *load(const uint8_t id[ESPIX_LIBC_ID_LEN])
+{
+    FILE *const f = fopen(LIBC_PATH, "rb");
+    if (f == NULL) {
+        return LIBC_PATH ": cannot open it";
+    }
+    const bool have = file_build_id(f, s_id);
+    long size = -1;
+    if (have && fseek(f, 0, SEEK_END) == 0) {
+        size = ftell(f);
+    }
+    uint8_t *const buf = (size > 0) ? espix_malloc((size_t)size) : NULL;
+    const bool read = buf != NULL && fseek(f, 0, SEEK_SET) == 0 && fread(buf, 1, (size_t)size, f) == (size_t)size;
+    fclose(f);
+
+    const char *why = NULL;
+    if (!have) {
+        why = LIBC_PATH ": it has no build ID";
+    } else if (memcmp(s_id, id, ESPIX_LIBC_ID_LEN) != 0) {
+        why = LIBC_PATH ": a different build from the one this app was linked against";
+    } else if (!read) {
+        why = LIBC_PATH ": cannot read it";
+    } else {
+        if (esp_elf_init(&s_elf) != 0 || esp_elf_relocate(&s_elf, buf, (size_t)size) != 0) {
+            esp_elf_deinit(&s_elf);
+            why = LIBC_PATH ": it does not load";
+        } else if (!more_symbols(&s_elf, buf, (size_t)size, &s_more, &s_more_num)) {
+            more_free(&s_more, &s_more_num);
+            esp_elf_deinit(&s_elf);
+            why = LIBC_PATH ": its symbol table does not read";
+        } else {
+            s_loaded = true;
+            espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %u names", LIBC_PATH,
+                       (unsigned)(s_elf.num + s_more_num));
+        }
+    }
+    free(buf);      /* the loaded image is its own copy */
+    return why;
+}
+
+static void unload(void)
+{
+    more_free(&s_more, &s_more_num);
+    esp_elf_deinit(&s_elf);
+    s_loaded = false;
+    espix_klog(ESPIX_KLOG_INFO, TAG, "%s unloaded", LIBC_PATH);
+}
 
 /*
  * The other libraries an app names (DT_NEEDED), each loaded once and bound before libc.so. Without an
@@ -675,7 +801,7 @@ static int lib_acquire(const char *name, const char **why)
         return -1;
     }
     lib_t *const l = &s_libs[free_at];
-    uint8_t *const buf = heap_caps_malloc((size_t)st.st_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *const buf = espix_malloc((size_t)st.st_size);
     FILE *const f = (buf != NULL) ? fopen(path, "rb") : NULL;
     const bool read = f != NULL && fread(buf, 1, (size_t)st.st_size, f) == (size_t)st.st_size;
     if (f != NULL) {
@@ -704,64 +830,6 @@ static int lib_acquire(const char *name, const char **why)
     l->loaded = true;
     espix_klog(ESPIX_KLOG_INFO, TAG, "%s loaded: %u names", path, (unsigned)(l->elf.num + l->more_num));
     return free_at;
-}
-
-/*
- * A library's data for the calling process, without an MMU: one block per library, keyed by an
- * address in it, zeroed and allocated in the process's arena, so it goes with the process.
- */
-struct espix_libdata {
-    struct espix_libdata *next;
-    const void           *key;
-};
-
-static portMUX_TYPE s_libdata_mux = portMUX_INITIALIZER_UNLOCKED;
-
-void *espix_proc_libdata(const void *key, size_t size)
-{
-    espix_proc_app_t *const app = self_app();
-    if (app == NULL) {
-        return NULL;
-    }
-    for (struct espix_libdata *d = app->libdata; d != NULL; d = d->next) {
-        if (d->key == key) {
-            return d + 1;
-        }
-    }
-    struct espix_libdata *const d = espix_abi_calloc(1, sizeof(*d) + size);
-    if (d == NULL) {
-        return NULL;
-    }
-    d->key = key;
-    portENTER_CRITICAL(&s_libdata_mux);
-    struct espix_libdata *have = app->libdata;
-    while (have != NULL && have->key != key) {
-        have = have->next;
-    }
-    if (have == NULL) {
-        d->next = app->libdata;
-        app->libdata = d;
-    }
-    portEXIT_CRITICAL(&s_libdata_mux);
-    if (have != NULL) {
-        espix_abi_free(d);      /* another thread of the process made it first */
-        return have + 1;
-    }
-    return d + 1;
-}
-
-void espix_libc_init(void)
-{
-    s_lock = xSemaphoreCreateMutex();
-    s_stray = xSemaphoreCreateRecursiveMutex();
-    if (esp_elf_register_symbol(s_libc_hooks) != 0) {
-        espix_klog(ESPIX_KLOG_WARN, TAG, "libc.so's kernel names not published");
-    }
-}
-
-void espix_libc_app_init(espix_proc_slot_t *slot)
-{
-    slot->app->libc_mutex = lock_new(slot->app, true);
 }
 
 const char *espix_libc_acquire(espix_proc_slot_t *slot, const uint8_t id[ESPIX_LIBC_ID_LEN])
@@ -824,4 +892,5 @@ uintptr_t espix_libc_resolve(const char *name, uintptr_t (*kernel)(const char *n
     return (a != 0) ? a : kernel(name);
 }
 
+#endif
 #endif

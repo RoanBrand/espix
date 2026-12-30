@@ -2,6 +2,7 @@ menu "espix lvgl"
 
     config ESPIX_LVGL
         bool "LVGL"
+        depends on ESPIX_DISPLAY
         default y
         help
             LVGL 9 with espix's port and fonts (components/espix_lvgl): what the

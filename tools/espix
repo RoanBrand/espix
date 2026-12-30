@@ -13,8 +13,8 @@ options that go with it.
   tools/espix status             print what is selected and where it lives
 
 The choice lives in .espix/ (gitignored): .espix/active is the target and
-.espix/board-<target> an optional boards/*.conf. Each target also keeps its own
-sdkconfig.<target> and build-<target>/, so switching never rebuilds the other.
+.espix/board-<target> an optional boards/*.conf. Each target and each board keeps
+its own sdkconfig.<name> and build-<name>/, so switching never rebuilds another.
 tools/idf.sh and the Makefile read these, so make build just works.
 
 Options themselves are ESP-IDF's own Kconfig -- every espix menu is in
@@ -111,7 +111,7 @@ def active_board(t):
 
 
 def sdkconfig(t):
-    return os.path.join(ROOT, "sdkconfig." + t.idf)
+    return os.path.join(ROOT, "sdkconfig." + (active_board(t) or t.idf))
 
 
 def loader_sdkconfig(t):
@@ -119,7 +119,7 @@ def loader_sdkconfig(t):
 
 
 def build_dir(t):
-    return os.path.join(ROOT, "build-" + t.idf)
+    return os.path.join(ROOT, "build-" + (active_board(t) or t.idf))
 
 
 def forget_sdkconfig(t):
@@ -133,11 +133,6 @@ def forget_sdkconfig(t):
 
 
 def set_board(t, stem):
-    # Re-selecting the current board changes nothing; without this, opening
-    # the menu and leaving the board alone would still delete the sdkconfig
-    # and force a full reconfigure.
-    if stem == active_board(t):
-        return
     os.makedirs(STATE, exist_ok=True)
     if stem:
         with open(board_file(t), "w") as f:
@@ -147,7 +142,6 @@ def set_board(t, stem):
             os.remove(board_file(t))
         except OSError:
             pass
-    forget_sdkconfig(t)
 
 
 def board_label(t, stem):
