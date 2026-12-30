@@ -29,9 +29,9 @@ ESPIX_ROOT="$(cd "$ESPIX_TEST_DIR/.." && pwd)"
 
 export ESPIX_ROOT
 
-# The active target, so a suite can be target-aware without each deriving it.
-ESPIX_TARGET=$(tr -d ' \t\r\n' < "$ESPIX_ROOT/.espix/active" 2>/dev/null || true)
-ESPIX_TARGET="${ESPIX_TARGET:-esp32s3}"
+# The target, the active one unless told, so a suite can be target-aware without each deriving it.
+: "${ESPIX_TARGET:=$(tr -d ' \t\r\n' < "$ESPIX_ROOT/.espix/active" 2>/dev/null || true)}"
+: "${ESPIX_TARGET:=esp32s3}"
 export ESPIX_TARGET
 
 SUITE_FILTER=""
@@ -224,7 +224,7 @@ fi
 #
 # The build identity is the first CONFIG_APP_RETRIEVE_LEN_ELF_SHA (9) hex
 # characters of app_elf_sha256 in the app description -- 0xB0 into the image, so
-# it is readable from build-<target>/espix.bin with dd, no toolchain and no
+# it is readable from the build's espix.bin with dd, no toolchain and no
 # second build. The target is the active one, the same file the Makefile and
 # tools/idf.sh agree on; a bare build/ is a pre-multi-target leftover.
 # It is a content hash, and that is the point: `-dirty` is the same string for
@@ -233,7 +233,7 @@ fi
 # espix_build_id() reports exactly this string as `uname -v`.
 _local_build_id() {
     local target="${ESPIX_TARGET:-esp32s3}" bin sha
-    bin="$ESPIX_ROOT/build-$target${ESPIX_PROFILE:+-$ESPIX_PROFILE}/espix.bin"
+    bin="$(ESPIX_TARGET="$target" "$ESPIX_ROOT/tools/idf.sh" --env | sed -n 's/^ESPIX_BUILD=//p')/espix.bin"
     [ -f "$bin" ] || return 1
     sha=$(dd if="$bin" bs=1 skip=176 count=32 2>/dev/null | od -An -tx1 -v |
           tr -d ' \n' | cut -c1-9)
@@ -303,56 +303,61 @@ if dev_session_start; then
     check_build_matches || { dev_session_stop; exit 2; }
     stop_screen
     dev_health_begin
-    # The test app goes over once, here, before any worker exists. Four suites
-    # used to sync it themselves, which is a race the moment two of them run at
-    # the same time.
-    dev_testapp_sync "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp" >/dev/null \
-        || printf '  %s test app not staged; suites needing it will skip\n' \
-                  "$(_espix_dim note:)"
-    # Apps share one libc.so, and an app is bound to the libc.so it was built
-    # with, so both go over with the firmware they were built beside: every app
-    # tools/build-apps.sh staged for this target, and libc.so.
-    target=$(head -n1 "$ESPIX_ROOT/.espix/active" 2>/dev/null)
-    libc_so="$ESPIX_ROOT/build-libc-$target/split/libc.so.staged"
-    if [ -f "$libc_so" ]; then
-        dev_install "$libc_so" /lib/libc.so 644 >/dev/null \
-            || printf '  %s /lib/libc.so not installed; apps will not start\n' "$(_espix_dim note:)"
-    fi
-    # And any other library tools/build-apps.sh staged for this target because an app needs it.
-    for stamp in "$ESPIX_ROOT"/fsroot/lib/.espix-target-*; do
-        [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
-        lib=${stamp##*/.espix-target-}
-        [ "$lib" = libc.so ] && continue
-        dev_install "$ESPIX_ROOT/fsroot/lib/$lib" "/lib/$lib" 644 >/dev/null \
-            || printf '  %s /lib/%s not installed\n' "$(_espix_dim note:)" "$lib"
-    done
-    if [ -f "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-static" ]; then
-        dev_install "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-static" "/home/$ESPIX_USER/testapp-static" 755 >/dev/null \
-            || printf '  %s the -static test app not installed\n' "$(_espix_dim note:)"
-    fi
-    if [ "$target" = esp32s31 ] && [ -f "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-pie" ]; then
-        dev_install "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-pie" "/home/$ESPIX_USER/testapp-pie" 755 >/dev/null \
-            || printf '  %s the PIE test app not installed\n' "$(_espix_dim note:)"
-    fi
-    for stamp in "$ESPIX_ROOT"/fsroot/bin/.espix-target-*; do
-        [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
-        app=${stamp##*/.espix-target-}
-        dev_install "$ESPIX_ROOT/fsroot/bin/$app" "/bin/$app" 755 >/dev/null \
-            || printf '  %s /bin/%s not installed\n' "$(_espix_dim note:)" "$app"
-        # Its desktop entry, and its icon on the user's desktop when build-apps staged one.
-        entry="$ESPIX_ROOT/fsroot/usr/share/applications/$app.desktop"
-        if [ -f "$entry" ]; then
-            dev_run "sudo mkdir -p /usr/share/applications" >/dev/null 2>&1
-            dev_install "$entry" "/usr/share/applications/$app.desktop" 644 >/dev/null \
-                || printf '  %s the %s desktop entry not installed\n' "$(_espix_dim note:)" "$app"
+    if dev_has_psram; then
+        # The test app goes over once, here, before any worker exists. Four suites
+        # used to sync it themselves, which is a race the moment two of them run at
+        # the same time.
+        dev_testapp_sync "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp" >/dev/null \
+            || printf '  %s test app not staged; suites needing it will skip\n' \
+                      "$(_espix_dim note:)"
+        # Apps share one libc.so, and an app is bound to the libc.so it was built
+        # with, so both go over with the firmware they were built beside: every app
+        # tools/build-apps.sh staged for this target, and libc.so.
+        target=$(head -n1 "$ESPIX_ROOT/.espix/active" 2>/dev/null)
+        libc_so="$ESPIX_ROOT/build-libc-$target/split/libc.so.staged"
+        if [ -f "$libc_so" ]; then
+            dev_install "$libc_so" /lib/libc.so 644 >/dev/null \
+                || printf '  %s /lib/libc.so not installed; apps will not start\n' "$(_espix_dim note:)"
         fi
-        icon="$ESPIX_ROOT/fsroot/home/$ESPIX_USER/Desktop/$app.desktop"
-        if [ -f "$icon" ]; then
-            dev_run "mkdir -p /home/$ESPIX_USER/Desktop" >/dev/null 2>&1
-            dev_install "$icon" "/home/$ESPIX_USER/Desktop/$app.desktop" 644 >/dev/null \
-                || printf '  %s the %s desktop icon not installed\n' "$(_espix_dim note:)" "$app"
+        # And any other library tools/build-apps.sh staged for this target because an app needs it.
+        for stamp in "$ESPIX_ROOT"/fsroot/lib/.espix-target-*; do
+            [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
+            lib=${stamp##*/.espix-target-}
+            [ "$lib" = libc.so ] && continue
+            dev_install "$ESPIX_ROOT/fsroot/lib/$lib" "/lib/$lib" 644 >/dev/null \
+                || printf '  %s /lib/%s not installed\n' "$(_espix_dim note:)" "$lib"
+        done
+        if [ -f "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-static" ]; then
+            dev_install "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-static" "/home/$ESPIX_USER/testapp-static" 755 >/dev/null \
+                || printf '  %s the -static test app not installed\n' "$(_espix_dim note:)"
         fi
-    done
+        if [ "$target" = esp32s31 ] && [ -f "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-pie" ]; then
+            dev_install "$ESPIX_ROOT/fsroot/home/$ESPIX_USER/testapp-pie" "/home/$ESPIX_USER/testapp-pie" 755 >/dev/null \
+                || printf '  %s the PIE test app not installed\n' "$(_espix_dim note:)"
+        fi
+        for stamp in "$ESPIX_ROOT"/fsroot/bin/.espix-target-*; do
+            [ -f "$stamp" ] && [ "$(head -n1 "$stamp")" = "$target" ] || continue
+            app=${stamp##*/.espix-target-}
+            dev_install "$ESPIX_ROOT/fsroot/bin/$app" "/bin/$app" 755 >/dev/null \
+                || printf '  %s /bin/%s not installed\n' "$(_espix_dim note:)" "$app"
+            # Its desktop entry, and its icon on the user's desktop when build-apps staged one.
+            entry="$ESPIX_ROOT/fsroot/usr/share/applications/$app.desktop"
+            if [ -f "$entry" ]; then
+                dev_run "sudo mkdir -p /usr/share/applications" >/dev/null 2>&1
+                dev_install "$entry" "/usr/share/applications/$app.desktop" 644 >/dev/null \
+                    || printf '  %s the %s desktop entry not installed\n' "$(_espix_dim note:)" "$app"
+            fi
+            icon="$ESPIX_ROOT/fsroot/home/$ESPIX_USER/Desktop/$app.desktop"
+            if [ -f "$icon" ]; then
+                dev_run "mkdir -p /home/$ESPIX_USER/Desktop" >/dev/null 2>&1
+                dev_install "$icon" "/home/$ESPIX_USER/Desktop/$app.desktop" 644 >/dev/null \
+                    || printf '  %s the %s desktop icon not installed\n' "$(_espix_dim note:)" "$app"
+            fi
+        done
+    else
+        printf '  %s no PSRAM, so no test app; suites needing it will skip\n' "$(_espix_dim note:)"
+        dev_run "rm /home/$ESPIX_USER/testapp; rm /home/$ESPIX_USER/testapp-static" >/dev/null 2>&1
+    fi
     dev_session_stop
 else
     printf '  %s no preflight session; health baseline taken over one-shots\n' \

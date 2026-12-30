@@ -88,7 +88,8 @@ assert_contains "a command's output too" "rekeyed" "$(SSH_AUTH_SOCK='' espix_tim
     -o LogLevel=ERROR -o RekeyLimit=1K -o BatchMode=yes -o IdentitiesOnly=yes -i "$SK/ed25519" \
     "$ESPIX_USER@$ESPIX_HOST" 'dmesg; ls -l /lib; echo rekeyed' 2>&1 | tail -1)"
 
-hostkeys=$(ssh-keyscan -T 10 "$ESPIX_HOST" 2>/dev/null | awk '!/^#/ {print $2}' | sort | tr '\n' ' ')
+# One at a time: without PSRAM a board has three connections, and this session is one.
+hostkeys=$(for t in ecdsa ed25519; do ssh-keyscan -T 10 -t $t "$ESPIX_HOST" 2>/dev/null; done | awk '!/^#/ {print $2}' | tr '\n' ' ')
 assert_eq "the host has an ed25519 key, and the ecdsa one it had" "ecdsa-sha2-nistp256 ssh-ed25519 " "$hostkeys"
 
 dev_run "sudo mv $CONF.keep $CONF" >/dev/null 2>&1

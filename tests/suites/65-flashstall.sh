@@ -85,8 +85,12 @@ median_of() { printf '%s\n' "$@" | sort -n | sed -n "$(( ($# + 1) / 2 ))p"; }
 # ---------------------------------------------------------------------------
 
 psram_k=$(dev_run 'free' | awk '/^psram/ {print $2}')
-case "${psram_k:-}" in
-    ''|*[!0-9]*)
+if [ -z "$psram_k" ]; then
+    espix_skip "no PSRAM: this kernel runs from flash, and stops for each write"
+    return 0
+fi
+case "$psram_k" in
+    *[!0-9]*)
         espix_fail "free reports a PSRAM total" "got '${psram_k:-}'"
         return 0 ;;
 esac

@@ -211,16 +211,16 @@ fi
 
 # ---------------------------------------------------------------------------
 # The kernel's commands are programs in /bin: any program can run them, and a
-# file of the same name is used instead. `tone` stands in, as nothing else here
+# file of the same name is used instead. `bridge` stands in, as nothing else here
 # runs it.
 # ---------------------------------------------------------------------------
 
-assert_contains "/bin lists the kernel's commands" "tone" "$(dev_run 'ls /bin')"
-assert_eq "as files of no bytes" "0" "$(dev_run 'ls -l /bin/tone' | awk '{ print $4 }')"
-assert_contains "that read as what they are" "Part of the kernel" "$(dev_run 'cat /bin/tone')"
-assert_contains "and answer --help" "usage: tone" "$(dev_run '/bin/tone --help')"
-assert_contains "none can be removed" "Read-only" "$(dev_run 'sudo rm /bin/tone' 2>&1)"
-assert_contains "type says where a command is" "in the kernel (/bin/tone)" "$(dev_run 'type tone')"
+assert_contains "/bin lists the kernel's commands" "bridge" "$(dev_run 'ls /bin')"
+assert_eq "as files of no bytes" "0" "$(dev_run 'ls -l /bin/bridge' | awk '{ print $4 }')"
+assert_contains "that read as what they are" "Part of the kernel" "$(dev_run 'cat /bin/bridge')"
+assert_contains "and answer --help" "usage: bridge" "$(dev_run '/bin/bridge --help')"
+assert_contains "none can be removed" "Read-only" "$(dev_run 'sudo rm /bin/bridge' 2>&1)"
+assert_contains "type says where a command is" "in the kernel (/bin/bridge)" "$(dev_run 'type bridge')"
 
 if dev_testapp_present; then
     APP="/home/$ESPIX_USER/testapp"
@@ -242,12 +242,12 @@ if dev_testapp_present; then
     assert_contains "sha256sum -c checks what sha256sum wrote" "abc: OK" \
         "$(dev_run "sha256sum $KDIR/abc > $KDIR/sums; sha256sum -c $KDIR/sums")"
 
-    dev_run "echo '#!$APP argv' > $KDIR/tone; chmod 755 $KDIR/tone; sudo cp $KDIR/tone /bin/tone" >/dev/null 2>&1
-    assert_contains "a file in /bin is used instead" "/bin/tone" "$(dev_run "$APP execv /bin/tone x")"
-    assert_contains "by its name as well" "argc 4" "$(dev_run 'tone x')"
-    assert_eq "and type says so" "tone is /bin/tone" "$(dev_run 'type tone')"
-    dev_run 'sudo rm /bin/tone' >/dev/null
-    assert_contains "removing it brings the kernel's back" "usage: tone" "$(dev_run 'tone --help')"
+    dev_run "echo '#!$APP argv' > $KDIR/bridge; chmod 755 $KDIR/bridge; sudo cp $KDIR/bridge /bin/bridge" >/dev/null 2>&1
+    assert_contains "a file in /bin is used instead" "/bin/bridge" "$(dev_run "$APP execv /bin/bridge x")"
+    assert_contains "by its name as well" "argc 4" "$(dev_run 'bridge x')"
+    assert_eq "and type says so" "bridge is /bin/bridge" "$(dev_run 'type bridge')"
+    dev_run 'sudo rm /bin/bridge' >/dev/null
+    assert_contains "removing it brings the kernel's back" "usage: bridge" "$(dev_run 'bridge --help')"
     dev_run "rm -r $KDIR" >/dev/null
 
     assert_contains "a raw socket is root's" "rawsock: EPERM" "$(dev_run "$APP rawsock")"
@@ -417,7 +417,9 @@ assert_contains "a line past the limit is refused, not cut" "line too long" \
 assert_eq "and the session goes on" "ok" "$(dev_run 'echo ok')"
 
 # A line is as long as a terminal's on Linux, all the way: over SSH, by sudo, expanded and printed.
-long=$(printf 'x%.0s' $(seq 3000))
-assert_eq "a line of 3000 characters runs whole" "$long" "$(dev_run "echo $long")"
+chars=3000 times=20
+dev_has_psram || chars=900 times=6
+long=$(printf 'x%.0s' $(seq $chars))
+assert_eq "a line of $chars characters runs whole" "$long" "$(dev_run "echo $long")"
 assert_eq "and by sudo" "$long" "$(dev_run "sudo echo $long")"
-assert_eq "and grows by what is in it" "2001" "$(dev_once "A=$(printf 'y%.0s' $(seq 100)); echo $(printf '$A%.0s' $(seq 20)) | wc -c" | tr -d ' ')"
+assert_eq "and grows by what is in it" "${times}01" "$(dev_once "A=$(printf 'y%.0s' $(seq 100)); echo $(printf '$A%.0s' $(seq $times)) | wc -c" | tr -d ' ')"

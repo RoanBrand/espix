@@ -23,8 +23,12 @@ else
 fi
 
 # A larger one keeps moving: lwIP takes a timeout for each packet that is lost, so a driver that drops some stops it for minutes.
-BIG="/dev/shm/big-$ESPIX_WORKER.bin"
-dd if=/dev/urandom of="$TMP/big.bin" bs=1048576 count=2 2>/dev/null
+# It is kept in RAM, or without PSRAM, as a smaller one in flash.
+BIG="/dev/shm/big-$ESPIX_WORKER.bin" big_kb=2048
+if ! dev_has_psram; then
+    BIG="/tmp/big-$ESPIX_WORKER.bin" big_kb=256
+fi
+dd if=/dev/urandom of="$TMP/big.bin" bs=1024 count=$big_kb 2>/dev/null
 dev_push "$TMP/big.bin" "$BIG" >/dev/null
 same=0 slowest=0
 for _ in 1 2 3 4 5 6; do
@@ -35,7 +39,7 @@ for _ in 1 2 3 4 5 6; do
     [ "$took" -gt "$slowest" ] && slowest=$took
     rm -f "$TMP/big.back"
 done
-assert_eq "2 MB come back the same, six times" "6" "$same"
+assert_eq "$big_kb KB come back the same, six times" "6" "$same"
 [ "$slowest" -le 12 ] && espix_pass "and none of them stops on the way (${slowest} s at most)" ||
     espix_fail "and none of them stops on the way" "one took $slowest s"
 dev_run "rm $BIG" >/dev/null 2>&1

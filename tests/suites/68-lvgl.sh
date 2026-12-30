@@ -3,6 +3,10 @@
 #
 # RESOURCES: none -- the binary carries the worker number.
 
+if ! dev_has_psram; then
+    espix_skip "no PSRAM: libraries cannot be loaded"
+    return 0
+fi
 LV_DIR=$(mktemp -d)
 LVT="/home/$ESPIX_USER/lvtest-$ESPIX_WORKER"
 if ! cmake -S "$ESPIX_ROOT/tests/lvgl" -B "$LV_DIR" -DCMAKE_TOOLCHAIN_FILE="$ESPIX_ROOT/cmake/espix-uapp.cmake" \

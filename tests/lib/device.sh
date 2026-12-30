@@ -767,6 +767,11 @@ dev_desk_at() {
         }'
 }
 
+# Whether the board has PSRAM that espix uses. Without it less fits, and some of it is not built.
+dev_has_psram() {
+    [ -n "$(dev_run free | awk '$1 == "psram"')" ]
+}
+
 # Is the test app on the device? A read, and nothing else.
 #
 # The suites used to call dev_testapp_sync() themselves -- four of them did --

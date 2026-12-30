@@ -198,10 +198,12 @@ fi
 
 # The floor the parallel runner needs. A stale sdkconfig fails here rather than
 # turning up later as a slow run nobody can explain.
-if [ "${claimed:-0}" -ge 8 ]; then
-    espix_pass "the build allows at least 8 sessions (allows $claimed)"
+want=8
+dev_has_psram || want=3
+if [ "${claimed:-0}" -ge $want ]; then
+    espix_pass "the build allows at least $want sessions (allows $claimed)"
 else
-    espix_fail "the build allows at least 8 sessions" \
+    espix_fail "the build allows at least $want sessions" \
                "it allows $claimed" \
                "sdkconfig wins over Kconfig defaults; delete it and rebuild"
 fi
