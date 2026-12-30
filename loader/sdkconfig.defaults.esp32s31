@@ -1,8 +1,6 @@
 # ESP32-S31 loader: the WROOM-3 is a 16 MB part (see sdkconfig.defaults.esp32s31).
-# The loader provisions the table for the flash it finds, so one loader serves
-# every module of that size.
 CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions/esp32s31-16mb.csv"
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../partitions/esp32s31.csv"
 
 # PSRAM on, unlike the S3 loader: on the S31, a loader built with SPIRAM=n
 # leaves the in-package PSRAM uninitialised, and the kernel booted after its

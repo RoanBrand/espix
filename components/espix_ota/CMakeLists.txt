@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "ota.c"
         "files.c"
+        "image.c"
     INCLUDE_DIRS
         "include"
     REQUIRES

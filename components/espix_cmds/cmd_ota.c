@@ -13,6 +13,7 @@
 #include "espix_cmds_priv.h"
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_ota.h"
 
@@ -208,24 +209,20 @@ static int update_files(espix_session_t *s, const espix_ota_manifest_t *m, bool 
 }
 
 /* Room in /boot for the new image, asking before the only way back is given up. */
-static bool make_room(espix_session_t *s, size_t size, bool assume_yes)
+static bool make_room(espix_session_t *s, const espix_ota_manifest_t *m, bool assume_yes)
 {
-    if (espix_ota_make_room(size, false)) {
+    const size_t size = (m->packed > 0) ? m->packed : espix_ota_room(m->size);
+
+    if (espix_ota_disk_holds(2 * size) && espix_ota_make_room(size, false)) {
         return true;
     }
-    if (assume_yes) {
-        espix_eprintf(s, "upgrade: no room beside the running kernel's copy in /boot; "
-                         "without -y, upgrade offers to go on without it\n");
-        return false;
-    }
-    espix_printf(s, "There is no room beside the running kernel's copy in /boot. Without the copy "
-                    "an\nupdate that does not start needs a flash over serial.\n");
-    if (!confirmed(s, false)) {
+    espix_printf(s, "There is no room for the running kernel's copy beside the new one. Should the new one\n"
+                    "not start, the board needs a flash over USB; your files stay.\n");
+    if (!confirmed(s, assume_yes)) {
         return false;
     }
     if (!espix_ota_make_room(size, true)) {
-        espix_eprintf(s, "upgrade: still no room: %u KB are needed on /\n",
-                      (unsigned)(size / 1024));
+        espix_eprintf(s, "upgrade: no room: %u KB are needed on /\n", (unsigned)(size / 1024));
         return false;
     }
     return true;
@@ -343,7 +340,7 @@ static int run_manifest_into(espix_session_t *s, espix_ota_manifest_t *m, bool c
         return grow_slot(s, m, assume_yes);
     }
 
-    if (!confirmed(s, assume_yes) || !make_room(s, m->size, assume_yes) || !update_loader(s, m)) {
+    if (!confirmed(s, assume_yes) || !make_room(s, m, assume_yes) || !update_loader(s, m)) {
         return 1;
     }
 
@@ -362,8 +359,7 @@ static int run_manifest_into(espix_session_t *s, espix_ota_manifest_t *m, bool c
 
 static int run_manifest(espix_session_t *s, bool check_only, bool assume_yes)
 {
-    espix_ota_manifest_t *m = heap_caps_malloc_prefer(sizeof(*m), 2, MALLOC_CAP_SPIRAM,
-                                                      MALLOC_CAP_DEFAULT);
+    espix_ota_manifest_t *m = espix_any_malloc(sizeof(*m));
     if (m == NULL) {
         espix_eprintf(s, "upgrade: out of memory\n");
         return 1;
@@ -420,24 +416,6 @@ static int cmd_upgrade(espix_session_t *s, int argc, char **argv)
         if (!espix_fs_on_rootfs(abs)) {
             espix_eprintf(s, "upgrade: %s: not on the root filesystem, the only "
                              "one the loader can read; copy it to /tmp\n", abs);
-            return 1;
-        }
-
-        FILE *f = fopen(abs, "rb");
-        if (f == NULL) {
-            espix_eprintf(s, "upgrade: %s: cannot read it\n", abs);
-            return 1;
-        }
-
-        /* The application magic, so a truncated upload is refused here rather
-         * than by the loader at the next boot. The loader verifies properly;
-         * this only catches the obvious. */
-        uint8_t magic = 0;
-        const size_t got = fread(&magic, 1, 1, f);
-        fclose(f);
-
-        if (got != 1 || magic != 0xE9) {
-            espix_eprintf(s, "upgrade: %s: not a firmware image\n", abs);
             return 1;
         }
 

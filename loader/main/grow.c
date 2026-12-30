@@ -16,7 +16,6 @@
 #include "esp_flash.h"
 #include "esp_flash_partitions.h"
 #include "esp_log.h"
-#include "esp_rom_md5.h"
 #include "esp_system.h"
 
 #include "littlefs/lfs.h"
@@ -34,32 +33,20 @@ typedef struct {
     uint32_t gap, gap_size;             /* partitions between slot and `/`, moved without contents */
 } plan_t;
 
-static union {
-    uint8_t              raw[ESP_PARTITION_TABLE_MAX_LEN];
-    esp_partition_info_t e[ESP_PARTITION_TABLE_MAX_ENTRIES];
-} s_table;
-
-/* Turn s_table into the table with a slot of `size`. */
+/* Turn the table in memory into the one with a slot of `size`. */
 static const char *make_plan(uint32_t size, plan_t *p)
 {
-    if (esp_flash_read(esp_flash_default_chip, s_table.raw, TABLE_OFFSET, sizeof(s_table)) != ESP_OK) {
-        return "cannot read the partition table";
-    }
-
-    esp_partition_info_t *slot = NULL, *fs = NULL, *md5 = NULL;
-    for (size_t i = 0; i < ESP_PARTITION_TABLE_MAX_ENTRIES && md5 == NULL; i++) {
-        esp_partition_info_t *e = &s_table.e[i];
-        if (e->magic == ESP_PARTITION_MAGIC_MD5) {
-            md5 = e;
-        } else if (e->magic != ESP_PARTITION_MAGIC) {
-            break;
-        } else if (e->type == PART_TYPE_APP && e->subtype == PART_SUBTYPE_OTA_FLAG + 1) {
+    esp_partition_info_t *table, *slot = NULL, *fs = NULL;
+    const size_t n = table_read(&table);
+    for (size_t i = 0; i < n; i++) {
+        esp_partition_info_t *e = &table[i];
+        if (e->type == PART_TYPE_APP && e->subtype == PART_SUBTYPE_OTA_FLAG + 1) {
             slot = e;
         } else if (strncmp((const char *)e->label, "storage", sizeof(e->label)) == 0) {
             fs = e;
         }
     }
-    if (slot == NULL || fs == NULL || md5 == NULL) {
+    if (slot == NULL || fs == NULL) {
         return "the partition table is not one this loader knows";
     }
 
@@ -78,18 +65,13 @@ static const char *make_plan(uint32_t size, plan_t *p)
     p->gap      = end + p->shift;
     p->gap_size = fs->pos.offset - end;
 
-    for (esp_partition_info_t *e = s_table.e; e < md5; e++) {
+    for (esp_partition_info_t *e = table; e < table + n; e++) {
         if (e->pos.offset >= end) {
             e->pos.offset += p->shift;
         }
     }
     fs->pos.size   = p->fs_size;
     slot->pos.size = size;
-
-    md5_context_t ctx;
-    esp_rom_md5_init(&ctx);
-    esp_rom_md5_update(&ctx, s_table.raw, (uint32_t)((uint8_t *)md5 - s_table.raw));
-    esp_rom_md5_final((uint8_t *)md5 + ESP_PARTITION_MD5_OFFSET, &ctx);
     return NULL;
 }
 
@@ -410,7 +392,7 @@ void grow_slot(nvs_handle_t nvs)
                 why = "NVS takes no writes";
             }
         }
-        if (why == NULL && move(nvs, &p, moved) && table_write(s_table.raw, sizeof(s_table))) {
+        if (why == NULL && move(nvs, &p, moved) && table_write()) {
             ESP_LOGW(TAG, "/ moved; restarting");
             esp_restart();
         }

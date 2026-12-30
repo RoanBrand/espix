@@ -3,12 +3,14 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "esp_flash_partitions.h"
 #include "nvs.h"
 
-#define TABLE_OFFSET 0x8000             /* CONFIG_PARTITION_TABLE_OFFSET */
+/* The partitions in the flash's table, read into memory to change there; 0 when it is not one we know. */
+size_t table_read(esp_partition_info_t **table);
 
-/* Replace the partition table, if the new one verifies. False when it did not take. */
-bool table_write(const void *data, size_t len);
+/* Write it back, if it verifies. False when it did not take. */
+bool table_write(void);
 
 /* Give the kernel the slot it asked for; restarts when it did. */
 void grow_slot(nvs_handle_t nvs);

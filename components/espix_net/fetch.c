@@ -35,7 +35,9 @@
 #include "psa/crypto.h"
 
 #include "espix_fs.h"
+#include "espix_gz.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_task.h"
 
@@ -54,6 +56,7 @@
 
 typedef struct {
     FILE                   *f;
+    espix_gzip_t           *z;          /* packs what goes into f, or NULL */
     const char             *path;       /* for the progress reports */
     size_t                  done;
     size_t                  total;      /* Content-Length, 0 if it did not say */
@@ -77,17 +80,17 @@ static esp_err_t fetch_event(esp_http_client_event_t *evt)
          * megabytes into a three megabyte hole and leaving the filesystem full.
          */
         s->total = (size_t)strtoul(evt->header_value, NULL, 10);
-        if (s->total > s->limit) {
+        if ((s->z != NULL ? ESPIX_GZIP_ROOM(s->total) : s->total) > s->limit) {
             s->too_big = true;
             return ESP_FAIL;            /* aborts the transfer */
         }
     } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
-        if (s->done + (size_t)evt->data_len > s->limit) {
+        if ((s->z != NULL ? espix_gzip_size(s->z) : s->done) + (size_t)evt->data_len > s->limit) {
             s->too_big = true;          /* no Content-Length, or it lied */
             return ESP_FAIL;
         }
-        if (fwrite(evt->data, 1, (size_t)evt->data_len, s->f) !=
-            (size_t)evt->data_len) {
+        if (!((s->z != NULL) ? espix_gzip_write(s->z, evt->data, (size_t)evt->data_len)
+                             : fwrite(evt->data, 1, (size_t)evt->data_len, s->f) == (size_t)evt->data_len)) {
             s->io_error = true;
             return ESP_FAIL;
         }
@@ -99,7 +102,7 @@ static esp_err_t fetch_event(esp_http_client_event_t *evt)
     return ESP_OK;
 }
 
-#define TRANSFER_STACK 6144     /* a TLS handshake used 3.3 KB */
+#define TRANSFER_STACK ESPIX_SIZE(8192, 6144)   /* a TLS handshake used 3.3 KB; packing takes 2.5 on top */
 
 typedef struct {
     esp_http_client_handle_t client;
@@ -130,39 +133,42 @@ static esp_err_t transfer(esp_http_client_handle_t client)
     return t.err;
 }
 
-bool espix_net_sha256_file(const char *path, size_t max, char out[65])
+static bool sha256_file(const char *path, size_t max, bool unpack, char out[65])
 {
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
         return false;
     }
 
-    uint8_t *buf = malloc(HASH_CHUNK);
-    if (buf == NULL) {
-        fclose(f);
-        return false;
-    }
+    espix_gunzip_t *const z   = unpack ? espix_gunzip_new(f) : NULL;
+    uint8_t *const        buf = malloc(HASH_CHUNK);
 
     psa_crypto_init();
     psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
-    if (psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+    if (buf == NULL || (unpack && z == NULL) || psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
         free(buf);
+        espix_gunzip_free(z);
         fclose(f);
         return false;
     }
 
     bool   ok   = true;
     size_t left = (max > 0) ? max : SIZE_MAX;
-    size_t n;
-    while (ok && left > 0 &&
-           (n = fread(buf, 1, left < HASH_CHUNK ? left : HASH_CHUNK, f)) > 0) {
-        ok = (psa_hash_update(&op, buf, n) == PSA_SUCCESS);
-        left -= n;
+    while (ok && left > 0) {
+        const size_t  want = (left < HASH_CHUNK) ? left : HASH_CHUNK;
+        const ssize_t n    = (z != NULL) ? espix_gunzip_read(z, buf, want) : (ssize_t)fread(buf, 1, want, f);
+        if (n <= 0) {
+            ok = n == 0;
+            break;
+        }
+        ok = (psa_hash_update(&op, buf, (size_t)n) == PSA_SUCCESS);
+        left -= (size_t)n;
     }
     if (ferror(f)) {
         ok = false;
     }
     free(buf);
+    espix_gunzip_free(z);
     fclose(f);
 
     uint8_t mac[32];
@@ -178,18 +184,15 @@ bool espix_net_sha256_file(const char *path, size_t max, char out[65])
     return true;
 }
 
-espix_fetch_status_t espix_net_fetch(const char *url, const char *path,
-                                     const char *expect_sha256,
-                                     espix_fetch_progress_fn progress, void *ctx,
-                                     espix_fetch_info_t *info)
+bool espix_net_sha256_file(const char *path, size_t max, char out[65])
 {
-    return espix_net_fetch_range(url, 0, 0, path, expect_sha256, progress, ctx, info);
+    return sha256_file(path, max, false, out);
 }
 
-espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_t length,
-                                           const char *path, const char *expect_sha256,
-                                           espix_fetch_progress_fn progress, void *ctx,
-                                           espix_fetch_info_t *info)
+static espix_fetch_status_t fetch(const char *url, size_t offset, size_t length,
+                                  const char *path, const char *expect_sha256, bool pack,
+                                  espix_fetch_progress_fn progress, void *ctx,
+                                  espix_fetch_info_t *info)
 {
     espix_fetch_info_t local = { 0 };
     if (info == NULL) {
@@ -258,8 +261,19 @@ espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_
     espix_klog(ESPIX_KLOG_INFO, TAG, "fetching %s (%u KiB free)", safe,
                (unsigned)(info->free_now / 1024));
 
+    sink.z = pack ? espix_gzip_new(f) : NULL;
+    if (pack && sink.z == NULL) {
+        info->err = ENOMEM;
+        fclose(f);
+        remove(part);
+        return ESPIX_FETCH_IO;
+    }
+
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (c == NULL) {
+        if (pack) {
+            espix_gzip_end(sink.z);
+        }
         fclose(f);
         remove(part);
         return ESPIX_FETCH_NO_NET;
@@ -275,7 +289,8 @@ espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_
     const esp_err_t err = transfer(c);
     info->http_status   = esp_http_client_get_status_code(c);
     esp_http_client_cleanup(c);
-    const bool flushed = (fclose(f) == 0);
+    const bool packed  = !pack || espix_gzip_end(sink.z);
+    const bool flushed = (fclose(f) == 0) && packed;
 
     info->written = sink.done;
     info->need    = sink.total;
@@ -305,7 +320,7 @@ espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_
 
     if (expect_sha256 != NULL && expect_sha256[0] != 0) {
         char actual[65];
-        if (!espix_net_sha256_file(part, 0, actual)) {
+        if (!sha256_file(part, 0, pack, actual)) {
             remove(part);
             return ESPIX_FETCH_IO;
         }
@@ -324,4 +339,23 @@ espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_
     }
 
     return ESPIX_FETCH_OK;
+}
+
+espix_fetch_status_t espix_net_fetch(const char *url, const char *path, const char *expect_sha256,
+                                     espix_fetch_progress_fn progress, void *ctx, espix_fetch_info_t *info)
+{
+    return fetch(url, 0, 0, path, expect_sha256, false, progress, ctx, info);
+}
+
+espix_fetch_status_t espix_net_fetch_packed(const char *url, const char *path, const char *expect_sha256,
+                                            espix_fetch_progress_fn progress, void *ctx, espix_fetch_info_t *info)
+{
+    return fetch(url, 0, 0, path, expect_sha256, true, progress, ctx, info);
+}
+
+espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_t length,
+                                           const char *path, const char *expect_sha256,
+                                           espix_fetch_progress_fn progress, void *ctx, espix_fetch_info_t *info)
+{
+    return fetch(url, offset, length, path, expect_sha256, false, progress, ctx, info);
 }

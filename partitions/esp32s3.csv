@@ -1,7 +1,8 @@
-# espix partition table: ESP32-S3, 16 MB flash.
+# espix partition table: ESP32-S3, 8 MB of flash or more.
 #
 # A loader (ota_0) and one kernel slot (ota_1): see docs/OTA.md.
-# Everything but storage fits the first 4 MB; storage is the rest of the flash.
+# Everything but storage fits the first 4 MB.
+# storage is the rest of the flash: the loader extends it to the end of a larger one.
 # coredump, ota_0 and ota_1 sit on 64 KB boundaries.
 #
 # Name,     Type, SubType,  Offset,   Size,      Flags
@@ -11,4 +12,4 @@ phy_init,   data, phy,      0xf000,   0x1000,
 coredump,   data, coredump, 0x10000,  0x10000,
 ota_0,      app,  ota_0,    0x20000,  0x40000,
 ota_1,      app,  ota_1,    0x60000,  0x3A0000,
-storage,    data, littlefs, 0x400000,  0xC00000,
+storage,    data, littlefs, 0x400000,  0x400000,

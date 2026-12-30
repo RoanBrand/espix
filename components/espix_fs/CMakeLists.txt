@@ -29,6 +29,7 @@ set(espix_fs_srcs
     "wake.c"
     "part.c"
     "nofs.c"
+    "gz.c"
 )
 if(CONFIG_ESPIX_FS_FAT)
     list(APPEND espix_fs_srcs "fat.c")

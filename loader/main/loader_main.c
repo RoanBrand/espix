@@ -19,18 +19,22 @@
 
 #include "esp_app_format.h"
 #include "esp_flash.h"
-#include "esp_flash_partitions.h"
 #include "esp_log.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "nvs.h"
 #include "nvs_flash.h"
-#include "psa/crypto.h"
+#include "soc/soc.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "soc/efuse_reg.h"
+#endif
 
 #include "esp_littlefs.h"
 
-#include "espix_pt_index.h"
+#include "espix_gz.h"
+#include "espix_ota.h"
+
 #include "loader.h"
 
 #define TAG       "loader"
@@ -80,63 +84,6 @@ static void state_set(nvs_handle_t h, const char *key, const char *val)
 }
 
 /*
- * Check that the file fits the slot, and is whole, before the slot is erased for
- * it: esptool appends the SHA-256 of everything before it. esp_ota_end() checks the slot again once written,
- * but by then a bad file has already replaced a good kernel. The same check as
- * espix_ota_verify_file(), which the loader cannot link.
- */
-static esp_err_t verify_file(const char *path)
-{
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) {
-        return ESP_ERR_NOT_FOUND;
-    }
-
-    esp_image_header_t hdr;
-    struct stat st;
-    if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
-        hdr.magic != ESP_IMAGE_HEADER_MAGIC || hdr.hash_appended != 1 ||
-        fstat(fileno(f), &st) != 0 || st.st_size <= (off_t)(sizeof(hdr) + 32)) {
-        fclose(f);
-        return ESP_ERR_INVALID_VERSION;
-    }
-    if (st.st_size > (off_t)s_kernel->size) {
-        fclose(f);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    rewind(f);
-
-    static uint8_t buf[4096];
-    psa_crypto_init();
-    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
-    bool ok = (psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS);
-    size_t remain = (size_t)st.st_size - 32;
-    while (ok && remain > 0) {
-        const size_t want = (remain > sizeof(buf)) ? sizeof(buf) : remain;
-        ok = fread(buf, 1, want, f) == want &&
-             psa_hash_update(&op, buf, want) == PSA_SUCCESS;
-        remain -= want;
-    }
-
-    uint8_t want_sha[32];
-    uint8_t got_sha[32];
-    size_t got_len = 0;
-    ok = ok && fread(want_sha, 1, sizeof(want_sha), f) == sizeof(want_sha) &&
-         psa_hash_finish(&op, got_sha, sizeof(got_sha), &got_len) == PSA_SUCCESS &&
-         got_len == sizeof(got_sha);
-    if (!ok) {
-        psa_hash_abort(&op);
-    }
-    fclose(f);
-
-    if (!ok) {
-        return ESP_FAIL;
-    }
-    return (memcmp(want_sha, got_sha, sizeof(got_sha)) == 0) ? ESP_OK
-                                                              : ESP_ERR_INVALID_CRC;
-}
-
-/*
  * Copy a kernel file into the kernel slot. esp_ota_end() runs the image through
  * esp_image_verify(), so a file that is truncated or corrupt is refused here
  * rather than selected.
@@ -158,18 +105,21 @@ static esp_err_t install_file(const char *path)
     }
 
     static char buf[4096];
-    size_t n, done = 0;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-        err = esp_ota_write(h, buf, n);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "write at %u: %s", (unsigned)done, esp_err_to_name(err));
-            esp_ota_abort(h);
-            fclose(f);
-            return err;
-        }
-        done += n;
+    size_t done = 0;
+    ssize_t n = 0;
+    espix_gunzip_t *const z = espix_gunzip_new(f);
+    while (err == ESP_OK && (n = (z != NULL) ? espix_gunzip_read(z, buf, sizeof(buf)) : -1) > 0) {
+        err = esp_ota_write(h, buf, (size_t)n);
+        done += (size_t)n;
     }
+    espix_gunzip_free(z);
     fclose(f);
+    err = (n < 0) ? ESP_FAIL : err;
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "stopped at %u: %s", (unsigned)done, esp_err_to_name(err));
+        esp_ota_abort(h);
+        return err;
+    }
 
     err = esp_ota_end(h);
     if (err != ESP_OK) {
@@ -213,67 +163,35 @@ static void banner(void)
            d->version, CONFIG_IDF_TARGET);
 }
 
-bool table_write(const void *data, size_t len)
-{
-    static uint8_t back[ESP_PARTITION_TABLE_MAX_LEN];
-    int count = 0;
-
-    if (len > sizeof(back) ||
-        esp_partition_table_verify((const esp_partition_info_t *)data, true, &count) != ESP_OK) {
-        ESP_LOGE(TAG, "refusing to write a partition table that does not verify");
-        return false;
-    }
-    /* Not left half written while there is a try left: without a table nothing boots. */
-    for (int tries = 0; tries < 5; tries++) {
-        if (esp_flash_erase_region(esp_flash_default_chip, TABLE_OFFSET, 0x1000) == ESP_OK &&
-            esp_flash_write(esp_flash_default_chip, data, TABLE_OFFSET, len) == ESP_OK &&
-            esp_flash_read(esp_flash_default_chip, back, TABLE_OFFSET, len) == ESP_OK &&
-            memcmp(back, data, len) == 0) {
-            return true;
-        }
-    }
-    ESP_LOGE(TAG, "the partition table did not take");
-    return false;
-}
-
 /*
- * Make storage fill the flash: the largest table that fits, then a restart, so the
- * bootloader reads it again. A first flash carries the smallest table, and the tables
- * differ only in storage's size (loader/main/CMakeLists.txt).
+ * Make storage fill the flash, then restart, so the bootloader reads the table again. A first
+ * flash carries the table for the smallest chip an image is for.
  *
- * The size is the one the bootloader was built for, not the chip's: the kernel refuses a
- * partition beyond it.
+ * The size is the one the bootloader was built for, or told when it was flashed: the kernel
+ * refuses a partition beyond it.
  */
 static void provision(void)
 {
     uint32_t flash = 0;
-    if (esp_flash_get_size(esp_flash_default_chip, &flash) != ESP_OK || flash == 0) {
-        return;                     /* cannot tell; leave the table alone */
-    }
-
-    const espix_pt_entry_t *pt = NULL;
-    for (size_t i = 0; i < ESPIX_PT_TABLE_COUNT; i++) {
-        if (espix_pt_tables[i].bytes <= flash) {
-            pt = &espix_pt_tables[i];
+    esp_partition_info_t *table, *last = NULL;
+    const size_t n = table_read(&table);
+    for (size_t i = 0; i < n; i++) {
+        if (last == NULL || table[i].pos.offset > last->pos.offset) {
+            last = &table[i];
         }
     }
-    if (pt == NULL) {
-        ESP_LOGW(TAG, "flash is %u MB, smaller than any table we carry; leaving it",
-                 (unsigned)(flash / (1024 * 1024)));
+    if (last == NULL || strncmp((const char *)last->label, "storage", sizeof(last->label)) != 0 ||
+        esp_flash_get_size(esp_flash_default_chip, &flash) != ESP_OK ||
+        last->pos.offset + last->pos.size >= flash) {
         return;
     }
 
-    const esp_partition_t *storage = esp_partition_find_first(
-        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "storage");
-    if (storage != NULL && storage->address + storage->size == pt->bytes) {
-        return;                     /* already this table, or one grow.c made of it */
-    }
-
-    ESP_LOGW(TAG, "flash is %u MB; writing the table for %u MB",
-             (unsigned)(flash / (1024 * 1024)), (unsigned)(pt->bytes / (1024 * 1024)));
+    ESP_LOGW(TAG, "flash is %u MB; the filesystem gets the rest of it",
+             (unsigned)(flash / (1024 * 1024)));
+    last->pos.size = flash - last->pos.offset;
 
     /* Keep running on the old one rather than restart into the same state forever. */
-    if (!table_write(pt->data, pt->len)) {
+    if (!table_write()) {
         return;
     }
 
@@ -282,11 +200,25 @@ static void provision(void)
     esp_restart();
 }
 
+/* A kernel that did not start may be the one for boards with PSRAM: that needs 8 MB of it, inside the chip. */
+static void psram_hint(void)
+{
+#if CONFIG_IDF_TARGET_ESP32S3
+    /* As esptool reads it: 0 none, 1 8 MB, 2 2 MB, 3 16 MB, 4 4 MB. */
+    const uint32_t cap = REG_GET_FIELD(EFUSE_RD_MAC_SPI_SYS_4_REG, EFUSE_PSRAM_CAP) |
+                         (REG_READ(EFUSE_RD_MAC_SPI_SYS_5_REG) >> 19 & 1) << 2;
+    if (cap == 0 || cap == 2 || cap == 4) {
+        ESP_LOGW(TAG, "this chip has %s: only espix-s3-nopsram starts on it", (cap == 0) ? "no PSRAM" : "too little PSRAM");
+    }
+#endif
+}
+
 /* Nowhere left to go: say so, slowly, instead of thrashing the slot. */
 static void stall(const char *why)
 {
     for (;;) {
         ESP_LOGE(TAG, "cannot continue: %s -- reflash the board", why);
+        psram_hint();
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
 }
@@ -338,6 +270,15 @@ void app_main(void)
     ESP_LOGI(TAG, "state: good='%s' previous='%s' pending='%s'",
              good, previous, pending);
 
+    /* Did the last try fail? Then the kernel slot holds an image that did not
+     * confirm, and the good file is what to put back. */
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    const bool failed = (esp_ota_get_state_partition(s_kernel, &st) == ESP_OK) &&
+                        (st == ESP_OTA_IMG_ABORTED || st == ESP_OTA_IMG_INVALID);
+    if (failed) {
+        psram_hint();
+    }
+
     if (mount_rootfs() != ESP_OK) {
         ESP_LOGW(TAG, "no rootfs; booting what is already installed");
         nvs_close(nvs);
@@ -345,12 +286,6 @@ void app_main(void)
         return;
     }
     ESP_LOGI(TAG, "rootfs mounted");
-
-    /* Did the last try fail? Then the kernel slot holds an image that did not
-     * confirm, and the good file is what to put back. */
-    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
-    const bool failed = (esp_ota_get_state_partition(s_kernel, &st) == ESP_OK) &&
-                        (st == ESP_OTA_IMG_ABORTED || st == ESP_OTA_IMG_INVALID);
 
     const char *target = NULL;
     if (failed && good[0] != 0) {
@@ -376,7 +311,7 @@ void app_main(void)
         }
         /* Every refusal clears pending: a file that cannot be installed now
          * will not be installable at the next boot either. */
-        const esp_err_t verr = verify_file(path);
+        const esp_err_t verr = espix_ota_verify_file(path, s_kernel->size);
         if (verr == ESP_ERR_NOT_FOUND) {
             if (failed) {
                 /* Nothing to restore. Do not select a failed slot and loop. */
@@ -405,7 +340,7 @@ void app_main(void)
             /* The slot was erased for it, so put the good image back. */
             snprintf(path, sizeof(path), "%s/%s", BOOT_DIR, good);
             if (good[0] == 0 || strcmp(good, target) == 0 ||
-                verify_file(path) != ESP_OK || install_file(path) != ESP_OK) {
+                espix_ota_verify_file(path, s_kernel->size) != ESP_OK || install_file(path) != ESP_OK) {
                 stall("the kernel slot was erased and the good image could not "
                       "be put back");
             }

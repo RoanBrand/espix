@@ -357,6 +357,12 @@ espix_fetch_status_t espix_net_fetch(const char *url, const char *path,
                                      espix_fetch_progress_fn progress, void *ctx,
                                      espix_fetch_info_t *info);
 
+/* The same into a gzip file, packed as it arrives; `written` and the hash are of what arrives. Needs PSRAM. */
+espix_fetch_status_t espix_net_fetch_packed(const char *url, const char *path,
+                                            const char *expect_sha256,
+                                            espix_fetch_progress_fn progress, void *ctx,
+                                            espix_fetch_info_t *info);
+
 /* The same for `length` bytes of it from `offset`; a server without ranges is ESPIX_FETCH_NO_NET. */
 espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_t length,
                                            const char *path, const char *expect_sha256,

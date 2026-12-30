@@ -34,6 +34,8 @@
 #include "freertos/task.h"
 
 #include "espix_fs.h"
+#include "espix_gz.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_time.h"
 #include "espix_kernel.h"
@@ -47,6 +49,8 @@
 #define OTA_CHUNK 4096
 
 #define NVS_NS "espix_boot"
+
+static int semver_cmp(const char *a, const char *b);
 
 /* ------------------------------------------------------------------ */
 /* State: what the loader will read                                    */
@@ -155,57 +159,20 @@ static void prune_boot(const char *good, const char *previous, const char *pendi
     closedir(d);
 }
 
-esp_err_t espix_ota_verify_file(const char *path)
+/* Whether kernels are kept packed: this chip has the memory for it, and its loader can unpack them. */
+static bool packs(void)
 {
-    FILE *f = fopen(path, "rb");
-    if (f == NULL) {
-        return ESP_ERR_NOT_FOUND;
-    }
+    const esp_partition_t *const loader = esp_partition_find_first(ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+    esp_app_desc_t d;
 
-    esp_image_header_t hdr;
-    struct stat st;
-    if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) ||
-        hdr.magic != ESP_IMAGE_HEADER_MAGIC || hdr.hash_appended != 1 ||
-        fstat(fileno(f), &st) != 0 || st.st_size <= (off_t)(sizeof(hdr) + 32)) {
-        fclose(f);
-        return ESP_ERR_INVALID_VERSION;
-    }
-    rewind(f);
+    return ESPIX_GZIP && loader != NULL && esp_ota_get_partition_description(loader, &d) == ESP_OK &&
+           semver_cmp(d.version, "0.4.0") >= 0;
+}
 
-    uint8_t *buf = malloc(OTA_CHUNK);
-    if (buf == NULL) {
-        fclose(f);
-        return ESP_ERR_NO_MEM;
-    }
-
-    psa_crypto_init();
-    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
-    bool ok = (psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS);
-    size_t remain = (size_t)st.st_size - 32;
-    while (ok && remain > 0) {
-        const size_t want = (remain > OTA_CHUNK) ? OTA_CHUNK : remain;
-        ok = fread(buf, 1, want, f) == want &&
-             psa_hash_update(&op, buf, want) == PSA_SUCCESS;
-        remain -= want;
-    }
-
-    uint8_t want_sha[32];
-    uint8_t got_sha[32];
-    size_t got_len = 0;
-    ok = ok && fread(want_sha, 1, sizeof(want_sha), f) == sizeof(want_sha) &&
-         psa_hash_finish(&op, got_sha, sizeof(got_sha), &got_len) == PSA_SUCCESS &&
-         got_len == sizeof(got_sha);
-    if (!ok) {
-        psa_hash_abort(&op);
-    }
-    free(buf);
-    fclose(f);
-
-    if (!ok) {
-        return ESP_FAIL;
-    }
-    return (memcmp(want_sha, got_sha, sizeof(got_sha)) == 0) ? ESP_OK
-                                                              : ESP_ERR_INVALID_CRC;
+/* The room a kernel of `size` bytes takes in /boot. */
+size_t espix_ota_room(size_t size)
+{
+    return packs() ? ESPIX_GZIP_ROOM(size) : size;
 }
 
 /* Copy len bytes of the running slot to part, reporting every 10%. */
@@ -225,6 +192,7 @@ static esp_err_t copy_slot(const esp_partition_t *run, uint32_t len,
         unlink(part);
         return ESP_ERR_NO_MEM;
     }
+    espix_gzip_t *const z = packs() ? espix_gzip_new(f) : NULL;
 
     /* Progress every 10% rather than an in-place line -- klog's flusher writes
      * whole lines, so a \r-updating bar would need the console lock for a
@@ -237,7 +205,7 @@ static esp_err_t copy_slot(const esp_partition_t *run, uint32_t len,
     while (remain > 0) {
         const size_t n = (remain > OTA_CHUNK) ? OTA_CHUNK : remain;
         if (esp_partition_read(run, off, buf, n) != ESP_OK ||
-            fwrite(buf, 1, n, f) != n) {
+            !((z != NULL) ? espix_gzip_write(z, buf, n) : fwrite(buf, 1, n, f) == n)) {
             e = ESP_FAIL;
             break;
         }
@@ -252,11 +220,19 @@ static esp_err_t copy_slot(const esp_partition_t *run, uint32_t len,
         }
     }
     free(buf);
-
+    if (z != NULL && !espix_gzip_end(z)) {
+        e = ESP_FAIL;
+    }
     if (fclose(f) != 0 && e == ESP_OK) {
         e = ESP_FAIL;
     }
     return e;
+}
+
+bool espix_ota_disk_holds(size_t bytes)
+{
+    espix_fs_info_t fs;
+    return espix_fs_stat_root(&fs) != ESP_OK || fs.total_bytes > bytes + fs.total_bytes / 20 + 128 * 1024;
 }
 
 /* Room for an archive of `bytes`, leaving 5% of / free: littlefs degrades when full. */
@@ -366,6 +342,20 @@ bool espix_ota_make_room(size_t bytes, bool drop_good)
            (drop_good && drop_archive("good") && archive_fits(bytes));
 }
 
+/* A file of the right size, unpacked. */
+static bool archived(const char *path, size_t size)
+{
+    FILE *const f = fopen(path, "rb");
+    if (f == NULL) {
+        return false;
+    }
+    espix_gunzip_t *const z = espix_gunzip_new(f);
+    const bool same = z != NULL && espix_gunzip_size(z) == size;
+    espix_gunzip_free(z);
+    fclose(f);
+    return same;
+}
+
 esp_err_t espix_ota_archive_self(char *name, size_t len)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
@@ -389,18 +379,25 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
         return verr;
     }
 
-    struct stat st;
-    if (stat(path, &st) == 0 && (size_t)st.st_size == (size_t)meta.image_len) {
-        return ESP_OK;                  /* already archived, and the right size */
+    /* Of no use where the next kernel has no room beside it: that one would have to replace it. */
+    const size_t room = espix_ota_room(meta.image_len);
+    if (!espix_ota_disk_holds(2 * room)) {
+        unlink(path);
+        return ESP_ERR_NOT_SUPPORTED;
     }
-
-    if (!make_room(meta.image_len)) {
+    /* An older kernel or loader left it plain: packed now, if that takes nothing else's room. */
+    struct stat was;
+    const bool plain = stat(path, &was) == 0 && (size_t)was.st_size == meta.image_len;
+    if (archived(path, meta.image_len) && !(plain && packs() && archive_fits(room))) {
+        return ESP_OK;
+    }
+    if (!make_room(room)) {
         espix_fs_info_t fs = {0};
         (void)espix_fs_stat_root(&fs);
         espix_klog(ESPIX_KLOG_WARN, TAG, "no room to archive %s: %u KB free, "
                    "%u KB needed with 5%% of / kept free", name,
                    (unsigned)((fs.total_bytes - fs.used_bytes) / 1024),
-                   (unsigned)((meta.image_len + fs.total_bytes / 20) / 1024));
+                   (unsigned)((room + fs.total_bytes / 20) / 1024));
         return ESP_ERR_NO_MEM;
     }
 
@@ -425,7 +422,7 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
     for (int attempt = 1; attempt <= 3 && e != ESP_OK; attempt++) {
         e = copy_slot(run, meta.image_len, part, name);
         if (e == ESP_OK) {
-            e = espix_ota_verify_file(part);
+            e = espix_ota_verify_file(part, meta.image_len);
             if (e != ESP_OK) {
                 espix_klog(ESPIX_KLOG_ERROR, TAG,
                            "the copy of %s does not verify (%s), attempt %d of 3",
@@ -439,8 +436,9 @@ esp_err_t espix_ota_archive_self(char *name, size_t len)
         return ESP_FAIL;
     }
 
+    struct stat st;
     espix_klog(ESPIX_KLOG_INFO, TAG, "archived %s (%u bytes)", name,
-               (unsigned)meta.image_len);
+               (stat(path, &st) == 0) ? (unsigned)st.st_size : 0);
     return ESP_OK;
 }
 
@@ -495,13 +493,18 @@ void espix_ota_confirm_boot(void)
     if (espix_fs_root_state() != ESPIX_FS_ROOT_RW) {
         espix_klog(ESPIX_KLOG_WARN, TAG,
                    "no writable rootfs; this image is not archived in /boot");
-    } else if (espix_ota_archive_self(self, sizeof(self)) == ESP_OK) {
-        espix_klog(ESPIX_KLOG_INFO, TAG, "running %s, archived as /boot/%s",
-                   espix_ota_running_slot_name(), self);
     } else {
-        espix_klog(ESPIX_KLOG_WARN, TAG,
-                   "this image is not archived in /boot; rollback will not "
-                   "have it");
+        const esp_err_t err = espix_ota_archive_self(self, sizeof(self));
+        if (err == ESP_OK) {
+            espix_klog(ESPIX_KLOG_INFO, TAG, "running %s, archived as /boot/%s",
+                       espix_ota_running_slot_name(), self);
+        } else if (err == ESP_ERR_NOT_SUPPORTED) {
+            espix_klog(ESPIX_KLOG_INFO, TAG, "/ is too small to keep a copy of the kernel");
+        } else {
+            espix_klog(ESPIX_KLOG_WARN, TAG,
+                       "this image is not archived in /boot; rollback will not "
+                       "have it");
+        }
     }
     xSemaphoreGive(s_settled);
 }
@@ -542,8 +545,10 @@ esp_err_t espix_ota_download(const char *url, const char *name,
     snprintf(path, sizeof(path), ESPIX_OTA_BOOT_DIR "/%s", name);
 
     espix_fetch_info_t info = { 0 };
-    const espix_fetch_status_t st =
-        espix_net_fetch(url, path, expect_sha256, progress, ctx, &info);
+    const size_t len = strlen(url);
+    const bool   gz  = len > 3 && strcmp(url + len - 3, ".gz") == 0;
+    const espix_fetch_status_t st = (packs() && !gz ? espix_net_fetch_packed : espix_net_fetch)(
+        url, path, expect_sha256, progress, ctx, &info);
 
     switch (st) {
     case ESPIX_FETCH_OK:
@@ -708,10 +713,16 @@ esp_err_t espix_ota_queue(const char *name, char *err, size_t err_len)
     } else {
         snprintf(path, sizeof(path), ESPIX_OTA_BOOT_DIR "/%s", name);
     }
-    const esp_err_t verr = espix_ota_verify_file(path);
+    const esp_err_t verr = espix_ota_verify_file(path, espix_ota_slot_size());
     if (verr == ESP_ERR_NOT_FOUND) {
         if (err != NULL) {
             snprintf(err, err_len, "%s: %s", path, strerror(errno));
+        }
+        return verr;
+    }
+    if (verr == ESP_ERR_INVALID_SIZE) {
+        if (err != NULL) {
+            snprintf(err, err_len, "%s is damaged, or larger than this board's kernel slot", path);
         }
         return verr;
     }
@@ -722,14 +733,6 @@ esp_err_t espix_ota_queue(const char *name, char *err, size_t err_len)
                      "intact image", path, esp_err_to_name(verr));
         }
         return verr;
-    }
-
-    struct stat st;
-    if (stat(path, &st) != 0 || (size_t)st.st_size > espix_ota_slot_size()) {
-        if (err != NULL) {
-            snprintf(err, err_len, "%s is larger than this board's kernel slot", path);
-        }
-        return ESP_ERR_INVALID_SIZE;
     }
 
     nvs_handle_t h;
@@ -845,7 +848,7 @@ size_t espix_ota_slots(espix_ota_slot_t *out, size_t n)
 /* ------------------------------------------------------------------ */
 
 #define OTA_CONF_PATH "/etc/espix.conf"
-#define MANIFEST_MAX  16384
+#define MANIFEST_MAX  ESPIX_SIZE(16384, 6144)
 
 const char *espix_ota_source(void)
 {
@@ -1036,13 +1039,7 @@ static esp_err_t manifest_fetch(const char *url, espix_ota_manifest_t *m,
     }
     memset(m, 0, sizeof(*m));
 
-    char *buf = NULL;
-#if CONFIG_SPIRAM
-    buf = heap_caps_malloc(MANIFEST_MAX, MALLOC_CAP_SPIRAM);
-#endif
-    if (buf == NULL) {
-        buf = malloc(MANIFEST_MAX);
-    }
+    char *buf = espix_any_malloc(MANIFEST_MAX);
     if (buf == NULL) {
         if (err != NULL) {
             snprintf(err, err_len, "no memory for the manifest (%u KiB internal free)",
@@ -1131,6 +1128,9 @@ static esp_err_t manifest_fetch(const char *url, espix_ota_manifest_t *m,
     char size[16] = {0};
     json_string(obj, "\"size\"", size, sizeof(size));
     m->size = strtoul(size, NULL, 10);
+    size[0] = 0;
+    json_string(obj, "\"packed\"", size, sizeof(size));
+    m->packed = strtoul(size, NULL, 10);
     size[0] = 0;
     json_string(obj, "\"slot\"", size, sizeof(size));
     m->slot = strtoul(size, NULL, 10);

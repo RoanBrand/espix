@@ -3,7 +3,7 @@
 # A standalone IDF project on purpose: it must stay small and must not inherit
 # the kernel's dependency graph. It needs littlefs to read the kernel files,
 # app_update to write the slot, and NVS for the small amount of state that says
-# which file is which. No networking, no TLS, no espix components.
+# which file is which. No networking, no TLS, and of espix two files (main/CMakeLists.txt).
 cmake_minimum_required(VERSION 3.22)
 
 # loader/version.txt is the loader's own version, not the kernel's: it is a

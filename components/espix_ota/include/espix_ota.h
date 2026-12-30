@@ -74,11 +74,11 @@ esp_err_t espix_ota_download(const char *url, const char *name,
                              char *err, size_t err_len);
 
 /*
- * Check an image file on its own: esptool appends the SHA-256 of everything
- * before it, which the header's hash_appended says. ESP_ERR_INVALID_CRC is a
- * file whose bytes have changed; ESP_ERR_INVALID_VERSION is not an image.
+ * Check a kernel's file, which may be a gzip one, on its own: esptool appends the SHA-256 of
+ * everything before it. ESP_ERR_INVALID_CRC is a file whose bytes have changed, ESP_ERR_INVALID_VERSION
+ * not a kernel, ESP_ERR_INVALID_SIZE one of more than max bytes, unpacked.
  */
-esp_err_t espix_ota_verify_file(const char *path);
+esp_err_t espix_ota_verify_file(const char *path, size_t max);
 
 /* Record name as pending and select the loader; the caller then reboots. The
  * file is verified first: the loader writes the kernel slot from it. */
@@ -106,6 +106,7 @@ typedef struct {
     char board[24];                     /* "s3-n16r8"; empty means "any" */
     char chip[16];                      /* "esp32s3"; empty means "any" */
     size_t size;                        /* the image's; 0 when it does not say */
+    size_t packed;                      /* of the file at url, when that is a gzip one */
     size_t slot;                        /* the kernel slot its layout has; 0 likewise */
     char files[256];                    /* index of the release's files; empty for none */
     char files_sha256[72];
@@ -133,6 +134,12 @@ size_t espix_ota_slot_size(void);
  * second says why. */
 esp_err_t espix_ota_grow_slot(size_t size);
 bool espix_ota_grow_failed(char *why, size_t len);
+
+/* The room a kernel of `size` bytes takes in /boot, where it is packed if this board can. */
+size_t espix_ota_room(size_t size);
+
+/* Whether / could hold `bytes` of kernels at all, with the system's own files on it. */
+bool espix_ota_disk_holds(size_t bytes);
 
 /* Make room on / for a download of `bytes`, dropping the previous image, and with `drop_good` the
  * running one's archive too, which leaves nothing to roll back to. */

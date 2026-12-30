@@ -18,6 +18,7 @@
 
 #include "espix_fs.h"
 #include "espix_kernel.h"
+#include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_ota.h"
 
@@ -90,9 +91,9 @@ static esp_err_t install_loader(const char *path)
 {
     const esp_partition_t *slot = esp_partition_find_first(
         ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
-    esp_err_t e = espix_ota_verify_file(path);
-    if (slot == NULL || e != ESP_OK) {
-        return slot == NULL ? ESP_ERR_NOT_FOUND : e;
+    esp_err_t e = (slot != NULL) ? espix_ota_verify_file(path, slot->size) : ESP_ERR_NOT_FOUND;
+    if (e != ESP_OK) {
+        return e;
     }
 
     FILE *f = fopen(path, "rb");
@@ -169,7 +170,7 @@ esp_err_t espix_ota_files_update(const espix_ota_manifest_t *m, bool loader_only
         char    tar[sizeof(m->files) + 32];
         char    line[320];
         entry_t e;
-    } *w = heap_caps_calloc_prefer(1, sizeof(*w), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT);
+    } *w = espix_any_calloc(1, sizeof(*w));
     FILE *f = fopen(INDEX_PATH, "r");
     esp_err_t r = (w != NULL && f != NULL) ? ESP_OK : ESP_FAIL;
     if (r != ESP_OK) {
