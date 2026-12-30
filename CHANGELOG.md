@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+
+- **ESP32-S3 without PSRAM**: any S3 with 4 MB of flash or more runs espix now, with an image of its own: SSH, files, WiFi, services, the VPN server, updates, and programs of up to about 40 KB. The desktop, USB disks, file sharing and larger programs still need 8 MB of PSRAM.
+- **Installer**: [the web page](https://roanbrand.github.io/espix/) finds out what flash and PSRAM the board has and picks the image that fits. It can also update a board and keep its files.
+- **Tailscale** comes with espix: reach the board from anywhere, your home network through it, or use it as an exit node.
+- **Updates**: kernels in `/boot` are packed, which takes a third off them, so an S3 with 8 MB of flash has room for one beside its programs. Where there is no room to keep the old kernel, `upgrade -y` says so and goes on; it used to stop.
+- **Network**: a board receives three to five times as fast, 50 Mbit/s on the S31's Ethernet and 20 on the S3's WiFi, and sends 100 and 40. The VPN server is faster too.
+- **VNC**: macOS Screen Sharing connects again, RealVNC has its colours, and what is sent is a third of the size.
+- **Drawing (S31)** uses the chip's 2D hardware, for the desktop, apps and SDL. Doom runs at 59 frames a second, and at 39 on the S3.
+- **Languages**: MicroPython on both chips, and Go programs on the S31 with TinyGo, can be built from `apps/`.
+- **Programs**: the threads of one run on both cores of the S31, up to 128 of them. A program can be a network interface (`/dev/net/tun`), and a command line may be 4095 characters long.
+- **Fixes**: switching NAT, the VPN server or Tailscale on or off can no longer crash the board, starting Doom from the console no longer restarts it, flash of more than 16 MB no longer makes it restart for ever, WiFi that does not start no longer stops it, and `cat` copies binary files as they are.
+
 ## 0.5.1
 
 - **Updates** can give a board a larger kernel slot over the network. Boards first flashed with 0.4 or older reach every later release by way of this one.
