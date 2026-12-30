@@ -1,0 +1,55 @@
+diff --git a/components/lwip/port/freertos/sys_arch.c b/components/lwip/port/freertos/sys_arch.c
+--- a/components/lwip/port/freertos/sys_arch.c
++++ b/components/lwip/port/freertos/sys_arch.c
+@@ -20,6 +20,7 @@
+ #include "lwip/stats.h"
+ #include "arch/sys_arch.h"
+ #include "arch/vfs_lwip.h"
++#include "esp_attr.h"
+ #include "esp_log.h"
+ #include "esp_compiler.h"
+ #include "esp_heap_caps.h"
+@@ -27,7 +28,8 @@
+ 
+ static const char* TAG = "lwip_arch";
+ 
+-static sys_mutex_t g_lwip_protect_mutex = NULL;
++/* What it guards is a few instructions long, and passed some ten times by each packet. */
++static DRAM_ATTR portMUX_TYPE g_lwip_protect_lock = portMUX_INITIALIZER_UNLOCKED;
+ 
+ static pthread_key_t sys_thread_sem_key;
+ static void sys_thread_sem_free(void* data);
+@@ -433,12 +435,6 @@ sys_thread_new(const char *name, lwip_thread_fn thread, void *arg, int stacksize
+ void
+ sys_init(void)
+ {
+-  if (!g_lwip_protect_mutex) {
+-    if (ERR_OK != sys_mutex_new(&g_lwip_protect_mutex)) {
+-      ESP_LOGE(TAG, "sys_init: failed to init lwip protect mutex");
+-    }
+-  }
+-
+   // Create the pthreads key for the per-thread semaphore storage
+   pthread_key_create(&sys_thread_sem_key, sys_thread_sem_free);
+ 
+@@ -477,10 +473,7 @@ sys_now(void)
+ sys_prot_t
+ sys_arch_protect(void)
+ {
+-  if (unlikely(!g_lwip_protect_mutex)) {
+-    sys_mutex_new(&g_lwip_protect_mutex);
+-  }
+-  sys_mutex_lock(&g_lwip_protect_mutex);
++  portENTER_CRITICAL(&g_lwip_protect_lock);
+   return (sys_prot_t) 1;
+ }
+ 
+@@ -493,7 +486,7 @@ void
+ sys_arch_unprotect(sys_prot_t pval)
+ {
+   LWIP_UNUSED_ARG(pval);
+-  sys_mutex_unlock(&g_lwip_protect_mutex);
++  portEXIT_CRITICAL(&g_lwip_protect_lock);
+ }
+ 
+ /*

@@ -11,8 +11,8 @@ Checked against ESP-IDF v6.1.1 and the esp-15.2.0_20251204 toolchains.
 ## Contents
 
 - [ESP-IDF: networking](#esp-idf-networking): the Thread library's
-  `struct netif`, lwIP's client-data slots, the bridge's IPv6, and the DHCP
-  server's DNS option.
+  `struct netif`, lwIP's client-data slots, buffers in internal RAM, the lock
+  around lwIP's shortest steps, the bridge's IPv6, and the DHCP server's DNS option.
 - [ESP-IDF: crypto](#esp-idf-crypto): the core-dump SHA lock, PSA's PBKDF2 and
   `psa_hash_clone()`.
 - [ESP-IDF: libc, VFS and POSIX](#esp-idf-libc-vfs-and-posix): `chmod`, signals,
@@ -95,6 +95,18 @@ PSRAM that is busy can be too late: one frame in a thousand ended in an underflo
 Nothing reports it.
 **espix:** transmits from internal RAM (`eth-psram-tx.patch`).
 **Upstream:** not filed. PSRAM for the receive side only, and the underflows counted.
+
+### lwIP's shortest steps are guarded by a mutex
+
+lwIP protects what takes a few instructions, a reference count or a look into the
+socket table, with `sys_arch_protect()`, and says it is to be fast. IDF's takes one
+FreeRTOS mutex for all of it. On the S31 that is some 2,000 cycles each time, and a
+packet passes it about ten times: a `recvfrom()` that found nothing took 39 us, 30
+of them for this. Nothing inside blocks.
+**espix:** a spinlock (`lwip-protect-spinlock.patch`, applied by
+`tools/patch-idf.py`). That `recvfrom()` takes 20 us, one with a packet 56 instead of
+88, and TCP from the S31 went from 83 to 97 Mbit/s.
+**Upstream:** not filed; the same change.
 
 ### IDF's bridge defaults leave out IPv6 autoconfiguration
 
