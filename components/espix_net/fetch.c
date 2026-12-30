@@ -37,6 +37,7 @@
 #include "espix_fs.h"
 #include "espix_kernel.h"
 #include "espix_net.h"
+#include "espix_task.h"
 
 #define TAG "fetch"
 
@@ -96,6 +97,37 @@ static esp_err_t fetch_event(esp_http_client_event_t *evt)
         }
     }
     return ESP_OK;
+}
+
+#define TRANSFER_STACK 6144     /* a TLS handshake used 3.3 KB */
+
+typedef struct {
+    esp_http_client_handle_t client;
+    esp_err_t                err;
+    espix_task_exit_t        exit;
+} transfer_t;
+
+static void transfer_task(void *arg)
+{
+    transfer_t *const t = arg;
+    t->err = esp_http_client_perform(t->client);
+    espix_task_exited(&t->exit);
+}
+
+/* On a stack of its own: a TLS handshake needs more than a shell's has left. */
+static esp_err_t transfer(esp_http_client_handle_t client)
+{
+    transfer_t t = { .client = client, .err = ESP_ERR_NO_MEM };
+
+    if (espix_task_exit_init(&t.exit) &&
+        espix_kthread_start(&(const espix_kthread_t){
+            .name = "fetch", .fn = transfer_task, .arg = &t, .stack = TRANSFER_STACK,
+            .priority = uxTaskPriorityGet(NULL), .core = tskNO_AFFINITY,
+            .thread = true }, &t.exit.task) == ESP_OK) {
+        espix_task_exit_wait(&t.exit, 0);
+    }
+    espix_task_exit_deinit(&t.exit);
+    return t.err;
 }
 
 bool espix_net_sha256_file(const char *path, size_t max, char out[65])
@@ -240,7 +272,7 @@ espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_
         esp_http_client_set_header(c, "Range", range);
     }
 
-    const esp_err_t err = esp_http_client_perform(c);
+    const esp_err_t err = transfer(c);
     info->http_status   = esp_http_client_get_status_code(c);
     esp_http_client_cleanup(c);
     const bool flushed = (fclose(f) == 0);
@@ -251,6 +283,11 @@ espix_fetch_status_t espix_net_fetch_range(const char *url, size_t offset, size_
     if (sink.too_big) {
         remove(part);
         return ESPIX_FETCH_NO_ROOM;
+    }
+    if (err == ESP_ERR_NO_MEM && sink.done == 0) {
+        info->err = ENOMEM;
+        remove(part);
+        return ESPIX_FETCH_IO;
     }
     if (sink.io_error || !flushed) {
         if (info->err == 0) {

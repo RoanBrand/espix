@@ -77,11 +77,8 @@ static bool hex64(const char *s)
  * is zero for a file that only has comments -- and zero as well when the file
  * does not exist, because a caller cannot act differently on the two.
  *
- * The line buffer is the heap's, and the entries the caller's. The task that
- * gets here is the one serving an SSH connection, whose stack is 8 KB and
- * already holds a shell and a TLS handshake by the time a download starts: a
- * megabyte of manifest on the stack is a stack protection fault, which is
- * exactly how this was found.
+ * The line buffer is the heap's, and the entries the caller's: this runs on the
+ * stack of whoever starts the program, under a shell.
  */
 static size_t manifest_read(const char *file, appdata_entry_t *out, size_t max)
 {
@@ -112,7 +109,14 @@ static size_t manifest_read(const char *file, appdata_entry_t *out, size_t max)
             continue;
         }
 
-        char key[32] = "", url[512] = "", path[256] = "", hash[80] = "";
+        if (n == max) {
+            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: more than %u data lines",
+                       file, (unsigned)max);
+            break;
+        }
+
+        char  key[32] = "", hash[80] = "";
+        char *const url = out[n].url, *const path = out[n].path;
         const int got = sscanf(p, "%31s %511s %255s %79s", key, url, path, hash);
         if (got < 3) {
             espix_klog(ESPIX_KLOG_WARN, TAG, "%s: cannot parse '%s'", file, p);
@@ -135,14 +139,6 @@ static size_t manifest_read(const char *file, appdata_entry_t *out, size_t max)
                        file, hash);
             continue;
         }
-        if (n == max) {
-            espix_klog(ESPIX_KLOG_WARN, TAG, "%s: more than %u data lines",
-                       file, (unsigned)max);
-            break;
-        }
-
-        strlcpy(out[n].url, url, sizeof(out[n].url));
-        strlcpy(out[n].path, path, sizeof(out[n].path));
         strlcpy(out[n].sha256, (hash[0] != 0) ? hash + 7 : "",
                 sizeof(out[n].sha256));
         n++;
