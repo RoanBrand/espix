@@ -130,6 +130,20 @@ static bool is_delim(char c) {
     return c == 0 || c == 0x1a || c == ' ' || c == '\t' || c == '\r' || c == '\n' || is_opchar(c);
 }
 
+size_t basic_label_length(const char *text) {
+    if (!is_digit(*text)) return 0;
+    const char *p = text + 1;
+    for (;;) {
+        if (is_delim(*p)) {
+            /* In decimal notation an exponent sign belongs to the token. */
+            bool exp_sign = (*p == '+' || *p == '-') && to_lower(0, p[-1]) == 'e'
+                && is_digit(p[1]) && !(p - text > 1 && to_lower(0, text[1]) == 'x');
+            if (!exp_sign) return (size_t)(p - text);
+        }
+        ++p;
+    }
+}
+
 // Names are compared without regard to case.
 static bool same_name(const char *a, const char *b, size_t len) {
     char pa = 0, pb = 0;
@@ -141,6 +155,10 @@ static bool same_name(const char *a, const char *b, size_t len) {
         pb = b[i];
     }
     return true;
+}
+
+int basic_label_equal(const char *a, const char *b, size_t len) {
+    return same_name(a, b, len);
 }
 
 static int kw_cmp(const char *s, size_t len, const char *kw) {
@@ -177,6 +195,8 @@ static uint8_t kw_lookup(const char *s, size_t len) {
 enum {
     TK_NAME = 256, TK_NUMBER, TK_STRING, TK_LABEL,
     TK_LE, TK_GE, TK_NE, TK_SHL, TK_SHR,
+    /* A THEN whose false edge evaluates the next condition of its own block. */
+    TK_THEN_TO_ELSEIF,
 };
 /* ASCII punctuation uses a disjoint range, since the upstream keyword IDs
  * have small integer values that overlap printable characters. */
@@ -218,7 +238,7 @@ struct Basic {
     Loop loops[NEST_MAX];
 };
 
-static void fail(Basic *b, const char *message) {
+static _Noreturn void fail(Basic *b, const char *message) {
     (void)fprintf(b->err, "line %lu: %s\n", (unsigned long)b->line, message);
     longjmp(b->handler, 1);
 }
@@ -272,14 +292,9 @@ static void tokenize(Basic *b, const char *p) {
             ++p;
             kind = TK_STRING;
         } else if (is_digit(c)) {
-            for (;;) {
-                if (is_delim(*p)) {
-                    bool exp_sign = (*p == '+' || *p == '-') && to_lower(0, p[-1]) == 'e'
-                        && is_digit(p[1]) && !(p - start > 1 && to_lower(0, start[1]) == 'x');
-                    if (!exp_sign) break;
-                }
-                if (++p - start > TOKEN_MAX) fail(b, "number too long");
-            }
+            size_t len = basic_label_length(start);
+            if (len > TOKEN_MAX) fail(b, "number too long");
+            p = start + len;
             kind = first ? TK_LABEL : TK_NUMBER;
         } else if (is_name_start(c) || c == '$' || c == '@') {
             while (!is_delim(*p)) {
@@ -300,7 +315,7 @@ static void tokenize(Basic *b, const char *p) {
 }
 
 static bool equal_text(const Token *a, const Token *b) {
-    return a->len == b->len && same_name(a->start, b->start, a->len);
+    return a->len == b->len && basic_label_equal(a->start, b->start, a->len);
 }
 
 static void close_if(Basic *b, IfGroup *g, uint32_t end) {
@@ -360,6 +375,16 @@ static void link_program(Basic *b) {
                 if (header == T_ELSEIF) {
                     branches[nbranches - 1].condition = i;
                 } else {
+                    if (block) {
+                        /* A completed inline ELSE ends at its physical EOL,
+                         * even if its final statement opens a new block. */
+                        while (nbranches && !branches[nbranches - 1].block) {
+                            if (branches[nbranches - 1].condition != NONE) {
+                                fail(b, "block IF cannot start inside an unmatched inline IF");
+                            }
+                            close_if(b, &branches[--nbranches], i + 1);
+                        }
+                    }
                     if (nbranches == NEST_MAX) fail(b, "IF nesting limit exceeded");
                     branches[nbranches++] = (IfGroup){i, NONE, block};
                 }
@@ -379,6 +404,7 @@ static void link_program(Basic *b) {
                 if (g->block && !line_start) fail(b, "block ELSE or ELSEIF must start a line");
                 if (t->kind == T_ELSEIF) {
                     if (!g->block) fail(b, "ELSEIF outside block");
+                    b->tokens[g->condition].kind = TK_THEN_TO_ELSEIF;
                     header = T_ELSEIF;
                 }
                 b->tokens[g->condition].jump = t->kind == T_ELSEIF ? i : i + 1;
@@ -416,6 +442,7 @@ static Number integer(int64_t i) { return (Number){false, {.i = i}}; }
 static Number real(double f) { return (Number){true, {.f = f}}; }
 static double floating(Number n) { return n.real ? n.u.f : (double)n.u.i; }
 static bool nonzero(Number n) { return n.real ? n.u.f != 0 : n.u.i != 0; }
+static bool truth(const Value *v) { return v->string ? v->u.text[0] != 0 : nonzero(v->u.num); }
 static Number checked_real(Basic *b, double value) {
     if (!isfinite(value)) fail(b, "numeric result out of range");
     return real(value);
@@ -591,8 +618,6 @@ static Number arithmetic(Basic *b, int op, Number a, Number c) {
             }
             if (!nonzero(a) && y < 0) fail(b, "division by zero");
             return checked_real(b, pow(x, y));
-        case T_AND: return integer(nonzero(a) && nonzero(c));
-        case T_OR: return integer(nonzero(a) || nonzero(c));
         case T_MIN: return compare_num(a, c) < 0 ? a : c;
         case T_MAX: return compare_num(a, c) > 0 ? a : c;
         case PUN('|'): return integer(signed32(bits32(a) | bits32(c)));
@@ -627,6 +652,9 @@ static void combine(Basic *b, Value *left, int op, const Value *right) {
             default: result = order >= 0; break;
         }
         put_num(left, integer(result));
+    } else if (op == T_AND || op == T_OR) {
+        bool a = truth(left), c = truth(right);
+        put_num(left, integer(op == T_AND ? a && c : a || c));
     } else if (op == PUN('+') && left->string && right->string) {
         append(b, left->u.text, right->u.text);
     } else {
@@ -664,10 +692,12 @@ static Value *expression(Basic *b, int min_prec) {
             *v = *expression(b, 1);
             expect(b, PUN(')'), "missing closing parenthesis");
             break;
-        case PUN('+'): case PUN('-'): case PUN('~'): case T_NOT: {
-            Number n = numeric(b, expression(b, t->kind == T_NOT ? P_NOT : P_POW + 1));
+        case T_NOT:
+            put_num(v, integer(!truth(expression(b, P_NOT))));
+            break;
+        case PUN('+'): case PUN('-'): case PUN('~'): {
+            Number n = numeric(b, expression(b, P_POW + 1));
             if (t->kind == PUN('-')) n = arithmetic(b, PUN('-'), integer(0), n);
-            else if (t->kind == T_NOT) n = integer(!nonzero(n));
             else if (t->kind == PUN('~')) n = integer(signed32(~bits32(n)));
             put_num(v, n);
             break;
@@ -848,12 +878,18 @@ static __attribute__((noinline)) void execute(Basic *b) {
             case T_IF: case T_ELSEIF: {
                 if (t->kind == T_ELSEIF && evaluate_elseif != b->pc - 1) { b->pc = t->jump; break; }
                 evaluate_elseif = NONE;
-                Number condition = numeric(b, expression(b, 1));
+                /* mpBASIC tests string conditions by emptiness; "0" is true. */
+                bool condition = truth(expression(b, 1));
                 const Token *branch = &b->tokens[b->pc];
-                expect(b, T_THEN, "IF requires THEN");
-                if (!nonzero(condition)) {
+                if (branch->kind != T_THEN && branch->kind != TK_THEN_TO_ELSEIF) {
+                    fail(b, "IF requires THEN");
+                }
+                ++b->pc;
+                if (!condition) {
                     b->pc = branch->jump;
-                    if (b->tokens[b->pc].kind == T_ELSEIF) evaluate_elseif = b->pc;
+                    /* Falling through an inner inline IF can land at the very
+                     * same ELSEIF, but only its own preceding THEN may enter it. */
+                    if (branch->kind == TK_THEN_TO_ELSEIF) evaluate_elseif = b->pc;
                 }
                 break;
             }

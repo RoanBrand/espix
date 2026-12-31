@@ -2,7 +2,7 @@
 #include "basic.h"
 #include "terminal.h"
 #include <ctype.h>
-#include <errno.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -10,13 +10,15 @@
 #define COMMAND_LIMIT 1024u
 
 static const char help[] =
-    "Enter a statement, or a numbered line to edit the program.\n"
-    "RUN   run the program from the start\n"
-    "LIST  display the program\n"
-    "NEW   clear the program and variables\n"
+    "Enter a statement to execute it now.\n"
+    "EDIT  enter a new program in source order; finish with .END or discard with .CANCEL\n"
+    "RUN   run the stored program from the start\n"
+    "LIST  display the stored program\n"
+    "NEW   clear the stored program and variables\n"
     "HELP  show commands\n"
     "QUIT  leave BASIC\n"
-    "A line number alone deletes that line.\n";
+    "At READY, a labelled line replaces its match or appends; a bare label deletes it.\n"
+    "In EDIT, labels are optional and every line is kept, including a bare label.\n";
 
 static int command_is(const char *text, const char *word) {
     while (*word && toupper((unsigned char)*text) == *word) { ++text; ++word; }
@@ -24,50 +26,69 @@ static int command_is(const char *text, const char *word) {
     return !*text && !*word;
 }
 
-/* The editor keeps one sorted text buffer, passed directly to the interpreter. */
-static int edit_line(char **program, size_t *length, const char *line, FILE *errors) {
-    char *end;
-    errno = 0;
-    unsigned long label = strtoul(line, &end, 10);
-    if (errno || label > 2147483647UL || (*end && !isspace((unsigned char)*end))) {
-        fputs("Invalid line number\n", errors);
+struct program {
+    char *text;
+    size_t length;
+    size_t capacity;
+};
+
+static void clear_program(struct program *program) {
+    free(program->text);
+    *program = (struct program){0};
+}
+
+/* Replace a span with the supplied physical line and a newline; NULL deletes it. */
+static int replace_line(struct program *program, size_t offset, size_t removed,
+                        const char *line, FILE *errors) {
+    size_t added = line ? strlen(line) + 1 : 0;
+    size_t total = program->length - removed + added;
+    if (total > PROGRAM_LIMIT) {
+        fputs("Program exceeds 32 KiB\n", errors);
         return 1;
     }
-    while (isspace((unsigned char)*end)) ++end;
-    char prefix[16];
-    int prefix_len = snprintf(prefix, sizeof prefix, "%lu ", label);
-    size_t body_len = strlen(end);
-    size_t added = body_len ? (size_t)prefix_len + body_len + 1 : 0;
-    size_t pos = 0, removed = 0;
-    while (pos < *length) {
-        const char *current = *program + pos;
-        unsigned long stored = strtoul(current, NULL, 10);
-        size_t bytes = (size_t)(strchr(current, '\n') - current) + 1;
-        if (stored >= label) {
-            if (stored == label) removed = bytes;
-            break;
+    if (!added && !removed) return 0;
+    if (total + 1 > program->capacity) {
+        size_t capacity = program->capacity ? program->capacity * 2 : 128;
+        if (capacity < total + 1) capacity = total + 1;
+        if (capacity > PROGRAM_LIMIT + 1) capacity = PROGRAM_LIMIT + 1;
+        char *larger = realloc(program->text, capacity);
+        if (!larger) {
+            fputs("Out of memory\n", errors);
+            return 1;
         }
-        pos += bytes;
+        program->text = larger;
+        program->capacity = capacity;
     }
-    size_t new_length = *length - removed + added;
-    if (new_length > PROGRAM_LIMIT) { fputs("Program exceeds 32 KiB\n", errors); return 1; }
-    if (added > removed) {
-        char *larger = realloc(*program, new_length + 1);
-        if (!larger) { fputs("Out of memory\n", errors); return 1; }
-        *program = larger;
+    char *at = program->text + offset;
+    memmove(at + added, at + removed, program->length - offset - removed);
+    if (line) {
+        memcpy(at, line, added - 1);
+        at[added - 1] = '\n';
     }
-    if (*program) {
-        char *at = *program + pos;
-        memmove(at + added, at + removed, *length - pos - removed + 1);
-        if (added) {
-            memcpy(at, prefix, (size_t)prefix_len);
-            memcpy(at + prefix_len, end, body_len);
-            at[added - 1] = '\n';
-        }
-        (*program)[new_length] = '\0';
-    }
-    *length = new_length;
+    program->length = total;
+    program->text[total] = '\0';
     return 0;
+}
+
+/* Match labels by their original token spelling, under the interpreter's case
+ * rules. A new label belongs at the end; updating one keeps its position. */
+static int edit_label(struct program *program, const char *line,
+                      const char *label, size_t label_size, FILE *errors) {
+    const char *body = label + label_size;
+    while (*body == ' ' || *body == '\t') ++body;
+    const char *replacement = *body ? line : NULL;
+    size_t pos = 0;
+    while (pos < program->length) {
+        const char *start = program->text + pos;
+        const char *stored = start;
+        if (pos == 0 && strncmp(stored, "\xef\xbb\xbf", 3) == 0) stored += 3;
+        while (*stored == ' ' || *stored == '\t') ++stored;
+        size_t span = (size_t)(strchr(start, '\n') - start) + 1;
+        if (basic_label_length(stored) == label_size && basic_label_equal(stored, label, label_size))
+            return replace_line(program, pos, span, replacement, errors);
+        pos += span;
+    }
+    return replace_line(program, pos, 0, replacement, errors);
 }
 
 /* Read a complete line, draining oversized or malformed input to its end. */
@@ -111,38 +132,87 @@ static int read_line(void *context, char *line, size_t capacity) {
 
 int basic_terminal(FILE *input, FILE *output, FILE *errors, int interactive) {
     Basic *vm = basic_new(input, output, errors);
-    char *program = calloc(1, 1);
     char *line = malloc(COMMAND_LIMIT + 1);
-    if (!vm || !program || !line) {
+    if (!vm || !line) {
         fputs("Out of memory\n", errors);
         if (vm) basic_free(vm);
-        free(program); free(line); return 1;
+        free(line);
+        return 1;
     }
-    if (interactive) fputs("espixBasic 0.1.0\nType HELP for commands.\n", output);
-    size_t length = 0;
+    if (interactive) fputs("espixBasic 0.1.1\nType HELP for commands.\n", output);
+    struct program program = {0}, draft = {0};
+    bool entering = false, draft_failed = false;
     int status = 0;
     struct line_input reader = {input, interactive == BASIC_TERMINAL_UART ? output : NULL, 0};
     basic_set_reader(vm, read_line, &reader);
     for (;;) {
-        if (interactive) { fputs("READY> ", output); fflush(output); }
+        if (interactive) {
+            fputs(entering ? "EDIT> " : "READY> ", output);
+            fflush(output);
+        }
         int result = read_line(&reader, line, COMMAND_LIMIT + 1);
-        if (result == 0) break;
-        if (result == -2) { fputs("Terminal read failed\n", errors); status = 1; break; }
-        if (result == -1) { fputs("Invalid input or line exceeds 1024 bytes\n", errors); status = 1; continue; }
+        if (result == 0) {
+            if (entering) {
+                fputs("End of input before .END; edit discarded\n", errors);
+                status = 1;
+            }
+            break;
+        }
+        if (result == -2) {
+            fputs("Terminal read failed\n", errors);
+            status = 1;
+            break;
+        }
+        if (result == -1) {
+            fputs("Invalid input or line exceeds 1024 bytes\n", errors);
+            if (entering) draft_failed = true;
+            status = 1;
+            continue;
+        }
         char *cmd = line;
         while (isspace((unsigned char)*cmd)) ++cmd;
+        if (entering) {
+            if (command_is(cmd, ".END") || command_is(cmd, ".CANCEL")) {
+                if (command_is(cmd, ".END") && !draft_failed) {
+                    clear_program(&program);
+                    program = draft;
+                    draft = (struct program){0};
+                } else {
+                    clear_program(&draft);
+                    if (draft_failed) fputs("Edit discarded; previous program kept\n", errors);
+                }
+                entering = false;
+            } else if (!draft_failed && replace_line(&draft, draft.length, 0, line, errors)) {
+                draft_failed = true;
+                status = 1;
+            }
+            continue;
+        }
         if (!*cmd) continue;
-        if (isdigit((unsigned char)*cmd)) result = edit_line(&program, &length, cmd, errors);
-        else if (command_is(cmd, "RUN")) { basic_reset(vm); result = basic_run(vm, program); }
-        else if (command_is(cmd, "NEW")) { basic_reset(vm); length = 0; program[0] = '\0'; result = 0; }
-        else if (command_is(cmd, "LIST")) { fputs(program, output); result = 0; }
-        else if (command_is(cmd, "HELP")) { fputs(help, output); result = 0; }
+        size_t label_size = basic_label_length(cmd);
+        result = 0;
+        if (label_size) result = edit_label(&program, line, cmd, label_size, errors);
+        else if (command_is(cmd, "EDIT")) {
+            entering = true;
+            draft_failed = false;
+        } else if (command_is(cmd, "RUN")) {
+            basic_reset(vm);
+            result = basic_run(vm, program.text ? program.text : "");
+        } else if (command_is(cmd, "NEW")) {
+            basic_reset(vm);
+            clear_program(&program);
+        } else if (command_is(cmd, "LIST")) {
+            if (program.text) fputs(program.text, output);
+        } else if (command_is(cmd, "HELP")) fputs(help, output);
         else if (command_is(cmd, "QUIT") || command_is(cmd, "BYE")) break;
         else result = basic_run(vm, cmd);
         fflush(output);
         if (result && !interactive) status = 1;
     }
-    free(program); free(line); basic_free(vm);
+    clear_program(&draft);
+    clear_program(&program);
+    free(line);
+    basic_free(vm);
     return status || ferror(output);
 }
 

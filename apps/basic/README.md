@@ -15,14 +15,20 @@ Use `esp32s31` in both paths for the S31. With the full-profile S3, the app incl
 Enter and run a program in the editor:
 
 ```basic
-10 INPUT "Your name? ", $NAME
-20 FOR I = 1 TO 3
-30 PRINT "Hello ", $NAME, " (", I, ")\n"
-40 NEXT
+EDIT
+INPUT "Your name? ", $NAME
+FOR I = 1 TO 3
+    PRINT "Hello ", $NAME, " (", I, ")\n"
+NEXT
+.END
 RUN
 ```
 
-Use `HELP`, `LIST`, `NEW` or `QUIT` at the prompt. A number without a statement deletes a line. To execute a file, run `basic file.bas`. File labels are optional and source order is preserved. Interactive programs are kept in RAM. `PRINT` concatenates items; use `"\n"` for a newline. This first profile covers scalars, numeric and string expressions, terminal I/O, conditionals, loops and subroutines. Arrays, timers, gates, host extension words and hardware access are outside the profile. See `examples/count.bas` and `tests/upstream_cases.json` for executable examples.
+`EDIT` starts a fresh draft. Type or paste the program in execution order, then enter `.END` to replace the stored program or `.CANCEL` to discard the draft. A `.bas` file contains only the program between these editor commands.
+
+Labels are optional numeric tokens at the start of a physical line. `GOTO 020` targets `020`, which is distinct from `20`. Hexadecimal labels ignore letter case. A label may occupy a line by itself in a file or in `EDIT`. The interpreter executes the source in the order written, including lines with labels.
+
+At the prompt, an unlabelled statement runs immediately. A labelled statement updates the matching label in place or appends a new line. A bare label at the prompt deletes the stored line. `LIST` shows the source, `RUN` starts it with fresh variables, `NEW` clears the program and variables, and `QUIT` exits. Run a saved file with `basic file.bas`. `PRINT` concatenates items; use `"\n"` for a newline. This first profile covers scalars, numeric and string expressions, terminal I/O, conditionals, loops and subroutines. Arrays, timers, gates, host extension words and hardware access are outside the profile. See `examples/count.bas` and `tests/upstream_cases.json` for executable examples.
 
 For host-side development, run the following from the ESPiX root:
 
