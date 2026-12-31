@@ -8,6 +8,7 @@ worked example for building an app that way.
 | app | shows |
 |---|---|
 | [hello](hello/) | the minimum: a C app, argv, an exit status |
+| [basic](basic/) | an interactive native BASIC terminal and `.bas` file interpreter, derived from mpBASIC; optional |
 | [plasma](plasma/) | the graphics/input ABI: a full-screen app the desktop launches from an icon |
 | [doom](doom/) | a large C program from upstream, with sound, input and a video mode of its own |
 | [mosquitto](mosquitto/) | a real server as an app: the Eclipse Mosquitto MQTT broker, built from upstream with a small platform seam and no patches |
