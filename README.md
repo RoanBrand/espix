@@ -190,7 +190,8 @@ with no port open, or through its own WireGuard VPN, with
 Ideas, bug reports and "it runs on my board" are all welcome as
 [issues](https://github.com/RoanBrand/espix/issues). Code too: the
 [architecture](docs/ARCHITECTURE.md), the [roadmap](docs/ROADMAP.md) and the
-[tests](tests/README.md) are good places to begin. A star helps others find espix.
+[tests](tests/README.md) are good places to begin. If an AI agent helps you, [AGENTS.md](AGENTS.md)
+is for it. A star helps others find espix.
 
 ### Sponsor
 
