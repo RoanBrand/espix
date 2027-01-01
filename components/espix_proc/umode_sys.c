@@ -1619,12 +1619,19 @@ static int32_t um_sys_getdents64(um_call_t *c)
 /* Time                                                                */
 /* ------------------------------------------------------------------ */
 
+/* The processor time of the caller's process, or of its thread. */
+static uint64_t own_cpu_us(const um_call_t *c, bool thread)
+{
+    taskYIELD();        /* FreeRTOS counts a stretch of running when it ends */
+    return thread ? espix_task_cpu_us(NULL) : espix_proc_cpu_us(c->t->slot);
+}
+
 static int32_t um_sys_clock_gettime(um_call_t *c)
 {
     clockid_t clk;
     struct timespec ts;
     if (c->a[0] == LX_CLOCK_PROCESS_CPUTIME_ID || c->a[0] == LX_CLOCK_THREAD_CPUTIME_ID) {
-        const uint64_t us = (c->a[0] == LX_CLOCK_THREAD_CPUTIME_ID) ? espix_task_cpu_us(NULL) : espix_proc_cpu_us(c->t->slot);
+        const uint64_t us = own_cpu_us(c, c->a[0] == LX_CLOCK_THREAD_CPUTIME_ID);
         ts = (struct timespec){ .tv_sec = (time_t)(us / 1000000), .tv_nsec = (long)(us % 1000000) * 1000 };
     } else if (!lx_clock(c->a[0], &clk)) {
         return -EINVAL;
@@ -1913,7 +1920,7 @@ static int32_t um_sys_getcpu(um_call_t *c)
 /* The CPU time of the process so far, all of it as user time; nothing is kept of its ended children's. */
 static int32_t um_sys_times(um_call_t *c)
 {
-    const uint32_t tms[4] = { (uint32_t)(espix_proc_cpu_us(c->t->slot) / 10000) };
+    const uint32_t tms[4] = { (uint32_t)(own_cpu_us(c, false) / 10000) };
     const int32_t r = (c->a[0] != 0) ? espix_um_copyout(c->p->as, c->a[0], tms, sizeof(tms)) : 0;
     return (r != 0) ? r : (int32_t)((esp_timer_get_time() / 10000) & INT32_MAX);
 }

@@ -20,6 +20,15 @@ int clock_gettime(clockid_t clk, struct timespec *ts)
     return 0;
 }
 
+/* picolibc's counts in hundredths of a second, and CLOCKS_PER_SEC is a million. */
+clock_t clock(void)
+{
+    struct timespec ts;
+
+    return (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0) ? (clock_t)(ts.tv_sec * CLOCKS_PER_SEC + ts.tv_nsec / 1000)
+                                                                : (clock_t)-1;
+}
+
 /* The caller's own; another's cannot be read. */
 int clock_getcpuclockid(pid_t pid, clockid_t *clk)
 {

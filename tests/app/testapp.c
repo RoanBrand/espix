@@ -2968,6 +2968,19 @@ static int cmd_longdouble(void)
     return 0;
 }
 
+/* clock() against the clock it says it is. */
+static int cmd_clock(void)
+{
+    struct timespec a, b;
+
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &a);
+    const clock_t was = clock();
+    for (b = a; (b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 300; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &b)) {
+    }
+    const unsigned long ms = (unsigned long)(clock() - was) / (CLOCKS_PER_SEC / 1000);
+    printf("clock: %s\n", (ms >= 250 && ms < 400) ? "ok" : "wrong");
+    return 0;
+}
 
 /* atexit handlers run, last registered first, on exit() and on a return from main. */
 static int cmd_atexit(const char *how)
@@ -4025,6 +4038,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "longdouble") == 0) {
         return cmd_longdouble();
+    }
+    if (strcmp(cmd, "clock") == 0) {
+        return cmd_clock();
     }
     if (strcmp(cmd, "libclock") == 0) {
         return cmd_libclock();

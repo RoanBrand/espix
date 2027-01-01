@@ -302,6 +302,10 @@ And `__ldtoa_engine()` adds its half one digit too far down, so `%Lg` cuts off w
 **espix:** `tools/picolibc-long-double.patch`; and `user/libespix/ldmath.c`, since the real `sinl()`, `powl()`
 and so on take 80 KB.
 
+### picolibc's `clock()` counts in hundredths of a second
+
+It adds up what `times()` says, while `CLOCKS_PER_SEC` is a million.
+**espix:** `user/libespix/time.c` has its own.
 
 ### picolibc's `setvbuf()` does nothing to a `funopen()` stream, and says it worked
 
