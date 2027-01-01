@@ -13,6 +13,7 @@ idf_component_register(
         "."
         "../../../include"
         "../../../priv_include"
+        "../../../../espix_kernel/include"
     REQUIRES heap
 )
 target_compile_options(${COMPONENT_LIB} PRIVATE -fsanitize=address,undefined)
