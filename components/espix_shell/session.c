@@ -1462,13 +1462,13 @@ static int exec_line(espix_session_t *s, char *buf)
                 }
                 continue;
             }
-            if (*p == ';' ||
+            if (*p == ';' || *p == '\n' ||
                 (*p == '&' && p[1] == '&') ||
                 (*p == '|' && p[1] == '|')) {
                 break;
             }
             /* A word of its own with more after it: `a & b` starts a in the background, then runs b. */
-            if (*p == '&' && (p == seg || p[-1] == ' ' || p[-1] == '\t') && (p[1] == ' ' || p[1] == '\t') &&
+            if (*p == '&' && (p == seg || p[-1] == ' ' || p[-1] == '\t') && (p[1] == ' ' || p[1] == '\t' || p[1] == '\n') &&
                 !blank_segment(p + 1)) {
                 break;
             }
@@ -1505,7 +1505,7 @@ static int exec_line(espix_session_t *s, char *buf)
         if (op == '\0' || (s != NULL && s->gone != NULL && s->gone(s))) {
             break;
         }
-        p += (op == ';') ? 1 : 2;
+        p += (op == ';' || op == '\n') ? 1 : 2;
         pending = bg ? 0 : (op == '&') ? 1 : ((op == '|') ? 2 : 0);
         seg = p;
     }
