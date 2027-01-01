@@ -1498,7 +1498,7 @@ static int exec_line(espix_session_t *s, char *buf)
              * case already worked.
              */
             if (s != NULL) {
-                s->last_status = status;
+                s->last_status = (status == ESPIX_SHELL_ENOENT) ? 127 : status;
             }
         }
 
