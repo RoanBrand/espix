@@ -55,6 +55,9 @@ does not rebuild the other. `tools/espix config` opens `menuconfig`, and
 | `make monitor` | nothing: attaches to the console without a reset |
 | `make test` | runs the test suite on the board ([tests/README.md](../tests/README.md)) |
 
+`flash-all` and `flash-fs` do nothing for a target that is named in `.espix/protect`, one a line: for a board
+whose files you want to keep.
+
 The Makefile finds the serial port, or takes `PORT=`. `idf.py flash` does not
 work here: it would put the kernel in the loader's slot.
 

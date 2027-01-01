@@ -114,6 +114,14 @@ endif
 port-check:
 	@$(PORT_CHECK)
 
+# A board whose files must stay: .espix/protect names its target, one a line. Its owner edits that file.
+.PHONY: protect-check
+protect-check:
+	@if grep -qxE '$(TARGET)' .espix/protect 2>/dev/null; then \
+	    echo "make: this would erase the files of the $(TARGET) board, and .espix/protect forbids it. Nothing was written." >&2; \
+	    exit 1; \
+	fi
+
 # Sets $csv to the partition table $(SDKCONF) names, or stops; an empty $csv
 # would leave the awk below reading stdin forever.
 PARTITION_CSV = csv=$$(sed -n 's/^CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="\([^"]*\)"/\1/p' $(SDKCONF) 2>/dev/null); \
@@ -245,7 +253,7 @@ flash-loader: port-check build-idf-check
 # The image is sized to its contents and grown to the partition by the kernel on
 # first mount, so this is a small write (a few hundred KB) rather than the whole
 # partition. It packages the *dev* fsroot, test app and local config included.
-flash-fs: build port-check
+flash-fs: protect-check build port-check
 	./tools/make-fs-image.sh fsroot $(BUILD)/storage.bin
 	@$(PARTITION_CSV); \
 	off=$$(awk -F, '/^storage,/ {gsub(/ /,"",$$4); print $$4}' "$$csv"); \
@@ -259,7 +267,7 @@ flash-fs: build port-check
 
 fs: flash-fs
 
-flash-all: flash flash-fs
+flash-all: protect-check flash flash-fs
 
 # Push the firmware over the network instead of the UART cable: copy it to the
 # board, put it in /boot, queue it for the loader, reboot and wait for it back,
