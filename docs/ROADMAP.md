@@ -13,8 +13,10 @@ and use real ports to find what is missing.
 
 The open bugs in [KNOWN-ISSUES](KNOWN-ISSUES.md) come first. Then:
 
-- **A web browser, more games and WebAssembly apps** ([Apps and ports](#apps-and-ports)).
-- **USB devices over the network, and Zigbee** ([Networking and time](#networking-and-time)).
+1. **The SSH server against hostile input** ([SSH](#ssh)), since it faces the network.
+2. **More programs as packages, and an app centre** ([Packages and storage](#packages-and-storage)).
+3. **The ESP32-P4** ([Hardware](#hardware)), first in Espressif's emulator.
+4. **Screens attached to the board, and SD cards** ([Hardware](#hardware)).
 
 The rest is unordered.
 
@@ -37,27 +39,12 @@ The rest is unordered.
 
 ## Packages and storage
 
-- **A package format and a registry.** A package is a manifest plus its files:
-  name, version, architecture (`esp32s3`, `esp32s31`; M- or U-mode), the ABI it
-  needs, each file with its SHA-256, and its dependencies, the shared libraries
-  (`liblvgl.so.9`, `libSDL2.so.2`) included. The registry is a static index;
-  GitHub Releases plus Pages is the first host, and the format stays
-  independent of it. The loader still checks `DT_NEEDED` at `exec`: the
-  registry installs dependencies, the loader enforces them. Signed metadata
-  later; a checksum detects corruption, not who published.
-  A release's files have such an index already (`tools/ota-files.py`), which
-  `upgrade` reads.
-- **`upgrade` through `pkg`.** `upgrade` itself keeps the kernel, the loader, libc
-  and the libraries espix ships; programs become packages, and it asks `pkg` for
-  versions that match the new kernel's ABI, before it installs that kernel. A
-  program with none is named, and the user decides.
-- **`pkg`**: `search`, `install` (by name or URL), `remove`, `list`, `update`.
-  Each download goes to a temporary file, is verified, then renamed into place;
-  a shared library another package needs is never replaced or removed under it.
-  An app's data (`appdata.conf`) is fetched at install rather than at first
-  launch, and the first-launch fetch gains a cancel.
-- **An app centre** on the desktop: what is installed and what the registry
-  offers, with install and remove, once `pkg` exists.
+- **More programs as packages** ([PACKAGES.md](PACKAGES.md)): Doom, htop, Mosquitto and Tailscale, which `upgrade` brings
+  today, and the shared libraries (`liblvgl.so.9`, `libSDL2.so.2`) as packages that others need. `upgrade` keeps the
+  kernel, the loader and libc, and asks `pkg` for programs that match a new kernel's ABI before it installs that
+  kernel. One with none is named, and the user decides.
+- **An app's data** (`appdata.conf`) fetched when it is installed rather than at its first start, where it can be cancelled.
+- **An app centre** on the desktop: what is installed and what there is, with install and remove.
 - **A root filesystem on a USB disk or an SD card.** The S31's flash rootfs has
   about 4 MB to spare, one kernel's worth, and `/bin` and `/lib` are most of
   what fills it, so they move with it. One option beside it: `/etc` kept on
@@ -286,10 +273,9 @@ picolibc stays the kernel's libc.
 
 ## Shell and services
 
-- **BusyBox, an optional app** (`apps/busybox`, built when named): ash on the
-  S31, hush on the S3. Its shell tests and tools are what show the next missing
-  interface: `sysinfo()` for `uptime`, and on the S3 its
-  `timeout`, which restarts itself with arguments its own parser stops short of.
+- **BusyBox** (`apps/busybox`): its shell tests and tools are what show the next missing
+  interface. On the S3 that is its `timeout`, which restarts itself with arguments its own
+  parser stops short of.
 - **A shell and standard tools in the kernel image**, in `/bin` as the kernel's
   commands are, so there is one with no rootfs. It has to be free of the GPL,
   which would bind every image built on espix. The candidate is toybox (0BSD,
@@ -315,6 +301,8 @@ picolibc stays the kernel's libc.
 
 ## SSH
 
+- **Hostile input**: everything a stranger can send before login, fed to the parsers on a computer with memory checking,
+  then a review of what stands between that and a shell.
 - **More than one channel per connection**: a channel table keyed by recipient
   id, a window and a task each. OpenSSH's `ControlMaster` and `ssh-copy-id -s`
   need it.
@@ -369,8 +357,9 @@ picolibc stays the kernel's libc.
   sink takes the source's rate.
 - **Codec settings computed**: intersect what espix encodes with what the sink
   advertises, then de-rate to what the link was measured to hold.
-- **MIDI**: a synth service with a raw-MIDI API, or for Doom alone an OPL
-  emulator with the WAD's GENMIDI ([SDL.md](SDL.md#what-is-not-there)).
+- **Sound on the S3**: a speaker or an amplifier on its I2S pins.
+- **Doom's music**: an OPL emulator in Doom, with the WAD's own instruments (GENMIDI, [SDL.md](SDL.md#what-is-not-there)).
+  A MIDI device that every program can play on (`/dev/snd/midi*`) only once a second program wants one.
 
 ## Memory
 
@@ -457,6 +446,7 @@ and permission chapters are still unpublished.
   console. The LCD_CAM of the S3 and the S31 drives RGB and i8080 panels, and SPI
   the small ones; neither has DSI. The P4 has the S31's PPA, 2D-DMA and JPEG codec, and
   `draw_hw.c` compiles for it; the costs in `draw.c` are to be measured there.
+- **SD cards**, in a board's own slot or over SPI, with the filesystems that USB disks have.
 - **A camera, as Linux exposes one**: a `/dev/video0` with a V4L2-shaped
   interface, so existing software can use it. The S31 takes a DVP sensor through
   LCD_CAM (8- or 16-bit, YUV and RGB conversion in hardware, no MIPI CSI); its
