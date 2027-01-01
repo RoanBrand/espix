@@ -422,6 +422,11 @@ CONFIG_MBEDTLS_ECP_FIXED_POINT_OPTIM=y
 # what PSRAM's cache is good at.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 
+# The roots that nearly every site uses, 16 KB, rather than all of Mozilla's, 66 KB.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y
+# A certificate's dates are checked, once the clock is set (fetch.c).
+CONFIG_MBEDTLS_HAVE_TIME_DATE=y
+
 #
 # Moved out of the S31's file: all of these describe how espix uses memory
 # and network buffers, not what the silicon is. The S3 wants every one of them.

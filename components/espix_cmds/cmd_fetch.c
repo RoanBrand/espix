@@ -105,7 +105,7 @@ int cmd_fetch(espix_session_t *s, int argc, char **argv)
             espix_eprintf(s, "fetch: the server answered HTTP %d\n",
                           info.http_status);
         } else {
-            espix_eprintf(s, "fetch: cannot reach %s\n", safe);
+            espix_eprintf(s, "fetch: cannot reach %s (dmesg says why)\n", safe);
         }
         return 1;
 

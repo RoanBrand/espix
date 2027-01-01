@@ -42,6 +42,8 @@ idf_component_register(
         # abi.c wraps lwip_send/sendto to raise SIGPIPE on the app's process.
         espix_proc
         espix_fs
+        # fetch.c: a certificate's dates mean something once the clock is set.
+        espix_time
         esp_netif
         esp_wifi
         esp_eth

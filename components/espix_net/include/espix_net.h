@@ -346,6 +346,9 @@ typedef struct {
     int    err;             /* why an ESPIX_FETCH_IO failed, 0 otherwise */
 } espix_fetch_info_t;
 
+/* For esp_http_client's crt_bundle_attach: the built-in roots, and a certificate's dates once the clock is set. */
+esp_err_t espix_net_tls_trust(void *conf);
+
 /*
  * Download `url` into `path`. `expect_sha256` is 64 hex characters, or NULL;
  * a mismatch discards the file rather than leaving it. `progress` is called as

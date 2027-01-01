@@ -501,14 +501,17 @@ without the API.
   hour. The fetch follows up to five redirects.
 - **No API call**, which avoids the unauthenticated limit of 60 requests an hour
   per IP. The integrity path is the digest in the manifest.
-- **TLS:** `github.com` chains to USERTrust ECC; the asset host's chain runs
-  through Let's Encrypt's `ISRG Root YR`, served cross-signed by `ISRG Root X1`.
-  Both roots the device needs are in IDF's full bundle, but **`ISRG Root YR`
-  itself is not**: if GitHub stops sending the cross-signed certificate, the
-  bundle must be updated or the host pinned. The symptom would be a "Failed to
-  verify certificate".
-- Validity dates are not checked (`CONFIG_MBEDTLS_HAVE_TIME_DATE` is off), so a
-  device with no clock can still update.
+- **TLS:** both hosts use Let's Encrypt: `github.com` through `ISRG Root YE`, the
+  asset host through `ISRG Root YR`, each sent with certificates that lead to
+  `ISRG Root X1` or `X2`. The board knows those two but **not `YE` and `YR`
+  themselves**: if GitHub stops sending the rest of the chain, the built-in list
+  has to be updated.
+- **The built-in list is IDF's short one**, 38 roots that nearly every site uses
+  (`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN`, 16 KB). The full one is
+  `..._DEFAULT_FULL`, 66 KB.
+- **A certificate's dates are checked once the clock is set**, by NTP or `date -s`.
+  Before that they are not, so a board that does not know the time can still
+  update. `dmesg` names the dates when a certificate is refused for them.
 - GitHub serves HTTP/1.1, all `esp_http_client` speaks. Limits are 1000 assets
   per release and 2 GiB per file.
 

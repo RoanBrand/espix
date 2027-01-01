@@ -32,6 +32,8 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "mbedtls/ssl.h"
+#include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
 
 #include "espix_fs.h"
@@ -40,8 +42,40 @@
 #include "espix_mem.h"
 #include "espix_net.h"
 #include "espix_task.h"
+#include "espix_time.h"
 
 #define TAG "fetch"
+
+#define BAD_DATE (MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE)
+
+/* IDF's check against the bundle, which esp_crt_bundle_attach() sets; it is in no header. */
+int esp_crt_verify_callback(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags);
+
+static int trust_verify(void *ctx, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    /* A board that does not know the time can still update. */
+    if (!espix_time_is_synced()) {
+        *flags &= ~BAD_DATE;
+    }
+    const int rc = esp_crt_verify_callback(ctx, crt, depth, flags);
+
+    if (*flags & BAD_DATE) {
+        espix_klog(ESPIX_KLOG_WARN, TAG, "refused: a certificate is valid from %04d-%02d-%02d to %04d-%02d-%02d, by this clock not today",
+                   crt->valid_from.year, crt->valid_from.mon, crt->valid_from.day,
+                   crt->valid_to.year, crt->valid_to.mon, crt->valid_to.day);
+    }
+    return rc;
+}
+
+esp_err_t espix_net_tls_trust(void *conf)
+{
+    const esp_err_t err = esp_crt_bundle_attach(conf);
+
+    if (err == ESP_OK && conf != NULL) {
+        mbedtls_ssl_conf_verify(conf, trust_verify, NULL);
+    }
+    return err;
+}
 
 /*
  * Leave the filesystem room to be a filesystem. One that writes its last byte
@@ -252,7 +286,7 @@ static espix_fetch_status_t fetch(const char *url, size_t offset, size_t length,
     };
     if (strncmp(url, "https://", 8) == 0) {
         /* The same trust store `upgrade` uses -- one bundle, not two. */
-        cfg.crt_bundle_attach = esp_crt_bundle_attach;
+        cfg.crt_bundle_attach = espix_net_tls_trust;
     }
 
     /* Through the redactor: an update URL carries a password in its query. */

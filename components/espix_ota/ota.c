@@ -15,7 +15,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "esp_crt_bundle.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
@@ -1062,7 +1061,7 @@ static esp_err_t manifest_fetch(const char *url, espix_ota_manifest_t *m,
         .max_redirection_count = 5,
     };
     if (strncmp(url, "https://", 8) == 0) {
-        cfg.crt_bundle_attach = esp_crt_bundle_attach;
+        cfg.crt_bundle_attach = espix_net_tls_trust;
     }
 
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
@@ -1087,7 +1086,7 @@ static esp_err_t manifest_fetch(const char *url, espix_ota_manifest_t *m,
         e = ESP_ERR_NOT_FOUND;
     } else if (e != ESP_OK && err != NULL) {
         const char *why = (e == ESP_ERR_TIMEOUT)      ? "timed out"
-                        : (e == ESP_ERR_HTTP_CONNECT) ? "could not connect"
+                        : (e == ESP_ERR_HTTP_CONNECT) ? "could not connect (dmesg says why)"
                         : esp_err_to_name(e);
         snprintf(err, err_len, "cannot reach %s: %s", url, why);
     }
