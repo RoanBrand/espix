@@ -4,7 +4,7 @@
 reaches for, in one program. It is an optional app (`manual`), built only when
 named and never staged into the rootfs, and its tests show what espix's
 interfaces still miss. It is GPL-2.0: whoever passes a build on owes its licence
-and source with it.
+and source with it. `sudo pkg install busybox` on a board installs it; to build it yourself:
 
     tools/build-apps.sh busybox        # apps/busybox/build-<target>/busybox.staged
 

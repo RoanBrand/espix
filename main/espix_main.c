@@ -27,6 +27,7 @@
 #include "espix_mount.h"
 #include "espix_net.h"
 #include "espix_ota.h"
+#include "espix_pkg.h"
 #include "espix_proc.h"
 #include "espix_shell.h"
 #include "espix_svc.h"
@@ -69,6 +70,7 @@ static const step_t s_rest[] = {
     { "null audio", espix_audio_null_sink_register },   /* last, so a real one is the default */
 #endif
     { "console",    espix_console_init },
+    { "packages",   espix_pkg_init },           /* before services, which may be a package's */
     { "services",   espix_svc_init },           /* last: a unit may use anything above */
 };
 

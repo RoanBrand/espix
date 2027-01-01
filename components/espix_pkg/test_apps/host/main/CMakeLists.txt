@@ -1,0 +1,12 @@
+idf_component_register(
+    SRCS
+        "test_main.c"
+        "../../../index.c"
+    INCLUDE_DIRS
+        "stub"
+        "../../../include"
+        "../../../priv_include"
+        "../../../../espix_fs/include"
+    REQUIRES
+        unity
+)

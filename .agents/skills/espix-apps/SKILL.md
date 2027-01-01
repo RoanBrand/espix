@@ -54,6 +54,8 @@ With a board: `scp t.staged esp@<address>:t`, then run `./t` there. Build for bo
 4. **Change settings, not source.** Most differences are options in its config header, or `-D` flags. If its source must
    change, keep a small patch and say why in the README.
 5. Add a line to the table in `apps/README.md`.
+6. For `sudo pkg install <name>` it also needs a recipe in another repository, espix-packages, whose README says how. Only if the
+   job asks for it.
 
 **If espix lacks something**, do not write a substitute into the app. Report what is missing, with the smallest program
 that shows it: a fix in the kernel or the C library helps every program.

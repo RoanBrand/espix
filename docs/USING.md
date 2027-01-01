@@ -2,7 +2,8 @@
 
 Networks, logins, files and shares, from a board that has just been flashed.
 `help` lists every command, and `<command> --help` explains one.
-[SERVICES.md](SERVICES.md) has `systemctl`, [OTA.md](OTA.md) `upgrade`,
+[PACKAGES.md](PACKAGES.md) has `pkg`, which installs programs by name,
+[SERVICES.md](SERVICES.md) `systemctl`, [OTA.md](OTA.md) `upgrade`,
 [USB-HOST.md](USB-HOST.md) disks, [DISPLAY.md](DISPLAY.md) the desktop and
 [AUDIO.md](AUDIO.md) sound.
 

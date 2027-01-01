@@ -46,7 +46,7 @@ Wi-Fi, Ethernet and Thread start on a thread of their own, and so does the seria
 console's shell. `app_main` ends once the image is confirmed.
 
 `espix_net` sits outside this chain, as do the components that grew on top of
-it since — SSH, USB, display and the desktop on LVGL, services — and `espix_tty`, a leaf the shell, the
+it since — SSH, USB, display and the desktop on LVGL, services, packages — and `espix_tty`, a leaf the shell, the
 process layer and SSH all build on. The arrows above are the core whose
 order must stay acyclic, not the whole tree.
 

@@ -25,6 +25,7 @@ idf_component_register(
         "cmd_blk.c"
         "cmd_usbhost.c"
         "cmd_ota.c"
+        "cmd_pkg.c"
         "cmd_hash.c"
         "cmd_text.c"
         "cmd_edit.c"
@@ -62,6 +63,7 @@ idf_component_register(
         espix_auth
         espix_time
         espix_ota
+        espix_pkg
         espix_svc
         espix_tty
         app_update

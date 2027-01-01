@@ -1,0 +1,21 @@
+# index.c, deb.c, source.c and install.c know nothing of the chip: test_apps/host runs them on the computer.
+idf_component_register(
+    SRCS
+        "index.c"
+        "deb.c"
+        "source.c"
+        "install.c"
+        "os.c"
+    INCLUDE_DIRS
+        "include"
+    PRIV_INCLUDE_DIRS
+        "priv_include"
+    PRIV_REQUIRES
+        espix_kernel
+        espix_fs
+        espix_net
+        espix_proc
+        espix_svc
+        esp_psram
+        monocypher
+)

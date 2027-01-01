@@ -22,7 +22,7 @@ not legal advice: each part's own licence text decides.
 | [littlefs](https://github.com/littlefs-project/littlefs), by [esp_littlefs](https://github.com/joltwallet/esp_littlefs) | `/` | BSD-3-Clause, MIT |
 | [lwext4](https://github.com/gkostka/lwext4), by [esp_lwext4](https://github.com/huming2207/esp_lwext4) | ext2, 3 and 4 | BSD-3-Clause; its extents are the port's own, MIT |
 | [WireGuard for lwIP](https://github.com/smartalock/wireguard-lwip) | VPN | BSD-3-Clause |
-| [Monocypher](https://monocypher.org) | SSH's keys, and the VPN's ciphers | BSD-2-Clause or CC0 |
+| [Monocypher](https://monocypher.org) | SSH's keys, the VPN's ciphers, and the signatures of packages | BSD-2-Clause or CC0 |
 | [LVGL](https://lvgl.io) | desktop | MIT |
 | [libvterm](https://www.leonerd.org.uk/code/libvterm/) | the desktop's terminal | MIT |
 | Inter, DejaVu Sans Mono, Terminus, Font Awesome, Lucide | fonts and icons | [one by one](../components/espix_lvgl/fonts/LICENSES.md) |
@@ -43,8 +43,10 @@ Each is a file of its own on the board, under its own licence.
 | `mosquitto` | EPL-2.0 or BSD-3-Clause |
 | `tailscale` and `tailscaled`, from [tailscale-embedded](https://github.com/mlevit/tailscale-embedded), with Mbed TLS, Monocypher, TweetNaCl, zstd and cJSON | MIT and BSD-3-Clause ([its notices](https://github.com/mlevit/tailscale-embedded/blob/main/NOTICE)); Apache-2.0, BSD-2-Clause, public domain, BSD-3-Clause, MIT |
 | SDL2, SDL2_mixer, SDL2_net | zlib |
-| `sqlite`, built on demand | public domain |
-| `busybox`, built on demand | GPL-2.0-only |
+| `libc.so`: picolibc, and on the S31 parts of LLVM's compiler-rt | [BSD and others by file](https://github.com/espressif/picolibc/blob/esp-1.8.6/COPYING.picolibc), Apache-2.0 with LLVM's exception |
+| `sqlite`, as a [package](PACKAGES.md) | public domain |
+| `busybox`, as a package | GPL-2.0-only |
+| `micropython`, as a package | MIT |
 
 The [browser installer](https://roanbrand.github.io/espix/) uses
 [esptool-js](https://github.com/espressif/esptool-js) (Apache-2.0) and

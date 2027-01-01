@@ -26,6 +26,7 @@ void espix_cmds_register_time(void);
 void espix_cmds_register_blk(void);
 void espix_cmds_register_usbhost(void);
 void espix_cmds_register_ota(void);
+void espix_cmds_register_pkg(void);
 void espix_cmds_register_hash(void);
 void espix_cmds_register_bt(void);
 void espix_cmds_register_play(void);

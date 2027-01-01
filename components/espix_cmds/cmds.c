@@ -200,6 +200,7 @@ esp_err_t espix_cmds_register_all(void)
     espix_cmds_register_usbhost();
 #endif
     espix_cmds_register_ota();
+    espix_cmds_register_pkg();
     espix_cmds_register_hash();
     espix_cmds_register_text();
     espix_cmds_register_edit();

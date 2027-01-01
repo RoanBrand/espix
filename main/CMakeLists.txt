@@ -13,6 +13,7 @@ set(espix_main_requires
     espix_auth
     espix_time
     espix_ota
+    espix_pkg
     espix_svc
 )
 

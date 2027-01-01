@@ -1,8 +1,8 @@
 # SQLite
 
 SQLite 3.55.0 and its shell, `sqlite3`: upstream's amalgamation, unchanged, built
-with `tools/espix-cc` as an ordinary POSIX app on either chip. Optional: built only
-when named, and never put in the rootfs image.
+with `tools/espix-cc` as an ordinary POSIX app on either chip. `sudo pkg install sqlite`
+on a board installs it. It is never put in the rootfs image, and built only when named:
 
     ./tools/build-apps.sh sqlite                 # for the active target
     scp apps/sqlite/build-esp32s31/sqlite.staged esp@<board>:sqlite3

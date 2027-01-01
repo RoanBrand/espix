@@ -1,11 +1,12 @@
 # MicroPython on espix
 
 [MicroPython](https://micropython.org) 1.29.0, its Unix port: Python 3 scripts and a prompt, in one program of
-250 KB (300 KB on the S3). MIT. It is an optional app (`manual`), built only when named.
+250 KB (300 KB on the S3). MIT. `sudo pkg install micropython` on a board installs it. It is an optional app (`manual`),
+built only when named:
 
     tools/build-apps.sh micropython        # apps/micropython/build-<target>/micropython.staged
 
-Copy it to the board and give it Python's names:
+Then copy it to the board and give it Python's names:
 
     sudo mv micropython.staged /bin/micropython
     sudo ln -s micropython /bin/python3

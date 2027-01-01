@@ -64,6 +64,7 @@ Many jobs a Raspberry Pi does at home are small enough for a chip like this.
 | **Programs** | Processes, threads, signals, pipes and sockets, as on Linux. On the S31 each program has memory of its own, with `fork` and `mmap` |
 | **Desktop** | Windows, a taskbar and a start menu, with a terminal, files, photos, music, video and settings. [How drawing works](docs/GRAPHICS.md) |
 | **Your own apps** | From the shell, or graphical with LVGL or SDL2, in a window or full screen |
+| **Packages** | `sudo pkg install micropython`, and it is there. BusyBox, MicroPython and SQLite so far, and [yours](https://github.com/RoanBrand/espix-packages#adding-a-program) |
 | **Languages** | C, Python 3 with [MicroPython](apps/micropython/README.md), and Go with [TinyGo](apps/tinygo/README.md) on the S31, compiled on your computer |
 | **Screen** | Any VNC viewer, with its keyboard and mouse. Screens attached to the board are planned: HDMI, touchscreens, and small SPI and RGB panels |
 | **USB** | Keyboards, mice, sticks, hard disks and hubs |
@@ -133,7 +134,8 @@ with it, now and at every boot. Point a VNC viewer at `<hostname>.local`;
 **5. Reach it from anywhere**, if you use Tailscale: `sudo systemctl enable --now tailscaled`, then
 `sudo tailscale up` prints a link to log in with.
 
-Try `htop` or `help` next. [docs/USING.md](docs/USING.md) has file sharing, keys and the VPN.
+Try `htop` or `help` next, or `sudo pkg update` and `pkg search` for [more programs](docs/PACKAGES.md).
+[docs/USING.md](docs/USING.md) has file sharing, keys and the VPN.
 
 ### Build it yourself
 
@@ -150,7 +152,7 @@ or port a program: compile it with `espix-cc`, `scp` it over, run it.
 ## What comes next
 
 - **The ESP32-P4**: a desktop on real monitors, TVs and touchscreens.
-- **Packages**: install a program by its name, and an app centre on the desktop.
+- **More packages**, and an app centre on the desktop.
 - **A web browser and more games** on the desktop, and WebAssembly apps.
 - **And**: Arduino sketches as apps, a firewall, cameras, game controllers, and USB devices over
   the network.

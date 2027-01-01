@@ -13,5 +13,6 @@ idf_component_register(
         "${espix_monocypher}"
         "${espix_monocypher}/optional"
 )
-target_compile_options(${COMPONENT_LIB} PRIVATE -O2)
-target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPIX_CHACHA20_ROUNDS)
+target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -Wno-unused-function)
+# BLAKE2b is for the signature of a package index (espix_pkg): 18 KB smaller as a loop.
+target_compile_definitions(${COMPONENT_LIB} PRIVATE ESPIX_CHACHA20_ROUNDS BLAKE2_NO_UNROLLING)

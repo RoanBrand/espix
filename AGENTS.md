@@ -92,6 +92,7 @@ Never call `idf.py`: it is not on the path, and it would write a `build/` that n
 | `components/espix_net` | WiFi, Ethernet, routing, downloads (`fetch.c`), the VPN server |
 | `components/espix_ssh`, `espix_smbd`, `espix_nfsd` | the servers |
 | `components/espix_svc` | services and timers, in systemd's file format |
+| `components/espix_pkg` | packages ([PACKAGES](docs/PACKAGES.md)) |
 | `components/espix_ota`, `loader/` | updates, and the small program that installs a kernel |
 | `components/espix_display` | the screen, drawing, and the VNC server (`rfb.c`) |
 | `components/espix_desktop`, `espix_lvgl` | the desktop and its apps, on LVGL |
