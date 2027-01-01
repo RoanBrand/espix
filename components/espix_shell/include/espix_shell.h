@@ -600,6 +600,9 @@ int espix_shell_exec(espix_session_t *s, const char *line);
  */
 int espix_shell_run_line(espix_session_t *s, const char *line);
 
+/* The same for a command that is words already, for sudo: nothing in them is an operator, a quote or a variable. */
+int espix_shell_run_words(espix_session_t *s, int argc, char **argv);
+
 /* Read-eval-print loop for one session. Returns when the session ends. */
 void espix_shell_session_run(espix_session_t *s);
 

@@ -14,6 +14,8 @@ assert_contains "groups lists a group" "$ESPIX_USER" "$(dev_run 'groups')"
 # does it.
 assert_contains "sudo reaches root"  "uid=0" "$(dev_run 'sudo id')"
 assert_contains "sudo can read a root-only file" "root:" "$(dev_run 'sudo cat /etc/shadow')"
+assert_eq "sudo keeps a quoted word whole" "$(printf '[a b]\n[c]')" "$(dev_run "sudo printf '[%s]\n' 'a b' c")"
+assert_eq "and runs nothing that is in one" "a; echo b > c" "$(dev_run "sudo echo 'a; echo b > c'")"
 
 # root is a real account, and it is locked: reachable through sudo, never by
 # logging in.

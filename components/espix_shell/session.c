@@ -886,6 +886,86 @@ static int espix_split_argv(const char *line, char *out, char **argv, int argv_s
     return argc;
 }
 
+/* A command's words, its redirections and assignments already taken off them. Without `redir` its streams stay the session's. */
+static int run_words(espix_session_t *s, int argc, char **av, redirects_t *redir, bool scoped)
+{
+    const espix_cmd_t *cmd = espix_shell_find(av[0]);
+    /* Not in a pipeline, whose stages are builtins. */
+    if (cmd != NULL && !s->piped && s_exec_fallback != NULL && espix_shell_replaced(cmd)) {
+        cmd = NULL;
+    }
+
+    if (cmd == NULL && s_exec_fallback == NULL) {
+        if (redir != NULL) {
+            redirects_release(s, redir);
+        }
+        return ESPIX_SHELL_ENOENT;
+    }
+
+    if (redir != NULL) {
+        redirects_apply(s, redir);
+    }
+
+    /* Not a builtin: let it be resolved as a program, the way a shell falls
+     * through to PATH. */
+    int status;
+
+    /* Dispatched by the shell itself, so a command here becomes a process;
+     * anywhere else -- a pipe stage, a job, sudo -- the caller already is one. */
+    const bool on_shell = s_proc != NULL && s->shell_task != NULL &&
+                          s->shell_task == (void *)xTaskGetCurrentTaskHandle();
+
+    /* The shell itself does not wait at a named pipe: Ctrl-C would not reach it. */
+    const bool fifo = on_shell && s->to_fifo;
+
+    if (cmd == NULL) {
+        status = s_exec_fallback(s, argc, av);
+    } else if (s->background && redir != NULL && !cmd->backgrounds && s_proc != NULL) {
+        /*
+         * A builtin as a background process (R-P2.8). confine is the
+         * exception: it spawns a program, and a program is a process with a
+         * pid, so it backgrounds itself through the flag.
+         *
+         * A scoped assignment is undone when this function returns, so it
+         * cannot be lent to a job that outlives the line.
+         */
+        if (scoped) {
+            espix_eprintf(s, "espix: assignments with & are not supported yet\n");
+            status = 1;
+        } else {
+            status = start_background_job(s, cmd, argc, av, redir);
+        }
+    } else if ((cmd->shell && !(fifo && cmd->bin)) ||
+               (!on_shell && (!cmd->internal_stack || s_proc == NULL))) {
+        status = espix_cmd_run(cmd, s, argc, av);
+        if (fifo && redir != NULL && redir->out != NULL) {
+            (void)fcntl(fileno(redir->out), F_SETFL, O_NONBLOCK);
+        }
+    } else {
+        /* Including under sudo, for a command that maps flash: the caller's
+         * stack is in PSRAM, which the cache freeze makes unreachable. */
+        status = run_as_process(s, cmd, argc, av);
+    }
+
+    /*
+     * Reported here, inside the redirection, rather than by the caller.
+     *
+     * It used to be printed by espix_shell_run_line() from the returned status,
+     * which is after redirects_release() has already put the streams back -- so
+     * `nosuchcmd 2> log` wrote the message to the terminal and left the log
+     * empty, which is precisely the bug the error stream exists to fix. It also
+     * means both callers get the message: the REPL and SSH's exec channel.
+     */
+    if (status == ESPIX_SHELL_ENOENT) {
+        espix_eprintf(s, "espix: %s: command not found\n", av[0]);
+    }
+
+    if (redir != NULL) {
+        redirects_release(s, redir);
+    }
+    return status;
+}
+
 /*
  * One command, with no operators left in it: what espix_shell_exec() used to
  * be before `;`, `&&` and `||` were parsed. Split out so the sequencer below
@@ -977,76 +1057,7 @@ static int exec_words(espix_session_t *s, const char *line, char *words, char *e
         s->background = true;
     }
 
-    const espix_cmd_t *cmd = espix_shell_find(av[0]);
-    /* Not in a pipeline, whose stages are builtins. */
-    if (cmd != NULL && !s->piped && s_exec_fallback != NULL && espix_shell_replaced(cmd)) {
-        cmd = NULL;
-    }
-
-    if (cmd == NULL && s_exec_fallback == NULL) {
-        s->background = prev_background;
-        redirects_release(s, &redir);
-        espix_env_scope_end(s, &scope);
-        return ESPIX_SHELL_ENOENT;
-    }
-
-    redirects_apply(s, &redir);
-
-    /* Not a builtin: let it be resolved as a program, the way a shell falls
-     * through to PATH. */
-    int status;
-
-    /* Dispatched by the shell itself, so a command here becomes a process;
-     * anywhere else -- a pipe stage, a job, sudo -- the caller already is one. */
-    const bool on_shell = s_proc != NULL && s->shell_task != NULL &&
-                          s->shell_task == (void *)xTaskGetCurrentTaskHandle();
-
-    /* The shell itself does not wait at a named pipe: Ctrl-C would not reach it. */
-    const bool fifo = on_shell && s->to_fifo;
-
-    if (cmd == NULL) {
-        status = s_exec_fallback(s, argc, av);
-    } else if (s->background && !cmd->backgrounds && s_proc != NULL) {
-        /*
-         * A builtin as a background process (R-P2.8). confine is the
-         * exception: it spawns a program, and a program is a process with a
-         * pid, so it backgrounds itself through the flag.
-         *
-         * A scoped assignment is undone when this function returns, so it
-         * cannot be lent to a job that outlives the line.
-         */
-        if (assigned > 0) {
-            espix_eprintf(s, "espix: assignments with & are not supported yet\n");
-            status = 1;
-        } else {
-            status = start_background_job(s, cmd, argc, av, &redir);
-        }
-    } else if ((cmd->shell && !(fifo && cmd->bin)) ||
-               (!on_shell && (!cmd->internal_stack || s_proc == NULL))) {
-        status = espix_cmd_run(cmd, s, argc, av);
-        if (fifo && redir.out != NULL) {
-            (void)fcntl(fileno(redir.out), F_SETFL, O_NONBLOCK);
-        }
-    } else {
-        /* Including under sudo, for a command that maps flash: the caller's
-         * stack is in PSRAM, which the cache freeze makes unreachable. */
-        status = run_as_process(s, cmd, argc, av);
-    }
-
-    /*
-     * Reported here, inside the redirection, rather than by the caller.
-     *
-     * It used to be printed by espix_shell_run_line() from the returned status,
-     * which is after redirects_release() has already put the streams back -- so
-     * `nosuchcmd 2> log` wrote the message to the terminal and left the log
-     * empty, which is precisely the bug the error stream exists to fix. It also
-     * means both callers get the message: the REPL and SSH's exec channel.
-     */
-    if (status == ESPIX_SHELL_ENOENT) {
-        espix_eprintf(s, "espix: %s: command not found\n", av[0]);
-    }
-
-    redirects_release(s, &redir);
+    const int status = run_words(s, argc, av, &redir, assigned > 0);
 
     /* After the command, so `FOO=bar cmd` leaves the session as it found it --
      * including a spawned app, which copied what it needed at spawn. */
@@ -1592,6 +1603,25 @@ int espix_shell_run_line(espix_session_t *s, const char *line)
         s->last_status = status;
     }
 
+    return s->last_status;
+}
+
+int espix_shell_run_words(espix_session_t *s, int argc, char **argv)
+{
+    espix_env_scope_t scope;
+
+    espix_env_scope_init(&scope);
+    const int assigned = take_assignments(s, argc, argv, &scope);
+    int       status   = (assigned < 0) ? 1 : 0;
+
+    if (assigned >= 0 && assigned < argc) {
+        const bool prev_background = s->background;
+        s->background = false;
+        status = run_words(s, argc - assigned, argv + assigned, NULL, assigned > 0);
+        s->background = prev_background;
+    }
+    espix_env_scope_end(s, &scope);
+    s->last_status = (status == ESPIX_SHELL_ENOENT) ? 127 : status;
     return s->last_status;
 }
 

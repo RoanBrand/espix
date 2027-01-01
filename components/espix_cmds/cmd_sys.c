@@ -2342,9 +2342,7 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
                                            ESPIX_NGROUPS_MAX);
     }
 
-    /* Rejoin, because the dispatcher takes a line rather than an argv. Args
-     * that were quoted on the way in lose their quoting here, which is the
-     * same thing the shell's own re-parsing does elsewhere. */
+    /* For the log only: the command gets the words themselves. */
     size_t size = 1;
     for (int i = first; i < argc; i++) {
         size += strlen(argv[i]) + 1;
@@ -2381,10 +2379,7 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
 
     espix_klog(ESPIX_KLOG_INFO, "sudo", "%s runs as %s: %s", s->user,
                (as != NULL) ? as : "root", line);
-    if (s->exec != NULL) {
-        free(line);                     /* the program gets the words themselves, and may not come back */
-        line = NULL;
-    }
+    free(line);
 
     if (as != NULL) {
         s->uid     = target.uid;
@@ -2404,8 +2399,7 @@ static int cmd_sudo(espix_session_t *s, int argc, char **argv)
 
     const int status = (s->exec != NULL)
                      ? sudo_exec(s, saved_user, (as != NULL) ? target.home : "/", argc - first, argv + first)
-                     : espix_shell_run_line(s, line);
-    free(line);
+                     : espix_shell_run_words(s, argc - first, argv + first);
 
     s->uid     = saved_uid;
     s->gid     = saved_gid;
