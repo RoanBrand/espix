@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <math.h>
 #include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
@@ -2956,6 +2957,18 @@ static int cmd_libclock(void)
     return 0;
 }
 
+/* long double, which has 128 bits on the S31; volatile, so that libc is asked and not the compiler. */
+static int cmd_longdouble(void)
+{
+    volatile long double x = 2.0L, y = 7.5L;
+    const long double    r = sqrtl(x);
+
+    printf("longdouble: %.6Lf %.15Lg %.15Lg floorl %Lg fmodl %Lg powl %Lg\n", r, sinl(x), tanl(x), floorl(y), fmodl(y, x), powl(y, x));
+    printf("longdouble: %.0Lf %.2Lf\n", y * 0.1L, y * -0.001L);
+    return 0;
+}
+
+
 /* atexit handlers run, last registered first, on exit() and on a return from main. */
 static int cmd_atexit(const char *how)
 {
@@ -4009,6 +4022,9 @@ int main(int argc, char **argv)
     }
     if (strcmp(cmd, "atexit") == 0 && argc > 2) {
         return cmd_atexit(argv[2]);
+    }
+    if (strcmp(cmd, "longdouble") == 0) {
+        return cmd_longdouble();
     }
     if (strcmp(cmd, "libclock") == 0) {
         return cmd_libclock();

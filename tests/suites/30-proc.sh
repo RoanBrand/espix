@@ -481,6 +481,10 @@ else
     espix_fail "an app killed holding libc's lock stops no other app" "no [pid] line"
 fi
 
+assert_eq "long double maths, and printing it" \
+    "longdouble: 1.414214 0.909297426825682 -2.18503986326152 floorl 7 fmodl 1.5 powl 56.25 longdouble: 1 -0.01" \
+    "$(dev_run "$APP longdouble" | tr '\n' ' ' | sed 's/ $//')"
+
 # --- the process tree: a shell is a process, and an app is its child -------
 #
 # The shell this suite talks through is the parent of what it starts; the app

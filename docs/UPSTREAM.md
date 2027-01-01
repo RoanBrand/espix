@@ -294,6 +294,15 @@ published to apps under the POSIX names.
 has its NUL written one byte past it, and a last line without a newline has none.
 **espix:** `tools/picolibc-getdelim.patch`.
 
+### picolibc's `long double` functions call themselves on RISC-V
+
+`libm/machine/riscv` has `tanl()` as `return __builtin_tanl(x)`, and 52 more like it. gcc has nothing for
+them but a call to `tanl()`, so each runs until the stack is full. They hide the real ones in `libm/ld`.
+And `__ldtoa_engine()` adds its half one digit too far down, so `%Lg` cuts off where it should round.
+**espix:** `tools/picolibc-long-double.patch`; and `user/libespix/ldmath.c`, since the real `sinl()`, `powl()`
+and so on take 80 KB.
+
+
 ### picolibc's `setvbuf()` does nothing to a `funopen()` stream, and says it worked
 
 picolibc's `funopen()` gives each stream a `BUFSIZ` (128-byte) buffer.

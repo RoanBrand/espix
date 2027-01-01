@@ -148,7 +148,7 @@ EOF
         -Dpicocrt=false -Dsemihost=false \
         -Dthread-local-storage=false -Derrno-function=__errno -Dnewlib-global-errno=false \
         -Dposix-console=true -Dnewlib-have-fcntl=true -Dstdio-locking=true \
-        -Dformat-default=double -Dio-long-long=true -Dio-pos-args=true -Dio-percent-b=true \
+        -Dformat-default=double -Dio-long-long=true -Dio-long-double=true -Dio-pos-args=true -Dio-percent-b=true \
         -Dprintf-percent-n=false -Dio-wchar=false -Dmb-capable=false \
         -Dwant-math-errno=true -Dassert-verbose=true -Datomic-ungetc=false \
         > "$work/setup.log"

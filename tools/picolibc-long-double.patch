@@ -1,0 +1,80 @@
+diff --git a/newlib/libc/tinystdio/ldtoa_engine.c b/newlib/libc/tinystdio/ldtoa_engine.c
+index 2921f05..923ff29 100644
+--- a/newlib/libc/tinystdio/ldtoa_engine.c
++++ b/newlib/libc/tinystdio/ldtoa_engine.c
+@@ -123,7 +123,9 @@ __ldtoa_engine(long double x, struct dtoa *dtoa, int max_digits, bool fmode, int
+     int decimals = max_digits;
+ 
+     long double round = 0.5l;
+-    while (decimals--) {
++    if (fmode && max_decimals + decexp + 1 == 0)
++        round = 5.0l;               /* 0.7 is 1 without decimals */
++    while (--decimals > 0) {        /* x has one digit before the point */
+         round *= 0.1l;
+     }
+     x += round;
+diff --git a/newlib/libm/machine/riscv/meson.build b/newlib/libm/machine/riscv/meson.build
+index 2158197..212d4e9 100644
+--- a/newlib/libm/machine/riscv/meson.build
++++ b/newlib/libm/machine/riscv/meson.build
+@@ -61,59 +61,7 @@ srcs_libm_machine = [
+   'sf_lrint.c',
+   'sf_lround.c',
+   'sf_sqrt.c',
+-  'e_acoshl.c',
+-  'e_acosl.c',
+-  'e_asinl.c',
+-  'e_atan2l.c',
+-  'e_atanhl.c',
+-  'e_coshl.c',
+-  'e_expl.c',
+-  'e_fmodl.c',
+-  'e_lgammal.c',
+-  'e_log10l.c',
+-  'e_log2l.c',
+-  'e_logl.c',
+-  'e_powl.c',
+-  'e_remainderl.c',
+-  'e_sinhl.c',
+-  'e_tgammal.c',
+-  's_asinhl.c',
+-  's_atanl.c',
+-  's_cbrtl.c',
+-  's_ceill.c',
+-  's_cosl.c',
+-  's_erfl.c',
+-  's_exp2l.c',
+-  's_expm1l.c',
+-  's_fabsl.c',
+-  's_fdiml.c',
+-  's_floorl.c',
+-  's_fmal.c',
+-  's_fmaxl.c',
+-  's_fminl.c',
+-  's_frexpl.c',
+-  's_ilogbl.c',
+-  's_llrintl.c',
+-  's_llroundl.c',
+-  's_log1pl.c',
+-  's_logbl.c',
+-  's_lrintl.c',
+-  's_lroundl.c',
+-  's_modfl.c',
+-  's_nanl.c',
+-  's_nearbyintl.c',
+-  's_nextafterl.c',
+-  's_nexttoward.c',
+-  's_nexttowardf.c',
+-  's_remquol.c',
+-  's_rintl.c',
+-  's_roundl.c',
+-  's_scalbln.c',
+-  's_scalbnl.c',
+-  's_sinl.c',
+-  's_tanhl.c',
+-  's_tanl.c',
+-  's_truncl.c',
++  # Not the long double ones: gcc has nothing for __builtin_tanl() and the like but a call, to themselves.
+ ]
+ 
+ src_libm_machine = files(srcs_libm_machine)

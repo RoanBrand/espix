@@ -541,6 +541,7 @@ dprintf
 drand48
 drem
 dremf
+dreml
 dup
 dup2
 dup3
@@ -1308,6 +1309,7 @@ sbrk
 scalb
 scalbf
 scalbl
+scalbln
 scalblnf
 scalblnl
 scalbn
@@ -1381,6 +1383,7 @@ sigwaitinfo
 sin
 sincos
 sincosf
+sincosl
 sinf
 sinh
 sinhf
