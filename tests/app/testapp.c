@@ -3191,6 +3191,15 @@ static int cmd_gfx(int argc, char **argv)
     if (strncmp(how, "attach", 6) == 0) {
         return (argc >= 3) ? cmd_gfx_attach(how, atoi(argv[1]), atoi(argv[2]), (argc > 3) ? atoi(argv[3]) : 60) : 2;
     }
+    if (strcmp(how, "blank") == 0 && argc > 3) {    /* a video mode, and nothing drawn in it */
+        espix_gfx_t *const g = espix_gfx_open_mode(atoi(argv[1]), atoi(argv[2]));
+        if (g == NULL) {
+            return 1;
+        }
+        sleep((unsigned)atoi(argv[3]));
+        espix_gfx_close(g);
+        return 0;
+    }
     const bool hinted = strcmp(how, "hinted") == 0;
     const bool win    = strcmp(how, "window") == 0 || strcmp(how, "fixed") == 0 || hinted;
     const bool mode = strcmp(how, "mode") == 0;

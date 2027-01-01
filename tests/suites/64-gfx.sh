@@ -99,6 +99,14 @@ wait "$bg"
 assert_contains "SIGTERM reaches its handler" "gfx: end by SIGTERM" "$(cat "$GFX_DIR/mode")"
 assert_eq "and the canvas is as it was" "$canvas" "$(gfx_canvas)"
 
+# Until the app draws, a viewer sees one colour there, not what the memory held before.
+dev_once "$APP gfx blank 640 480 8" > /dev/null 2>&1 &
+bg=$!
+gfx_pid testapp >/dev/null
+sleep 1
+assert_contains "a mode nothing was drawn in is empty" "moved 0 of 307200, colours 1" "$(gfx_probe)"
+wait "$bg"
+
 # SIGKILL mid-frame gives the screen back too.
 dev_once "$APP gfx screen 40; echo rc=\$?" > "$GFX_DIR/kill" 2>&1 &
 bg=$!

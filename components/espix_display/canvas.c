@@ -145,6 +145,8 @@ esp_err_t espix_canvas_resize(espix_canvas_t *c, int w, int h)
     if (px == NULL) {
         return ESP_ERR_NO_MEM;
     }
+    /* A viewer is sent all of it, perhaps before anything is drawn. */
+    memset(px, 0, (size_t)w * h * sizeof(espix_px_t));
 
     espix_canvas_lock(c);
 
