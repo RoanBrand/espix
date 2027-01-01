@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "esp_cache.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -456,6 +457,8 @@ size_t espix_display_jpeg_encode_in_place(int w, int h, int quality, const uint8
         if (buf == NULL) {
             return 0;
         }
+        /* It comes zeroed by the processor: what is still in the cache would land on the codec's output. */
+        (void)esp_cache_msync(buf, got, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
         heap_caps_free(s_enc_out);
         s_enc_out     = buf;
         s_enc_out_cap = got;
