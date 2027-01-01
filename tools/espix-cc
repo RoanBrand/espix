@@ -9,7 +9,7 @@
 #   tools/espix-cc -c foo.c
 #   tools/espix-cc --strip hello hello.staged
 #   tools/espix-cc --target=esp32s3 --build-lib                prints the path of libespix.a
-#   tools/espix-cc --target=esp32s3 -static -o hello hello.c  libc linked in whole
+#   tools/espix-cc --target=esp32s3 -static -o hello hello.c  libc linked in whole; ESPIX_STATIC=yes says so for a whole build
 #   tools/espix-cc --target=esp32s3 --tool=ar                  the toolchain's ar, for a build system
 #
 # On the S31 an app is an executable at 0x10000 that needs /lib/libc.so, all of
@@ -183,12 +183,14 @@ if [[ ${1:-} == --build-lib ]]; then
 fi
 
 link=yes
-static=no
+static=${ESPIX_STATIC:-no}
+libgcc=-lgcc
 args=()
 for a in "$@"; do
     case "$a" in
         -c|-S|-E|-M|-MM) link=no; args+=("$a") ;;
         -static)         static=yes ;;
+        -pie)            libgcc="$libc/split/libgcc-pic.a"; args+=("$a") ;;    # the toolchain's is not all position-independent
         # All in libc, as in musl's; the toolchain has a libm.a of its own, for another libc.
         -lm|-lpthread|-lrt|-ldl|-lutil|-lcrypt) ;;
         *)               args+=("$a") ;;
@@ -224,7 +226,7 @@ if [[ $target == esp32s31 ]]; then
     exec "$gcc" "${arch[@]}" "${cflags[@]}" "$@" \
         -nostdlib -nostartfiles -Wl,--no-dynamic-linker -Wl,-z,now -Wl,--hash-style=gnu \
         -Wl,--gc-sections -Wl,-z,noexecstack "$lib/crt0.o" "$lib/crt1.o" \
-        -L"$split" -lc -lgcc "$split/abi-note.o"
+        -L"$split" -lc "$libgcc" "$split/abi-note.o"
 fi
 # libc's state and allocation in the app, the rest from /lib/libc.so (or all of libc in the app,
 # -static), and the note naming which.
