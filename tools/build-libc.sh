@@ -34,6 +34,8 @@ fi
 target=${1:-$(head -n1 "$root/.espix/active" 2>/dev/null || echo esp32s31)}
 tag=esp-1.8.10_20251204
 meson_version=1.6.1
+rt_version=21.1.3       # LLVM's compiler-rt
+rt_sha=143b6ac5278788a9010f2464e77627945c1633706bb571b664e14a5350670d93
 
 cache="$root/build-libc-src"
 src="$cache/picolibc-$tag"
@@ -75,6 +77,9 @@ py=python3
 if eval "$("$root/tools/idf.sh" --env 2>/dev/null)" 2>/dev/null && [[ -x "${ESPIX_PYTHON:-}" ]]; then
     py=$ESPIX_PYTHON
 fi
+
+# An app's make may have exported espix-cc as CC: meson would run it, and that would wait here for the lock.
+unset CC CXX AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
 # One build at a time: espix-cc runs this on every link. mkdir is atomic on macOS and Linux alike.
 lock="$out.lock"
@@ -160,7 +165,7 @@ os_opt=()
 exports="$root/user/libc.exports.$target"
 split="$out/split"
 deps=("$out/lib/libc.a" "$espix_lib" "$root/tools/libc-split.py" "$root/user/libc.dynlist"
-      "$root/user/libgcc/divdi3.c" "$0")
+      "$root"/user/libgcc/*.c "$0")
 [[ -f "$os_names" ]] && deps+=("$os_names")
 [[ -f "$espix_pic" ]] && deps+=("$espix_pic")
 if [[ $update_exports == no && -f "$split/libc.so" && ( $target != esp32s3 || -f "$split/libc-builtin.a" ) &&
@@ -206,40 +211,41 @@ else
     (cd "$work" && "$bin/${tool}ar" rcs "$split/libc-so.a" *.o)
     rm -rf "$work"
     # The compiler's helpers inside libc.so, hidden. The toolchain builds some of libgcc
-    # position-dependent, which a shared object cannot hold: those come from LLVM's compiler-rt
-    # (esp-clang's, the same ABI) when it is installed. What neither has, each app links from libgcc.
+    # position-dependent, which a shared object cannot hold: those come from LLVM's compiler-rt, the
+    # same ABI, and from user/libgcc.
+    rt_src="$cache/compiler-rt-$rt_version"
+    if [[ ! -d "$rt_src" ]]; then
+        echo "build-libc: fetching compiler-rt $rt_version"
+        rm -rf "$rt_src.tmp"
+        mkdir -p "$rt_src.tmp"
+        curl -fsSL -o "$rt_src.tar.xz" "https://github.com/llvm/llvm-project/releases/download/llvmorg-$rt_version/compiler-rt-$rt_version.src.tar.xz"
+        "$py" -c 'import hashlib, sys; sys.exit(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest() != sys.argv[2])' \
+            "$rt_src.tar.xz" "$rt_sha" || { echo "build-libc: compiler-rt is not the file it should be" >&2; exit 1; }
+        tar xJf "$rt_src.tar.xz" -C "$rt_src.tmp" --strip-components=1
+        rm "$rt_src.tar.xz"
+        mv "$rt_src.tmp" "$rt_src"
+    fi
     rt="$split/rt"
     rm -rf "$rt"
-    mkdir -p "$rt/gcc" "$rt/llvm"
+    mkdir -p "$rt/gcc"
     pos_dep() { "$bin/${tool}readelf" -r "$1" | grep -E 'R_RISCV_(HI20|LO12_I|LO12_S)' > /dev/null; }
     (cd "$rt/gcc" && "$bin/${tool}ar" x "$("$gcc" "${core[@]}" -print-libgcc-file-name)")
     for m in "$rt"/gcc/*.o; do
         if pos_dep "$m"; then rm -f "$m"; fi
     done
-    # 64-bit division, which libgcc's and compiler-rt's own helpers both lose to the
-    # filter above (they are built with absolute relocations), leaving __udivmoddi4
-    # undefined in the first shared object that divides a 64-bit value. One PIC
-    # implementation, carried by each such object as libgcc's own would be.
-    "$gcc" "${arch[@]}" -fPIC -Os -Wall -c "$root/user/libgcc/divdi3.c" -o "$rt/gcc/divdi3.o"
-    rm -f "$split/libgcc-pic.a" "$split/librt-pic.a"
+    # Each shared object carries the ones it needs, as it would libgcc's own.
+    for f in "$root"/user/libgcc/*.c "$rt_src"/lib/builtins/{clzsi2,divdf3,muldc3,mulsc3}.c; do
+        "$gcc" "${arch[@]}" -fPIC -O2 -Wall -c "$f" -o "$rt/gcc/$(basename "${f%.c}").o"
+    done
+    rm -f "$split/libgcc-pic.a"
     "$bin/${tool}ar" rcs "$split/libgcc-pic.a" "$rt"/gcc/*.o
-    rtlibs=("$split/libgcc-pic.a")
-    crt=$(ls -d "$HOME"/.espressif/tools/esp-clang/*/esp-clang/lib/clang-runtimes/riscv32-esp-unknown-elf/rv32imafc-zicsr-zifencei-zcb-zcmt_ilp32f/lib/libclang_rt.builtins.a 2>/dev/null | tail -1 || true)
-    if [[ -n $crt ]]; then
-        (cd "$rt/llvm" && "$bin/${tool}ar" x "$crt")
-        for m in "$rt"/llvm/*; do
-            if pos_dep "$m"; then rm -f "$m"; fi
-        done
-        "$bin/${tool}ar" rcs "$split/librt-pic.a" "$rt"/llvm/*
-        rtlibs+=("$split/librt-pic.a")
-    fi
     rm -rf "$rt"
     # Calls inside libc bind inside it, except the allocator's, which an app may replace; data never.
     if ! "$gcc" "${arch[@]}" -shared -nostdlib -Wl,-soname=libc.so -Wl,--build-id=sha1 -Wl,-z,now \
             -Wl,--hash-style=gnu -Wl,-z,noexecstack -Wl,--gc-sections -Wl,-Bsymbolic-functions \
             -Wl,--dynamic-list="$root/user/libc.dynlist" -Wl,--dynamic-list-data \
             -Wl,--whole-archive "$espix_pic" "$split/libc-so.a" -Wl,--no-whole-archive \
-            -Wl,--start-group "${rtlibs[@]}" -Wl,--end-group -Wl,--exclude-libs,libgcc-pic.a:librt-pic.a \
+            "$split/libgcc-pic.a" -Wl,--exclude-libs,libgcc-pic.a -Wl,-z,defs \
             -o "$split/libc.so.tmp" > "$split/link.log" 2>&1; then
         cat "$split/link.log" >&2
         exit 1

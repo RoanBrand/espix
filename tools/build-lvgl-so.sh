@@ -96,11 +96,9 @@ if [[ $target == esp32s31 ]]; then
     # libc.so's compiler helpers, for the same reason: libgcc's are partly position-dependent. Calls
     # inside LVGL bind inside it.
     (cd "$obj" && "$bin/${tool}ar" x "$espix_pic" rt.o)
-    rtlibs=("$split/libgcc-pic.a")
-    [[ -f "$split/librt-pic.a" ]] && rtlibs+=("$split/librt-pic.a")
     if ! "$gcc" "${arch[@]}" -shared -nostdlib -Wl,-soname="liblvgl.so.$major" -Wl,--build-id=sha1 -Wl,-z,now \
             -Wl,--hash-style=gnu -Wl,-z,noexecstack -Wl,--gc-sections -Wl,-Bsymbolic-functions "$obj"/*.o -L"$split" -lc \
-            -Wl,--start-group "${rtlibs[@]}" -Wl,--end-group -Wl,--exclude-libs,libgcc-pic.a:librt-pic.a \
+            "$split/libgcc-pic.a" -Wl,--exclude-libs,libgcc-pic.a \
             -o "$out/liblvgl.so.tmp" > "$out/link.log" 2>&1; then
         cat "$out/link.log" >&2
         exit 1

@@ -186,9 +186,8 @@ full screen, `-timedemo demo1 -nosound`, 300 frames, with SDL's own renderer and
 ## Two things espix had to fix
 
 **64-bit division.** gcc emits `__udivdi3` for a 64-bit divide, and libgcc
-answers it with `__udivmoddi4` -- which both the toolchain's libgcc and
-esp-clang's compiler-rt build with absolute relocations, so
-`tools/build-libc.sh` dropped them and the link left the symbol undefined.
+answers it with `__udivmoddi4`, which the toolchain builds with absolute
+relocations, so `tools/build-libc.sh` has to drop it.
 `user/libgcc/divdi3.c` is one PIC implementation, in `libgcc-pic.a`, so every
 shared object that divides a 64-bit value carries it. SDL's blitters and its
 64-bit integer printing were the first to need it.

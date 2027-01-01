@@ -82,12 +82,10 @@ printf '%s\n' "${srcs[@]}" | xargs -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null |
         -D__ESPIX__=1 "$f" -o "$o" 2> "$o.err" || { echo "build-sdl2net-so: $f does not compile" >&2; exit 255; }
 ' sh
 
-rtlibs=("$split/libgcc-pic.a")
-[[ -f "$split/librt-pic.a" ]] && rtlibs+=("$split/librt-pic.a")
 if ! "$gcc" "${arch[@]}" -shared -nostdlib -Wl,-soname="libSDL2_net.so.$major" -Wl,--build-id=sha1 -Wl,-z,now \
         -Wl,--hash-style=gnu -Wl,-z,noexecstack -Wl,--gc-sections -Wl,-Bsymbolic-functions \
         "$obj"/*.o -L"$split" -lc -L"$sdlout" -lSDL2 \
-        -Wl,--start-group "${rtlibs[@]}" -Wl,--end-group -Wl,--exclude-libs,libgcc-pic.a:librt-pic.a \
+        "$split/libgcc-pic.a" -Wl,--exclude-libs,libgcc-pic.a \
         -o "$out/libSDL2_net.so.tmp" > "$out/link.log" 2>&1; then
     cat "$out/link.log" >&2
     exit 1

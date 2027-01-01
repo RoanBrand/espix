@@ -2,10 +2,9 @@
  * The 64-bit division helpers, in C and position-independent.
  *
  * On rv32 gcc turns a 64-bit division into __udivdi3/__umoddi3 (or
- * __divdi3/__moddi3), and libgcc answers those with __udivmoddi4. Both the
- * toolchain's libgcc and esp-clang's compiler-rt build their __udivmoddi4
- * with absolute (R_RISCV_HI20/LO12) relocations, which a shared object cannot
- * carry, so tools/build-libc.sh drops those objects -- and nothing is left.
+ * __divdi3/__moddi3), and libgcc answers those with __udivmoddi4. The
+ * toolchain's has absolute (R_RISCV_HI20/LO12) relocations, which a shared
+ * object cannot carry, so tools/build-libc.sh drops it -- and nothing is left.
  * The first library to divide a 64-bit value linked with the symbol undefined:
  * SDL2's software blitters and its 64-bit integer printing.
  *

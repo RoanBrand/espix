@@ -200,8 +200,8 @@ stages the target's `libc.so` as `fsroot/lib/libc.so`.
   renamed `__real_*` under libespix's (`user/libespix/malloc.c`); calls inside
   libc bind inside it, except the allocator's, which an app may replace
   (`user/libc.dynlist`). The toolchain builds some of libgcc position-dependent,
-  which a shared object cannot hold: those helpers come from LLVM's compiler-rt
-  (esp-clang's) and `user/libespix/rt.c`. The build fails on an AMO or a text
+  which a shared object cannot hold: those helpers come from the source of LLVM's
+  compiler-rt, `user/libgcc` and `user/libespix/rt.c`. The build fails on an AMO or a text
   relocation, and on a name `user/libc.exports.esp32s31` lists that `libc.so` no
   longer exports, since apps bind to those: an ABI break wants a new SONAME.
   `--update-exports` records the current list.
