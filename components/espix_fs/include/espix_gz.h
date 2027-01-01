@@ -32,6 +32,7 @@ bool espix_gzip_end(espix_gzip_t *z);               /* and frees it; false when 
 
 /* Reads f from its start, unpacked if it is a gzip file and as it is if not; NULL with errno set. */
 espix_gunzip_t *espix_gunzip_new(FILE *f);
+espix_gunzip_t *espix_gunzip_new_part(FILE *f, long at, size_t len);        /* len bytes of it from `at` */
 ssize_t espix_gunzip_read(espix_gunzip_t *z, void *buf, size_t len);    /* short only at the end; -1 when it is damaged */
 size_t espix_gunzip_size(const espix_gunzip_t *z);  /* unpacked */
 void espix_gunzip_free(espix_gunzip_t *z);

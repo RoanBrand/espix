@@ -83,6 +83,7 @@ struct espix_gunzip {
     uint8_t           *out;             /* the last 32 KB, a ring */
     size_t             at, have;        /* of it, what the reader has not had */
     size_t             in_at, in_len;
+    size_t             left;           /* bytes of f still to read */
     uint32_t           crc, crc_want, done;
     tinfl_decompressor d;
     uint8_t            in[IN];
@@ -92,7 +93,8 @@ struct espix_gunzip {
 static bool gunzip_fill(espix_gunzip_t *z)
 {
     z->in_at  = 0;
-    z->in_len = fread(z->in, 1, IN, z->f);
+    z->in_len = fread(z->in, 1, MIN(IN, z->left), z->f);
+    z->left  -= z->in_len;
     return z->in_len > 0;
 }
 
@@ -113,8 +115,14 @@ static bool gunzip_head(espix_gunzip_t *z)
 
 espix_gunzip_t *espix_gunzip_new(FILE *f)
 {
-    espix_gunzip_t *const z = espix_any_calloc(1, sizeof(*z));
     struct stat st;
+
+    return (fstat(fileno(f), &st) == 0) ? espix_gunzip_new_part(f, 0, (size_t)st.st_size) : NULL;
+}
+
+espix_gunzip_t *espix_gunzip_new_part(FILE *f, long at, size_t len)
+{
+    espix_gunzip_t *const z = espix_any_calloc(1, sizeof(*z));
     uint8_t     magic[2];
     uint32_t    tail[2];
 
@@ -122,14 +130,11 @@ espix_gunzip_t *espix_gunzip_new(FILE *f)
         errno = ENOMEM;
         return NULL;
     }
-    z->f = f;
-    rewind(f);
-    if (fstat(fileno(f), &st) != 0) {
-        free(z);
-        return NULL;
-    }
-    z->size   = (size_t)st.st_size;
-    z->packed = fread(magic, 1, 2, f) == 2 && magic[0] == 0x1F && magic[1] == 0x8B;
+    z->f      = f;
+    z->size   = len;
+    z->left   = len;
+    z->packed = len >= HEAD + TAIL && fseek(f, at, SEEK_SET) == 0 && fread(magic, 1, 2, f) == 2 &&
+                magic[0] == 0x1F && magic[1] == 0x8B;
     if (z->packed) {
         z->out = espix_any_malloc(TINFL_LZ_DICT_SIZE);
         if (z->out == NULL) {
@@ -137,15 +142,15 @@ espix_gunzip_t *espix_gunzip_new(FILE *f)
             errno = ENOMEM;
             return NULL;
         }
-        z->bad = fseek(f, -TAIL, SEEK_END) != 0 || fread(tail, 1, TAIL, f) != TAIL;
+        z->bad = fseek(f, at + (long)len - TAIL, SEEK_SET) != 0 || fread(tail, 1, TAIL, f) != TAIL;
         if (!z->bad) {
             z->crc_want = tail[0];
             z->size     = tail[1];
         }
         tinfl_init(&z->d);
     }
-    rewind(f);
-    z->bad = z->bad || (z->packed && !gunzip_head(z));
+    /* Deflate packs 1032 to 1 at best, and the decompressor goes on for ever where its input is cut off. */
+    z->bad = z->bad || z->size / 1032 > len || fseek(f, at, SEEK_SET) != 0 || (z->packed && !gunzip_head(z));
     return z;
 }
 
@@ -164,7 +169,8 @@ static void gunzip_more(espix_gunzip_t *z)
     z->done   += z->have;
     z->crc     = esp_rom_crc32_le(z->crc, z->out + z->at, z->have);
     z->end     = s == TINFL_STATUS_DONE;
-    z->bad     = s < TINFL_STATUS_DONE || (z->end && (z->crc != z->crc_want || z->done != z->size));
+    z->bad     = s < TINFL_STATUS_DONE || z->done > z->size ||
+                 (in == 0 && z->have == 0 && !z->end) || (z->end && (z->crc != z->crc_want || z->done != z->size));
 }
 
 ssize_t espix_gunzip_read(espix_gunzip_t *z, void *buf, size_t len)
@@ -172,7 +178,8 @@ ssize_t espix_gunzip_read(espix_gunzip_t *z, void *buf, size_t len)
     size_t got = 0;
 
     if (!z->packed) {
-        got = fread(buf, 1, len, z->f);
+        got = fread(buf, 1, MIN(len, z->left), z->f);
+        z->left -= got;
         return ferror(z->f) ? -1 : (ssize_t)got;
     }
     while (got < len && !z->bad && (z->have > 0 || !z->end)) {
