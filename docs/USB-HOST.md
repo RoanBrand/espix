@@ -230,6 +230,10 @@ that names nothing is refused. Neither prints anything when nothing is attached.
 A hub works once `USB_HOST_HUBS_SUPPORTED` is set
 ([Configuration](#configuration)); hubs behind hubs are on by default.
 
+**On the S31, no slower device behind a USB 2.0 hub.** Most keyboards and mice are slower, and the log says
+`transaction translator (TT) is not supported`: IDF's host library (`hub.c`) does not have that part of USB 2.0. Plug
+such a device into the board itself, or into a USB 1.1 hub. The S3 runs every hub at the slower speed, so it has no such limit.
+
 **On the S3, one storage device at a time.** Its USB core has eight host
 channels, read from `GHWCFG2` at install, and every pipe takes one:
 

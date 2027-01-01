@@ -145,6 +145,8 @@ Defects the code allows, with nothing yet observed.
   checksum, reopen the directory and scan again. A SanDisk Cruzer is clean on
   the same board; the T9 without its hub is untried. Not rechecked on IDF
   v6.1.1, which fixes the transfer size limit (341aaf12f).
+- **A keyboard or mouse behind a USB 2.0 hub is refused on the S31**
+  ([USB-HOST](USB-HOST.md#hubs-and-more-than-one-device)). Read from IDF's source, not tried here.
 - **A stick that keeps its power through a reset mid-write can stay dead until
   it is replugged**: the next boot does not enumerate it (`lsusb`: one device
   object, none enumerated). EN-pin resets on the S31 did it twice, then not in
